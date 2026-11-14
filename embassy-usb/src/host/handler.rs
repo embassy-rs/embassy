@@ -100,6 +100,24 @@ impl BusRoute {
     }
 }
 
+/// Whether `speed` is SuperSpeed or SuperSpeedPlus.
+pub(crate) const fn is_super(speed: Speed) -> bool {
+    matches!(speed, Speed::Super | Speed::SuperPlus)
+}
+
+/// EP0 max packet size for a device descriptor's `bMaxPacketSize0`, or
+/// `None` if the value is illegal at `speed`. USB 2.0 §9.6.1 allows 8, 16,
+/// 32 and 64; a SuperSpeed device reports the exponent 9, for 2^9 = 512 (USB 3.2),
+/// which needs the `superspeed` feature.
+pub(crate) const fn decode_max_packet_size0(speed: Speed, raw: u8) -> Option<u16> {
+    match raw {
+        8 | 16 | 32 | 64 if !is_super(speed) => Some(raw as u16),
+        #[cfg(feature = "superspeed")]
+        9 if is_super(speed) => Some(1 << raw),
+        _ => None,
+    }
+}
+
 /// Information obtained through preliminary enumeration.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -117,6 +135,19 @@ impl EnumerationInfo {
     /// Negotiated device speed.
     pub const fn speed(&self) -> Speed {
         self.route.device_speed()
+    }
+
+    /// EP0 max packet size. A SuperSpeed device descriptor holds its
+    /// exponent, so the size is 2^`bMaxPacketSize0`.
+    ///
+    /// A `bMaxPacketSize0` that is illegal at this speed, which enumeration
+    /// rejects, is returned as is.
+    pub const fn max_packet_size0(&self) -> u16 {
+        let raw = self.device_desc.max_packet_size0;
+        match decode_max_packet_size0(self.speed(), raw) {
+            Some(size) => size,
+            None => raw as u16,
+        }
     }
 
     /// Split-transaction routing, when this device is behind a hub that
@@ -277,9 +308,11 @@ mod tests {
     use core::task::{Context, Poll, Waker};
 
     use embassy_time::{Duration, MockDriver};
-    use embassy_usb_driver::host::{HostError, PipeError};
+    use embassy_usb_driver::host::{HostError, PipeError, SplitInfo, TimeoutConfig, UsbHostAllocator, UsbPipe, pipe};
+    use embassy_usb_driver::{EndpointInfo, Speed};
 
-    use super::retry_descriptor;
+    use super::{BusRoute, decode_max_packet_size0, retry_descriptor};
+    use crate::host::{BusHandle, BusState, EnumerationError};
 
     /// Polls `fut` to completion, advancing the mock clock while it waits.
     fn run<F: Future>(fut: F) -> F::Output {
@@ -323,5 +356,93 @@ mod tests {
         }));
         assert_eq!(res, Ok(7));
         assert_eq!(calls, 2);
+    }
+
+    #[test]
+    fn max_packet_size0_follows_speed() {
+        let superspeed = cfg!(feature = "superspeed").then_some(512);
+        assert_eq!(decode_max_packet_size0(Speed::Super, 9), superspeed);
+        assert_eq!(decode_max_packet_size0(Speed::SuperPlus, 9), superspeed);
+        assert_eq!(decode_max_packet_size0(Speed::Super, 64), None);
+        assert_eq!(decode_max_packet_size0(Speed::High, 64), Some(64));
+        assert_eq!(decode_max_packet_size0(Speed::Full, 8), Some(8));
+        assert_eq!(decode_max_packet_size0(Speed::High, 9), None);
+    }
+
+    /// A device whose `bMaxPacketSize0` is `first` in the 8-byte read of its
+    /// device descriptor, and `full` in the full read.
+    #[derive(Clone, Copy)]
+    struct Device {
+        first: u8,
+        full: u8,
+    }
+
+    impl<'d> UsbHostAllocator<'d> for Device {
+        type Pipe<T: pipe::Type, D: pipe::Direction> = Device;
+
+        fn alloc_pipe<T: pipe::Type, D: pipe::Direction>(
+            &self,
+            _addr: u8,
+            _endpoint: &EndpointInfo,
+            _split: Option<SplitInfo>,
+        ) -> Result<Self::Pipe<T, D>, HostError> {
+            Ok(*self)
+        }
+    }
+
+    impl<T: pipe::Type, D: pipe::Direction> UsbPipe<T, D> for Device {
+        async fn control_in(&mut self, setup: &[u8; 8], buf: &mut [u8]) -> Result<usize, PipeError> {
+            let max_packet_size0 = if buf.len() == 8 { self.first } else { self.full };
+            let device = [18, 1, 0, 2, 0, 0, 0, max_packet_size0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1];
+            let configuration = [9, 2, 9, 0, 0, 1, 0, 0x80, 50];
+            let descriptor = if setup[3] == 1 { &device[..] } else { &configuration[..] };
+            buf.copy_from_slice(&descriptor[..buf.len()]);
+            Ok(buf.len())
+        }
+
+        async fn control_out(&mut self, _setup: &[u8; 8], _buf: &[u8]) -> Result<(), PipeError> {
+            Ok(())
+        }
+
+        async fn request_in(&mut self, _buf: &mut [u8]) -> Result<usize, PipeError> {
+            unreachable!()
+        }
+
+        async fn request_out(&mut self, _buf: &[u8], _ensure_transaction_end: bool) -> Result<(), PipeError> {
+            unreachable!()
+        }
+
+        fn set_timeout(&mut self, _timeout: TimeoutConfig) {}
+
+        fn reset_data_toggle(&mut self) {}
+    }
+
+    #[test]
+    fn enumeration_rejects_illegal_max_packet_size0() {
+        let enumerate = |speed, first, full| {
+            let state = BusState::new();
+            let alloc = Device { first, full };
+            let bus = BusHandle { alloc, state: &state };
+            run(bus.enumerate(BusRoute::Direct(speed), &mut [0; 64])).map(|(info, _)| info)
+        };
+
+        let mut info = enumerate(Speed::High, 64, 64).expect("legal device");
+        assert_eq!(info.max_packet_size0(), 64);
+        for (first, full) in [(9, 64), (64, 9), (64, 0)] {
+            let res = enumerate(Speed::High, first, full);
+            assert!(matches!(res, Err(EnumerationError::InvalidDescriptor)));
+        }
+
+        #[cfg(feature = "superspeed")]
+        {
+            let info = enumerate(Speed::Super, 9, 9).expect("legal device");
+            assert_eq!(info.max_packet_size0(), 512);
+            let res = enumerate(Speed::Super, 9, 64);
+            assert!(matches!(res, Err(EnumerationError::InvalidDescriptor)));
+        }
+
+        // `EnumerationInfo` can also be made by hand.
+        info.device_desc.max_packet_size0 = 0;
+        assert_eq!(info.max_packet_size0(), 0);
     }
 }

@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Breaking: remove the `device`, `host` and `embassy-time` features. The device and host stacks and the app-mode DFU class are always available, and `embassy-time` is always a dependency. No time driver is needed if you only use the device stack without app-mode DFU. Remove these features and `default-features = false` from your `Cargo.toml`.
 - Breaking: remove `host::HostClass`, `host::ClassError`, `host::descriptor::{ClassCode, ClassMatch}`, `ConfigurationDescriptorChain::{find_interface, find_interfaces}` and the host class matchers (`CdcAcmMatcher`, `HidMatcher`, ...). Open host drivers with their own constructors, such as `CdcAcmHost::new()` or `find_cdc_acm()` followed by `CdcAcmHost::new_with_info()`.
 - Fix the frame descriptors of H.264 and other frame-based formats in the UVC device driver. They contained a `dwMaxVideoFrameBufferSize` field that these formats don't have, so hosts misread the frame intervals.
+- Host: support SuperSpeed devices, with the `superspeed` feature.
 
 ## 0.7.0 - 2026-12-07
 
