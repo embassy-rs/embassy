@@ -3,6 +3,8 @@ use embassy_usb_driver::{EndpointType, Speed};
 
 #[cfg(feature = "high-speed")]
 use crate::UsbDeviceSpeed;
+#[cfg(feature = "superspeed")]
+use crate::driver::SuperSpeedEndpointCompanionInfo;
 use crate::driver::{EndpointAddress, EndpointConfig, EndpointInfo, EndpointInterval};
 use crate::types::{InterfaceNumber, StringIndex};
 use crate::{CONFIGURATION_VALUE, Config, EndpointOptions};
@@ -409,7 +411,7 @@ impl<'a> DescriptorWriter<'a> {
             self.write(
                 descriptor_type::SS_ENDPOINT_COMPANION,
                 &[
-                    endpoint.max_burst,
+                    endpoint.companion.map_or(0, |c| c.max_burst),
                     0,
                     bytes_per_interval as u8,
                     (bytes_per_interval >> 8) as u8,
@@ -448,10 +450,16 @@ impl<'a> DescriptorWriter<'a> {
         }
         #[cfg(feature = "superspeed")]
         if self.superspeed {
-            if ep_type == EndpointType::Bulk {
-                config.max_burst = options.max_burst;
-            }
-            config.bytes_per_interval = periodic_bytes_per_interval(ep_type, max_packet_size).into();
+            let max_burst = match ep_type {
+                EndpointType::Bulk => options.max_burst,
+                _ => 0,
+            };
+            config.companion = Some(SuperSpeedEndpointCompanionInfo {
+                max_burst,
+                max_streams: 0,
+                mult: 0,
+                bytes_per_interval: periodic_bytes_per_interval(ep_type, max_packet_size),
+            });
         }
         config
     }

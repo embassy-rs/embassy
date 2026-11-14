@@ -160,17 +160,17 @@ pub struct EndpointInfo {
     pub full_speed_max_packet_size: u16,
     /// Polling interval.
     pub interval: EndpointInterval,
-    /// SuperSpeed `bMaxBurst`: the endpoint bursts up to `max_burst + 1` packets. 0 below
-    /// SuperSpeed.
-    pub max_burst: u8,
     /// High-speed additional transaction opportunities per microframe (`wMaxPacketSize` bits
     /// 12..11, `0..=2`) for isochronous and interrupt endpoints. 0 otherwise.
     pub additional_transactions: u8,
+    /// SuperSpeed Endpoint Companion fields. `None` below SuperSpeed.
+    #[cfg(feature = "superspeed")]
+    pub companion: Option<SuperSpeedEndpointCompanionInfo>,
 }
 
 impl EndpointInfo {
-    /// An endpoint with `max_burst` and `additional_transactions` 0, and the same max packet size
-    /// at every speed.
+    /// An endpoint with `additional_transactions` 0, without companions, and with the same max
+    /// packet size at every speed.
     pub const fn new(
         addr: EndpointAddress,
         ep_type: EndpointType,
@@ -183,10 +183,42 @@ impl EndpointInfo {
             max_packet_size,
             full_speed_max_packet_size: max_packet_size,
             interval,
-            max_burst: 0,
             additional_transactions: 0,
+            #[cfg(feature = "superspeed")]
+            companion: None,
         }
     }
+
+    /// Max bytes a periodic endpoint moves per service interval, at the speed the bus currently
+    /// runs at. 0 for control and bulk endpoints.
+    ///
+    /// With the `superspeed` feature, this is the `bytes_per_interval` of the endpoint's
+    /// companion, if it has one.
+    pub const fn max_bytes_per_interval(&self) -> u32 {
+        if matches!(self.ep_type, EndpointType::Control | EndpointType::Bulk) {
+            return 0;
+        }
+        #[cfg(feature = "superspeed")]
+        if let Some(companion) = self.companion {
+            return companion.bytes_per_interval as u32;
+        }
+        self.max_packet_size as u32 * (self.additional_transactions as u32 + 1)
+    }
+}
+
+/// The fields of an endpoint's SuperSpeed Endpoint Companion descriptor (USB 3.2).
+#[cfg(feature = "superspeed")]
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct SuperSpeedEndpointCompanionInfo {
+    /// `bMaxBurst`: the endpoint bursts up to `max_burst + 1` packets.
+    pub max_burst: u8,
+    /// Bulk `MaxStreams`: the endpoint has `2^max_streams` streams, or none when 0.
+    pub max_streams: u8,
+    /// Isochronous `Mult`: the endpoint moves up to `mult + 1` bursts per service interval.
+    pub mult: u8,
+    /// `wBytesPerInterval`: bytes a periodic endpoint moves per service interval.
+    pub bytes_per_interval: u16,
 }
 
 /// Configuration to allocate an endpoint with.
@@ -194,9 +226,6 @@ impl EndpointInfo {
 /// The driver must allocate an endpoint with exactly the given `addr` (if any), `ep_type`,
 /// `max_packet_size` and `interval`, or fail. The docs of the other fields say whether the
 /// driver may deviate from them.
-///
-/// The SuperSpeed fields are those of the endpoint's SuperSpeed Endpoint Companion descriptor, and 0
-/// for an endpoint that has none.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
@@ -232,18 +261,6 @@ pub struct EndpointConfig {
     /// This is just a best-effort hint for the driver. Drivers may use a lower value
     /// if there is not enough packet memory, or completely ignore it.
     pub buffers: u8,
-    /// SuperSpeed `bMaxBurst`: the endpoint bursts up to `max_burst + 1` packets.
-    ///
-    /// Drivers may use a lower value, and report it in [`EndpointInfo::max_burst`].
-    pub max_burst: u8,
-    /// SuperSpeed bulk `MaxStreams`: the endpoint has `2^max_streams` streams, or none when 0.
-    pub max_streams: u8,
-    /// SuperSpeed isochronous `Mult`: the endpoint moves up to `mult + 1` bursts per service
-    /// interval.
-    pub mult: u8,
-    /// SuperSpeed periodic `wBytesPerInterval`, or the `dwBytesPerInterval` of a SuperSpeedPlus
-    /// isochronous endpoint: the bytes the endpoint moves per service interval.
-    pub bytes_per_interval: u32,
     /// High-speed additional transaction opportunities per microframe (`wMaxPacketSize` bits
     /// 12..11, `0..=2`) for isochronous and interrupt endpoints.
     ///
@@ -251,11 +268,16 @@ pub struct EndpointConfig {
     /// [`EndpointAllocError`] or use 0, and report the allocated value in
     /// [`EndpointInfo::additional_transactions`].
     pub additional_transactions: u8,
+    /// SuperSpeed Endpoint Companion fields. `None` below SuperSpeed.
+    ///
+    /// Drivers may use a lower `max_burst`, and report it in [`EndpointInfo::companion`].
+    #[cfg(feature = "superspeed")]
+    pub companion: Option<SuperSpeedEndpointCompanionInfo>,
 }
 
 impl EndpointConfig {
-    /// An endpoint with one buffer, all SuperSpeed/high-bandwidth fields 0, and the same max
-    /// packet size at every speed.
+    /// An endpoint with one buffer, `additional_transactions` 0, without companions, and with the
+    /// same max packet size at every speed.
     pub const fn new(
         addr: Option<EndpointAddress>,
         ep_type: EndpointType,
@@ -269,11 +291,9 @@ impl EndpointConfig {
             full_speed_max_packet_size: max_packet_size,
             interval,
             buffers: 1,
-            max_burst: 0,
-            max_streams: 0,
-            mult: 0,
-            bytes_per_interval: 0,
             additional_transactions: 0,
+            #[cfg(feature = "superspeed")]
+            companion: None,
         }
     }
 }
@@ -519,7 +539,7 @@ pub trait EndpointOut: Endpoint {
     /// The data of a service interval is at most:
     /// - full speed: `max_packet_size`
     /// - high speed: `max_packet_size * (additional_transactions + 1)`
-    /// - SuperSpeed: `bytes_per_interval`
+    /// - SuperSpeed: [`EndpointInfo::max_bytes_per_interval`]
     ///
     /// Isochronous data is not retried: data that is lost on the bus, or that arrives while no
     /// read is in progress, may be missing without an error. The host may also skip a service
@@ -564,7 +584,7 @@ pub trait EndpointIn: Endpoint {
     /// [`EndpointError::BufferOverflow`] without sending anything:
     /// - full speed: `max_packet_size`
     /// - high speed: `max_packet_size * (additional_transactions + 1)`
-    /// - SuperSpeed: `bytes_per_interval`
+    /// - SuperSpeed: [`EndpointInfo::max_bytes_per_interval`]
     ///
     /// The data goes out when the host next polls the endpoint, which it does once per service
     /// interval. The driver offers it for at least one full service interval. If the host still
@@ -667,3 +687,21 @@ impl core::fmt::Display for EndpointError {
     }
 }
 impl core::error::Error for EndpointError {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn max_bytes_per_interval_without_companions() {
+        let info = |ep_type, additional_transactions| {
+            let mut info = EndpointInfo::new(0x81.into(), ep_type, 1024, EndpointInterval::NONE);
+            info.additional_transactions = additional_transactions;
+            info.max_bytes_per_interval()
+        };
+        assert_eq!(info(EndpointType::Isochronous, 0), 1024);
+        assert_eq!(info(EndpointType::Interrupt, 2), 3072);
+        assert_eq!(info(EndpointType::Bulk, 0), 0);
+        assert_eq!(info(EndpointType::Control, 0), 0);
+    }
+}

@@ -12,14 +12,15 @@ documentation = "https://docs.embassy.dev/embassy-usb-driver"
 [package.metadata.embassy_docs]
 src_base = "https://github.com/embassy-rs/embassy/blob/embassy-usb-driver-v$VERSION/embassy-usb-driver/src/"
 src_base_git = "https://github.com/embassy-rs/embassy/blob/$COMMIT/embassy-usb-driver/src/"
-features = ["defmt"]
+features = ["defmt", "superspeed"]
 target = "thumbv7em-none-eabi"
 
 [package.metadata.docs.rs]
-features = ["defmt"]
+features = ["defmt", "superspeed"]
 
 [dependencies]
 defmt = { version = "1", optional = true }
 
 [features]
 defmt = ["dep:defmt"]
+superspeed = []

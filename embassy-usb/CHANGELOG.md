@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Breaking: remove `host::HostClass`, `host::ClassError`, `host::descriptor::{ClassCode, ClassMatch}`, `ConfigurationDescriptorChain::{find_interface, find_interfaces}` and the host class matchers (`CdcAcmMatcher`, `HidMatcher`, ...). Open host drivers with their own constructors, such as `CdcAcmHost::new()` or `find_cdc_acm()` followed by `CdcAcmHost::new_with_info()`.
 - Fix the frame descriptors of H.264 and other frame-based formats in the UVC device driver. They contained a `dwMaxVideoFrameBufferSize` field that these formats don't have, so hosts misread the frame intervals.
 - Host: support SuperSpeed devices, with the `superspeed` feature.
+- Breaking: with the `superspeed` feature, `host::descriptor::EndpointDescriptor` has fields for the companion descriptors that follow it, and `DescriptorVisitor::on_other` no longer gets the SuperSpeed ones.
 
 ## 0.7.0 - 2026-12-07
 

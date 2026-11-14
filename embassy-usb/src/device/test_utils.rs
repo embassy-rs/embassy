@@ -144,8 +144,11 @@ impl TestBus {
         let info = {
             let mut info = EndpointInfo::new(addr, config.ep_type, config.max_packet_size, config.interval);
             info.full_speed_max_packet_size = config.full_speed_max_packet_size;
-            info.max_burst = config.max_burst;
             info.additional_transactions = config.additional_transactions;
+            #[cfg(feature = "superspeed")]
+            {
+                info.companion = config.companion;
+            }
             info
         };
         let slot = Self::slot(addr);
