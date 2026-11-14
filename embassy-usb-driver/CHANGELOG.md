@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Add `Speed::is_super()` and `Speed::uses_microframes()`.
+
 ## 0.3.0 - 2026-12-07
 
 Significantly reworked driver traits, and high speed and SuperSpeed support.

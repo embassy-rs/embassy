@@ -58,8 +58,8 @@ embassy-time = ["dep:embassy-time"]
 high-speed = []
 
 ## USB 3.x device support: the `UsbDeviceSpeed::Super` speed, with SuperSpeed descriptors
-## and the USB 3.x control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). Off by default.
-## Enables `high-speed`.
+## and the USB 3.x control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). With `host`, also
+## support for SuperSpeed devices in the host stack. Off by default. Enables `high-speed`.
 superspeed = ["high-speed"]
 
 #! ### Logging
