@@ -69,6 +69,7 @@ UCPD:
 - fix: stm32/ucpd: a transmission after a cancelled `PdPhy::transmit` no longer loses its first byte. The cancelled message ran out of data, which left the TX DMA request for its next byte pending, so the next transmission's DMA wrote its first byte before the message started. Every following message was sent corrupted.
 - fix: stm32/ucpd: `PdPhy::transmit` no longer hangs after a cancelled `PdPhy::transmit_hardreset`. The Hard Reset is still sent, and while it is, the UCPD ignores a transmission request without reporting it. `transmit` now waits for the Hard Reset first.
 - fix: stm32/ucpd: `PdPhy::transmit` no longer hangs after a Hard Reset aborted a message. The abort left TXMSGABT set, and while it is, the UCPD ignores TXSEND.
+- fix: stm32/ucpd: a received frame longer than the receive buffer no longer costs the next message. It left a byte in RXDR, which the DMA put in front of the next message, so that one was dropped as `RxError::Overrun` too.
 
 DTS:
 - change: stm32/dts n6: the driver is no longer available on N6, whose DTS is a different peripheral (breaking change).
