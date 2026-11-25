@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fix the frame descriptors of H.264 and other frame-based formats in the UVC device driver. They contained a `dwMaxVideoFrameBufferSize` field that these formats don't have, so hosts misread the frame intervals.
 - Host: support SuperSpeed devices, with the `superspeed` feature.
 - Breaking: with the `superspeed` feature, `host::descriptor::EndpointDescriptor` has fields for the companion descriptors that follow it, and `DescriptorVisitor::on_other` no longer gets the SuperSpeed ones.
+- Host: add the `eusb2` feature, which reads the eUSB2 companion descriptors of isochronous endpoints into `host::descriptor::EndpointDescriptor`.
 
 ## 0.7.0 - 2026-12-07
 

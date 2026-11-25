@@ -19,6 +19,7 @@ build = [
     {target = "thumbv6m-none-eabi", features = ["max-handler-count-8"]},
     {target = "thumbv6m-none-eabi", features = ["high-speed"]},
     {target = "thumbv6m-none-eabi", features = ["superspeed"]},
+    {target = "thumbv6m-none-eabi", features = ["eusb2"]},
 ]
 
 [package.metadata.embassy_docs]
@@ -61,6 +62,10 @@ high-speed = []
 ## and the USB 3.x control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). With `host`, also
 ## support for SuperSpeed devices in the host stack. Off by default. Enables `high-speed`.
 superspeed = ["high-speed", "embassy-usb-driver/superspeed"]
+
+## Read the eUSB2 companions of isochronous endpoints in the host stack. Off by default.
+## Enables `high-speed`.
+eusb2 = ["high-speed", "embassy-usb-driver/eusb2"]
 
 #! ### Logging
 

@@ -148,6 +148,11 @@ impl TestBus {
             #[cfg(feature = "superspeed")]
             {
                 info.companion = config.companion;
+                info.ssp_isochronous_companion = config.ssp_isochronous_companion;
+            }
+            #[cfg(feature = "eusb2")]
+            {
+                info.eusb2_isochronous_companion = config.eusb2_isochronous_companion;
             }
             info
         };

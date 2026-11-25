@@ -166,6 +166,14 @@ pub struct EndpointInfo {
     /// SuperSpeed Endpoint Companion fields. `None` below SuperSpeed.
     #[cfg(feature = "superspeed")]
     pub companion: Option<SuperSpeedEndpointCompanionInfo>,
+    /// SuperSpeedPlus Isochronous Endpoint Companion fields, of an endpoint that also has a
+    /// `companion`. Its `bytes_per_interval` replaces the `companion`'s.
+    #[cfg(feature = "superspeed")]
+    pub ssp_isochronous_companion: Option<SuperSpeedPlusIsochronousEndpointCompanionInfo>,
+    /// eUSB2 Isochronous Endpoint Companion fields, of a high-speed endpoint whose own
+    /// `max_packet_size` is 0.
+    #[cfg(feature = "eusb2")]
+    pub eusb2_isochronous_companion: Option<Eusb2IsochronousEndpointCompanionInfo>,
 }
 
 impl EndpointInfo {
@@ -186,21 +194,33 @@ impl EndpointInfo {
             additional_transactions: 0,
             #[cfg(feature = "superspeed")]
             companion: None,
+            #[cfg(feature = "superspeed")]
+            ssp_isochronous_companion: None,
+            #[cfg(feature = "eusb2")]
+            eusb2_isochronous_companion: None,
         }
     }
 
     /// Max bytes a periodic endpoint moves per service interval, at the speed the bus currently
     /// runs at. 0 for control and bulk endpoints.
     ///
-    /// With the `superspeed` feature, this is the `bytes_per_interval` of the endpoint's
-    /// companion, if it has one.
+    /// This is the `bytes_per_interval` of the endpoint's companion, if it has one.
     pub const fn max_bytes_per_interval(&self) -> u32 {
         if matches!(self.ep_type, EndpointType::Control | EndpointType::Bulk) {
             return 0;
         }
         #[cfg(feature = "superspeed")]
-        if let Some(companion) = self.companion {
-            return companion.bytes_per_interval as u32;
+        {
+            if let Some(companion) = self.ssp_isochronous_companion {
+                return companion.bytes_per_interval;
+            }
+            if let Some(companion) = self.companion {
+                return companion.bytes_per_interval as u32;
+            }
+        }
+        #[cfg(feature = "eusb2")]
+        if let Some(companion) = self.eusb2_isochronous_companion {
+            return companion.bytes_per_interval;
         }
         self.max_packet_size as u32 * (self.additional_transactions as u32 + 1)
     }
@@ -219,6 +239,27 @@ pub struct SuperSpeedEndpointCompanionInfo {
     pub mult: u8,
     /// `wBytesPerInterval`: bytes a periodic endpoint moves per service interval.
     pub bytes_per_interval: u16,
+}
+
+/// The fields of an endpoint's SuperSpeedPlus Isochronous Endpoint Companion descriptor (USB 3.2).
+#[cfg(feature = "superspeed")]
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct SuperSpeedPlusIsochronousEndpointCompanionInfo {
+    /// `dwBytesPerInterval`: bytes the endpoint moves per service interval.
+    pub bytes_per_interval: u32,
+}
+
+/// The fields of an endpoint's eUSB2 Isochronous Endpoint Companion descriptor (USB 2.0 Double
+/// Isochronous IN Bandwidth ECN, and eUSB2V2).
+#[cfg(feature = "eusb2")]
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct Eusb2IsochronousEndpointCompanionInfo {
+    /// Max packet size per transaction, in bytes, in place of the endpoint's own.
+    pub max_packet_size: u16,
+    /// `dwBytesPerInterval`: bytes the endpoint moves per service interval.
+    pub bytes_per_interval: u32,
 }
 
 /// Configuration to allocate an endpoint with.
@@ -273,6 +314,14 @@ pub struct EndpointConfig {
     /// Drivers may use a lower `max_burst`, and report it in [`EndpointInfo::companion`].
     #[cfg(feature = "superspeed")]
     pub companion: Option<SuperSpeedEndpointCompanionInfo>,
+    /// SuperSpeedPlus Isochronous Endpoint Companion fields, of an endpoint that also has a
+    /// `companion`. Its `bytes_per_interval` replaces the `companion`'s.
+    #[cfg(feature = "superspeed")]
+    pub ssp_isochronous_companion: Option<SuperSpeedPlusIsochronousEndpointCompanionInfo>,
+    /// eUSB2 Isochronous Endpoint Companion fields, of a high-speed endpoint whose own
+    /// `max_packet_size` is 0.
+    #[cfg(feature = "eusb2")]
+    pub eusb2_isochronous_companion: Option<Eusb2IsochronousEndpointCompanionInfo>,
 }
 
 impl EndpointConfig {
@@ -294,6 +343,10 @@ impl EndpointConfig {
             additional_transactions: 0,
             #[cfg(feature = "superspeed")]
             companion: None,
+            #[cfg(feature = "superspeed")]
+            ssp_isochronous_companion: None,
+            #[cfg(feature = "eusb2")]
+            eusb2_isochronous_companion: None,
         }
     }
 }

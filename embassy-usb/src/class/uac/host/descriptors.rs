@@ -1782,6 +1782,10 @@ mod test {
                         interval: 1,
                         #[cfg(feature = "superspeed")]
                         companion: None,
+                        #[cfg(feature = "superspeed")]
+                        ssp_isochronous_companion: None,
+                        #[cfg(feature = "eusb2")]
+                        eusb2_isochronous_companion: None,
                     }),
                     feedback_endpoint_descriptor: Some(EndpointDescriptor {
                         endpoint_address: 129,
@@ -1790,6 +1794,10 @@ mod test {
                         interval: 4,
                         #[cfg(feature = "superspeed")]
                         companion: None,
+                        #[cfg(feature = "superspeed")]
+                        ssp_isochronous_companion: None,
+                        #[cfg(feature = "eusb2")]
+                        eusb2_isochronous_companion: None,
                     }),
                     audio_endpoint_descriptor: Some(AudioEndpointDescriptor {
                         attributes_bitmap: 0,
@@ -1839,6 +1847,10 @@ mod test {
                         interval: 1,
                         #[cfg(feature = "superspeed")]
                         companion: None,
+                        #[cfg(feature = "superspeed")]
+                        ssp_isochronous_companion: None,
+                        #[cfg(feature = "eusb2")]
+                        eusb2_isochronous_companion: None,
                     }),
                     feedback_endpoint_descriptor: None,
                     audio_endpoint_descriptor: Some(AudioEndpointDescriptor {

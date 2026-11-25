@@ -8,7 +8,11 @@ use heapless::{String, Vec};
 #[cfg(feature = "superspeed")]
 mod companion;
 #[cfg(feature = "superspeed")]
-pub use companion::SuperSpeedEndpointCompanionDescriptor;
+pub use companion::{SuperSpeedEndpointCompanionDescriptor, SuperSpeedPlusIsochronousEndpointCompanionDescriptor};
+#[cfg(feature = "eusb2")]
+mod eusb2;
+#[cfg(feature = "eusb2")]
+pub use eusb2::Eusb2IsochronousEndpointCompanionDescriptor;
 
 /// Standard descriptor type constants.
 pub mod descriptor_type {
@@ -23,6 +27,7 @@ pub mod descriptor_type {
     pub const INTERFACE_ASSOCIATION: u8 = 0x0B;
     pub const BOS: u8 = 0x0F;
     pub const DEVICE_CAPABILITY: u8 = 0x10;
+    pub const EUSB2_ISOCHRONOUS_ENDPOINT_COMPANION: u8 = 0x12;
     pub const CS_INTERFACE: u8 = 0x24;
     pub const CS_ENDPOINT: u8 = 0x25;
     pub const SUPERSPEED_ENDPOINT_COMPANION: u8 = 0x30;
@@ -700,8 +705,8 @@ pub trait DescriptorVisitor<'a> {
     /// CS_INTERFACE, CS_ENDPOINT, HID, vendor-specific, etc.
     /// Return `Ok(false)` to stop iteration early without an error, or `Err(e)` to stop with one.
     ///
-    /// With the `superspeed` feature it doesn't get an endpoint's SuperSpeed companion, which
-    /// [`EndpointDescriptor`] holds.
+    /// With the `superspeed` feature it doesn't get an endpoint's SuperSpeed or SuperSpeedPlus
+    /// companion, which [`EndpointDescriptor`] holds.
     fn on_other(&mut self, _iface: Option<&InterfaceDescriptorChain<'a>>, _raw: &[u8]) -> Result<bool, Self::Error> {
         Ok(true)
     }
@@ -999,6 +1004,17 @@ pub struct EndpointDescriptor {
     /// Not part of the endpoint descriptor's own bytes.
     #[cfg(feature = "superspeed")]
     pub companion: Option<SuperSpeedEndpointCompanionDescriptor>,
+    /// The SuperSpeedPlus isochronous endpoint companion descriptor that follows `companion`.
+    ///
+    /// Not part of the endpoint descriptor's own bytes.
+    #[cfg(feature = "superspeed")]
+    pub ssp_isochronous_companion: Option<SuperSpeedPlusIsochronousEndpointCompanionDescriptor>,
+    /// The eUSB2 isochronous endpoint companion descriptor of a high-speed isochronous endpoint
+    /// whose `max_packet_size` is 0.
+    ///
+    /// Not part of the endpoint descriptor's own bytes.
+    #[cfg(feature = "eusb2")]
+    pub eusb2_isochronous_companion: Option<Eusb2IsochronousEndpointCompanionDescriptor>,
 }
 
 impl EndpointDescriptor {
@@ -1021,13 +1037,21 @@ impl EndpointDescriptor {
         );
         info.additional_transactions = additional_transactions;
         #[cfg(feature = "superspeed")]
-        self.set_companion_info(&mut info, speed);
+        self.set_superspeed_companion_info(&mut info, speed);
+        #[cfg(feature = "eusb2")]
+        self.set_eusb2_companion_info(&mut info, speed);
         info
     }
 
-    /// Companions are only read with the `superspeed` feature.
-    #[cfg(not(feature = "superspeed"))]
-    fn take_companions(&mut self, _descriptors: &mut RawDescriptorIterator<'_>) {}
+    /// Reads this endpoint's companions from the `descriptors` after it, advancing past the
+    /// SuperSpeed ones. Without the features for them, there are none to read.
+    #[cfg_attr(not(any(feature = "superspeed", feature = "eusb2")), allow(unused_variables))]
+    fn take_companions(&mut self, descriptors: &mut RawDescriptorIterator<'_>) {
+        #[cfg(feature = "superspeed")]
+        self.take_superspeed_companions(descriptors);
+        #[cfg(feature = "eusb2")]
+        self.take_eusb2_companion(descriptors);
+    }
 
     /// Returns the endpoint direction.
     pub fn ep_dir(&self) -> Direction {
@@ -1093,6 +1117,10 @@ impl USBDescriptor for EndpointDescriptor {
             interval: bytes[6],
             #[cfg(feature = "superspeed")]
             companion: None,
+            #[cfg(feature = "superspeed")]
+            ssp_isochronous_companion: None,
+            #[cfg(feature = "eusb2")]
+            eusb2_isochronous_companion: None,
         })
     }
 }
@@ -1346,6 +1374,29 @@ mod test {
 
     use super::*;
 
+    /// The companions of each endpoint, on both walks, which must agree.
+    #[cfg(any(feature = "superspeed", feature = "eusb2"))]
+    pub(super) fn companions<const N: usize>(buf: &[u8]) -> ([EndpointDescriptor; N], Vec<u8, 8>) {
+        struct Visitor(Vec<EndpointDescriptor, 4>, Vec<u8, 8>);
+        impl<'a> DescriptorVisitor<'a> for Visitor {
+            type Error = ();
+            fn on_endpoint(&mut self, _: &InterfaceDescriptorChain<'a>, e: &EndpointDescriptor) -> bool {
+                self.0.push(*e).is_ok()
+            }
+            fn on_other(&mut self, _: Option<&InterfaceDescriptorChain<'a>>, raw: &[u8]) -> Result<bool, ()> {
+                self.1.push(raw[1]).map_err(|_| ())?;
+                Ok(true)
+            }
+        }
+        let cfg = ConfigurationDescriptorChain::try_from_slice(buf).expect("configuration parses");
+        let mut visitor = Visitor(Vec::new(), Vec::new());
+        assert!(cfg.visit_descriptors(&mut visitor).is_ok());
+        let iface = cfg.iter_interface().next().expect("one interface");
+        let walked: Vec<_, 4> = iface.iter_endpoints().collect();
+        assert_eq!(walked, visitor.0);
+        (walked.as_slice().try_into().expect("endpoint count"), visitor.1)
+    }
+
     struct TestInterface<'a> {
         interface: InterfaceDescriptorChain<'a>,
         endpoints: Vec<EndpointDescriptor, 4>,
@@ -1595,6 +1646,10 @@ mod test {
             interval: 0x55,
             #[cfg(feature = "superspeed")]
             companion: None,
+            #[cfg(feature = "superspeed")]
+            ssp_isochronous_companion: None,
+            #[cfg(feature = "eusb2")]
+            eusb2_isochronous_companion: None,
         };
         let mut bytes = [0u8; EndpointDescriptor::BUF_SIZE];
         assert_eq!(
@@ -1614,6 +1669,10 @@ mod test {
             interval: 1,
             #[cfg(feature = "superspeed")]
             companion: None,
+            #[cfg(feature = "superspeed")]
+            ssp_isochronous_companion: None,
+            #[cfg(feature = "eusb2")]
+            eusb2_isochronous_companion: None,
         };
         assert_eq!(iso.packet_size(), 1024);
         assert_eq!(iso.additional_transactions(), 2);
@@ -1629,6 +1688,10 @@ mod test {
             interval: 0,
             #[cfg(feature = "superspeed")]
             companion: None,
+            #[cfg(feature = "superspeed")]
+            ssp_isochronous_companion: None,
+            #[cfg(feature = "eusb2")]
+            eusb2_isochronous_companion: None,
         };
         let bulk_info = bulk.endpoint_info(Speed::High);
         assert_eq!(bulk_info.max_packet_size, 512);
