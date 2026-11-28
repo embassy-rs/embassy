@@ -910,8 +910,6 @@ fn reset_incompatible_bitfields<T: Instance>() {
     });
 
     regs.crcpoly().write(|w| w.0 = 0x107);
-    regs.txcrc().write(|w| w.0 = 0);
-    regs.rxcrc().write(|w| w.0 = 0);
     regs.udrdr().write(|w| w.0 = 0);
 }
 

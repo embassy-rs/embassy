@@ -605,7 +605,7 @@ impl<'d, M: PeriMode, CM: CommunicationMode> Spi<'d, M, CM> {
         #[cfg(any(spi_v4, spi_v5, spi_v6))]
         regs.cr1().modify(|w| w.set_spe(false));
 
-        #[cfg(any(spi_v2_i2s, spi_v3))]
+        #[cfg(spi_v3)]
         regs.cr1().modify(|w| {
             w.set_crcen(self.crc_enabled);
             if self.crc_enabled {
@@ -821,12 +821,13 @@ impl<'d, M: PeriMode, CM: CommunicationMode> Spi<'d, M, CM> {
                 (bits, poly as u16)
             };
 
-            #[cfg(all(any(spi_v1, spi_v2), not(spi_v2_i2s)))]
-            {
-                // spi_v1 and spi_v2 (non-I2S) have no CRCL field; CRC is always 8-bit.
-                CrcConfig::Crc8 { polynomial: poly as u8 }
+            // spi_v1 and spi_v2 have no CRCL field, the CRC length follows the data frame format.
+            #[cfg(any(spi_v1, spi_v2))]
+            match cfg.dff() {
+                vals::Dff::Bits8 => CrcConfig::Crc8 { polynomial: poly as u8 },
+                vals::Dff::Bits16 => CrcConfig::Crc16 { polynomial: poly },
             }
-            #[cfg(any(spi_v2_i2s, spi_v3))]
+            #[cfg(spi_v3)]
             match cfg.crcl() {
                 vals::Crcl::Bits8 => CrcConfig::Crc8 { polynomial: poly as u8 },
                 vals::Crcl::Bits16 => CrcConfig::Crc16 { polynomial: poly },
@@ -2277,7 +2278,7 @@ fn reconfigure<CM: CommunicationMode>(info: &Info, kernel_clock: Hertz, config: 
             w.set_lsbfirst(lsbfirst);
             w.set_crcen(crc_enabled);
         });
-        #[cfg(any(spi_v2_i2s, spi_v3))]
+        #[cfg(spi_v3)]
         if crc_enabled {
             info.regs.cr1().modify(|w| {
                 match config.crc {
@@ -2411,7 +2412,7 @@ fn check_error_flags(sr: regs::Sr, ovr: bool) -> Result<(), Error> {
     if sr.ovr() && ovr {
         return Err(Error::Overrun);
     }
-    #[cfg(all(any(spi_v1, spi_v2, spi_v3), not(spi_v1_i2s)))]
+    #[cfg(any(spi_v2, spi_v3))]
     if sr.fre() {
         return Err(Error::Framing);
     }
