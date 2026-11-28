@@ -132,8 +132,8 @@ fn set_edata_option_bytes(values: [u32; 2]) {
     assert_eq!(f.wrp2r_prg().read().0, f.wrp2r_cur().read().0);
     assert_eq!(f.hdp1r_prg().read().0, f.hdp1r_cur().read().0);
     assert_eq!(f.hdp2r_prg().read().0, f.hdp2r_cur().read().0);
-    f.edata1r_prg().write_value(pac::flash::regs::Edata1r(values[0]));
-    f.edata2r_prg().write_value(pac::flash::regs::Edata2r(values[1]));
+    f.edata1r_prg().write_value(pac::flash::regs::Edata(values[0]));
+    f.edata2r_prg().write_value(pac::flash::regs::Edata(values[1]));
     f.optcr().modify(|w| w.set_optstrt(true));
     while f.optcr().read().optstrt() {}
     let sr = f.nssr().read();

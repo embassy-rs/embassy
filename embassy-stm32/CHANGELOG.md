@@ -142,6 +142,7 @@ Ethernet:
 - fix: stm32/eth v1: drop received frames whose descriptor has the error summary set or holds only part of a frame. An operator-precedence mistake made the check always pass.
 
 Flash:
+- fix: stm32/flash wl: writes to the secure flash area return `Error::Protected`; the secure-area check read a reserved bit and never triggered.
 - change: `Flash::new` and `Flash::new_blocking` take a `flash::Config`. On STM32F2/F4/F7/H7, `Config::erase_parallelism` selects the erase parallelism (default x32).
 - change: Use the `embassy_stm32::mode::{Blocking, Async}` markers, removed `flash::Blocking` and `flash::Async`.
 - add: async support on all families.

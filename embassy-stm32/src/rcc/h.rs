@@ -5,8 +5,6 @@ use stm32_metapac::rcc::vals::Xspisel;
 
 use crate::pac;
 #[cfg(stm32h7rs)]
-use crate::pac::flash::regs::Optkeyr;
-#[cfg(stm32h7rs)]
 pub use crate::pac::rcc::vals::Plldivst as PllDivSt;
 pub use crate::pac::rcc::vals::{
     Hsidiv as HSIPrescaler, Plldiv as PllDiv, Pllm as PllPreDiv, Plln as PllMul, Pllsrc as PllSource, Sw as Sysclk,
@@ -767,13 +765,13 @@ pub(crate) unsafe fn init(config: Config) {
         let original_lock_state = FLASH.optcr().read().optlock();
         let original_opt_pg_state = FLASH.optcr().read().pg_opt();
         if original_lock_state {
-            FLASH.optkeyr().write_value(Optkeyr(0x08192A3B));
-            FLASH.optkeyr().write_value(Optkeyr(0x4C5D6E7F));
+            FLASH.optkeyr().write_value(0x08192A3B);
+            FLASH.optkeyr().write_value(0x4C5D6E7F);
         }
         if !original_opt_pg_state {
             // Enable write access to the option bits.
             FLASH.optcr().modify(|w| w.set_pg_opt(true));
-            while FLASH.sr().read().busy() {}
+            while FLASH.sr().read().bsy() {}
         }
 
         // Set the HSLV option bits to enable HSLV mode configuration for all
@@ -784,7 +782,7 @@ pub(crate) unsafe fn init(config: Config) {
             w.set_octo2_hslv(true);
             w.set_vddio_hslv(true);
         });
-        while FLASH.sr().read().busy() {}
+        while FLASH.sr().read().bsy() {}
 
         // Restore the original state of the optlock and pg_opt bits. This is
         // effectively a no-op if no state change was originally required.
@@ -792,7 +790,7 @@ pub(crate) unsafe fn init(config: Config) {
             w.set_pg_opt(original_opt_pg_state);
             w.set_optlock(original_lock_state);
         });
-        while FLASH.sr().read().busy() {}
+        while FLASH.sr().read().bsy() {}
 
         // Configure the HSLV mode domains and I/O compensation cells.
         pac::SYSCFG.cccsr().modify(|w| {

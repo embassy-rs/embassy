@@ -247,11 +247,11 @@ fn enabled_sectors(bank: FlashBank) -> u32 {
     let (enabled, start) = match bank {
         FlashBank::Bank1 => {
             let r = pac::FLASH.edata1r_cur().read();
-            (r.edata1_en(), r.edata1_strt())
+            (r.en(), r.strt())
         }
         _ => {
             let r = pac::FLASH.edata2r_cur().read();
-            (r.edata2_en(), r.edata2_strt())
+            (r.en(), r.strt())
         }
     };
     if enabled { start as u32 + 1 } else { 0 }
