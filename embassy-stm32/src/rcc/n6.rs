@@ -1,6 +1,4 @@
-use stm32_metapac::pwr::vals::{
-    Vddio2rdy, Vddio2sv, Vddio2vrsel, Vddio3rdy, Vddio3sv, Vddio3vrsel, Vddio4sv, Vddio5sv, Vos,
-};
+use stm32_metapac::pwr::vals::{Vddiovrsel, Vos};
 use stm32_metapac::rcc::vals::{Cpusw, Hsediv2sel, Hseext, Msifreqsel, Persel, Pllmodssdis, Syssw, Timpre};
 pub use stm32_metapac::rcc::vals::{
     Hpre as AhbPrescaler, Hsidiv as HsiPrescaler, Icint, Icsel, Plldivm, Pllpdiv, Pllsel, Ppre as ApbPrescaler,
@@ -1298,35 +1296,35 @@ pub(crate) unsafe fn init(config: Config) {
 
         // SVMCR1: VddIO4
         PWR.svmcr1().modify(|w| {
-            w.set_vddio4sv(Vddio4sv::Valid);
+            w.set_vddio4sv(true);
         });
         // SVMCR2: VddIO5
         PWR.svmcr2().modify(|w| {
-            w.set_vddio5sv(Vddio5sv::Valid);
+            w.set_vddio5sv(true);
         });
         // SVMCR3: VddIO2 and VddIO3 (for XSPI1 and XSPI2)
         PWR.svmcr3().modify(|w| {
-            w.set_vddio2sv(Vddio2sv::Valid);
+            w.set_vddio2sv(true);
             w.set_vddio2vmen(true); // Enable voltage monitoring
-            w.set_vddio3sv(Vddio3sv::Valid);
+            w.set_vddio3sv(true);
             w.set_vddio3vmen(true); // Enable voltage monitoring
             // Set voltage range based on config
             if config.vddio2_1v8 {
-                w.set_vddio2vrsel(Vddio2vrsel::Range1v8); // 1.8V mode
+                w.set_vddio2vrsel(Vddiovrsel::Range1v8); // 1.8V mode
             }
             if config.vddio3_1v8 {
-                w.set_vddio3vrsel(Vddio3vrsel::Range1v8); // 1.8V mode
+                w.set_vddio3vrsel(Vddiovrsel::Range1v8); // 1.8V mode
             }
         });
 
         // Wait for VddIO domains to be ready
-        while PWR.svmcr3().read().vddio2rdy() != Vddio2rdy::Ready {}
-        while PWR.svmcr3().read().vddio3rdy() != Vddio3rdy::Ready {}
+        while !PWR.svmcr3().read().vddio2rdy() {}
+        while !PWR.svmcr3().read().vddio3rdy() {}
 
         // Debug VddIO status after configuration
         let svmcr3 = PWR.svmcr3().read();
-        debug!("VddIO2 ready: {}", svmcr3.vddio2rdy() == Vddio2rdy::Ready);
-        debug!("VddIO3 ready: {}", svmcr3.vddio3rdy() == Vddio3rdy::Ready);
+        debug!("VddIO2 ready: {}", svmcr3.vddio2rdy());
+        debug!("VddIO3 ready: {}", svmcr3.vddio3rdy());
         debug!("SVMCR3 raw = 0x{:08x}", svmcr3.0);
 
         // Configure compensation cells per errata ES0620

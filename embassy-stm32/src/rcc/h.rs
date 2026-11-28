@@ -412,7 +412,7 @@ pub(crate) unsafe fn init(config: Config) {
     while !PWR.sr1().read().actvosrdy() {}
 
     // Configure voltage scale.
-    #[cfg(any(pwr_h5, pwr_h50))]
+    #[cfg(stm32h5)]
     {
         PWR.voscr().modify(|w| {
             w.set_vos(match config.voltage_scale {

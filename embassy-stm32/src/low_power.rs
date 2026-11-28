@@ -156,16 +156,7 @@ fn enter_stop(stop_mode: StopMode) -> Result<(), ()> {
         v.set_svos(vals::Svos::Scale3);
     });
 
-    #[cfg(stm32l0)]
-    {
-        use crate::pac::pwr::vals;
-        crate::pac::PWR.cr().modify(|w| {
-            w.set_pdds(vals::Pdds::StopMode);
-            w.set_lpsdsr(vals::Mode::LowPowerMode);
-        });
-    }
-
-    #[cfg(stm32l1)]
+    #[cfg(any(stm32l0, stm32l1))]
     crate::pac::PWR.cr().modify(|w| {
         w.set_pdds(crate::pac::pwr::vals::Pdds::StopMode);
         w.set_lpsdsr(true);
@@ -186,7 +177,9 @@ fn enter_stop(stop_mode: StopMode) -> Result<(), ()> {
     // Stop 0 and Stop 1 have the same peripherals and wake-up sources (RM0444 4.3), Stop 1
     // only turns the main regulator off.
     #[cfg(stm32g0)]
-    crate::pac::PWR.cr1().modify(|w| w.set_lpms(0b001));
+    crate::pac::PWR
+        .cr1()
+        .modify(|w| w.set_lpms(crate::pac::pwr::vals::Lpms::Stop1));
 
     #[cfg(stm32g4)]
     {
@@ -202,7 +195,9 @@ fn enter_stop(stop_mode: StopMode) -> Result<(), ()> {
         // stop available: there is nothing to gain from the shallower G4 "Stop 0" here.
         // LPMS = 0b011 is Standby and 0b1xx is Shutdown; neither is ever entered from here
         // because both lose program state (see `rcc::get_stop_mode`).
-        crate::pac::PWR.cr1().modify(|w| w.set_lpms(0b001));
+        crate::pac::PWR
+            .cr1()
+            .modify(|w| w.set_lpms(crate::pac::pwr::vals::Lpms::Stop1));
         let _ = stop_mode;
     }
 
@@ -236,17 +231,10 @@ fn clear_flags() {
     // Clear WKUP1..WKUP8 pending flags (CWUFx) before stop entry.
     crate::pac::PWR.wuscr().write(|w| w.0 = 0xff);
 
-    // LPSDSR also puts the regulator in low-power mode in Sleep, which needs the system clock
-    // at or below MSI range 1 (RM0377 6.3.8), so it's only set for Stop.
-    #[cfg(stm32l0)]
-    crate::pac::PWR.cr().modify(|w| {
-        w.set_cwuf(true);
-        w.set_lpsdsr(crate::pac::pwr::vals::Mode::MainMode);
-    });
-
-    // L1 doesn't enter Stop with WUF set (RM0038 5.3.7), and LPSDSR makes Sleep Low-power
-    // sleep, which needs the system clock at or below MSI range 1 (RM0038 5.3.6).
-    #[cfg(stm32l1)]
+    // L0/L1 don't enter Stop with WUF set (RM0038 5.3.7), and LPSDSR makes Sleep Low-power
+    // sleep, which needs the system clock at or below MSI range 1 (RM0377 6.3.8, RM0038 5.3.6),
+    // so it's only set for Stop.
+    #[cfg(any(stm32l0, stm32l1))]
     crate::pac::PWR.cr().modify(|w| {
         w.set_cwuf(true);
         w.set_lpsdsr(false);
@@ -261,11 +249,9 @@ fn clear_flags() {
     // previous wake must not survive into the next entry. Writes are used rather than
     // `modify` so we don't depend on the read-back value of a write-one-to-clear register.
     crate::pac::PWR.scr().write(|w| {
-        w.set_cwuf1(true);
-        w.set_cwuf2(true);
-        w.set_cwuf3(true);
-        w.set_cwuf4(true);
-        w.set_cwuf5(true);
+        for i in 0..5 {
+            w.set_cwuf(i, true);
+        }
         w.set_csbf(true);
     });
 }
