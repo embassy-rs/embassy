@@ -377,20 +377,26 @@ impl SealedChip for Cyw43430 {
 }
 
 /// Driver state.
-pub struct State {
+///
+/// `N_RX` and `N_TX` are how many packets can wait between the driver and
+/// the network stack in each direction. When the receive queue is full, the
+/// driver drops what the chip sends ("packet pool empty"), so a busy link
+/// wants more than the default 4: 32 sustains about 28 Mbit/s over SDIO
+/// where 4 manages about 2. Each slot holds one packet buffer.
+pub struct State<const N_RX: usize = 4, const N_TX: usize = 4> {
     ioctl_state: IoctlState,
-    net: NetState,
+    net: NetState<N_RX, N_TX>,
     #[cfg(feature = "bluetooth")]
     bt: bluetooth::BtState,
 }
 
-struct NetState {
-    ch: ch::State<4, 4>,
+struct NetState<const N_RX: usize, const N_TX: usize> {
+    ch: ch::State<N_RX, N_TX>,
     events: Events,
     secure_network: AtomicBool,
 }
 
-impl State {
+impl<const N_RX: usize, const N_TX: usize> State<N_RX, N_TX> {
     /// Create new driver state holder.
     pub const fn new() -> Self {
         Self {
@@ -406,7 +412,7 @@ impl State {
     }
 }
 
-impl Default for State {
+impl<const N_RX: usize, const N_TX: usize> Default for State<N_RX, N_TX> {
     fn default() -> Self {
         Self::new()
     }
@@ -415,7 +421,8 @@ impl Default for State {
 // `State` must be `Send` so it can live in a `ConstStaticCell`.
 const _: () = {
     const fn assert_send<T: Send>() {}
-    assert_send::<State>()
+    assert_send::<State>();
+    assert_send::<State<32, 32>>()
 };
 
 /// Power management modes.
@@ -506,8 +513,8 @@ pub type NetDriver<'a> = ch::Device<'a>;
 ///
 /// Returns a handle to the network device, control handle and a runner for driving the low level
 /// stack.
-pub async fn new<'a, PWR, SPI>(
-    state: &'a mut State,
+pub async fn new<'a, PWR, SPI, const N_RX: usize, const N_TX: usize>(
+    state: &'a mut State<N_RX, N_TX>,
     pwr: PWR,
     spi: SPI,
     firmware: &Aligned<A4, [u8]>,
@@ -547,8 +554,8 @@ where
 ///
 /// Returns a handle to the network device, control handle and a runner for driving the low level
 /// stack.
-pub async fn new_sdio<'a, SDIO>(
-    state: &'a mut State,
+pub async fn new_sdio<'a, SDIO, const N_RX: usize, const N_TX: usize>(
+    state: &'a mut State<N_RX, N_TX>,
     sdio: SDIO,
     firmware: &Aligned<A4, [u8]>,
     nvram: &Aligned<A4, [u8]>,
@@ -563,8 +570,8 @@ where
 ///
 /// Returns a handle to the network device, control handle and a runner for driving the low level
 /// stack.
-pub async fn new_43439_sdio<'a, SDIO>(
-    state: &'a mut State,
+pub async fn new_43439_sdio<'a, SDIO, const N_RX: usize, const N_TX: usize>(
+    state: &'a mut State<N_RX, N_TX>,
     sdio: SDIO,
     firmware: &Aligned<A4, [u8]>,
     nvram: &Aligned<A4, [u8]>,
@@ -599,8 +606,8 @@ where
 }
 
 /// Create a new instance of the CYW4373 SDIO driver, returning an error on init failure.
-pub async fn new_4373_sdio<'a, SDIO>(
-    state: &'a mut State,
+pub async fn new_4373_sdio<'a, SDIO, const N_RX: usize, const N_TX: usize>(
+    state: &'a mut State<N_RX, N_TX>,
     sdio: SDIO,
     firmware: &Aligned<A4, [u8]>,
     nvram: &Aligned<A4, [u8]>,
@@ -635,8 +642,8 @@ where
 }
 
 /// Create a new instance of the CYW43455 SDIO driver, returning an error on init failure.
-pub async fn new_43455_sdio<'a, SDIO>(
-    state: &'a mut State,
+pub async fn new_43455_sdio<'a, SDIO, const N_RX: usize, const N_TX: usize>(
+    state: &'a mut State<N_RX, N_TX>,
     sdio: SDIO,
     firmware: &Aligned<A4, [u8]>,
     nvram: &Aligned<A4, [u8]>,
@@ -671,8 +678,8 @@ where
 }
 
 /// Create a new instance of the BCM43430 SDIO driver, returning an error on init failure.
-pub async fn new_43430_sdio<'a, SDIO>(
-    state: &'a mut State,
+pub async fn new_43430_sdio<'a, SDIO, const N_RX: usize, const N_TX: usize>(
+    state: &'a mut State<N_RX, N_TX>,
     sdio: SDIO,
     firmware: &Aligned<A4, [u8]>,
     nvram: &Aligned<A4, [u8]>,
@@ -711,8 +718,8 @@ where
 /// Returns a handle to the network device, control handle and a runner for driving the low level
 /// stack.
 #[cfg(feature = "bluetooth")]
-pub async fn new_with_bluetooth<'a, PWR, SPI>(
-    state: &'a mut State,
+pub async fn new_with_bluetooth<'a, PWR, SPI, const N_RX: usize, const N_TX: usize>(
+    state: &'a mut State<N_RX, N_TX>,
     pwr: PWR,
     spi: SPI,
     wifi_firmware: &Aligned<A4, [u8]>,
