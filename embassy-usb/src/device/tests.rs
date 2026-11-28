@@ -7,12 +7,16 @@ use embassy_futures::block_on;
 use super::*;
 use crate::control::{OutResponse, Recipient};
 use crate::descriptor::{SynchronizationType, UsageType};
+#[cfg(feature = "high-speed")]
+use crate::device::test_utils::TestBus;
 #[cfg(feature = "superspeed")]
 use crate::device::test_utils::TestEndpoint;
-use crate::device::test_utils::{Response, TestBus, TestDriver};
+use crate::device::test_utils::{Response, TestDriver};
 #[cfg(feature = "superspeed")]
 use crate::driver::EndpointAllocError;
-use crate::driver::{Direction, Endpoint, EndpointConfig, EndpointInterval, Speed};
+#[cfg(feature = "high-speed")]
+use crate::driver::EndpointConfig;
+use crate::driver::{Direction, Endpoint, EndpointInterval, Speed};
 use crate::types::InterfaceNumber;
 
 fn with_device_fullspeed(f: impl FnOnce(&mut UsbDevice<'_, TestDriver>)) {
@@ -426,37 +430,40 @@ fn get_descriptor_rejects_nonzero_index() {
         ));
     });
 
-    let mut config = Config::new(0x1234, 0x5678);
-    config.max_speed = UsbDeviceSpeed::High;
-    config.max_packet_size_0 = 64;
-    with_config(config, |usb| {
-        configure(usb);
-        assert_eq!(
-            request(
-                usb,
-                0x80,
-                Request::GET_DESCRIPTOR,
-                u16::from(descriptor_type::DEVICE_QUALIFIER) << 8 | 1,
-                0,
-                10
-            ),
-            Response::Rejected
-        );
-        let mut buf = [0u8; 16];
-        let req = Request {
-            direction: Direction::In,
-            request_type: RequestType::Standard,
-            recipient: Recipient::Device,
-            request: Request::GET_DESCRIPTOR,
-            value: u16::from(descriptor_type::DEVICE_QUALIFIER) << 8,
-            index: 0,
-            length: 10,
-        };
-        match block_on(usb.inner.handle_control_in(&mut usb.bus, req, &mut buf)) {
-            InResponse::Accepted(data) => assert_eq!(data.len(), 10),
-            InResponse::Rejected => panic!("device qualifier index 0 should be accepted"),
-        }
-    });
+    #[cfg(feature = "high-speed")]
+    {
+        let mut config = Config::new(0x1234, 0x5678);
+        config.max_speed = UsbDeviceSpeed::High;
+        config.max_packet_size_0 = 64;
+        with_config(config, |usb| {
+            configure(usb);
+            assert_eq!(
+                request(
+                    usb,
+                    0x80,
+                    Request::GET_DESCRIPTOR,
+                    u16::from(descriptor_type::DEVICE_QUALIFIER) << 8 | 1,
+                    0,
+                    10
+                ),
+                Response::Rejected
+            );
+            let mut buf = [0u8; 16];
+            let req = Request {
+                direction: Direction::In,
+                request_type: RequestType::Standard,
+                recipient: Recipient::Device,
+                request: Request::GET_DESCRIPTOR,
+                value: u16::from(descriptor_type::DEVICE_QUALIFIER) << 8,
+                index: 0,
+                length: 10,
+            };
+            match block_on(usb.inner.handle_control_in(&mut usb.bus, req, &mut buf)) {
+                InResponse::Accepted(data) => assert_eq!(data.len(), 10),
+                InResponse::Rejected => panic!("device qualifier index 0 should be accepted"),
+            }
+        });
+    }
 }
 
 #[test]
@@ -1103,6 +1110,7 @@ fn routed_handlers_only_see_their_interfaces() {
     assert_eq!(b_alts.get(), 1);
 }
 
+#[cfg(feature = "high-speed")]
 #[test]
 fn test_endpoint_interval_and_other_speed_config() {
     let mut config_descriptor = [0; 256];
@@ -1292,6 +1300,7 @@ fn test_endpoint_interval_and_other_speed_config() {
     ));
 }
 
+#[cfg(feature = "high-speed")]
 #[test]
 fn test_other_speed_config_rejected_on_full_speed_or_missing_buffer() {
     let mut config_descriptor = [0; 256];
@@ -1506,6 +1515,7 @@ fn test_superspeed_requests() {
     });
 }
 
+#[cfg(feature = "high-speed")]
 fn allocated<'d, D: Driver<'d, Bus = TestBus>, const N: usize>(
     usb: &UsbDevice<'d, D>,
     endpoints: [u8; N],
@@ -1670,6 +1680,7 @@ fn test_bulk_max_packet_size() {
     }
 }
 
+#[cfg(feature = "high-speed")]
 #[test]
 #[should_panic(expected = "bulk endpoints require a max_packet_size of 512")]
 fn test_bulk_max_packet_size_high_speed() {
@@ -1978,6 +1989,7 @@ fn build_midi_with_packet_size(max_speed: UsbDeviceSpeed, max_packet_size: u16) 
     let _midi = MidiClass::new(&mut builder, midi_config);
 }
 
+#[cfg(feature = "high-speed")]
 #[test]
 fn midi_bulk_packet_size_follows_the_device_speed() {
     build_midi_with_packet_size(UsbDeviceSpeed::Full, 64);
@@ -1985,6 +1997,7 @@ fn midi_bulk_packet_size_follows_the_device_speed() {
     build_midi_with_packet_size(UsbDeviceSpeed::High, 512);
 }
 
+#[cfg(feature = "high-speed")]
 #[test]
 #[should_panic(expected = "bulk endpoints require a max_packet_size of 512")]
 fn midi_default_packet_size_is_refused_at_high_speed() {
@@ -2287,6 +2300,7 @@ fn midi2_output_only_omits_the_unused_endpoint() {
     assert_eq!(alt1_endpoints.as_slice(), &[(0x81, 7)]);
 }
 
+#[cfg(feature = "high-speed")]
 #[test]
 fn test_high_speed_additional_transactions_descriptor() {
     let mut options = EndpointOptions::new();
@@ -2371,11 +2385,13 @@ fn negotiated_speed_updates_on_reset() {
     });
 }
 
+#[cfg(feature = "high-speed")]
 struct SpeedCappedDriver {
     inner: TestDriver,
     max_speed: Speed,
 }
 
+#[cfg(feature = "high-speed")]
 impl<'d> Driver<'d> for SpeedCappedDriver {
     type EndpointOut = crate::device::test_utils::TestEndpoint;
     type EndpointIn = crate::device::test_utils::TestEndpoint;
@@ -2404,6 +2420,27 @@ impl<'d> Driver<'d> for SpeedCappedDriver {
     }
 }
 
+#[cfg(not(feature = "high-speed"))]
+#[test]
+#[should_panic(expected = "high-speed")]
+fn rejects_high_speed_without_feature() {
+    let mut config_descriptor = [0; 256];
+    let mut bos_descriptor = [0; 64];
+    let mut control_buf = [0; 64];
+    let mut config = Config::new(0x1234, 0x5678);
+    config.max_speed = UsbDeviceSpeed::High;
+
+    let _builder = Builder::new(
+        TestDriver::default(),
+        config,
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut [],
+        &mut control_buf,
+    );
+}
+
+#[cfg(feature = "high-speed")]
 #[test]
 #[should_panic(expected = "exceeds the driver's supported speed")]
 fn rejects_max_speed_exceeding_driver_capability() {
@@ -2428,6 +2465,7 @@ fn rejects_max_speed_exceeding_driver_capability() {
     );
 }
 
+#[cfg(feature = "high-speed")]
 #[test]
 fn accepts_max_speed_within_driver_capability() {
     let mut config_descriptor = [0; 256];

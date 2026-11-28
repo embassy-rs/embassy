@@ -30,7 +30,7 @@ target = "thumbv7em-none-eabi"
 features = ["defmt"]
 
 [features]
-default = ["device", "host"]
+default = ["device", "host", "high-speed"]
 
 #! ### Roles
 #! `device` and `host` are independent; each class only compiles the submodules for the
@@ -51,12 +51,17 @@ test-utils = ["host", "device"]
 ## `host` enables it too.
 embassy-time = ["dep:embassy-time"]
 
+## High-speed (480 Mbit/s) descriptor support (`DEVICE_QUALIFIER` and
+## `OTHER_SPEED_CONFIGURATION`). Enabled by default; full-speed-only devices can omit it
+## with `default-features = false`.
+high-speed = []
+
 ## USB 3.x device support: SuperSpeed / SuperSpeedPlus descriptors and the USB 3.x
 ## control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). Full- and high-speed
 ## devices don't need it and shouldn't pay for it, so it is off by default.
 ## Setting `Config::max_speed` to `Super` or `SuperPlus` without this feature
 ## panics in `Builder::new`.
-superspeed = []
+superspeed = ["high-speed"]
 
 #! ### Logging
 
