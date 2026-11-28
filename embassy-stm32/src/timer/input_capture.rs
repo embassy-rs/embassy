@@ -123,14 +123,18 @@ impl<'d, T: GeneralInstance4Channel> InputCapture<'d, T> {
             .iter()
             .zip([&this._ch1, &this._ch2, &this._ch3, &this._ch4])
         {
-            #[cfg(not(stm32l0))]
             if let Some(pin_trigger) = _pin_trigger {
-                let tisel = match pin_trigger {
-                    InputType::Pin(_) => 0,
-                    InputType::Trigger(trigger) => *trigger,
-                };
-
-                this.inner.set_input_ti_seletion(*ch, tisel);
+                // timer_v1 has no TIx input selection register, only the pin.
+                #[cfg(not(timer_v1))]
+                {
+                    let tisel = match pin_trigger {
+                        InputType::Pin(_) => 0,
+                        InputType::Trigger(trigger) => *trigger,
+                    };
+                    this.inner.set_input_ti_seletion(*ch, tisel);
+                }
+                #[cfg(timer_v1)]
+                let _ = pin_trigger;
 
                 this.inner
                     .set_input_capture_selection(*ch, InputCaptureSelection::Normal);
@@ -482,9 +486,6 @@ impl<T: GeneralInstance4Channel> Future for InputCaptureFuture<T> {
     type Output = T::Word;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        #[cfg(stm32l0)]
-        use crate::pac::timer::TimGp16 as timer;
-        #[cfg(not(stm32l0))]
         use crate::pac::timer::TimGp32 as timer;
 
         T::state().cc_waker[self.channel.index()].register(cx.waker());
@@ -493,10 +494,7 @@ impl<T: GeneralInstance4Channel> Future for InputCaptureFuture<T> {
 
         let dier = regs.dier().read();
         if !dier.ccie(self.channel.index()) {
-            #[cfg(not(stm32l0))]
             let val = unwrap!(regs.ccr(self.channel.index()).read().try_into());
-            #[cfg(stm32l0)]
-            let val = unwrap!(regs.ccr(self.channel.index()).read().ccr().try_into());
             Poll::Ready(val)
         } else {
             Poll::Pending

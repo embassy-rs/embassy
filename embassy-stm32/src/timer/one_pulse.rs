@@ -236,7 +236,6 @@ impl<'d, T: GeneralInstance4Channel> OnePulse<'d, T> {
     }
 
     /// Reset the timer on each trigger
-    #[cfg(not(stm32l0))]
     pub fn set_reset_on_trigger(&mut self, reset: bool) {
         let slave_mode = if reset {
             SlaveMode::CombinedResetTrigger
