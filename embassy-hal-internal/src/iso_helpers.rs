@@ -35,22 +35,31 @@ impl IsoOffer {
 /// A gap of more than one revolution of the frame counter is counted as a single wrap.
 #[derive(Clone, Debug)]
 pub struct IsoSchedule {
-    last_now: Option<u32>,
-    epoch: u32,
-    phase: Option<u32>,
-    last_frame: Option<u64>,
-    last_written: Option<u64>,
+    /// Frame counter at the last offer, in `0..span`.
+    last_now: u32,
+    /// Last offered slot, in ticks after `last_now`.
+    last_frame: i32,
+    /// Last accepted slot, in ticks after `last_now`.
+    last_written: i32,
+    /// Host polling phase, valid once `LOCKED`.
+    phase: u16,
+    flags: u8,
 }
+
+const OBSERVED: u8 = 1 << 0;
+const OFFERED: u8 = 1 << 1;
+const WRITTEN: u8 = 1 << 2;
+const LOCKED: u8 = 1 << 3;
 
 impl IsoSchedule {
     /// A schedule that has not offered a slot yet.
     pub const fn new() -> Self {
         Self {
-            last_now: None,
-            epoch: 0,
-            phase: None,
-            last_frame: None,
-            last_written: None,
+            last_now: 0,
+            last_frame: 0,
+            last_written: 0,
+            phase: 0,
+            flags: 0,
         }
     }
 
@@ -58,19 +67,16 @@ impl IsoSchedule {
     ///
     /// Call when the endpoint is disabled or the bus resets.
     pub fn reset(&mut self) {
-        self.last_now = None;
-        self.epoch = 0;
-        self.phase = None;
-        self.last_frame = None;
-        self.last_written = None;
+        *self = Self::new();
     }
 
     /// Lock the host polling phase from a completed IN transfer at `frame`.
     ///
     /// Subsequent calls while already locked have no effect until [`reset`](Self::reset).
     pub fn lock_phase(&mut self, frame: u32, interval: u32) {
-        if self.phase.is_none() {
-            self.phase = Some(frame % interval.max(1));
+        if self.flags & LOCKED == 0 {
+            self.phase = (frame % interval.max(1)) as u16;
+            self.flags |= LOCKED;
         }
     }
 
@@ -79,53 +85,60 @@ impl IsoSchedule {
     /// `interval` is the service interval in frame-counter ticks, at least 1 and less than
     /// `span`. `span` is the counter modulus. `now` is taken modulo `span`.
     pub fn offer(&mut self, now: u32, interval: u32, span: u32) -> IsoOffer {
-        let interval = u64::from(interval.max(1));
-        let span = u64::from(span.max(1));
-        let now = u64::from(now) % span;
-        let extended = self.observe(now, span);
+        let span = span.max(1);
+        let now = now % span;
+        self.observe(now, span);
 
-        let phase = u64::from(self.phase.unwrap_or(0)) % interval;
-        // Smallest frame after `extended` and the last written interval, with `frame % interval == phase`.
-        let min_frame = match self.last_written {
-            Some(written) => (extended + 1).max(written + interval),
-            None => extended + 1,
-        };
-        let rem = min_frame % interval;
-        let add = if phase >= rem {
-            phase - rem
+        let interval = i64::from(interval.max(1));
+        let phase = if self.flags & LOCKED != 0 {
+            i64::from(self.phase) % interval
         } else {
-            interval - (rem - phase)
+            0
         };
-        let frame = min_frame + add;
+        // First offset past `now` and the last write that lands on `phase`.
+        let written = (self.flags & WRITTEN != 0).then_some(i64::from(self.last_written));
+        let min = match written {
+            Some(written) => (written + interval).max(1),
+            None => 1,
+        };
+        let rem = (i64::from(now) + min) % interval;
+        let offset = min + (phase - rem).rem_euclid(interval);
 
         // Cumulative since the last write; nothing counts as skipped before the first one.
-        let skipped = self
-            .last_written
-            .and_then(|written| NonZeroU32::new((frame.saturating_sub(written) / interval).saturating_sub(1) as u32));
+        let skipped = written.and_then(|written| {
+            let gaps = ((offset - written) / interval - 1).clamp(0, i64::from(u32::MAX));
+            NonZeroU32::new(gaps as u32)
+        });
 
-        self.last_frame = Some(frame);
+        self.last_frame = offset as i32;
+        self.flags |= OFFERED;
 
-        IsoOffer::new((frame % span) as u32, skipped)
+        IsoOffer::new(((i64::from(now) + offset) % i64::from(span)) as u32, skipped)
     }
 
     /// Record a write attempt for the most recently offered slot.
     /// Later offers count skipped intervals after this slot, even if the write failed.
     pub fn accept(&mut self) {
-        if self.last_frame.is_some() {
+        if self.flags & OFFERED != 0 {
             self.last_written = self.last_frame;
+            self.flags |= WRITTEN;
         }
     }
 
-    fn observe(&mut self, now: u64, span: u64) -> u64 {
-        let now_u = now as u32;
-        if let Some(prev) = self.last_now {
-            // The counter only moves forward. A smaller sample is the next revolution.
-            if now_u < prev {
-                self.epoch = self.epoch.wrapping_add(1);
-            }
+    // Re-bases the offsets on `now`; a smaller sample is the next revolution.
+    fn observe(&mut self, now: u32, span: u32) {
+        if self.flags & OBSERVED != 0 {
+            let ticks = forward(self.last_now, now, span) as i32;
+            self.last_frame = self.last_frame.saturating_sub(ticks);
+            self.last_written = self.last_written.saturating_sub(ticks);
         }
-        self.last_now = Some(now_u);
-        u64::from(self.epoch) * span + now
+        self.last_now = now;
+        self.flags |= OBSERVED;
+    }
+
+    #[cfg(test)]
+    fn phase(&self) -> Option<u32> {
+        (self.flags & LOCKED != 0).then_some(u32::from(self.phase))
     }
 }
 
@@ -255,7 +268,7 @@ mod tests {
             // Host actually polls on frame `8 + p`.
             let polled = 8 + p;
             schedule.lock_phase(polled, 8);
-            assert_eq!(schedule.phase, Some(p));
+            assert_eq!(schedule.phase(), Some(p));
 
             // Next ready runs right after the poll at `now = polled`.
             let second = schedule.offer(polled, 8, 2048);
@@ -290,7 +303,7 @@ mod tests {
         assert_eq!(second.skipped, None);
 
         schedule.reset();
-        assert_eq!(schedule.phase, None);
+        assert_eq!(schedule.phase(), None);
         let fresh = schedule.offer(10, 8, 2048);
         assert_eq!(fresh.frame, 16);
         assert_eq!(fresh.skipped, None);
@@ -323,6 +336,11 @@ mod tests {
         let next = schedule.offer(7, 8, 2048);
         assert_eq!(next.frame, 16);
         assert_eq!(next.skipped, None);
+    }
+
+    #[test]
+    fn schedule_is_small() {
+        assert_eq!(core::mem::size_of::<IsoSchedule>(), 16);
     }
 
     #[test]
