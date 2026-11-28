@@ -562,6 +562,7 @@ pub(crate) unsafe fn init(config: Config) {
         Sysclk::Hse => unwrap!(hse),
         Sysclk::Csi => unwrap!(csi),
         Sysclk::Pll1P => unwrap!(pll1.p),
+        #[allow(unreachable_patterns)]
         _ => unreachable!(),
     };
 
@@ -920,7 +921,6 @@ pub(crate) unsafe fn init(config: Config) {
         clk48mohci: None, // TODO
         #[cfg(stm32h7rs)]
         usb: Some(Hertz(48_000_000)),
-        #[cfg(stm32h5)]
         hse_div_rtcpre: None, // TODO
     );
 }
@@ -955,7 +955,7 @@ fn disable_pll(num: usize) {
     #[cfg(any(stm32h7, stm32h7rs))]
     RCC.pllckselr().write(|w| w.set_divm(num, PllPreDiv::from_bits(0)));
     #[cfg(stm32h5)]
-    RCC.pllcfgr(num).write(|w| w.set_divm(PllPreDiv::from_bits(0)));
+    RCC.pllcfgr(num).write(|w| w.set_pllm(PllPreDiv::from_bits(0)));
 }
 
 fn init_pll(num: usize, config: Pll, input: &PllInput) -> PllOutput {
@@ -1018,7 +1018,7 @@ fn init_pll(num: usize, config: Pll, input: &PllInput) -> PllOutput {
         RCC.pllfracr(num).modify(|w| w.set_pllfracn(config.fracn.unwrap_or(0)));
         RCC.pllcfgr(num).write(|w| {
             w.set_pllsrc(config.source);
-            w.set_divm(config.prediv);
+            w.set_pllm(config.prediv);
             w.set_pllvcosel(vco_range);
             w.set_pllrge(ref_range);
             w.set_pllfracen(config.fracn.is_some());

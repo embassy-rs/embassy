@@ -571,7 +571,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
             #[cfg(stm32u5)]
             crate::pac::RCC.ahb2enr1().modify(|w| w.set_octospimen(true));
             #[cfg(not(any(stm32l4, stm32u5)))]
-            crate::pac::RCC.ahb3enr().modify(|w| w.set_iomngren(true));
+            crate::pac::RCC.ahb3enr().modify(|w| w.set_octospimen(true));
 
             let previously_enabled_instances = Self::disable_octospis_for_octospim_config();
             trace!(

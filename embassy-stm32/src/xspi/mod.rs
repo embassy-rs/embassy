@@ -349,7 +349,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
             debug!("XSPI init: enabling XSPIM clock");
             // RCC for xspim should be enabled before writing register
             #[cfg(rcc_h7rs)]
-            crate::pac::RCC.ahb5enr().modify(|w| w.set_iomngren(true));
+            crate::pac::RCC.ahb5enr().modify(|w| w.set_xspimen(true));
             #[cfg(rcc_n6)]
             crate::pac::RCC.ahb5enr().modify(|w| w.set_xspimen(true));
 

@@ -100,26 +100,5 @@ fn lptim1_on_lse(config: &mut Config) {
     if let Some(lse) = &mut config.rcc.ls.lse {
         lse.peripherals_clocked = true;
     }
-    #[cfg(any(
-        feature = "stm32g071rb",
-        feature = "stm32l496zg",
-        feature = "stm32l4a6zg",
-        feature = "stm32l4r5zi",
-        feature = "stm32wba65ri",
-        feature = "stm32u083rc",
-    ))]
-    {
-        config.rcc.mux.lptim1sel = mux::Lptim1sel::Lse;
-    }
-    #[cfg(not(any(
-        feature = "stm32g071rb",
-        feature = "stm32l496zg",
-        feature = "stm32l4a6zg",
-        feature = "stm32l4r5zi",
-        feature = "stm32wba65ri",
-        feature = "stm32u083rc",
-    )))]
-    {
-        config.rcc.mux.lptim1sel = mux::Lptimsel::Lse;
-    }
+    config.rcc.mux.lptim1sel = mux::Lptimsel::Lse;
 }

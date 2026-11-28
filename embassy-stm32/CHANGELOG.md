@@ -85,6 +85,19 @@ RCC:
 - fix: stm32/rcc f2, f4, f7, g0, g4, h5, h7: report the LSE and LSI frequencies, so peripherals can use them as kernel clock
 - fix: stm32/rcc u3: `LseConfig::peripherals_clocked` sets `LSESYSEN`; it was ignored
 - feat: stm32/rcc g5: add `Config::ls` to configure the LSI, the LSE and the RTC clock.
+- fix: stm32/rcc f412, f413, f446: the USB, SDIO and SAI kernel clocks use the right clock mux; F446 programs the PLLSAI input divider.
+- fix: stm32/rcc f2, f401, f40x, f411: SDIO and RNG report the PLL48CK kernel clock instead of the bus clock.
+- fix: stm32/rcc l5, wl5, g4, h7a3, h7b0, h7b3: the USART, LPUART, I2C, SAI, DFSDM, OCTOSPI and QUADSPI kernel clocks follow their clock mux.
+- fix: stm32/rcc c0, c5, g5: the RTC kernel clock follows `RTCSEL`.
+- fix: stm32/rcc wb: `mux::Usart1sel::Lse` and `mux::Lpuartsel::Lse` select the LSE; they were called `Hse`.
+- fix: stm32/rcc n6: the HSE RTC clock divider is `(RTCPRE + 1)²`.
+- change: stm32/rcc: the HSE options of `RtcClockSource` are named after their divider: `HseDiv32`, `HseDiv128` or `HseDivRtcpre` (breaking change).
+- change: stm32/rcc: the clock mux enums have the same name on all families: `mux::Lptimsel`, `mux::Lpuartsel`, `mux::I2csel`, `mux::Usartsel`, `mux::Timsel`, `mux::Clk48sel`, `mux::Fdcansel`. `config.rcc.mux.fdcan1sel` and `fdcan12sel` are now `fdcansel` (breaking change).
+- change: stm32/rcc h723, h725, h730, h733, h735, h7a3, h7b0, h7b3: `config.rcc.mux.octospisel` takes `mux::Octospisel` (breaking change).
+- change: stm32/rcc c0: `LseDrive::Low` and `LseDrive::MediumLow` are removed; C0 only has medium-high and high drive (breaking change).
+- change: stm32/rcc wb: `HseMode::Bypass` is removed; WB has no HSE bypass (breaking change).
+- change: stm32/rcc n6: `HsiCalibration` is removed, `Hsi::trim` is a `u8` (breaking change).
+- change: stm32/rcc f334: `mux::Timsw::Pll1P` is now `Pll1PMul2` (breaking change).
 
 LPTIM:
 - fix: stm32/lptim: a period whose tick count is at least 65536 no longer panics when rounding the divider up to a power of two still leaves the reload above 65535. The prescaler is the smallest of /1, /2, ..., /128 for which the reload fits in 16 bits. A period that does not fit even at /128 still panics.

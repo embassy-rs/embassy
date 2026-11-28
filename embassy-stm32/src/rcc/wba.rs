@@ -155,7 +155,7 @@ impl Config {
             lsi: true,
             lse: None,
         };
-        rcc.mux.radiostsel = mux::Radiostsel::Hse;
+        rcc.mux.radiostsel = mux::Radiostsel::HseDiv1000;
 
         rcc
     }

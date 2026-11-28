@@ -1848,7 +1848,10 @@ fn wba_check_stop() -> Option<bool> {
     }
 
     // Only LSE and LSI2 keep the 2.4 GHz RADIO sleep timer running in Stop1/Stop2.
-    if matches!(RCC.bdcr().read().radiostsel(), Radiostsel::Hse | Radiostsel::Disable) {
+    if matches!(
+        RCC.bdcr().read().radiostsel(),
+        Radiostsel::HseDiv1000 | Radiostsel::Disable
+    ) {
         return None;
     }
 

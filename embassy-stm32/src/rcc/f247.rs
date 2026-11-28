@@ -99,7 +99,7 @@ pub struct Config {
     pub pll: Option<Pll>,
     #[cfg(any(stm32f2, all(stm32f4, not(stm32f410)), stm32f7))]
     pub plli2s: Option<Pll>,
-    #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+    #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
     pub pllsai: Option<Pll>,
 
     pub ahb_pre: AHBPrescaler,
@@ -133,7 +133,7 @@ impl Config {
             pll: None,
             #[cfg(any(stm32f2, all(stm32f4, not(stm32f410)), stm32f7))]
             plli2s: None,
-            #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+            #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
             pllsai: None,
 
             ahb_pre: AHBPrescaler::Div1,
@@ -250,7 +250,7 @@ pub(crate) unsafe fn init(config: Config) {
         },
         |c| init_pll(PllInstance::Plli2s, Some(c), &pll_input),
     );
-    #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+    #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
     let pllsai = config.pllsai.map_or_else(
         || {
             pll_enable(PllInstance::Pllsai, false);
@@ -360,22 +360,20 @@ pub(crate) unsafe fn init(config: Config) {
         #[cfg(any(stm32f2, all(stm32f4, not(stm32f410)), stm32f7))]
         plli2s1_r: plli2s.r,
 
-        #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+        #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
         pllsai1_p: pllsai.p,
-        #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+        #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
         pllsai1_q: pllsai.q,
-        #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+        #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
         pllsai1_r: pllsai.r,
-
-        // TODO workaround until f4 rcc is fixed in stm32-data
-        #[cfg(not(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7)))]
-        pllsai1_q: None,
 
         #[cfg(dsihost)]
         dsi_phy: config.dsi.map(|config| dsi::configure_pll(hse, config)),
 
         hsi_hse: None,
-        afif: None,
+        i2s_ckin: None,
+        // RTC from HSE / RTCPRE is not supported yet.
+        hse_div_rtcpre: None,
     );
 }
 
@@ -416,7 +414,7 @@ impl StopRestore {
             w.set_pllon(w.pllon() | s.pllon());
             #[cfg(not(stm32f410))]
             w.set_plli2son(w.plli2son() | s.plli2son());
-            #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+            #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
             w.set_pllsaion(w.pllsaion() | s.pllsaion());
         });
 
@@ -438,7 +436,7 @@ impl StopRestore {
             {
                 ready &= cr.plli2srdy() | !s.plli2son();
             }
-            #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+            #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
             {
                 ready &= cr.pllsairdy() | !s.pllsaion();
             }
@@ -478,7 +476,7 @@ enum PllInstance {
     Pll,
     #[cfg(any(stm32f2, all(stm32f4, not(stm32f410)), stm32f7))]
     Plli2s,
-    #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+    #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
     Pllsai,
 }
 
@@ -493,7 +491,7 @@ fn pll_enable(instance: PllInstance, enabled: bool) {
             RCC.cr().modify(|w| w.set_plli2son(enabled));
             while RCC.cr().read().plli2srdy() != enabled {}
         }
-        #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+        #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
         PllInstance::Pllsai => {
             RCC.cr().modify(|w| w.set_pllsaion(enabled));
             while RCC.cr().read().pllsairdy() != enabled {}
@@ -536,35 +534,19 @@ fn init_pll(instance: PllInstance, config: Option<Pll>, input: &PllInput) -> Pll
     let vco_freq = Hertz(unwrap!((vco_num / vco_denom).try_into()));
     rcc_assert!(max::PLL_VCO.contains(&vco_freq));
 
-    // stm32f2 plls are like swiss cheese
-    #[cfg(stm32f2)]
-    match instance {
-        PllInstance::Pll => {
-            assert!(pll.divr.is_none());
-        }
-        PllInstance::Plli2s => {
-            assert!(pll.divp.is_none());
-            assert!(pll.divq.is_none());
-        }
-    }
-
     let p = pll.divp.map(|div| divide_pll_output(vco_num, vco_denom, div));
     let q = pll.divq.map(|div| divide_pll_output(vco_num, vco_denom, div));
     let r = pll.divr.map(|div| divide_pll_output(vco_num, vco_denom, div));
 
-    macro_rules! write_fields {
-        ($w:ident) => {
-            $w.set_plln(pll.mul);
-            if let Some(divp) = pll.divp {
-                $w.set_pllp(divp);
+    // Which of the P/Q/R outputs exist depends on the PLL and the chip line.
+    macro_rules! set_output {
+        ($w:ident, $div:expr, $set:ident, $cfg:meta) => {
+            #[cfg($cfg)]
+            if let Some(div) = $div {
+                $w.$set(div);
             }
-            if let Some(divq) = pll.divq {
-                $w.set_pllq(divq);
-            }
-            #[cfg(any(stm32f4, stm32f7))]
-            if let Some(divr) = pll.divr {
-                $w.set_pllr(divr);
-            }
+            #[cfg(not($cfg))]
+            assert!($div.is_none());
         };
     }
 
@@ -572,13 +554,21 @@ fn init_pll(instance: PllInstance, config: Option<Pll>, input: &PllInput) -> Pll
         PllInstance::Pll => RCC.pllcfgr().write(|w| {
             w.set_pllm(pll.prediv);
             w.set_pllsrc(input.source);
-            write_fields!(w);
+            w.set_plln(pll.mul);
+            set_output!(w, pll.divp, set_pllp, all());
+            set_output!(w, pll.divq, set_pllq, all());
+            set_output!(
+                w,
+                pll.divr,
+                set_pllr,
+                any(rcc_f4_f429, rcc_f4_f446, rcc_f4_f413, stm32f7)
+            );
         }),
         #[cfg(any(all(stm32f4, not(stm32f410)), stm32f7))]
         PllInstance::Plli2s => RCC.plli2scfgr().write(|w| {
-            #[cfg(any(stm32f411, stm32f412, stm32f413, stm32f423, stm32f446))]
+            #[cfg(any(stm32f411, rcc_f4_f446, rcc_f4_f413))]
             w.set_pllm(pll.prediv);
-            #[cfg(any(stm32f412, stm32f413, stm32f423))]
+            #[cfg(rcc_f4_f413)]
             {
                 let plli2ssource = match input.external {
                     Some(_) => Plli2sSource::External,
@@ -586,18 +576,27 @@ fn init_pll(instance: PllInstance, config: Option<Pll>, input: &PllInput) -> Pll
                 };
                 w.set_plli2ssrc(plli2ssource);
             }
-
-            write_fields!(w);
+            w.set_plln(pll.mul);
+            set_output!(w, pll.divp, set_pllp, any(rcc_f4_f446, stm32f7));
+            set_output!(w, pll.divq, set_pllq, not(rcc_f4_f407));
+            set_output!(w, pll.divr, set_pllr, all());
         }),
         #[cfg(stm32f2)]
         PllInstance::Plli2s => RCC.plli2scfgr().write(|w| {
-            if let Some(divr) = pll.divr {
-                w.set_pllr(divr);
-            }
+            w.set_plln(pll.mul);
+            set_output!(w, pll.divp, set_pllp, any());
+            set_output!(w, pll.divq, set_pllq, any());
+            set_output!(w, pll.divr, set_pllr, all());
         }),
-        #[cfg(any(stm32f446, stm32f427, stm32f437, stm32f4x9, stm32f7))]
+        #[cfg(any(rcc_f4_f429, rcc_f4_f446, stm32f7))]
         PllInstance::Pllsai => RCC.pllsaicfgr().write(|w| {
-            write_fields!(w);
+            // F446 has a dedicated PLLSAI input divider, the others share PLLM.
+            #[cfg(rcc_f4_f446)]
+            w.set_pllm(pll.prediv);
+            w.set_plln(pll.mul);
+            set_output!(w, pll.divp, set_pllp, all());
+            set_output!(w, pll.divq, set_pllq, all());
+            set_output!(w, pll.divr, set_pllr, not(rcc_f4_f446));
         }),
     }
 

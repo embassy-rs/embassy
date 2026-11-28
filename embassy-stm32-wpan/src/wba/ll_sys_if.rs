@@ -414,7 +414,7 @@ pub unsafe extern "C" fn ll_sys_sleep_clock_source_selection() {
     let slp_clk_src = match radiostsel {
         Radiostsel::Lse => link_layer::_slptmr_src_type_e_RTC_SLPTMR as u8,
         Radiostsel::Lsi => link_layer::_slptmr_src_type_e_RCO_SLPTMR as u8,
-        Radiostsel::Hse => link_layer::_slptmr_src_type_e_CRYSTAL_OSCILLATOR_SLPTMR as u8,
+        Radiostsel::HseDiv1000 => link_layer::_slptmr_src_type_e_CRYSTAL_OSCILLATOR_SLPTMR as u8,
         Radiostsel::Disable => panic!("Radio sleep timer clock not configured (RADIOSTSEL=DISABLE)"),
     };
 
@@ -452,7 +452,7 @@ pub unsafe extern "C" fn ll_sys_BLE_sleep_clock_accuracy_selection() -> u8 {
         // LSI is RC-based and significantly less accurate.
         Radiostsel::Lsi => BLE_SCA_251_TO_500_PPM,
         // HSE/1000 sleep-timer source is usually crystal-derived and tight.
-        Radiostsel::Hse => BLE_SCA_021_TO_030_PPM,
+        Radiostsel::HseDiv1000 => BLE_SCA_021_TO_030_PPM,
         Radiostsel::Disable => BLE_SCA_251_TO_500_PPM,
     }
 }

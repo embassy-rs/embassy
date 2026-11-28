@@ -48,7 +48,7 @@ impl<'d, T: Instance> Hrtim<'d, T> {
         let mut tim = HrTimer::new(tim);
 
         #[cfg(stm32f334)]
-        if crate::pac::RCC.cfgr3().read().hrtim1sw() == crate::pac::rcc::vals::Timsw::Pll1P {
+        if crate::pac::RCC.cfgr3().read().hrtim1sw() == crate::pac::rcc::vals::Timsw::Pll1PMul2 {
             tim.calibrate();
         }
 

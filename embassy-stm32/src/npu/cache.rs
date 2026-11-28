@@ -54,10 +54,10 @@ pub fn npu_cache_read_counters() -> (u32, u32) {
 pub fn npu_cache_enable() {
     // Exact equivalent of ST's `__HAL_RCC_CACHEAXI_CLK_ENABLE()`:
     // atomic set followed by AHB5ENR readback for the RCC startup delay.
-    pac::RCC.ahb5ensr().write(|w| w.set_npucacheens(true));
+    pac::RCC.ahb5ensr().write(|w| w.set_cacheaxiens(true));
     let _ = pac::RCC.ahb5enr().read();
-    pac::RCC.ahb5rstsr().write(|w| w.set_npucachersts(true));
-    pac::RCC.ahb5rstcr().write(|w| w.set_npucacherstc(true));
+    pac::RCC.ahb5rstsr().write(|w| w.set_cacheaxirsts(true));
+    pac::RCC.ahb5rstcr().write(|w| w.set_cacheaxirstc(true));
 
     // Drain the RCC clock/reset writes before accessing CACHEAXI. This does
     // not replace the requirement that the parent NPU clock domain was
@@ -73,7 +73,7 @@ pub fn npu_cache_enable() {
 /// Disable the NPU cache and gate its clock.
 pub fn npu_cache_disable() {
     pac::CACHEAXI.cr1().modify(|w| w.set_en(false));
-    pac::RCC.ahb5encr().write(|w| w.set_npucacheenc(true));
+    pac::RCC.ahb5encr().write(|w| w.set_cacheaxienc(true));
 }
 
 /// Invalidate the entire NPU cache. Blocks until done.
