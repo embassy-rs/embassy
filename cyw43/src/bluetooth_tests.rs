@@ -316,7 +316,7 @@ fn full_rx_queue_case(credit: u8) {
         irq_waker: RefCell::new(None),
         interrupts: Cell::new(0),
     });
-    let mut state = crate::State::new();
+    let mut state: crate::State = crate::State::new();
     let mut bt_state = BtState::new();
     let (mut bt, host) = new(&mut bt_state);
     bt.addr = BASE;
@@ -462,7 +462,7 @@ fn deferred_rx_progresses_while_wifi_transmit_stays_ready() {
         irq_waker: RefCell::new(None),
         interrupts: Cell::new(0),
     });
-    let mut state = crate::State::new();
+    let mut state: crate::State = crate::State::new();
     let mut bt_state = BtState::new();
     let (mut bt, host) = new(&mut bt_state);
     bt.addr = BASE;

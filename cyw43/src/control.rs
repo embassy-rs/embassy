@@ -1025,7 +1025,7 @@ mod psk_event_tests {
     }
 
     fn replay_psk_events(events: &[(u32, u32)]) -> Poll<Result<(), JoinError>> {
-        let mut state = crate::State::new();
+        let mut state: crate::State = crate::State::new();
         let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
 
         let mut control = Control::new(
@@ -1096,7 +1096,7 @@ mod psk_event_tests {
         // Cover cancellation before sending configuration, after sending it,
         // and while waiting for association events.
         for phase in 0..3 {
-            let mut state = crate::State::new();
+            let mut state: crate::State = crate::State::new();
             let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
             let mut control = Control::new(
                 runner.state_runner(),
@@ -1135,7 +1135,7 @@ mod psk_event_tests {
     #[test]
     fn failed_join_is_cleaned_up_on_retry() {
         for status in [EStatus::NO_NETWORKS, EStatus::FAIL] {
-            let mut state = crate::State::new();
+            let mut state: crate::State = crate::State::new();
             let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
             let mut control = Control::new(
                 runner.state_runner(),
@@ -1165,7 +1165,7 @@ mod psk_event_tests {
 
     #[test]
     fn successful_join_does_not_require_retry_cleanup() {
-        let mut state = crate::State::new();
+        let mut state: crate::State = crate::State::new();
         let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
         let mut control = Control::new(
             runner.state_runner(),
@@ -1187,7 +1187,7 @@ mod psk_event_tests {
 
     #[test]
     fn explicit_leave_clears_cleanup_only_after_completion() {
-        let mut state = crate::State::new();
+        let mut state: crate::State = crate::State::new();
         let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
         let mut control = Control::new(
             runner.state_runner(),
@@ -1242,7 +1242,7 @@ mod scan_cancellation_tests {
 
     #[test]
     fn dropping_scan_startup_cleans_events_and_allows_a_fresh_scan() {
-        let mut state = crate::State::new();
+        let mut state: crate::State = crate::State::new();
         let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
         let mut control = Control::new(
             runner.state_runner(),
