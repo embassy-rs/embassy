@@ -17,6 +17,8 @@ mod consts;
 mod control;
 pub mod countries;
 mod events;
+#[cfg(feature = "host-auth")]
+mod host_auth;
 mod ioctl;
 mod runner;
 mod sdio;
@@ -34,6 +36,8 @@ use events::Events;
 use ioctl::IoctlState;
 
 pub use crate::control::{ApAuth, Config, Control, JoinAuth, JoinError, JoinOptions, ScanOptions, ScanType, Scanner};
+#[cfg(feature = "host-auth")]
+pub use crate::host_auth::pmk as wpa2_pmk;
 pub use crate::runner::Runner;
 pub use crate::sdio::SdioBus;
 pub use crate::spi::{SpiBus, SpiBusCyw43};
