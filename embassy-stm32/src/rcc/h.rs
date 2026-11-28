@@ -452,7 +452,7 @@ pub(crate) unsafe fn init(config: Config) {
                 while !PWR.d3cr().read().vosrdy() {}
 
                 // Then enable overdrive.
-                critical_section::with(|_| pac::SYSCFG.pwrcr().modify(|w| w.set_oden(1)));
+                critical_section::with(|_| pac::SYSCFG.pwrcr().modify(|w| w.set_oden(true)));
                 while !PWR.d3cr().read().vosrdy() {}
             }
             _ => {
@@ -743,11 +743,10 @@ pub(crate) unsafe fn init(config: Config) {
         critical_section::with(|_| {
             pac::SYSCFG.cccsr().modify(|w| {
                 w.set_en(true);
-                w.set_cs(false);
-                w.set_hslv(false);
+                w.set_cs(pac::syscfg::vals::Cs::Cell);
             })
         });
-        while !pac::SYSCFG.cccsr().read().rdy() {}
+        while !pac::SYSCFG.cccsr().read().ready() {}
     }
     #[cfg(any(stm32h7rs))]
     if csi.is_some() {
@@ -800,9 +799,9 @@ pub(crate) unsafe fn init(config: Config) {
 
             // Enable the compensation cells, using automatic compensation at
             // first. Note that an errata applies, which is handled below.
-            w.set_octo1_comp_codesel(false);
-            w.set_octo2_comp_codesel(false);
-            w.set_comp_codesel(false);
+            w.set_octo1_comp_codesel(pac::syscfg::vals::Cs::Cell);
+            w.set_octo2_comp_codesel(pac::syscfg::vals::Cs::Cell);
+            w.set_comp_codesel(pac::syscfg::vals::Cs::Cell);
 
             w.set_octo1_comp_en(config.comp_xspi1);
             w.set_octo2_comp_en(config.comp_xspi2);
@@ -1431,8 +1430,8 @@ pub fn set_and_enable_comp_vals(cv: &CompVals) {
     });
     pac::SYSCFG.cccsr().modify(|w| {
         // Switch to use the constant, manual compensation values.
-        w.set_octo1_comp_codesel(true);
-        w.set_octo2_comp_codesel(true);
-        w.set_comp_codesel(true);
+        w.set_octo1_comp_codesel(pac::syscfg::vals::Cs::Software);
+        w.set_octo2_comp_codesel(pac::syscfg::vals::Cs::Software);
+        w.set_comp_codesel(pac::syscfg::vals::Cs::Software);
     });
 }

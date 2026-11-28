@@ -4,7 +4,7 @@ pub use stm32_metapac::rcc::vals::{
     Hpre as AhbPrescaler, Hsidiv as HsiPrescaler, Icint, Icsel, Plldivm, Pllpdiv, Pllsel, Ppre as ApbPrescaler,
     Xspisel as XspiClkSrc,
 };
-use stm32_metapac::syscfg::vals::VddiOxCccrCs;
+use stm32_metapac::syscfg::vals::Cs;
 
 use crate::pac::{GPDMA1, HPDMA1, PWR, RCC, RISAF3, SYSCFG};
 use crate::rcc::LSI_FREQ;
@@ -1335,17 +1335,17 @@ pub(crate) unsafe fn init(config: Config) {
         SYSCFG.vddio2cccr().write(|w| {
             w.set_ransrc(0x7);
             w.set_rapsrc(0x8);
-            w.set_cs(VddiOxCccrCs::Cccr);
+            w.set_cs(Cs::Software);
         });
         SYSCFG.vddio3cccr().write(|w| {
             w.set_ransrc(0x7);
             w.set_rapsrc(0x8);
-            w.set_cs(VddiOxCccrCs::Cccr);
+            w.set_cs(Cs::Software);
         });
         SYSCFG.vddio4cccr().write(|w| {
             w.set_ransrc(0x7);
             w.set_rapsrc(0x8);
-            w.set_cs(VddiOxCccrCs::Cccr);
+            w.set_cs(Cs::Software);
         });
     }
 

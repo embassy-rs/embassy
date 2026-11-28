@@ -1128,14 +1128,16 @@ fn init_hw(config: Config) -> Peripherals {
         crate::pac::SYSCFG
             .cfgr1()
             .modify(|w| w.set_boosten(config.enable_analog_switch_booster));
-        #[cfg(stm32h7rs)]
+        #[cfg(any(stm32h7rs, all(stm32h7, not(pwr_h7rm0455))))]
         crate::pac::SYSCFG
             .pmcr()
             .modify(|w| w.set_boosten(config.enable_analog_switch_booster));
-        #[cfg(stm32h7)]
-        crate::pac::SYSCFG
-            .pmcr()
-            .modify(|w| w.set_booste(config.enable_analog_switch_booster));
+        // H7A3/B3/B0 have the booster in PWR, like H5 (RM0455 PWR_CR1).
+        #[cfg(pwr_h7rm0455)]
+        crate::pac::PWR.cr1().modify(|w| {
+            w.set_avd_ready(config.enable_analog_switch_booster);
+            w.set_booste(config.enable_analog_switch_booster);
+        });
         #[cfg(stm32h5)]
         crate::pac::PWR.pmcr().modify(|w| {
             w.set_avd_ready(config.enable_analog_switch_booster);

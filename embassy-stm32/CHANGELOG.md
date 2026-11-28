@@ -92,6 +92,8 @@ RCC:
 - fix: stm32/rcc c0, c5, g5: the RTC kernel clock follows `RTCSEL`.
 - fix: stm32/rcc wb: `mux::Usart1sel::Lse` and `mux::Lpuartsel::Lse` select the LSE; they were called `Hse`.
 - fix: stm32/rcc n6: the HSE RTC clock divider is `(RTCPRE + 1)²`.
+- fix: stm32/rcc n6: the VDDIO2/VDDIO3/VDDIO4 I/O compensation cells are configured; the code wrote the registers of other supplies.
+- fix: stm32 h7a3, h7b0, h7b3: `Config::enable_analog_switch_booster` sets `PWR_CR1.BOOSTE`; it wrote a reserved SYSCFG bit.
 - change: stm32/rcc: the HSE options of `RtcClockSource` are named after their divider: `HseDiv32`, `HseDiv128` or `HseDivRtcpre` (breaking change).
 - change: stm32/rcc: the clock mux enums have the same name on all families: `mux::Lptimsel`, `mux::Lpuartsel`, `mux::I2csel`, `mux::Usartsel`, `mux::Timsel`, `mux::Clk48sel`, `mux::Fdcansel`. `config.rcc.mux.fdcan1sel` and `fdcan12sel` are now `fdcansel` (breaking change).
 - change: stm32/rcc h723, h725, h730, h733, h735, h7a3, h7b0, h7b3: `config.rcc.mux.octospisel` takes `mux::Octospisel` (breaking change).
