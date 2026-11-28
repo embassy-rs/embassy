@@ -12,6 +12,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Breaking: `Control::init` takes a `Config`, whose `country` sets the radio's rules (channels and transmit power) instead of the worldwide ones; `countries` is public. Pass `Config::default()` to keep the worldwide rules.
 - Add support for the CYW43455 over SDIO (`Cyw43455`, `new_43455_sdio`).
 - Add support for the BCM43430 over SDIO (`Cyw43430`, `new_43430_sdio`), as on the Raspberry Pi Zero 2 W.
+- `State` takes the receive and transmit queue lengths as const generics, `State<N_RX, N_TX>`, defaulting to the 4 each it had; a busy link wants more, since a full receive queue drops packets.
 - Fix `reset_core` waiting for the backplane to be busy instead of idle, which timed out on SDIO chips with a Cortex-R4.
 - `State` is now `Send`, so it can be stored in a `ConstStaticCell`.
 - Clear the scan event mask and subscription on cancellation.
