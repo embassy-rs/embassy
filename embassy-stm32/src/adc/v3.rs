@@ -70,7 +70,7 @@ const MAX_CLOCK: Hertz = Hertz::mhz(75);
 #[cfg(adc_v3_h7)]
 fn rev_y() -> bool {
     #[cfg(any(stm32h742, stm32h743, stm32h750, stm32h753))]
-    return crate::pac::DBGMCU.idc().read().rev_id() <= 0x1003;
+    return crate::pac::DBGMCU.idcode().read().rev_id() <= 0x1003;
     #[cfg(not(any(stm32h742, stm32h743, stm32h750, stm32h753)))]
     false
 }
