@@ -50,8 +50,20 @@ check --features host,embedded-io
 check --features test-utils
 
 # Logging backends and the full class set.
-check --features device,host,class-all,defmt,block-device-driver
-check --features device,host,class-all,log,block-device-driver
+check --features device,host,class-all,high-speed,defmt,block-device-driver
+check --features device,host,class-all,high-speed,log,block-device-driver
+
+# Full-speed-only builds (no `high-speed`, i.e. no DEVICE_QUALIFIER or
+# OTHER_SPEED_CONFIGURATION descriptors). `high-speed` is a default feature, so
+# this is what a `default-features = false` user gets.
+check --features device,class-cdc-acm
+check --features device,host,class-all
+
+# MS OS 2.0 support. `class-vendor`, `class-mtp` and `class-cmsis-dap-v2` pull it
+# in, so the `class-all` rows above already cover it; these cover it stand-alone
+# and the case where nothing needs a BOS descriptor.
+check --features device,class-cdc-acm,msos
+check --features device,host,msos
 
 # USB 3.x support is opt-in; make sure it still builds alongside a device class.
 check --features device,class-cdc-acm,superspeed
