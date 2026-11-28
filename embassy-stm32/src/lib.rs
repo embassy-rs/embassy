@@ -440,6 +440,11 @@ pub struct Config {
     /// Stop mode is only entered if the next timer alarm is further away than this duration
     /// (plus the time-driver wakeup margin). Defaults to `0` (`Duration::from_micros(0)`),
     /// meaning Stop mode is entered whenever peripherals permit it.
+    ///
+    /// This trades energy against latency; it is not an accuracy guarantee. Unless a low-power
+    /// timer is the time driver, time spent in Stop is measured at the RTC subsecond
+    /// resolution, so a Stop shorter than one tick is refused and spent in `WFI` instead. For a
+    /// region whose timing must be precise, hold a [`rcc::WakeGuard`] instead of tuning this.
     pub min_stop_pause: embassy_time::Duration,
 
     /// Enable debug during sleep and stop.
