@@ -60,7 +60,7 @@ impl<'d, T: Instance> HrTimer<'d, T> {
 
         regs.dllcr().modify(|w| {
             w.set_calen(true);
-            w.set_calrte(0b11);
+            w.set_calrte(crate::pac::hrtim::vals::Calrte::Cycles2048);
         });
     }
 
