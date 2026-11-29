@@ -240,7 +240,7 @@ impl<'d, M: Mode> Rng<'d, M> {
     ///
     /// Used by the `embassy-crypto-rng` shared driver: the RNG stays clocked
     /// between draws, but an idle RNG must not keep the chip out of Stop mode.
-    #[cfg(rng_v1)]
+    #[cfg(all(feature = "embassy-crypto-rng", rng_v1))]
     fn new_inner_no_blocker<T: Instance>(_inner: Peri<'d, T>) -> Self {
         critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
 
@@ -278,7 +278,7 @@ impl<'d, M: Mode> Rng<'d, M> {
     ///
     /// Used by the `embassy-crypto-rng` shared driver: the RNG stays clocked
     /// between draws, but an idle RNG must not keep the chip out of Stop mode.
-    #[cfg(not(rng_v1))]
+    #[cfg(all(feature = "embassy-crypto-rng", not(rng_v1)))]
     fn new_inner_no_blocker<T: Instance>(_inner: Peri<'d, T>, config: RngConfig) -> Self {
         critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
 
