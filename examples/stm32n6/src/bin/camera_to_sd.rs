@@ -165,7 +165,7 @@ async fn main(_spawner: Spawner) {
     };
     ltdc.init_layer(&layer_config, None);
     ltdc.init_buffer(LtdcLayer::Layer1, FB0_BASE as *const ());
-    pac::LTDC.srcr().write(|w| w.set_imr(pac::ltdc::vals::Imr::Reload));
+    pac::LTDC.srcr().write(|w| w.set_imr(true));
 
     // ---- SD card ----
     // Bump the per-block data-transfer timeout. The default of 5e6 cycles
