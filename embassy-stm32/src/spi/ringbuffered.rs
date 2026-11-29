@@ -146,8 +146,8 @@ impl<'d, W: Word> RingBufferedSpiRx<'d, W> {
 
     /// Configure and start the DMA backed SPI receiver
     ///
-    /// If the SPI kernel clock survives Stop, the receiver keeps the SPI clocked
-    /// in Stop1 so DMA can wake the core; otherwise Stop is blocked while it runs.
+    /// If the SPI kernel clock survives Stop, the receiver enables the SPI Stop
+    /// clock; otherwise Stop is blocked while it runs.
     ///
     /// Note: This is also done automatically by the read functions if
     /// required.

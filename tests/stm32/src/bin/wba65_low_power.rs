@@ -5,33 +5,29 @@
 //! WBA65 low-power self-test.
 //!
 //! No external wiring is needed: it exercises Stop entry/exit, crypto/RNG
-//! lifetime blockers, HSI+HSIKERON LPTIM wake, and the SPI3 ring-buffered RX
-//! Stop clock. Actual SPI/I2C/LPUART RX needs a peer and is covered by the
-//! separate loopback tests where wiring is available.
+//! lifetime blockers, HSI+HSIKERON LPTIM wake, and the SPI3 clock-in-Stop RX
+//! path. Actual SPI/I2C/LPUART RX needs a peer and is covered by the separate
+//! loopback tests where wiring is available.
 
 #[path = "../common.rs"]
 mod common;
 use common::*;
 use defmt::assert;
 use embassy_executor::Spawner;
+use embassy_futures::select::{Either, select};
 use embassy_stm32::rcc::{LsConfig, StopMode, get_stop_mode, mux};
 use embassy_stm32::spi::{self, Spi};
-use embassy_stm32::{bind_interrupts, dma, exti, peripherals};
+use embassy_stm32::{bind_interrupts, peripherals};
 use embassy_time::{Instant, Timer};
 
 teleprobe_meta::timeout!(120);
 
 bind_interrupts!(struct Irqs {
-    GPDMA1_CHANNEL0 => dma::InterruptHandler<peripherals::GPDMA1_CH0>;
-    EXTI5 => exti::InterruptHandler<peripherals::EXTI5>;
+    SPI3 => spi::LowPowerInterruptHandler<peripherals::SPI3>;
 });
 
 fn stop2_ready() -> bool {
     critical_section::with(|cs| get_stop_mode(cs) == Some(StopMode::Stop2))
-}
-
-fn stop1_ready() -> bool {
-    critical_section::with(|cs| get_stop_mode(cs) == Some(StopMode::Stop1))
 }
 
 macro_rules! suite {
@@ -88,50 +84,31 @@ async fn main(_spawner: Spawner) {
     assert!(before != after, "RNG did not reinitialize after Stop");
     assert!(stop2_ready(), "RNG reinit left Stop blocked");
 
-    // Ring-buffered SPI3 RX on HSI. The DMA channel allows Stop1 (not Stop2),
-    // and start() must set SPI3SMEN so the SPI stays clocked in Stop1.
+    // SPI3 RX-only slave on HSI. read_low_power sets SPI3SMEN and waits for
+    // the RX interrupt; the chip can enter Stop2 while waiting.
     let spi_config = spi::Config::default();
-    static mut SPI_BUF: [u8; 64] = [0; 64];
-    let buf = unsafe { &mut SPI_BUF[..] };
-    let mut rx = Spi::new_rxonly_slave(
-        p.SPI3,
-        p.PA0,
-        p.PB8,
-        p.PA5,
-        p.GPDMA1_CH0,
-        Irqs,
-        Some(p.EXTI5),
-        spi_config,
-    )
-    .into_ring_buffered(buf);
-
-    rx.start();
-    assert!(
-        embassy_stm32::pac::RCC.apb7smenr().read().spi3smen(),
-        "SPI3SMEN not set by ring-buffered RX start"
-    );
-    assert!(
-        stop1_ready(),
-        "SPI3 RX should cap Stop at Stop1, got {:?}",
-        critical_section::with(get_stop_mode)
-    );
-
-    let start = Instant::now();
-    Timer::after_millis(100).await;
-    let elapsed = start.elapsed().as_millis();
-    info!("slept {} ms in Stop1 with SPI3 RX running", elapsed);
-    assert!(
-        (80..=500).contains(&elapsed),
-        "SPI3 Stop1 wake time wrong: {} ms",
-        elapsed
-    );
-
-    rx.stop();
+    let mut spi = Spi::new_rxonly_slave_low_power(p.SPI3, p.PA0, p.PB8, spi_config);
+    let mut buf = [0u8; 1];
+    let checker = async {
+        Timer::after_millis(100).await;
+        assert!(
+            embassy_stm32::pac::RCC.apb7smenr().read().spi3smen(),
+            "SPI3SMEN not set while read_low_power is waiting"
+        );
+        assert!(stop2_ready(), "SPI3 read_low_power should allow Stop2");
+    };
+    match select(spi.read_low_power::<peripherals::SPI3, u8>(Irqs, &mut buf), checker).await {
+        Either::First(res) => {
+            info!("SPI3 RX: {:?}", res);
+            assert!(res.is_ok(), "SPI3 read_low_power failed");
+        }
+        Either::Second(()) => info!("SPI3 RX timed out (no master attached)"),
+    }
     assert!(
         !embassy_stm32::pac::RCC.apb7smenr().read().spi3smen(),
-        "SPI3SMEN not cleared by ring-buffered RX stop"
+        "SPI3SMEN not cleared after read_low_power"
     );
-    assert!(stop2_ready(), "SPI3 RX stop left Stop2 blocked");
+    assert!(stop2_ready(), "SPI3 read_low_power left Stop2 blocked");
 
     info!("WBA65 low-power self-test OK");
     cortex_m::asm::bkpt();
