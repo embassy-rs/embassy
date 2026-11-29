@@ -1099,8 +1099,6 @@ impl<'d> Drop for BufferedUartRx<'d> {
                 w.set_rxftie(false);
                 w.set_wufie(false);
             });
-            #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
-            self.info.rcc.disable_stop_clock();
 
             unsafe {
                 state.rx_buf.deinit();
