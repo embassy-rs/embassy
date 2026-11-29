@@ -3,6 +3,8 @@
 #[cfg(feature = "low-power")]
 use core::cell::Cell;
 use core::cell::RefCell;
+#[cfg(feature = "low-power")]
+use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU32, Ordering, compiler_fence};
 
 use critical_section::CriticalSection;
@@ -124,6 +126,14 @@ pub(crate) struct RtcDriver {
     #[cfg(feature = "low-power")]
     /// The minimum pause time beyond which the executor will enter a low-power state.
     min_stop_pause: Mutex<CriticalSectionRawMutex, Cell<embassy_time::Duration>>,
+    #[cfg(feature = "low-power")]
+    /// Set by `resume_time` when the Stop it just left did not advance the clock.
+    ///
+    /// Stop time is measured from the RTC calendar, whose resolution is one subsecond tick,
+    /// so a Stop shorter than that measures as zero elapsed: the clock does not move and the
+    /// executor would immediately stop again, repeating. Refuse one entry instead and let
+    /// the timer run until the RTC counter has moved on.
+    stop_unmeasured: AtomicBool,
     queue: Mutex<CriticalSectionRawMutex, RefCell<Queue>>,
 }
 
@@ -132,6 +142,8 @@ embassy_time_driver::time_driver_impl!(static DRIVER: RtcDriver = RtcDriver {
     alarm: Mutex::const_new(CriticalSectionRawMutex::new(), AlarmState::new()),
     #[cfg(feature = "low-power")]
     min_stop_pause: Mutex::const_new(CriticalSectionRawMutex::new(), Cell::new(embassy_time::Duration::from_millis(0))),
+    #[cfg(feature = "low-power")]
+    stop_unmeasured: AtomicBool::new(false),
     queue: Mutex::new(RefCell::new(Queue::new()))
 });
 
@@ -320,8 +332,21 @@ impl super::LPTimeDriver for RtcDriver {
     fn pause_time(&self, cs: CriticalSection) -> Result<(), ()> {
         assert!(regs_gp16().cr1().read().cen());
 
+        // The Stop this would repeat did not advance the clock, so entering it again can
+        // only produce the same measurement. Keep the timer running instead, clearing the
+        // flag so the next idle can stop normally. `load`/`store` rather than `swap`: this
+        // runs under `cs`, and Cortex-M0+ has no read-modify-write atomics.
+        if self.stop_unmeasured.load(Ordering::Relaxed) {
+            self.stop_unmeasured.store(false, Ordering::Relaxed);
+            return Err(());
+        }
+
         let time_until_next_alarm = self.time_until_next_alarm(cs);
-        if time_until_next_alarm < self.min_stop_pause.borrow(cs).get() {
+        // A pause shorter than one RTC subsecond tick cannot be measured when it is spent in
+        // Stop, so refuse it whatever `min_stop_pause` says: that is the floor of what this
+        // time driver can account for, not a policy.
+        let min_stop_pause = self.min_stop_pause.borrow(cs).get().max(crate::rtc::subsecond_period());
+        if time_until_next_alarm == embassy_time::Duration::MIN || time_until_next_alarm < min_stop_pause {
             Err(())
         } else {
             crate::rtc::start_wakeup_alarm(cs, time_until_next_alarm, embassy_time::Instant::from_ticks(self.now()));
@@ -335,8 +360,13 @@ impl super::LPTimeDriver for RtcDriver {
         let r = regs_gp16();
         assert!(!r.cr1().read().cen());
 
+        let before = self.now();
         let now = crate::rtc::stop_wakeup_alarm(cs);
-        self.set_time(now.map_or(self.now(), |now| now.as_ticks()), cs);
+        // `set_time` clamps to `max(before, now)`, so when the RTC reading does not get past
+        // `before` the clock stands still and another Stop would measure zero again.
+        self.stop_unmeasured
+            .store(now.is_some_and(|now| now.as_ticks() <= before), Ordering::Relaxed);
+        self.set_time(now.map_or(before, |now| now.as_ticks()), cs);
 
         // The restored period and counter already account for any pending rollover.
         // Clear its flags while the timer is stopped, preserving the alarm flag.

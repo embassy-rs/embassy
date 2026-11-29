@@ -34,6 +34,14 @@ fn subsecond_hz() -> u32 {
     RTC::regs().prer().read().prediv_s() as u32 + 1
 }
 
+/// The duration of one RTC subsecond tick, in embassy-time ticks.
+///
+/// Stop time is reconstructed from the RTC calendar, so a Stop shorter than one tick cannot
+/// be measured, and can be accounted as an arbitrary span.
+pub(crate) fn subsecond_period() -> Duration {
+    Duration::from_ticks((TICK_HZ / subsecond_hz() as u64).max(1))
+}
+
 /// The current time of day, in RTC subsecond ticks.
 fn time_of_day(subsecond_hz: u32) -> u32 {
     let ticks = RtcReader::new().read_regs(|_, tr, ss| {
