@@ -92,7 +92,11 @@ impl<'d, T: Instance> Mce<'d, T> {
         T::regs().eaddr(idx).write(|w| w.set_baddend(end));
         T::regs().regcr(idx).modify(|w| {
             w.set_ctxid(config.context_id);
-            w.set_enc(if config.encrypted { 1 } else { 0 });
+            w.set_enc(if config.encrypted {
+                crate::pac::mce::vals::Enc::Stream
+            } else {
+                crate::pac::mce::vals::Enc::Disable
+            });
             w.set_bren(false);
         });
     }
