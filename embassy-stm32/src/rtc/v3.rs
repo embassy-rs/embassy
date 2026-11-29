@@ -1,4 +1,4 @@
-use stm32_metapac::rtc::vals::{Calp, Calw8, Calw16, Fmt, Key, Osel, Pol, TampalrmType};
+use stm32_metapac::rtc::vals::{Fmt, Key, Osel, Pol, TampalrmType};
 
 use super::RtcCalibrationCyclePeriod;
 use crate::pac::rtc::Rtc;
@@ -76,10 +76,10 @@ impl super::Rtc<'_> {
             rtc.calr().write(|w| {
                 match period {
                     RtcCalibrationCyclePeriod::Seconds8 => {
-                        w.set_calw8(Calw8::EightSeconds);
+                        w.set_calw8(true);
                     }
                     RtcCalibrationCyclePeriod::Seconds16 => {
-                        w.set_calw16(Calw16::SixteenSeconds);
+                        w.set_calw16(true);
                     }
                     RtcCalibrationCyclePeriod::Seconds32 => {
                         // Set neither `calw8` nor `calw16` to use 32 seconds
@@ -99,7 +99,7 @@ impl super::Rtc<'_> {
                     // When the offset is positive (0 to 512), the opposite of
                     // the offset (512 - offset) is masked, i.e. for the
                     // maximum offset (512), 0 pulses are masked.
-                    w.set_calp(Calp::IncreaseFreq);
+                    w.set_calp(true);
                     w.set_calm(512 - clock_drift as u16);
                 } else {
                     // Minimum (about -510.7) rounds to -511.
@@ -108,7 +108,7 @@ impl super::Rtc<'_> {
                     // When the offset is negative or zero (-511 to 0),
                     // the absolute offset is masked, i.e. for the minimum
                     // offset (-511), 511 pulses are masked.
-                    w.set_calp(Calp::NoChange);
+                    w.set_calp(false);
                     w.set_calm(-clock_drift as u16);
                 }
             });
