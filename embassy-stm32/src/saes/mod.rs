@@ -323,6 +323,12 @@ pub struct Saes<'d, T: Instance, M: Mode> {
     dma_out: M::IfAsync<ChannelAndRequest<'d>>,
 }
 
+impl<'d, T: Instance, M: Mode> Drop for Saes<'d, T, M> {
+    fn drop(&mut self) {
+        rcc::disable::<T>();
+    }
+}
+
 impl<'d, T: Instance> Saes<'d, T, Blocking> {
     /// Instantiates, resets, and enables the SAES peripheral.
     pub fn new_blocking<#[cfg(any(rng_wba6, rng_v4))] 'rng, #[cfg(any(rng_wba6, rng_v4))] RM: crate::mode::Mode>(
@@ -360,7 +366,11 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Saes<'d, T
             rcc.cr().modify(|w| w.set_shsion(true));
             while !rcc.cr().read().shsirdy() {}
         }
-        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
+        // Re-enable the clock without resetting: the driver saves and restores the
+        // cipher state itself, so a reset here would only discard it. `enable_with_cs`
+        // (unlike the `_no_refcount` variant) also re-acquires the Stop blocker, so
+        // the matching `Drop` releases exactly what this acquired.
+        critical_section::with(|cs| rcc::enable_with_cs::<T>(cs));
         wait_ready(T::regs());
 
         Self {
@@ -372,6 +382,8 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Saes<'d, T
     }
 
     fn suspend(self) -> Self::InternalState {
+        // `self` is dropped at the end of this function; its `Drop` impl gates the
+        // peripheral clock and releases the low-power Stop blocker.
         unsafe { self._peripheral.clone_unchecked() }
     }
 }

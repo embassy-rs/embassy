@@ -502,6 +502,11 @@ pub unsafe fn sleep(cs: CriticalSection) {
 
     if stop {
         exit_stop(cs);
+
+        // The RNG is clocked without a Stop blocker, so it may have lost its
+        // state. The next `embassy-crypto-rng` draw reinitializes it.
+        #[cfg(feature = "embassy-crypto-rng")]
+        crate::rng::driver::on_stop_exit();
     }
 
     #[cfg(stm32wba)]

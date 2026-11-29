@@ -314,6 +314,12 @@ pub struct Hash<'d, T: Instance, M: Mode> {
     next_id: u32,
 }
 
+impl<'d, T: Instance, M: Mode> Drop for Hash<'d, T, M> {
+    fn drop(&mut self) {
+        rcc::disable::<T>();
+    }
+}
+
 /// Returns the number of CSR registers that must be saved/restored
 /// for the given algorithm and HMAC mode.
 const fn csr_count(algo: Algorithm, hmac: bool) -> usize {
@@ -1056,11 +1062,13 @@ impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
 
     fn resume(state: Self::InternalState) -> Self {
         // Re-enable the clock without resetting: the peripheral context is
-        // saved/restored through CSR registers by the driver, and the clock
-        // is never gated on suspend, so a reset here only clobbers live state
-        // (forcing a full CSR restore) and stalls the bus matrix if the core
-        // is mid-digest. Measured: ~90-230k cycles per call on H7.
-        critical_section::with(rcc::enable_with_cs_no_refcount::<HASH>);
+        // saved/restored through CSR registers by the driver, so a reset here
+        // would only clobber live state (forcing a full CSR restore) and stall
+        // the bus matrix if the core is mid-digest. Measured: ~90-230k cycles
+        // per call on H7. `enable_with_cs` (unlike the `_no_refcount` variant)
+        // also re-acquires the Stop blocker, so the matching `Drop` releases
+        // exactly what this acquired.
+        critical_section::with(rcc::enable_with_cs::<HASH>);
 
         Self {
             _peripheral: unsafe { core::mem::transmute(()) },
@@ -1073,6 +1081,8 @@ impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
     }
 
     fn suspend(self) -> Self::InternalState {
+        // `self` is dropped at the end of this function; its `Drop` impl gates the
+        // peripheral clock and releases the low-power Stop blocker.
         (self.current_id, self.next_id)
     }
 }
