@@ -494,14 +494,6 @@ fn main() {
             });
         }
 
-        if regs.kind == "lptim" && regs.version == "n6" {
-            panic!(
-                "{time_driver_singleton} does not support use as a time driver on this chip yet: N6's LPTIM \
-                 register layout (split isr_output/dier_output/icr_output registers) and RCC clock-mux \
-                 selection are not yet implemented for the time driver. Select a TIM-based time driver \
-                 (e.g. time-driver-any) instead."
-            );
-        }
         let irqs: BTreeSet<_> = p
             .interrupts
             .iter()

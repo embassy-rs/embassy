@@ -1,6 +1,6 @@
 //! Low-level timer driver.
 
-use crate::lptim::vals;
+use crate::pac::lptim::vals;
 
 pub enum Prescaler {
     Div1,
