@@ -36,6 +36,8 @@ cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --fe
 cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --features stm32f103c8,time-driver-any,test --lib usb::
 cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --features stm32l476rg,time-driver-any,test --lib lcd::
 
+cargo test --manifest-path ./cyw43/Cargo.toml --features log,host-auth
+
 cargo test --manifest-path ./embassy-net-adin1110/Cargo.toml
 cargo test --manifest-path ./embassy-net-adin1110/Cargo.toml --no-default-features --features tc6,packetmeta-id
 cargo test --manifest-path ./embassy-crypto-rustcrypto/Cargo.toml --features all
