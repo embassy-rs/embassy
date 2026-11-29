@@ -3390,7 +3390,7 @@ fn main() {
                 let (base, end) = sram4_params.take().unwrap();
                 sram4_params.replace((base + 24, end));
                 ringbuffer_arms.extend(quote! {
-                    DmaChannel::#ch_name => &mut *(#base as *core::mem::MaybeUninit<crate::dma::Table<crate::dma::LinearItem, 1>>),
+                    DmaChannel::#ch_name => &mut *(#base as *mut core::mem::MaybeUninit<crate::dma::Table<crate::dma::LinearItem, 1>>),
                 });
             } else {
                 ringbuffer_statics.extend(quote! {
