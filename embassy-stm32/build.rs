@@ -2834,7 +2834,7 @@ fn main() {
     }) {
         for e in psc_enums.iter() {
             fn is_adc_name(e: &str) -> bool {
-                matches!(e, "Presc" | "Adc4Presc" | "Adcpre")
+                matches!(e, "Presc" | "Adcpre")
             }
 
             fn is_rcc_name(e: &str) -> bool {

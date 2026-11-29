@@ -13,7 +13,7 @@ use super::{
     SyncDiv, WatchdogChannels,
 };
 use crate::pac::adc::Adc3 as Regs;
-use crate::pac::adc::vals::{Adc3Dmacfg, Adc3Ovsr, Adc3Res, Adc3SampleTime, Exten, Rovsm, Trovs};
+use crate::pac::adc::vals::{Adc3Res, Adc3SampleTime, Dmacfg, Exten, Ovsr, Rovsm, Trovs};
 use crate::pac::adccommon::AdcCommon;
 use crate::pac::adccommon::vals::{Ckmode, Presc};
 use crate::time::Hertz;
@@ -283,8 +283,8 @@ impl AdcRegs for Regs {
             let dfsdm_cont = false;
             w.set_dmaen(!matches!(mode, ConversionMode::NoDma) && !dfsdm);
             w.set_dmacfg(match mode {
-                ConversionMode::Repeated(_) => Adc3Dmacfg::Circular,
-                _ => Adc3Dmacfg::OneShot,
+                ConversionMode::Repeated(_) => Dmacfg::Circular,
+                _ => Dmacfg::OneShot,
             });
             w.set_dfsdmcfg(dfsdm);
             w.set_cont(matches!(mode, ConversionMode::Repeated(None)) || dfsdm_cont);
@@ -506,7 +506,7 @@ fn set_oversampling(regs: Regs, oversampling: Option<Oversampling>) {
         Some(o) => {
             assert!(o.ratio.log2() <= 8, "this ADC oversamples by at most 256");
             assert!(o.shift <= 8, "oversampling shift must be at most 8");
-            w.set_ovsr(Adc3Ovsr::from_bits(o.ratio.log2() - 1));
+            w.set_ovsr(Ovsr::from_bits(o.ratio.log2() - 1));
             w.set_ovss(o.shift);
             w.set_trovs(if o.triggered {
                 Trovs::Triggered

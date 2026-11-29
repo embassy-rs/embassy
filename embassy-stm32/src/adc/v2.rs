@@ -26,10 +26,7 @@ use crate::pac::adc::vals::Ovsr;
 #[cfg(all(adc_presc_full, not(adc_v2_u5)))]
 use crate::pac::adc::vals::Presc;
 #[cfg(adc_v2_u5)]
-use crate::pac::adc::vals::{
-    Adc4Align as Align, Adc4Dmacfg as Dmacfg, Adc4Exten as Exten, Adc4Ovsr as Ovsr, Adc4Presc as Presc, Adc4Res as Res,
-    Adc4SampleTime as SampleTime, Adc4Scandir as Scandir,
-};
+use crate::pac::adc::vals::{Adc4Res as Res, Adc4SampleTime as SampleTime, Align, Dmacfg, Exten, Ovsr, Presc, Scandir};
 #[cfg(not(adc_v2_u5))]
 use crate::pac::adc::vals::{Align, Dmacfg, Exten, Res, SampleTime, Scandir};
 use crate::time::Hertz;
@@ -582,17 +579,20 @@ impl AdcRegs for Regs {
             self.ccr().modify(|w| match channel {
                 InternalChannel::VrefInt => w.set_vrefen(enable),
                 InternalChannel::Temperature => w.set_tsen(enable),
-                #[cfg(not(adc_v2_l0))]
+                #[cfg(not(any(adc_v2_l0, adc_v2_wba)))]
                 InternalChannel::Vbat => w.set_vbaten(enable),
-                #[cfg(any(adc_v2_u5, adc_v2_wba))]
+                #[cfg(adc_v2_u5)]
                 InternalChannel::VddCore => w.set_vddcoren(enable),
-                #[cfg(any(adc_v2_u5, adc_v2_wba))]
+                #[cfg(adc_v2_u5)]
                 InternalChannel::Dac(_) => {}
+                // The WBA has no switches for these: they are reached by selecting the channel.
+                #[cfg(adc_v2_wba)]
+                InternalChannel::Vbat | InternalChannel::VddCore => {}
                 #[allow(unreachable_patterns)]
                 _ => panic!("internal channel not available on this ADC"),
             })
         });
-        #[cfg(any(adc_v2_u5, adc_v2_wba))]
+        #[cfg(adc_v2_u5)]
         if let InternalChannel::Dac(channel) = channel {
             self.or().modify(|w| w.set_chn21sel(channel == 1));
         }
@@ -695,6 +695,8 @@ impl AdcRegs for Regs {
 }
 
 #[cfg(adc_oversampler)]
+use crate::pac::adc::vals::Trovs;
+#[cfg(adc_oversampler)]
 fn set_oversampling(regs: Regs, oversampling: Option<Oversampling>) {
     regs.cfgr2().modify(|w| match oversampling {
         None => w.set_ovse(false),
@@ -705,7 +707,11 @@ fn set_oversampling(regs: Regs, oversampling: Option<Oversampling>) {
             assert!(o.shift <= 8, "oversampling shift must be at most 8");
             w.set_ovsr(Ovsr::from_bits(o.ratio.log2() - 1));
             w.set_ovss(o.shift);
-            w.set_tovs(o.triggered);
+            w.set_tovs(if o.triggered {
+                Trovs::Triggered
+            } else {
+                Trovs::Automatic
+            });
             w.set_ovse(true);
         }
     });
