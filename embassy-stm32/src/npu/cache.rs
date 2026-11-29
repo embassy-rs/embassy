@@ -16,6 +16,7 @@
 //! ST examples.
 
 use crate::pac;
+use crate::pac::cacheaxi::vals::Cachecmd;
 
 /// Raw `(CR1, SR)` state for one-time bring-up diagnostics.
 pub fn npu_cache_debug_state() -> (u32, u32) {
@@ -85,10 +86,10 @@ pub fn npu_cache_invalidate() {
     pac::CACHEAXI.fcr().write(|w| w.set_cbsyendf(true));
 }
 
-const CMD_CLEAN: u8 = 0b01;
-const CMD_CLEAN_INVALIDATE: u8 = 0b11;
+const CMD_CLEAN: Cachecmd = Cachecmd::CleanRange;
+const CMD_CLEAN_INVALIDATE: Cachecmd = Cachecmd::CleanAndInvalidateRange;
 
-fn npu_cache_command(cmd: u8, start: u32, len: u32) {
+fn npu_cache_command(cmd: Cachecmd, start: u32, len: u32) {
     if len == 0 {
         return;
     }
