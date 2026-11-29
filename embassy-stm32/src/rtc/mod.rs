@@ -7,7 +7,7 @@ pub use self::datetime::RawDateTime;
 #[cfg(feature = "jiff")]
 pub use self::datetime::{InvalidDateTimeError, OutOfRangeError};
 #[cfg(all(feature = "low-power", not(feature = "_lp-time-driver")))]
-pub(crate) use self::low_power::{start_wakeup_alarm, stop_wakeup_alarm};
+pub(crate) use self::low_power::{start_wakeup_alarm, stop_wakeup_alarm, subsecond_period};
 use crate::pac::rtc::regs::{Dr, Tr};
 use crate::time::Hertz;
 
