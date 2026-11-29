@@ -13,6 +13,10 @@ use embassy_stm32::rtc::{RawDateTime, Rtc, RtcConfig};
 use embassy_time::Timer;
 use jiff::civil::date;
 
+// The deadline includes flashing, which takes up to about 10 s on the L073.
+#[cfg(from_flash)]
+teleprobe_meta::timeout!(30);
+
 #[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut config = config();
