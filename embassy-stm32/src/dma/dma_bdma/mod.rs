@@ -404,7 +404,7 @@ mod mdma_only {
                 Burst::Incr32 => vals::Burst::Incr32,
                 Burst::Incr64 => vals::Burst::Incr64,
                 Burst::Incr128 => vals::Burst::Incr128,
-                Burst::Incr256 => vals::Burst::Incr256,
+                Burst::Incr256 => panic!("MDMA bursts are at most 128 beats"),
             }
         }
     }

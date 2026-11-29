@@ -9,9 +9,11 @@ use core::task::{Context, Poll};
 
 use embassy_sync::waitqueue::AtomicWaker;
 use linked_list::{LinkedListItem, Table};
-#[cfg(not(lpdma))]
+// The GPDMA registers are a superset of the LPDMA ones, so chips with both use the GPDMA types
+// for every channel and skip the GPDMA-only fields on LPDMA channels.
+#[cfg(gpdma)]
 use pac::gpdma::{Channel as BaseChannel, Gpdma as BaseRegs, vals};
-#[cfg(lpdma)]
+#[cfg(not(gpdma))]
 use pac::lpdma::{Channel as BaseChannel, Lpdma as BaseRegs, vals};
 
 use super::word::{Word, WordSize};
@@ -71,6 +73,17 @@ impl DmaInfo {
         }
     }
 
+    /// Whether this is a GPDMA (or HPDMA), with the DREQ, TR3 and BR2 fields and 2D support.
+    #[cfg(gpdma)]
+    const fn is_gpdma(&self) -> bool {
+        match self {
+            #[cfg(gpdma)]
+            Self::Gpdma(_) => true,
+            #[cfg(lpdma)]
+            Self::Lpdma(_) => false,
+        }
+    }
+
     const fn ch(&self, n: usize) -> BaseChannel {
         unsafe {
             match self {
@@ -120,7 +133,7 @@ pub enum Priority {
 impl From<Priority> for vals::Prio {
     fn from(value: Priority) -> Self {
         match value {
-            Priority::Low => vals::Prio::LowWithLowhWeight,
+            Priority::Low => vals::Prio::LowWithLowWeight,
             Priority::Medium => vals::Prio::LowWithMidWeight,
             Priority::High => vals::Prio::LowWithHighWeight,
             Priority::VeryHigh => vals::Prio::High,
@@ -478,7 +491,10 @@ impl Default for TransferOptions {
             complete_transfer_ir: true,
             #[cfg(stm32n6)]
             secure: true,
+            #[cfg(gpdma)]
             packing: vals::Pam::Pack,
+            #[cfg(not(gpdma))]
+            packing: vals::Pam::ZeroExtendOrLeftTruncate,
 
             #[cfg(not(stm32c5))]
             burst_length: Burst::_1Beats,
@@ -788,19 +804,29 @@ impl<'d> Channel<'d> {
                     // widths differ. The default (zero-extend / left-truncate) sends
                     // one source beat per destination beat, which silently corrupts
                     // mixed-width transfers.
+                    // The LPDMA cannot pack: only the extend/truncate bit exists.
                     if src_size != dst_size {
-                        w.set_pam(options.packing);
+                        w.set_pam(pac::lpdma::vals::Pam::from_bits(options.packing.to_bits() & 1));
                     }
                 });
             }
         }
 
         ch.tr2().write(|w| {
-            w.set_dreq(match dir {
-                Dir::MemoryToPeripheral => vals::Dreq::DestinationPeripheral,
-                Dir::PeripheralToMemory => vals::Dreq::SourcePeripheral,
+            let dreq = match dir {
+                Dir::MemoryToPeripheral => true,
+                Dir::PeripheralToMemory => false,
                 Dir::MemoryToMemory => panic!("memory-to-memory transfers not implemented for GPDMA"),
-            });
+            };
+            #[cfg(gpdma)]
+            if info.dma.is_gpdma() {
+                w.set_dreq(if dreq {
+                    vals::Dreq::DestinationPeripheral
+                } else {
+                    vals::Dreq::SourcePeripheral
+                });
+            }
+            let _ = dreq;
             w.set_breq(options.request_mode.into());
             w.set_reqsel(request);
             w.set_tcem(options.transfer_complete_mode.into());
@@ -810,7 +836,10 @@ impl<'d> Channel<'d> {
                 w.set_trigm(trigger.mode.into());
             }
         });
-        ch.tr3().write(|_| {}); // no address offsets.
+        #[cfg(gpdma)]
+        if info.dma.is_gpdma() {
+            ch.tr3().write(|_| {}); // no address offsets.
+        }
         ch.br1().write(|w| w.set_bndt(bndt));
 
         ch.sar().write_value(src_addr as _);
@@ -885,17 +914,23 @@ impl<'d> Channel<'d> {
             w.set_ub1(true);
             w.set_usa(true);
             w.set_uda(true);
+            #[cfg(gpdma)]
             if is_2d {
                 w.set_ut3(true);
                 w.set_ub2(true);
             }
+            #[cfg(not(gpdma))]
+            let _ = is_2d;
             w.set_ull(true);
 
             // Lower two bits are ignored: 32 bit aligned.
             w.set_la(first_offset >> 2);
         });
 
-        ch.tr3().write(|_| {}); // no address offsets.
+        #[cfg(gpdma)]
+        if info.dma.is_gpdma() {
+            ch.tr3().write(|_| {}); // no address offsets.
+        }
 
         ch.cr().write(|w| {
             w.set_prio(options.priority.into());
