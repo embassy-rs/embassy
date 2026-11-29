@@ -2263,10 +2263,6 @@ fn main() {
         let mut adc_pairs: BTreeMap<u8, (Option<Ident>, Option<Ident>)> = BTreeMap::new();
         let mut seen_lcd_seg_pins = HashSet::new();
 
-        if matches!(regs.kind, "hash") && chip_name.starts_with("stm32c5") {
-            continue;
-        }
-
         if let Some(peri) = p.name.strip_prefix("SPI")
             && peripheral_map.contains_key(format!("I2S{}", peri).as_str())
         {
@@ -2682,10 +2678,6 @@ fn main() {
 
     let mut has_dfsdm_adc = false;
     for (p, regs) in &peripheral_list {
-        if matches!(regs.kind, "hash") && chip_name.starts_with("stm32c5") {
-            continue;
-        }
-
         if regs.kind == "dfsdm" {
             g.extend(dfsdm_codegen::gen_instance(p.name, regs.block));
             if dfsdm_codegen::parse(regs.block).map_or(false, |s| s.adc) {

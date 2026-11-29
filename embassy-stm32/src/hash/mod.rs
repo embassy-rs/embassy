@@ -11,6 +11,7 @@ use core::task::Poll;
 use embassy_hal_internal::PeripheralType;
 use embassy_sync::waitqueue::AtomicWaker;
 use stm32_metapac::hash::regs::*;
+use stm32_metapac::hash::vals;
 
 #[cfg(any(hash_v2, hash_v3, hash_v4))]
 use crate::dma::ChannelAndRequest;
@@ -383,30 +384,15 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
     {
         // Batch configure the control register.
         let mut cr = Cr(0);
-        cr.set_datatype(format as u8);
+        cr.set_datatype(vals::Datatype::from_bits(format as u8));
 
         // Select the algorithm.
         #[cfg(hash_v1)]
         if A::ALGORITHM == Algorithm::MD5 {
-            cr.set_algo(true);
+            cr.set_algo(vals::Algo::Md5);
         }
-
-        #[cfg(hash_v2)]
-        {
-            let mut algo0 = false;
-            let mut algo1 = false;
-            if A::ALGORITHM == Algorithm::MD5 || A::ALGORITHM == Algorithm::SHA256 {
-                algo0 = true;
-            }
-            if A::ALGORITHM == Algorithm::SHA224 || A::ALGORITHM == Algorithm::SHA256 {
-                algo1 = true;
-            }
-            cr.set_algo0(algo0);
-            cr.set_algo1(algo1);
-        }
-
-        #[cfg(any(hash_v3, hash_v4))]
-        cr.set_algo(A::ALGORITHM as u8);
+        #[cfg(not(hash_v1))]
+        cr.set_algo(vals::Algo::from_bits(A::ALGORITHM as u8));
 
         let mut hmac_key = <A::KeyBuffer>::new();
         let mut long_hmac_key = false;
@@ -447,7 +433,7 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
 
         // Configure HMAC mode with the normalized key.
         if H::HMAC {
-            cr.set_mode(true);
+            cr.set_mode(vals::Mode::Hmac);
         }
 
         cr.set_init(true);
@@ -656,7 +642,7 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
 
         // Same algorithm and data type as the context, but a plain hash.
         let mut cr = Cr(ctx.cr);
-        cr.set_mode(false);
+        cr.set_mode(vals::Mode::Hash);
         cr.set_init(true);
 
         // One block of padded key, followed by the inner digest.

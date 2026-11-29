@@ -231,6 +231,9 @@ Crypto:
 - feat: stm32/hash, stm32/aes, stm32/cryp: the `embassy-crypto` drivers are now registered per operation behind `embassy-crypto-<operation>` features (`embassy-crypto-sha256`, `embassy-crypto-aes128-gcm`, ...) instead of unconditionally.
 - feat: stm32/aes: enable the driver on STM32U3 and STM32U5
 - feat: stm32/aes f423, l4, l4+: support 256-bit keys, GCM, GMAC and CCM.
+- feat: stm32/hash: enable the driver on STM32C5 and STM32H7P.
+- feat: stm32/saes: enable the driver on STM32H7R/S.
+- change: stm32/cryp h7a3, h7b0, h7b3, n6: the DES and TDES ciphers are removed; this CRYP has no DES (breaking change).
 
 CAN:
 - fix: stm32/fdcan: `set_bitrate` and `set_fd_data_bitrate` accepted prescalers up to 1024, the bxCAN limit, but NBRP holds 1 to 512 and DBRP 1 to 32, so a larger prescaler was cut to its low bits and the bus ran at a different bitrate (10 kbit/s nominal at a 100 MHz kernel clock became 55.3 kbit/s). They now fail like any other unreachable bitrate. The largest valid values of a `NominalBitTiming` or `DataBitTiming` (prescaler 512 or 32, and so on) no longer overflow when they are written.

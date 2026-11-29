@@ -217,7 +217,7 @@ pub mod gfxmmu;
 pub mod gfxtim;
 #[cfg(gpu2d)]
 pub mod gpu2d;
-#[cfg(all(hash, not(stm32c5)))]
+#[cfg(hash)]
 pub mod hash;
 #[cfg(hrtim)]
 pub mod hrtim;
