@@ -193,6 +193,9 @@ fn main() {
     };
 
     let has_bkpsram = memory.iter().any(|m| m.name == "BKPSRAM");
+    let mut sram4_params = memory.iter().find(|m| m.name == "SRAM4").map(|m| {
+        (m.address, m.address + m.size)
+    });
 
     // ========
     // Generate singletons
@@ -209,6 +212,12 @@ fn main() {
     if has_bkpsram {
         singletons.push("BKPSRAM".to_string());
         cfgs.enable("backup_sram")
+    }
+
+    cfgs.declare("sram4");
+    if chip_name.starts_with("stm32u5") && sram4_params.is_some() {
+        singletons.push("SRAM4".to_string());
+        cfgs.enable("sram4");
     }
 
     // SDMMC v3 + `time` feature: enables UHS-I 1.8V signalling support.
@@ -3377,13 +3386,21 @@ fn main() {
             let ch_name = format_ident!("{}", ch.name);
             let static_name = format_ident!("_RINGBUFFER_TABLE_{}", ch.name);
 
-            ringbuffer_statics.extend(quote! {
-                static #static_name: crate::dma::RingbufferTableSlot = crate::dma::RingbufferTableSlot::new();
-            });
+            if sram4_params.is_some() && bi.kind == "lpdma" {
+                let (base, end) = sram4_params.take().unwrap();
+                sram4_params.replace((base + 24, end));
+                ringbuffer_arms.extend(quote! {
+                    DmaChannel::#ch_name => &mut *(#base as *core::mem::MaybeUninit<crate::dma::Table<crate::dma::LinearItem, 1>>),
+                });
+            } else {
+                ringbuffer_statics.extend(quote! {
+                    static #static_name: crate::dma::RingbufferTableSlot = crate::dma::RingbufferTableSlot::new();
+                });
+                ringbuffer_arms.extend(quote! {
+                    DmaChannel::#ch_name => #static_name.get_mut(),
+                });
+            }
 
-            ringbuffer_arms.extend(quote! {
-                DmaChannel::#ch_name => #static_name.get_mut(),
-            });
         }
     }
 
@@ -3434,6 +3451,12 @@ fn main() {
         g.extend(quote!(
             pub const BKPSRAM_BASE: usize = #bkpsram_base;
             pub const BKPSRAM_SIZE: usize = #bkpsram_size;
+        ));
+    }
+
+    if let Some((start, end)) = sram4_params {
+        g.extend(quote!(
+            pub const MEMORY_REGION_SRAM4: core::ops::Range<u32> = #start..#end;
         ));
     }
 
