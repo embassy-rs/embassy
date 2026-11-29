@@ -188,8 +188,7 @@ fn crs_sync_from<T: Instance>() {
     use crate::pac::CRS;
     use crate::pac::crs::vals::Syncsrc;
 
-    // 0b11 is not in the SVD, so the PAC calls it `_RESERVED_3`.
-    let other_port = Syncsrc::_RESERVED_3;
+    let other_port = Syncsrc::SyncIn3;
     // On H7 0b10 is the OTG_HS port, on H7RS it is the OTG_FS one.
     let hs_is_default = !cfg!(stm32h7rs);
     let src = if T::HIGH_SPEED == hs_is_default {
