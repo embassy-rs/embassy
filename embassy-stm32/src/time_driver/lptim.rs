@@ -306,6 +306,10 @@ impl RtcDriver {
                 #[cfg(time_driver_lptim3)]
                 crate::pac::RCC.apb3stpenr().modify(|w| w.set_lptim3stpen(true));
             }
+            // WBA has no autonomous-mode bit, but the LPTIM APB*SMENR bit must
+            // be set for its interrupt to wake the core from Stop.
+            #[cfg(stm32wba)]
+            T::RCC_INFO.enable_stop_clock();
         }
     }
 

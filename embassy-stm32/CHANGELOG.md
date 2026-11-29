@@ -13,6 +13,8 @@ NPU:
 - change: stm32/npu: `EpochBlock` has a `streng_mask` field. `hw`, `hw_with`, and `sw` set it to 0. A struct literal must include it.
 
 Low-power:
+- feat: stm32/low-power: expose the metapac `PeripheralRcc::stop_enable` bit (`*SMENR`/`*LPENR`/`*STPENR`) through `RccInfo::enable_stop_clock`/`disable_stop_clock`.
+- fix: stm32/low-power (WBA): the LPTIM time driver, LPUART1 Stop wake, and I2C3 `listen_low_power` now set the peripheral's Stop-mode clock enable bit. Previously they armed the wake source (`UESM`/`WUPEN`/the LPTIM interrupt) but never enabled the clock in Stop, so they could not wake and the executor hung.
 - change: stm32/low-power: `Config::min_stop_pause` defaults to `Duration::from_micros(0)` instead of 250 ms, so the executor enters Stop whenever the next alarm allows it, whatever the pause length. Raise it to bias towards lower power, and hold a `WakeGuard` around a region whose timing must be precise instead of tuning this value.
 - fix: stm32/low-power (TIM+RTC time driver): a pause shorter than one RTC subsecond tick is no longer spent in Stop, and a Stop that comes back without advancing the clock is not retried. Neither can be measured from the RTC calendar, and one such Stop was accounted as ~100 ms: a 100 ms sleep took 199 ms on STM32G4 and failed the `timer` HIL test.
 

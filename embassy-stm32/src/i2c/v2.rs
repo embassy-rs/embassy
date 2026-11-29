@@ -109,6 +109,11 @@ pub(crate) unsafe fn on_interrupt<T: Instance>() {
     }
 
     critical_section::with(|_| {
+        // Pair with `listen_low_power`'s `enable_stop_clock`.
+        #[cfg(feature = "low-power")]
+        if cr1.wupen() {
+            T::info().rcc.disable_stop_clock();
+        }
         regs.cr1().modify(|w| {
             w.set_addrie(false);
             w.set_stopie(false);
@@ -2548,6 +2553,12 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     #[cfg(feature = "low-power")]
     pub async fn listen_low_power(&mut self) -> Result<SlaveCommand, Error> {
         let state = self.state;
+        debug_assert!(
+            self.info.rcc.has_stop_clock(),
+            "this I2C instance has no Stop-mode clock enable"
+        );
+        // Keep the peripheral clock available in Stop so the address match can wake us.
+        self.info.rcc.enable_stop_clock();
         self.info.regs.cr1().set_bits(|reg| {
             reg.set_wupen(true);
             reg.set_addrie(true);
@@ -2558,6 +2569,16 @@ impl<'d> I2c<'d, Async, MultiMaster> {
             self.info.regs.cr1().read().wupen() || self.info.regs.isr().read().addr(),
             "this I2C instance does not support wakeup from Stop mode"
         );
+
+        // Release the Stop clock if the future is dropped before the address match.
+        let info = self.info;
+        let _on_drop = DropGuard::new((), move |()| {
+            info.regs.cr1().modify(|w| {
+                w.set_wupen(false);
+                w.set_addrie(false);
+            });
+            info.rcc.disable_stop_clock();
+        });
 
         poll_fn(|cx| {
             state.waker.register(cx.waker());

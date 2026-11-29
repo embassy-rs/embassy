@@ -1072,7 +1072,7 @@ impl<'d> UartRx<'d, Async> {
     fn can_stop(&self) -> bool {
         #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
         {
-            (self.info.kernel_clock_survives_stop)()
+            (self.info.kernel_clock_survives_stop)() && self.info.rcc.has_stop_clock()
         }
         #[cfg(not(all(feature = "low-power", any(usart_v3, usart_v4))))]
         {
@@ -1149,6 +1149,8 @@ impl<'d> UartRx<'d, Async> {
         }
 
         // make sure USART state is restored to neutral state when this future is dropped
+        #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
+        let info = self.info;
         let on_drop = DropGuard::new((), move |()| {
             // clear all interrupts and DMA Rx Request
             r.cr1().clear_bits(|w| {
@@ -1169,6 +1171,10 @@ impl<'d> UartRx<'d, Async> {
                 #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
                 w.set_wufie(false);
             });
+
+            // Pair with the `enable_stop_clock` in the Stop-wake branch below.
+            #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
+            info.rcc.disable_stop_clock();
         });
 
         let buffer_len = buffer.len();
@@ -1214,6 +1220,8 @@ impl<'d> UartRx<'d, Async> {
                     w.set_eie(true);
                     w.set_wufie(true);
                 });
+                // Keep the peripheral clock available in Stop so WUF/RXNE can wake us.
+                self.info.rcc.enable_stop_clock();
                 r.cr1().set_bits(|w| {
                     w.set_uesm(true);
                     w.set_rxneie(true);
@@ -1244,6 +1252,7 @@ impl<'d> UartRx<'d, Async> {
                     w.set_rxneie(false);
                     w.set_uesm(false);
                 });
+                self.info.rcc.disable_stop_clock();
                 r.cr3().clear_bits(|w| {
                     w.set_wufie(false);
                 });
