@@ -334,9 +334,9 @@ fn init_controller(info: &Info, config: Config) {
 
     regs.timingr1().write(|w| {
         w.set_aval(t.bus_idle);
-        w.set_asncr(t.wait_time);
+        w.set_asncr(crate::pac::i3c::vals::Asncr::from_bits(t.wait_time));
         w.set_free(t.bus_free);
-        w.set_sda_hd(t.sda_hold_1_5);
+        w.set_sda_hd(t.sda_hold_1_5 as u8);
     });
 
     regs.timingr2().write(|w| {
@@ -404,7 +404,7 @@ fn write_ccc_cr(regs: crate::pac::i3c::I3c, ccc: u8, end: u32) {
     regs.cr_alternate().write(|w| {
         w.set_dcnt(0);
         w.set_ccc(ccc);
-        w.set_mtype((MTYPE_CCC >> 27) as u8);
+        w.set_mtype(crate::pac::i3c::vals::Mtype::from_bits((MTYPE_CCC >> 27) as u8));
         w.set_mend(if end == GENERATE_STOP {
             Mend::Stop
         } else {
