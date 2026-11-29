@@ -151,6 +151,12 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
 /// RNG driver.
 pub struct Rng<'d, M: Mode> {
     info: &'static Info,
+    /// Whether this handle enabled the RCC clock with a Stop blocker and must
+    /// release it on drop.
+    ///
+    /// The `embassy-crypto-rng` shared driver enables the clock without a
+    /// blocker, so an idle RNG does not keep the chip out of Stop2.
+    stop_blocker: bool,
     _phantom: PhantomData<(&'d mut (), M)>,
 }
 
@@ -222,6 +228,28 @@ impl<'d, M: Mode> Rng<'d, M> {
 
         let mut random = Self {
             info: T::info(),
+            stop_blocker: true,
+            _phantom: PhantomData,
+        };
+        random.reset();
+
+        random
+    }
+
+    /// Like [`Self::new_inner`], but enables the clock without a Stop blocker.
+    ///
+    /// Used by the `embassy-crypto-rng` shared driver: the RNG stays clocked
+    /// between draws, but an idle RNG must not keep the chip out of Stop mode.
+    #[cfg(all(feature = "embassy-crypto-rng", rng_v1))]
+    fn new_inner_no_blocker<T: Instance>(_inner: Peri<'d, T>) -> Self {
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
+
+        // Verify clock is available
+        T::frequency();
+
+        let mut random = Self {
+            info: T::info(),
+            stop_blocker: false,
             _phantom: PhantomData,
         };
         random.reset();
@@ -238,6 +266,28 @@ impl<'d, M: Mode> Rng<'d, M> {
 
         let mut random = Self {
             info: T::info(),
+            stop_blocker: true,
+            _phantom: PhantomData,
+        };
+        random.reset_with_config(config);
+
+        random
+    }
+
+    /// Like [`Self::new_inner`], but enables the clock without a Stop blocker.
+    ///
+    /// Used by the `embassy-crypto-rng` shared driver: the RNG stays clocked
+    /// between draws, but an idle RNG must not keep the chip out of Stop mode.
+    #[cfg(all(feature = "embassy-crypto-rng", not(rng_v1)))]
+    fn new_inner_no_blocker<T: Instance>(_inner: Peri<'d, T>, config: RngConfig) -> Self {
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
+
+        // Verify clock is available
+        T::frequency();
+
+        let mut random = Self {
+            info: T::info(),
+            stop_blocker: false,
             _phantom: PhantomData,
         };
         random.reset_with_config(config);
@@ -251,6 +301,7 @@ impl<'d, M: Mode> Rng<'d, M> {
 
         let mut random = Self {
             info,
+            stop_blocker: true,
             _phantom: PhantomData,
         };
         random.reset();
@@ -264,6 +315,7 @@ impl<'d, M: Mode> Rng<'d, M> {
 
         let mut random = Self {
             info,
+            stop_blocker: true,
             _phantom: PhantomData,
         };
         random.reset_with_config(config);
@@ -555,7 +607,11 @@ impl<'d, M: Mode> Drop for Rng<'d, M> {
         self.regs().cr().modify(|reg| {
             reg.set_rngen(false);
         });
-        self.info.rcc.disable();
+        // The shared `embassy-crypto-rng` driver enables the clock without a
+        // blocker; only release one if this handle acquired it.
+        if self.stop_blocker {
+            self.info.rcc.disable();
+        }
     }
 }
 
@@ -670,8 +726,15 @@ foreach_interrupt!(
 /// The driver takes the peripheral over on first use and keeps it running:
 /// the PKA needs the RNG for its own initialization, and restarting the RNG
 /// for every draw would discard its conditioning.
+///
+/// Unlike the public [`Rng`] constructors, the driver enables the clock
+/// without a Stop blocker, so an idle RNG does not keep the chip out of Stop2.
+/// When the chip actually enters Stop, `on_stop_exit` marks the RNG invalid
+/// and the next draw reinitializes it.
 #[cfg(feature = "embassy-crypto-rng")]
 pub(crate) mod driver {
+    use core::sync::atomic::{AtomicBool, Ordering};
+
     use embassy_crypto::Error as CryptoError;
     use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
     use embassy_sync::mutex::Mutex;
@@ -687,21 +750,55 @@ pub(crate) mod driver {
 
     static DRIVER: Mutex<CriticalSectionRawMutex, Option<Rng<'static, Blocking>>> = Mutex::new(None);
 
+    /// Set when the chip entered Stop: the RNG state is lost, so the next draw
+    /// must reinitialize it.
+    static RNG_INVALID: AtomicBool = AtomicBool::new(false);
+
     /// Runs `f` on the RNG, starting it first if needed.
     pub(crate) fn with_rng<R>(f: impl FnOnce(&mut Rng<'static, Blocking>) -> R) -> R {
         let mut driver = DRIVER.try_lock().expect("the RNG is in use");
+        let created = driver.is_none();
         let rng = driver.get_or_insert_with(|| {
             let peri = unsafe { Instance::steal() };
             #[cfg(rng_v1)]
             {
-                Rng::new_inner(peri)
+                Rng::new_inner_no_blocker(peri)
             }
             #[cfg(not(rng_v1))]
             {
-                Rng::new_inner(peri, super::RngConfig::default())
+                Rng::new_inner_no_blocker(peri, super::RngConfig::default())
             }
         });
+
+        if created {
+            // A freshly created RNG is already initialized.
+            RNG_INVALID.store(false, Ordering::Relaxed);
+        } else if critical_section::with(|_| {
+            // `swap` needs an atomic RMW, which thumbv6m does not have. The
+            // driver mutex serializes draws; the critical section keeps a
+            // concurrent `on_stop_exit` from being lost.
+            let invalid = RNG_INVALID.load(Ordering::Relaxed);
+            if invalid {
+                RNG_INVALID.store(false, Ordering::Relaxed);
+            }
+            invalid
+        }) {
+            // Stop gated/reset the RNG. Re-enable the clock without taking a
+            // Stop blocker and reinitialize the conditioning.
+            critical_section::with(|cs| crate::rcc::enable_with_cs_no_refcount::<Instance>(cs));
+            #[cfg(rng_v1)]
+            rng.reset();
+            #[cfg(not(rng_v1))]
+            rng.reset_with_config(super::RngConfig::default());
+        }
+
         f(rng)
+    }
+
+    /// Marks the RNG as needing reinitialization after a Stop wake-up.
+    #[cfg(feature = "low-power")]
+    pub(crate) fn on_stop_exit() {
+        RNG_INVALID.store(true, Ordering::Relaxed);
     }
 
     /// Starts the RNG if it is not running yet.

@@ -544,7 +544,33 @@ impl<'a> Control<'a> {
         if auth != ApAuth::Open && (passphrase.len() < MIN_PSK_LEN || passphrase.len() > MAX_PSK_LEN) {
             panic!("Passphrase is too short or too long");
         }
+        self.start_ap_with(ssid, Some(passphrase), auth, channel).await
+    }
 
+    /// Starts a WPA2-PSK access point whose 4-way handshake runs on the host,
+    /// for firmware without an authenticator of its own (no `idauth`, as
+    /// Raspberry Pi's builds for Linux). With such firmware,
+    /// [`Self::start_ap_wpa2`] lets stations associate but never gives them
+    /// keys.
+    ///
+    /// `pmk` is [`crate::wpa2_pmk`] of the passphrase and SSID; it is slow to
+    /// derive, so derive it once. `seed` must be secret and different on every
+    /// start (from a hardware RNG): the handshake nonces and the group key
+    /// come from it.
+    #[cfg(feature = "host-auth")]
+    pub async fn start_ap_wpa2_host_auth(&mut self, ssid: &str, pmk: &[u8; 32], seed: [u8; 32], channel: u8) {
+        let ap_mac = self.address().await;
+        self.ioctl_state.set_host_auth(crate::host_auth::Network {
+            pmk: *pmk,
+            ap_mac,
+            seed,
+        });
+        self.start_ap_with(ssid, None, ApAuth::Wpa2, channel).await
+    }
+
+    /// Starts an access point; `passphrase` is `None` when the host
+    /// authenticates stations.
+    async fn start_ap_with(&mut self, ssid: &str, passphrase: Option<&str>, auth: ApAuth, channel: u8) {
         let (security, mfp, wpa_auth) = match auth {
             ApAuth::Open => (Security::OPEN, MFP_NONE, WPA_AUTH_DISABLED),
             ApAuth::Wpa2 => (Security::WPA2_AES_PSK, MFP_NONE, WPA_AUTH_WPA2_PSK | WPA_AUTH_WPA_PSK),
@@ -594,7 +620,9 @@ impl<'a> Control<'a> {
         // Set WPA authentication
         self.set_iovar_u32x2("bsscfg:wpa_auth", 0, wpa_auth).await;
 
-        if auth != ApAuth::Open {
+        if auth != ApAuth::Open
+            && let Some(passphrase) = passphrase
+        {
             Timer::after_millis(100).await;
 
             match auth {
@@ -997,7 +1025,7 @@ mod psk_event_tests {
     }
 
     fn replay_psk_events(events: &[(u32, u32)]) -> Poll<Result<(), JoinError>> {
-        let mut state = crate::State::new();
+        let mut state: crate::State = crate::State::new();
         let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
 
         let mut control = Control::new(
@@ -1068,7 +1096,7 @@ mod psk_event_tests {
         // Cover cancellation before sending configuration, after sending it,
         // and while waiting for association events.
         for phase in 0..3 {
-            let mut state = crate::State::new();
+            let mut state: crate::State = crate::State::new();
             let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
             let mut control = Control::new(
                 runner.state_runner(),
@@ -1107,7 +1135,7 @@ mod psk_event_tests {
     #[test]
     fn failed_join_is_cleaned_up_on_retry() {
         for status in [EStatus::NO_NETWORKS, EStatus::FAIL] {
-            let mut state = crate::State::new();
+            let mut state: crate::State = crate::State::new();
             let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
             let mut control = Control::new(
                 runner.state_runner(),
@@ -1137,7 +1165,7 @@ mod psk_event_tests {
 
     #[test]
     fn successful_join_does_not_require_retry_cleanup() {
-        let mut state = crate::State::new();
+        let mut state: crate::State = crate::State::new();
         let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
         let mut control = Control::new(
             runner.state_runner(),
@@ -1159,7 +1187,7 @@ mod psk_event_tests {
 
     #[test]
     fn explicit_leave_clears_cleanup_only_after_completion() {
-        let mut state = crate::State::new();
+        let mut state: crate::State = crate::State::new();
         let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
         let mut control = Control::new(
             runner.state_runner(),
@@ -1214,7 +1242,7 @@ mod scan_cancellation_tests {
 
     #[test]
     fn dropping_scan_startup_cleans_events_and_allows_a_fresh_scan() {
-        let mut state = crate::State::new();
+        let mut state: crate::State = crate::State::new();
         let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
         let mut control = Control::new(
             runner.state_runner(),

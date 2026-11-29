@@ -51,6 +51,9 @@ pub struct IoctlState {
     /// Request data while an ioctl is pending or sent, response data once done.
     buf: RefCell<[u8; MAX_IOCTL_LEN]>,
     wakers: RefCell<Wakers>,
+    /// A network for the runner's host-side authenticator, from `Control`.
+    #[cfg(feature = "host-auth")]
+    host_auth: RefCell<Option<crate::host_auth::Network>>,
 }
 
 impl IoctlState {
@@ -59,7 +62,22 @@ impl IoctlState {
             state: Cell::new(IoctlStateInner::Done { resp_len: 0 }),
             buf: RefCell::new([0; MAX_IOCTL_LEN]),
             wakers: RefCell::new(Wakers::new()),
+            #[cfg(feature = "host-auth")]
+            host_auth: RefCell::new(None),
         }
+    }
+
+    /// Hands the runner a network to authenticate stations for.
+    #[cfg(feature = "host-auth")]
+    pub fn set_host_auth(&self, net: crate::host_auth::Network) {
+        *self.host_auth.borrow_mut() = Some(net);
+        self.wake_runner();
+    }
+
+    /// The network `Control` handed over, once.
+    #[cfg(feature = "host-auth")]
+    pub fn take_host_auth(&self) -> Option<crate::host_auth::Network> {
+        self.host_auth.borrow_mut().take()
     }
 
     fn wake_control(&self) {

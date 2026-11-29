@@ -619,11 +619,21 @@ pub struct Cryp<'d, T: Instance, M: Mode> {
     outdma: M::IfAsync<ChannelAndRequest<'d>>,
 }
 
+impl<'d, T: Instance, M: Mode> Drop for Cryp<'d, T, M> {
+    fn drop(&mut self) {
+        rcc::disable::<T>();
+    }
+}
+
 impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Cryp<'d, T, Blocking> {
     type InternalState = Peri<'d, T>;
 
     fn resume(state: Self::InternalState) -> Self {
-        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<peripherals::CRYP>(cs));
+        // Re-enable the clock without resetting: the driver saves and restores the
+        // cipher state itself, so a reset here would only discard it. `enable_with_cs`
+        // (unlike the `_no_refcount` variant) also re-acquires the Stop blocker, so
+        // the matching `Drop` releases exactly what this acquired.
+        critical_section::with(|cs| rcc::enable_with_cs::<T>(cs));
 
         Self {
             _peripheral: state,
@@ -634,6 +644,8 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Cryp<'d, T
     }
 
     fn suspend(self) -> Self::InternalState {
+        // `self` is dropped at the end of this function; its `Drop` impl gates the
+        // peripheral clock and releases the low-power Stop blocker.
         unsafe { self._peripheral.clone_unchecked() }
     }
 }

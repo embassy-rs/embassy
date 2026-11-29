@@ -22,6 +22,10 @@ use crate::structs::*;
 use crate::util::{WriteBuffer, try_until};
 use crate::{Chip, ChipId, Core, RX_BUF_ALIGN, RX_BUF_SIZE, WithContext, events};
 
+/// `wsec_key` flag: the group key that transmits (brcmfmac's `BRCMF_PRIMARY_KEY`).
+#[cfg(feature = "host-auth")]
+const WSEC_KEY_PRIMARY: u32 = 1 << 1;
+
 #[cfg(feature = "firmware-logs")]
 struct LogState {
     addr: u32,
@@ -117,6 +121,13 @@ pub struct Runner<'a, BUS: Bus, CHIP: Chip> {
 
     #[cfg(feature = "bluetooth")]
     pub(crate) bt: Option<crate::bluetooth::BtRunner<'a>>,
+
+    /// The host-side WPA2 authenticator, once `Control` starts an access
+    /// point with it, and what it asked for that is not done yet.
+    #[cfg(feature = "host-auth")]
+    auth: Option<crate::host_auth::Authenticator>,
+    #[cfg(feature = "host-auth")]
+    auth_actions: heapless::Deque<crate::host_auth::Action, 6>,
 }
 
 impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
@@ -149,6 +160,10 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
             log: LogState::default(),
             #[cfg(feature = "bluetooth")]
             bt,
+            #[cfg(feature = "host-auth")]
+            auth: None,
+            #[cfg(feature = "host-auth")]
+            auth_actions: heapless::Deque::new(),
         }
     }
 
@@ -818,6 +833,9 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
             #[cfg(feature = "firmware-logs")]
             self.log_read(&mut buf).await;
 
+            #[cfg(feature = "host-auth")]
+            self.host_auth_work(&mut buf).await;
+
             #[cfg(feature = "bluetooth")]
             if core::future::poll_fn(|cx| {
                 Poll::Ready(self.bt.as_mut().is_some_and(|bt| bt.poll_rx_ready(cx).is_ready()))
@@ -858,7 +876,22 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
                 #[cfg(not(feature = "bluetooth"))]
                 let bt_work = core::future::pending::<Either<(), ()>>();
 
+                #[cfg(not(feature = "host-auth"))]
                 let ev = self.bus.wait_for_event();
+                // Also wake when the authenticator has a message to resend.
+                #[cfg(feature = "host-auth")]
+                let ev = {
+                    let deadline = self.auth.as_ref().and_then(|a| a.next_deadline());
+                    let bus = &mut self.bus;
+                    async move {
+                        match deadline {
+                            Some(at) => {
+                                select(bus.wait_for_event(), embassy_time::Timer::at(at)).await;
+                            }
+                            None => bus.wait_for_event().await,
+                        }
+                    }
+                };
 
                 match select4(select(ioctl, mcast), wifi_tx, bt_work, ev).await {
                     Either4::First(Either::First(PendingIoctl { len, kind, cmd, iface })) => {
@@ -877,57 +910,7 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
                         self.mcast_gen = filter.generation;
                     }
                     Either4::Second(packet) => {
-                        trace!("tx pkt {:02x}", Bytes(&packet[..packet.len().min(48)]));
-
-                        let write_buffer = WriteBuffer::new(&mut buf);
-                        let buf8 = write_buffer.buf();
-
-                        // There MUST be 2 bytes of padding between the SDPCM and BDC headers.
-                        // And ONLY for data packets!
-                        // No idea why, but the firmware will append two zero bytes to the tx'd packets
-                        // otherwise. If the packet is exactly 1514 bytes (the max MTU), this makes it
-                        // be oversized and get dropped.
-                        // WHD adds it here https://github.com/Infineon/wifi-host-driver/blob/c04fcbb6b0d049304f376cf483fd7b1b570c8cd5/WiFi_Host_Driver/src/include/whd_sdpcm.h#L90
-                        // and adds it to the header size her https://github.com/Infineon/wifi-host-driver/blob/c04fcbb6b0d049304f376cf483fd7b1b570c8cd5/WiFi_Host_Driver/src/whd_sdpcm.c#L597
-                        // ¯\_(ツ)_/¯
-                        const PADDING_SIZE: usize = 2;
-                        let total_len = SdpcmHeader::SIZE + PADDING_SIZE + BdcHeader::SIZE + packet.len();
-
-                        let seq = self.sdpcm_seq;
-                        self.sdpcm_seq = self.sdpcm_seq.wrapping_add(1);
-
-                        let sdpcm_header = SdpcmHeader {
-                            len: total_len as u16, // TODO does this len need to be rounded up to u32?
-                            len_inv: !total_len as u16,
-                            sequence: seq,
-                            channel_and_flags: CHANNEL_TYPE_DATA,
-                            next_length: 0,
-                            header_length: (SdpcmHeader::SIZE + PADDING_SIZE) as _,
-                            wireless_flow_control: 0,
-                            bus_data_credit: 0,
-                            reserved: [0, 0],
-                        };
-
-                        let bdc_header = BdcHeader {
-                            flags: BDC_VERSION << BDC_VERSION_SHIFT,
-                            priority: 0,
-                            flags2: 0,
-                            data_offset: 0,
-                        };
-                        trace!("tx {:?}", sdpcm_header);
-                        trace!("    {:?}", bdc_header);
-
-                        buf8[0..SdpcmHeader::SIZE].copy_from_slice(sdpcm_header.to_bytes());
-                        buf8[SdpcmHeader::SIZE + PADDING_SIZE..][..BdcHeader::SIZE]
-                            .copy_from_slice(bdc_header.to_bytes());
-                        buf8[SdpcmHeader::SIZE + PADDING_SIZE + BdcHeader::SIZE..][..packet.len()]
-                            .copy_from_slice(&packet);
-
-                        let total_len = (total_len + 3) & !3; // round up to 4byte
-
-                        trace!("    {:02x}", Bytes(&buf8[..total_len.min(48)]));
-
-                        let _ = self.wlan_write(&mut write_buffer[..total_len]).await;
+                        self.send_data_frame(&packet, &mut buf).await;
                         drop(packet);
                         self.check_status(&mut buf).await;
                     }
@@ -996,22 +979,26 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
                     irq &= !I_HMB_HOST_INT;
                 }
 
-                if irq & FRAME_AVAILABLE_MASK != 0 {
-                    self.check_status(buf).await;
-                }
-
-                // Clear all observed interrupt bits after consuming available frames.
-                // Previous code only cleared `irq & HOSTINTMASK` (0xF0), which left
-                // CYW4373-specific bits (e.g. bit 17 = 0x20000) permanently set,
-                // causing an infinite poll loop with no forward progress.
+                // Clear the observed interrupt bits before consuming the frames,
+                // as brcmfmac does. Clearing them after would also clear the
+                // indication of a frame that arrives while the others are read:
+                // it would sit in the chip unread, and an ioctl waiting for it
+                // would never complete.
                 // Writing the full `irq` (with I_HMB_HOST_INT already masked out by
                 // its handler above) is safe: INT_STATUS is write-1-to-clear, so we
                 // only clear the bits we actually read at the top of this function.
+                // (Clearing only `irq & HOSTINTMASK` (0xF0) left CYW4373-specific
+                // bits, e.g. bit 17 = 0x20000, permanently set: an infinite poll
+                // loop with no forward progress.)
                 if irq != 0 {
                     trace!("clear irq {:08x}", irq);
                     self.bus
                         .bp_write32(self.chip.sdiod_core_base_address() + SDIO_INT_STATUS, irq)
                         .await;
+                }
+
+                if irq & FRAME_AVAILABLE_MASK != 0 {
+                    self.check_status(buf).await;
                 }
             }
             BusType::Spi => {
@@ -1229,6 +1216,21 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
 
                 let event_type = Event::from(event_packet.msg.event_type as u8);
                 let status = EStatus::from(event_packet.msg.status as u8);
+
+                // A station joining or leaving our access point.
+                #[cfg(feature = "host-auth")]
+                if let Some(auth) = &mut self.auth {
+                    let station = event_packet.msg.addr;
+                    match (event_type, status) {
+                        (Event::ASSOC_IND | Event::REASSOC_IND, EStatus::SUCCESS) => {
+                            for action in auth.associated(station, embassy_time::Instant::now()) {
+                                let _ = self.auth_actions.push_back(action);
+                            }
+                        }
+                        (Event::DISASSOC_IND | Event::DEAUTH_IND, _) => auth.disassociated(&station),
+                        _ => {}
+                    }
+                }
                 debug!(
                     "=== EVENT {:?}: {:?} {:02x}",
                     event_type,
@@ -1357,6 +1359,17 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
                 };
                 trace!("rx pkt {:02x}", Bytes(&packet[..packet.len().min(48)]));
 
+                // EAPOL for our access point's authenticator, not the stack.
+                #[cfg(feature = "host-auth")]
+                if let Some(auth) = &mut self.auth
+                    && let Some((station, eapol)) = crate::host_auth::as_eapol(packet)
+                {
+                    for action in auth.eapol(station, eapol, embassy_time::Instant::now()) {
+                        let _ = self.auth_actions.push_back(action);
+                    }
+                    return None;
+                }
+
                 Some(Reception {
                     len: packet.len(),
                     offset: packet.as_ptr() as usize - buf.as_ptr() as usize,
@@ -1410,6 +1423,136 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
             self.inline_ioctl(IoctlType::Set, Ioctl::SetVar, 0, &req, buf).await;
             self.allmulti = filter.overflow;
         }
+    }
+
+    /// Writes an Ethernet frame to the chip as a data packet.
+    async fn send_data_frame(&mut self, packet: &[u8], buf: &mut Aligned<A4, [u8; 4 + 2048]>) {
+        trace!("tx pkt {:02x}", Bytes(&packet[..packet.len().min(48)]));
+
+        let write_buffer = WriteBuffer::new(buf);
+        let buf8 = write_buffer.buf();
+
+        // There MUST be 2 bytes of padding between the SDPCM and BDC headers.
+        // And ONLY for data packets!
+        // No idea why, but the firmware will append two zero bytes to the tx'd packets
+        // otherwise. If the packet is exactly 1514 bytes (the max MTU), this makes it
+        // be oversized and get dropped.
+        // WHD adds it here https://github.com/Infineon/wifi-host-driver/blob/c04fcbb6b0d049304f376cf483fd7b1b570c8cd5/WiFi_Host_Driver/src/include/whd_sdpcm.h#L90
+        // and adds it to the header size her https://github.com/Infineon/wifi-host-driver/blob/c04fcbb6b0d049304f376cf483fd7b1b570c8cd5/WiFi_Host_Driver/src/whd_sdpcm.c#L597
+        // ¯\_(ツ)_/¯
+        const PADDING_SIZE: usize = 2;
+        let total_len = SdpcmHeader::SIZE + PADDING_SIZE + BdcHeader::SIZE + packet.len();
+
+        let seq = self.sdpcm_seq;
+        self.sdpcm_seq = self.sdpcm_seq.wrapping_add(1);
+
+        let sdpcm_header = SdpcmHeader {
+            len: total_len as u16, // TODO does this len need to be rounded up to u32?
+            len_inv: !total_len as u16,
+            sequence: seq,
+            channel_and_flags: CHANNEL_TYPE_DATA,
+            next_length: 0,
+            header_length: (SdpcmHeader::SIZE + PADDING_SIZE) as _,
+            wireless_flow_control: 0,
+            bus_data_credit: 0,
+            reserved: [0, 0],
+        };
+
+        let bdc_header = BdcHeader {
+            flags: BDC_VERSION << BDC_VERSION_SHIFT,
+            priority: 0,
+            flags2: 0,
+            data_offset: 0,
+        };
+        trace!("tx {:?}", sdpcm_header);
+        trace!("    {:?}", bdc_header);
+
+        buf8[0..SdpcmHeader::SIZE].copy_from_slice(sdpcm_header.to_bytes());
+        buf8[SdpcmHeader::SIZE + PADDING_SIZE..][..BdcHeader::SIZE].copy_from_slice(bdc_header.to_bytes());
+        buf8[SdpcmHeader::SIZE + PADDING_SIZE + BdcHeader::SIZE..][..packet.len()].copy_from_slice(packet);
+
+        let total_len = (total_len + 3) & !3; // round up to 4byte
+
+        trace!("    {:02x}", Bytes(&buf8[..total_len.min(48)]));
+
+        let _ = self.wlan_write(&mut write_buffer[..total_len]).await;
+    }
+
+    /// Takes a network to authenticate for from `Control`, resends what
+    /// timed out, and carries out what the authenticator asked for: frames
+    /// when there is bus credit, keys when no `Control` ioctl is in flight.
+    #[cfg(feature = "host-auth")]
+    async fn host_auth_work(&mut self, buf: &mut Aligned<A4, [u8; 4 + 2048]>) {
+        use crate::host_auth::{Action, Authenticator};
+
+        if let Some(net) = self.ioctl_state.take_host_auth() {
+            self.auth = Some(Authenticator::new(net));
+            self.auth_actions.clear();
+        }
+        if let Some(auth) = &mut self.auth {
+            let now = embassy_time::Instant::now();
+            if auth.next_deadline().is_some_and(|d| d <= now) {
+                for action in auth.timeout(now) {
+                    let _ = self.auth_actions.push_back(action);
+                }
+            }
+        }
+        while let Some(action) = self.auth_actions.front() {
+            match action {
+                Action::Send(_) if !self.has_credit() => break,
+                Action::InstallPairwise { .. } | Action::InstallGroup { .. } if !self.ioctl_state.is_idle() => break,
+                _ => {}
+            }
+            match self.auth_actions.pop_front().expect("front was Some") {
+                Action::Send(frame) => {
+                    self.send_data_frame(&frame, buf).await;
+                    self.check_status(buf).await;
+                }
+                Action::InstallPairwise { station, tk } => self.install_key(0, station, 0, &tk, buf).await,
+                Action::InstallGroup { index, gtk } => {
+                    self.install_key(index.into(), [0; 6], WSEC_KEY_PRIMARY, &gtk, buf)
+                        .await;
+                    self.inline_ioctl(
+                        IoctlType::Set,
+                        Ioctl::SetKeyPrimary,
+                        0,
+                        &u32::from(index).to_le_bytes(),
+                        buf,
+                    )
+                    .await;
+                }
+            }
+        }
+    }
+
+    /// Installs a CCMP key with the `wsec_key` iovar, laid out as Linux's
+    /// brcmfmac sends it (`struct brcmf_wsec_key_le`): pairwise for station
+    /// `ea`, or group (`ea` zero) at `index`.
+    #[cfg(feature = "host-auth")]
+    async fn install_key(
+        &mut self,
+        index: u32,
+        ea: [u8; 6],
+        flags: u32,
+        key: &[u8; 16],
+        buf: &mut Aligned<A4, [u8; 4 + 2048]>,
+    ) {
+        const NAME: &[u8] = b"wsec_key\0";
+        const KEY_SIZE: usize = 164;
+        const CRYPTO_ALGO_AES_CCM: u32 = 4;
+        let mut req = [0u8; NAME.len() + KEY_SIZE];
+        req[..NAME.len()].copy_from_slice(NAME);
+        let k = &mut req[NAME.len()..];
+        k[0..4].copy_from_slice(&index.to_le_bytes());
+        k[4..8].copy_from_slice(&(key.len() as u32).to_le_bytes());
+        k[8..8 + 16].copy_from_slice(key);
+        // data[32] ends at 40, then pad_1[18] (u32s) up to 112.
+        k[112..116].copy_from_slice(&CRYPTO_ALGO_AES_CCM.to_le_bytes());
+        k[116..120].copy_from_slice(&flags.to_le_bytes());
+        // pad_2[3], iv_initialized, pad_3, rxiv, pad_5[2] up to 156.
+        k[156..162].copy_from_slice(&ea);
+        debug!("host auth: installing key index {} for {:02x}", index, Bytes(&ea));
+        self.inline_ioctl(IoctlType::Set, Ioctl::SetVar, 0, &req, buf).await;
     }
 
     /// Send an ioctl from the runner itself and wait for its response.
