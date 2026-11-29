@@ -773,7 +773,16 @@ pub(crate) mod driver {
         if created {
             // A freshly created RNG is already initialized.
             RNG_INVALID.store(false, Ordering::Relaxed);
-        } else if RNG_INVALID.swap(false, Ordering::Relaxed) {
+        } else if critical_section::with(|_| {
+            // `swap` needs an atomic RMW, which thumbv6m does not have. The
+            // driver mutex serializes draws; the critical section keeps a
+            // concurrent `on_stop_exit` from being lost.
+            let invalid = RNG_INVALID.load(Ordering::Relaxed);
+            if invalid {
+                RNG_INVALID.store(false, Ordering::Relaxed);
+            }
+            invalid
+        }) {
             // Stop gated/reset the RNG. Re-enable the clock without taking a
             // Stop blocker and reinitialize the conditioning.
             critical_section::with(|cs| crate::rcc::enable_with_cs_no_refcount::<Instance>(cs));
