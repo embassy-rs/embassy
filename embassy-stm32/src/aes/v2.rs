@@ -57,6 +57,12 @@ pub struct Aes<'d, T: Instance> {
     _peripheral: Peri<'d, T>,
 }
 
+impl<'d, T: Instance> Drop for Aes<'d, T> {
+    fn drop(&mut self) {
+        rcc::disable::<T>();
+    }
+}
+
 impl<'d, T: Instance> Aes<'d, T> {
     /// Instantiates, resets, and enables the AES peripheral.
     ///
@@ -173,12 +179,18 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Aes<'d, T>
     type InternalState = Peri<'d, T>;
 
     fn resume(state: Self::InternalState) -> Self {
-        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
+        // Re-enable the clock without resetting: the driver saves and restores the
+        // cipher state itself, so a reset here would only discard it. `enable_with_cs`
+        // (unlike the `_no_refcount` variant) also re-acquires the Stop blocker, so
+        // the matching `Drop` releases exactly what this acquired.
+        critical_section::with(|cs| rcc::enable_with_cs::<T>(cs));
 
         Self { _peripheral: state }
     }
 
     fn suspend(self) -> Self::InternalState {
+        // `self` is dropped at the end of this function; its `Drop` impl gates the
+        // peripheral clock and releases the low-power Stop blocker.
         unsafe { self._peripheral.clone_unchecked() }
     }
 }
