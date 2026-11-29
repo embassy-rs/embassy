@@ -1097,25 +1097,21 @@ impl TxMode {
         tsr.tme(Mailbox::Mailbox0.index()) || tsr.tme(Mailbox::Mailbox1.index()) || tsr.tme(Mailbox::Mailbox2.index())
     }
     pub fn on_interrupt<T: Instance>(&self) {
-        T::info().state.lock(|state| {
-            let tx_mode = &state.borrow().tx_mode;
-
-            match tx_mode {
-                TxMode::NonBuffered(waker) => waker.wake(),
-                TxMode::Buffered(buf) => {
-                    while self.buffer_free::<T>() {
-                        match buf.tx_receiver.try_receive() {
-                            Ok(frame) => {
-                                _ = Registers(T::regs()).transmit(&frame);
-                            }
-                            Err(_) => {
-                                break;
-                            }
+        match self {
+            TxMode::NonBuffered(waker) => waker.wake(),
+            TxMode::Buffered(buf) => {
+                while self.buffer_free::<T>() {
+                    match buf.tx_receiver.try_receive() {
+                        Ok(frame) => {
+                            _ = Registers(T::regs()).transmit(&frame);
+                        }
+                        Err(_) => {
+                            break;
                         }
                     }
                 }
             }
-        });
+        }
     }
 
     fn register(&self, arg: &core::task::Waker) {
