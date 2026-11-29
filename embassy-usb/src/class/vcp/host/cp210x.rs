@@ -402,6 +402,7 @@ impl core::fmt::Display for Cp210xError {
 
 impl core::error::Error for Cp210xError {}
 
+#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for Cp210xError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match self {
@@ -850,6 +851,7 @@ where
     }
 }
 
+#[cfg(feature = "embedded-io")]
 impl<'dev, 'd, A, M> embedded_io_async::ErrorType for Cp210xPort<'dev, 'd, A, M>
 where
     A: UsbHostAllocator<'d>,
@@ -858,6 +860,7 @@ where
     type Error = Cp210xError;
 }
 
+#[cfg(feature = "embedded-io")]
 impl<'dev, 'd, A, M> embedded_io_async::Read for Cp210xPort<'dev, 'd, A, M>
 where
     A: UsbHostAllocator<'d>,
@@ -868,6 +871,7 @@ where
     }
 }
 
+#[cfg(feature = "embedded-io")]
 impl<'dev, 'd, A, M> embedded_io_async::Write for Cp210xPort<'dev, 'd, A, M>
 where
     A: UsbHostAllocator<'d>,

@@ -459,6 +459,8 @@ impl<'d, D: Driver<'d>> Receiver<'d, D> {
 /// Vendor class buffered receiver for stream-like reads.
 ///
 /// Implements [`embedded_io_async::Read`] allowing arbitrarily sized chunks of data to be read.
+///
+/// [`embedded_io_async::Read`]: https://docs.rs/embedded-io-async/latest/embedded_io_async/trait.Read.html
 pub struct BufferedReceiver<'d, D: Driver<'d>> {
     receiver: Receiver<'d, D>,
     buffer: &'d mut [u8],
@@ -484,16 +486,9 @@ impl<'d, D: Driver<'d>> BufferedReceiver<'d, D> {
     pub async fn wait_connection(&mut self) {
         self.receiver.wait_connection().await;
     }
-}
 
-#[cfg(feature = "embedded-io")]
-impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for BufferedReceiver<'d, D> {
-    type Error = VendorError;
-}
-
-#[cfg(feature = "embedded-io")]
-impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+    /// Reads data into the provided buffer
+    pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, VendorError> {
         if self.start != self.end {
             return Ok(self.read_from_buffer(buf));
         }
@@ -515,6 +510,18 @@ impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
         }
         self.start = 0;
         Ok(self.read_from_buffer(buf))
+    }
+}
+
+#[cfg(feature = "embedded-io")]
+impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for BufferedReceiver<'d, D> {
+    type Error = VendorError;
+}
+
+#[cfg(feature = "embedded-io")]
+impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        self.read(buf).await
     }
 }
 

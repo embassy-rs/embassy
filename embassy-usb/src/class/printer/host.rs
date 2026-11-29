@@ -2,6 +2,8 @@
 //!
 //! Connects to USB printers (such as ESC/POS thermal printers and receipt printers).
 //! Transmits print data to the printer via [`embedded_io_async::Write`] or [`PrinterHost::write`].
+//!
+//! [`embedded_io_async::Write`]: https://docs.rs/embedded-io-async/latest/embedded_io_async/trait.Write.html
 
 use embassy_usb_driver::host::{PipeError, UsbHostAllocator, UsbPipe, pipe};
 use embassy_usb_driver::{Direction as UsbDirection, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType};

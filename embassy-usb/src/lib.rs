@@ -23,6 +23,7 @@ macro_rules! const_max {
 
 pub use embassy_usb_driver as driver;
 
+#[cfg(any(feature = "device", feature = "host"))]
 pub mod class;
 pub mod control;
 #[cfg(feature = "device")]

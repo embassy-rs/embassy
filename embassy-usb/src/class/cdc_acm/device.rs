@@ -63,6 +63,8 @@ impl core::fmt::Display for CdcAcmError {
 }
 
 impl core::error::Error for CdcAcmError {}
+
+#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for CdcAcmError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match *self {
@@ -768,16 +770,28 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
         Ok(())
     }
 
+    /// Sends the zero-length packet that ends a transfer whose length is a multiple of the max
+    /// packet size, if [`write_transfer`](Self::write_transfer) left one pending.
+    pub async fn flush(&mut self) -> Result<(), EndpointDisabledError> {
+        if self.needs_zlp {
+            self.write_ep.write_transfer(&[], false).await?;
+            self.needs_zlp = false;
+        }
+        Ok(())
+    }
+
     /// Waits for the USB host to enable this interface
     pub async fn wait_connection(&mut self) {
         self.write_ep.wait_enabled().await;
     }
 }
 
+#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for Sender<'d, D> {
     type Error = CdcAcmError;
 }
 
+#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Write for Sender<'d, D> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         match self.write_ep.write_transfer(buf, false).await {
@@ -791,14 +805,9 @@ impl<'d, D: Driver<'d>> embedded_io_async::Write for Sender<'d, D> {
     }
 
     async fn flush(&mut self) -> Result<(), Self::Error> {
-        if self.needs_zlp {
-            self.write_ep
-                .write_transfer(&[], false)
-                .await
-                .map_err(|EndpointDisabledError| CdcAcmError::NotConnected)?;
-            self.needs_zlp = false;
-        }
-        Ok(())
+        Sender::flush(self)
+            .await
+            .map_err(|EndpointDisabledError| CdcAcmError::NotConnected)
     }
 }
 
@@ -917,14 +926,9 @@ impl<'d, D: Driver<'d>> BufferedReceiver<'d, D> {
     pub async fn wait_connection(&mut self) {
         self.receiver.wait_connection().await;
     }
-}
 
-impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for BufferedReceiver<'d, D> {
-    type Error = CdcAcmError;
-}
-
-impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+    /// Reads data into the provided buffer
+    pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, CdcAcmError> {
         // If there is a buffered packet, return data from that first
         if self.start != self.end {
             return Ok(self.read_from_buffer(buf));
@@ -953,6 +957,18 @@ impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
         }
         self.start = 0;
         Ok(self.read_from_buffer(buf))
+    }
+}
+
+#[cfg(feature = "embedded-io")]
+impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for BufferedReceiver<'d, D> {
+    type Error = CdcAcmError;
+}
+
+#[cfg(feature = "embedded-io")]
+impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        self.read(buf).await
     }
 }
 
