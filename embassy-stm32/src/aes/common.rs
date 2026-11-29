@@ -292,7 +292,13 @@ where
 }
 
 /// Build the operation context by snapshotting the enabled peripheral.
-pub(crate) fn make_context<'c, C>(p: pac::aes::Aes, cipher: &'c C, dir: Direction, is_gcm_ccm: bool) -> Context<'c, C>
+pub(crate) fn make_context<'c, C>(
+    p: pac::aes::Aes,
+    cipher: &'c C,
+    dir: Direction,
+    is_gcm_ccm: bool,
+    wake_guard: crate::rcc::WakeGuard,
+) -> Context<'c, C>
 where
     C: Cipher<'c>,
 {
@@ -309,6 +315,7 @@ where
         cr: p.cr().read().0,
         iv: [read_ivr(p, 0), read_ivr(p, 1), read_ivr(p, 2), read_ivr(p, 3)],
         suspr: [0; 8],
+        _wake_guard: wake_guard,
     }
 }
 
@@ -328,7 +335,7 @@ where
         clear_ccf(p);
     }
 
-    make_context(p, cipher, dir, is_gcm_ccm)
+    make_context(p, cipher, dir, is_gcm_ccm, crate::rcc::WakeGuard::no_stop())
 }
 
 /// Process authenticated additional data (AAD) for GCM/CCM modes (blocking).

@@ -1235,7 +1235,11 @@ fn main() {
             };
 
             let bus_clock_frequency = clock_gen.gen_clock(p.name, rcc.bus_clock);
-            let kernel_survives_stop_impl = if p.name.contains("UART") || p.name.contains("USART") {
+            let kernel_survives_stop_impl = if p.name.contains("UART")
+                || p.name.contains("USART")
+                || p.name.contains("I2C")
+                || p.name.starts_with("SPI")
+            {
                 let survives = clock_gen.gen_kernel_survives_stop(&rcc.kernel_clock);
                 quote! {
                     #[cfg(feature = "low-power")]
@@ -1436,6 +1440,11 @@ fn main() {
         } else {
             quote!(false)
         };
+        let is_hsi = if has("Hsi") {
+            quote!(sel() == Sel::Hsi)
+        } else {
+            quote!(false)
+        };
 
         let fieldset_name = format_ident!("{}", fieldset_name);
         let field_name = format_ident!("{}", field_name);
@@ -1463,6 +1472,10 @@ fn main() {
 
                 pub(crate) fn is_lse() -> bool {
                     #is_lse
+                }
+
+                pub(crate) fn is_hsi() -> bool {
+                    #is_hsi
                 }
             }
         });

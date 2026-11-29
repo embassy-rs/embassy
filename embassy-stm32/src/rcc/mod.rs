@@ -431,6 +431,16 @@ impl RccInfo {
 
     // TODO: should this be `unsafe`?
     pub(crate) fn disable_with_cs(&self, cs: CriticalSection) {
+        self.disable_with_cs_inner(cs, false);
+    }
+
+    /// Clear the enable bit without releasing the Stop blocker.
+    #[allow(dead_code)]
+    pub(crate) fn disable_with_cs_no_refcount(&self, cs: CriticalSection) {
+        self.disable_with_cs_inner(cs, true);
+    }
+
+    fn disable_with_cs_inner(&self, cs: CriticalSection, no_refcount: bool) {
         if let Some(refcount_idx) = self.refcount_idx {
             let refcount_idx = refcount_idx as usize;
             let refcount = unsafe { &mut (*&raw mut crate::_generated::REFCOUNTS)[refcount_idx] };
@@ -449,7 +459,7 @@ impl RccInfo {
             (val & 1u32 << self.enable_bit) == 0
         };
 
-        if !already_disabled {
+        if !already_disabled && !no_refcount {
             self.decrement_minimum_stop_refcount_with_cs(cs);
         }
     }
@@ -480,6 +490,11 @@ impl RccInfo {
     // TODO: should this be `unsafe`?
     pub(crate) fn disable(&self) {
         critical_section::with(|cs| self.disable_with_cs(cs))
+    }
+
+    #[allow(dead_code)]
+    pub(crate) fn disable_no_refcount(&self) {
+        critical_section::with(|cs| self.disable_with_cs_no_refcount(cs))
     }
 
     /// Whether this peripheral has a Stop-mode clock enable bit.
@@ -574,9 +589,20 @@ impl RccInfo {
     }
 }
 
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct WakeGuard {
     #[cfg(feature = "low-power")]
     stop_mode: StopMode,
+}
+
+impl Clone for WakeGuard {
+    fn clone(&self) -> Self {
+        Self::new(
+            #[cfg(feature = "low-power")]
+            self.stop_mode,
+        )
+    }
 }
 
 impl WakeGuard {
@@ -779,6 +805,12 @@ pub fn enable_and_reset<T: RccPeripheral>() {
 // TODO: should this be `unsafe`?
 pub fn disable<T: RccPeripheral>() {
     T::RCC_INFO.disable();
+}
+
+/// Disables peripheral `T` without releasing its Stop blocker.
+#[allow(dead_code)]
+pub(crate) fn disable_no_refcount<T: RccPeripheral>() {
+    T::RCC_INFO.disable_no_refcount();
 }
 
 /// Re-initialize the `embassy-stm32` clock configuration with the provided configuration.

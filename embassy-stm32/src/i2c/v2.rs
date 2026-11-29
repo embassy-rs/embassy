@@ -2138,6 +2138,8 @@ impl<'d, M: Mode> I2c<'d, M, Master> {
             info: self.info,
             state: self.state,
             kernel_clock: self.kernel_clock,
+            #[cfg(feature = "low-power")]
+            kernel_clock_survives_stop: self.kernel_clock_survives_stop,
             tx_dma: self.tx_dma,
             rx_dma: self.rx_dma,
             #[cfg(feature = "time")]
@@ -2553,6 +2555,10 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     #[cfg(feature = "low-power")]
     pub async fn listen_low_power(&mut self) -> Result<SlaveCommand, Error> {
         let state = self.state;
+        assert!(
+            (self.kernel_clock_survives_stop)(),
+            "I2C wake from Stop requires a kernel clock that survives Stop (use HSI)"
+        );
         debug_assert!(
             self.info.rcc.has_stop_clock(),
             "this I2C instance has no Stop-mode clock enable"

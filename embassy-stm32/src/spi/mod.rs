@@ -382,6 +382,9 @@ impl<'d> CsPinType<'d> {
 pub struct Spi<'d, M: PeriMode, CM: CommunicationMode> {
     pub(crate) info: &'static Info,
     kernel_clock: Hertz,
+    #[cfg(feature = "low-power")]
+    #[allow(dead_code)]
+    kernel_clock_survives_stop: fn() -> bool,
     _sck: Option<Flex<'d>>,
     _mosi: Option<Flex<'d>>,
     _miso: Option<Flex<'d>>,
@@ -413,6 +416,8 @@ impl<'d, M: PeriMode, CM: CommunicationMode> Spi<'d, M, CM> {
         let mut this = Self {
             info: T::info(),
             kernel_clock: T::frequency(),
+            #[cfg(feature = "low-power")]
+            kernel_clock_survives_stop: T::kernel_clock_survives_stop,
             _sck: sck,
             _mosi: mosi,
             _miso: miso,

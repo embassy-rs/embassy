@@ -81,7 +81,7 @@ pub struct Aes<'d, T: Instance, M: Mode> {
 
 impl<'d, T: Instance, M: Mode> Drop for Aes<'d, T, M> {
     fn drop(&mut self) {
-        rcc::disable::<T>();
+        rcc::disable_no_refcount::<T>();
     }
 }
 
@@ -91,7 +91,7 @@ impl<'d, T: Instance> Aes<'d, T, Blocking> {
         peripheral: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<T>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
         let instance = Self {
             _peripheral: peripheral,
             _marker: PhantomData,
@@ -110,11 +110,9 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Aes<'d, T,
     type InternalState = Peri<'d, T>;
 
     fn resume(state: Self::InternalState) -> Self {
-        // Re-enable the clock without resetting: the driver saves and restores the
-        // cipher state itself, so a reset here would only discard it. `enable_with_cs`
-        // (unlike the `_no_refcount` variant) also re-acquires the Stop blocker, so
-        // the matching `Drop` releases exactly what this acquired.
-        critical_section::with(|cs| rcc::enable_with_cs::<T>(cs));
+        // Re-enable the clock without resetting and without taking a Stop blocker:
+        // the operation context holds its own guard while work is in flight.
+        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
 
         Self {
             _peripheral: state,
@@ -125,8 +123,7 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Aes<'d, T,
     }
 
     fn suspend(self) -> Self::InternalState {
-        // `self` is dropped at the end of this function; its `Drop` impl gates the
-        // peripheral clock and releases the low-power Stop blocker.
+        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
         unsafe { self._peripheral.clone_unchecked() }
     }
 }
@@ -142,7 +139,7 @@ impl<'d, T: Instance> Aes<'d, T, Async> {
         + interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<T>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
 
         let instance = Self {
             _peripheral: peripheral,
