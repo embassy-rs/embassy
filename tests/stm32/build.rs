@@ -58,6 +58,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         feature = "stm32wba65ri",
         feature = "stm32wl55jc",
     ));
+    // Every test of these chips is linked to flash. Cargo has no per-bin cfg, so tests that
+    // are linked to flash only on other chips (`stop`, `flash`, the crypto suites) don't get it.
+    println!("cargo::rustc-check-cfg=cfg(from_flash)");
+    if from_flash {
+        println!("cargo:rustc-cfg=from_flash");
+    }
+
     println!("cargo::rustc-check-cfg=cfg(ecc_double_write, ecc_reset)");
     if ecc_double_write {
         println!("cargo:rustc-cfg=ecc_double_write");

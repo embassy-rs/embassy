@@ -12,6 +12,10 @@ use embassy_time::Timer;
 use rand_chacha::ChaCha8Rng;
 use rand_core::{Rng, SeedableRng};
 
+// The deadline includes flashing, which takes up to about 10 s on the L073.
+#[cfg(from_flash)]
+teleprobe_meta::timeout!(30);
+
 const DMA_BUF_SIZE: usize = 256;
 
 /// How many times to retry a single `rx.read()` call on noise/read errors
