@@ -662,7 +662,7 @@ fn set_configuration_resets_alt_settings() {
     assert!(!usb.bus.io.is_enabled(0x83));
 }
 
-#[cfg(all(feature = "device", feature = "host", feature = "class-ccid"))]
+#[cfg(all(feature = "device", feature = "host"))]
 #[test]
 fn test_ccid_device_and_host_interop() {
     let driver = TestDriver::default();
@@ -737,7 +737,7 @@ fn test_endpoint_stall_from_class() {
     assert_eq!(endpoint_request(&mut usb, Request::GET_STATUS, 1), Response::Status(0));
 }
 
-#[cfg(all(feature = "device", feature = "class-bth"))]
+#[cfg(feature = "device")]
 #[test]
 fn test_bluetooth_hci_device_descriptors() {
     let mut state = crate::class::bth::State::new();
@@ -767,7 +767,6 @@ fn test_bluetooth_hci_device_descriptors() {
     assert_eq!(iface[4], 3); // 3 endpoints (Event IN, ACL OUT, ACL IN)
 }
 
-#[cfg(feature = "class-cdc-ecm")]
 #[test]
 fn test_cdc_ecm_device_descriptors() {
     let mut state = crate::class::cdc_ecm::device::State::new();
@@ -810,7 +809,6 @@ fn test_cdc_ecm_device_descriptors() {
     assert_eq!(eth_desc[9], 0x05);
 }
 
-#[cfg(feature = "class-cdc-acm")]
 #[test]
 fn cdc_acm_send_break_is_advertised_and_reported_when_enabled() {
     use crate::class::cdc_acm::device::{Break, CdcAcmClass, Config as AcmConfig, State};
@@ -847,7 +845,6 @@ fn cdc_acm_send_break_is_advertised_and_reported_when_enabled() {
     assert!(config_descriptor.windows(4).any(|w| w == [4, 0x24, 0x02, 0x06]));
 }
 
-#[cfg(feature = "class-cdc-acm")]
 #[test]
 fn cdc_acm_send_break_is_rejected_by_default() {
     use crate::class::cdc_acm::device::{CdcAcmClass, Config as AcmConfig, State};
@@ -877,7 +874,6 @@ fn cdc_acm_send_break_is_rejected_by_default() {
     assert!(config_descriptor.windows(4).any(|w| w == [4, 0x24, 0x02, 0x02]));
 }
 
-#[cfg(feature = "class-cdc-acm")]
 #[test]
 fn cdc_acm_notification_endpoint_fits_serial_state() {
     use crate::class::cdc_acm::device::{CdcAcmClass, Config as AcmConfig, State};
@@ -907,7 +903,6 @@ fn cdc_acm_notification_endpoint_fits_serial_state() {
     assert_eq!(endpoint[4..7], [16, 0, 255]);
 }
 
-#[cfg(feature = "class-printer")]
 #[test]
 fn test_printer_device_descriptors() {
     let mut state = crate::class::printer::device::State::new();
@@ -945,7 +940,7 @@ fn test_printer_device_descriptors() {
     assert_eq!(iface[4], 2); // 2 bulk endpoints (OUT and IN)
 }
 
-#[cfg(all(feature = "device", feature = "class-vendor"))]
+#[cfg(feature = "device")]
 #[test]
 fn test_vendor_device_descriptors() {
     let mut state = crate::class::vendor::State::new();
@@ -1941,7 +1936,6 @@ fn shared_endpoints_stay_enabled_across_alternate_settings() {
     assert!(!usb.bus.io.is_enabled(out_addr));
 }
 
-#[cfg(feature = "class-midi")]
 /// Builds a MIDI 1.0 class with the given bulk packet size at `max_speed`.
 fn build_midi_with_packet_size(max_speed: UsbDeviceSpeed, max_packet_size: u16) {
     use crate::class::midi::device::{MidiClass, MidiClassConfig};
@@ -2205,7 +2199,6 @@ fn test_midi2_device_enumeration_and_control() {
     }
 }
 
-#[cfg(feature = "class-midi")]
 #[test]
 fn midi2_output_only_omits_the_unused_endpoint() {
     use crate::class::midi::device::{Midi2Config, MidiClass, MidiClassConfig, MidiClassState};

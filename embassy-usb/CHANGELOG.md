@@ -10,12 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### General
 
-- **Breaking:** Add per-class Cargo features (`class-<name>`) and independent `device`/`host` role features. The default features are `device`, `host`, and `class-all`, preserving the previous full-class build. With `default-features = false`, `embassy_usb::device`, `embassy_usb::descriptor`, and `embassy_usb::host` are only available when the `device` or `host` feature is enabled, and each class requires its `class-<name>` feature
+- **Breaking:** Add independent `device`/`host` role features. The default features are `device` and `host`. With `default-features = false`, `embassy_usb::device` and `embassy_usb::descriptor` need `device`, `embassy_usb::host` needs `host`, and `embassy_usb::class` needs at least one of them
 - **Breaking:** Organize classes as `class::<name>::{device, host}`. Device implementations move to `class::<name>::device` (e.g. `class::cdc_acm::CdcAcmClass` is now `class::cdc_acm::device::CdcAcmClass`, `class::uac1` is now `class::uac::device`); items shared by both sides stay at `class::<name>` (e.g. `cdc_acm::LineCoding`, `hid::ReportId`, `midi::MidiPacket`, `uac::terminal_type::TerminalType`). Host drivers move from `embassy_usb_host::class::<name>` to `embassy_usb::class::<name>::host`
-- Make `embassy-net-driver-channel`, `embassy-time`, and `embedded-io-async` optional; they are now pulled only by the features that use them
-- Add the `embedded-io` feature, which implements `embedded_io_async::Error` for `ClassError`; `class-cdc-acm` and `class-vcp` enable it
-- Add the `test-utils` feature with `MockHost`, `MockState`, loopback pipes, `CDC_ACM_CONFIG`, and `enumeration_info`; add a CDC ACM host loopback test
-- Added portable-atomic for targets not supporting core::sync::AtomicU32
+- **Breaking:** Make `embedded-io-async` optional. The `embedded_io_async` trait impls of all classes and `ClassError` now need the `embedded-io` feature, which is not enabled by default
+- Make `embassy-time` optional. `host` enables it; on the device side, only the app-side DFU class needs the `embassy-time` feature for its timeout
+- Add `BufferedReceiver::read` (CDC ACM and vendor) and CDC ACM `Sender::flush` as inherent methods, so they work without `embedded-io`
+- Add the `test-utils` feature with `MockHost`, `MockState`, loopback pipes, `CDC_ACM_CONFIG`, and `enumeration_info`
+- Added portable-atomic for targets not supporting `core::sync::AtomicU32`
 - Generate `config.rs` in a deterministic order, so builds of the same source produce the same crate
 
 ### Device
@@ -90,8 +91,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Add the CDC-ECM class (device and host) for Ethernet-over-USB networking
 - Add the USB Mass Storage Class (MSC) device (Bulk-Only Transport + SCSI transparent commands), with `SectorCache`, optimizing read-erase-write cycles in large block devices (flash). The `block-device-driver` feature adds `BlockDeviceAdapter` for `block_device_driver::BlockDevice`, and implements `BlockDevice` for the host MSC class
-- Add CH34x and FTDI VCP host drivers. `class-vcp` enables `class-cdc-acm`, because the CP210x driver reuses the CDC ACM line coding types
-- Add a generic vendor-specific bulk class (`class-vendor`) with WinUSB and WebUSB support
+- Add CH34x and FTDI VCP host drivers
+- Add a generic vendor-specific bulk class with WinUSB and WebUSB support
 - Add the USB Printer class (device and host) supporting IEEE 1284 device IDs and bidirectional raw print streams
 - Add `class::ccid::device`, implementing USB Chip/Smart Card Interface Device (CCID) with 54-byte functional descriptor, APDU transfer chunking, and reader/writer split, and `class::ccid::types` with the CCID constants, commands, responses, and status types
 - Add `class::bth::device`, implementing USB Bluetooth Host Controller Interface (HCI) device class conforming to Bluetooth Core Specification (Commands on EP0, Events on Interrupt IN, ACL data on Bulk IN/OUT)

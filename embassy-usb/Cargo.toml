@@ -18,85 +18,38 @@ build = [
     {target = "thumbv6m-none-eabi", features = ["max-interface-count-8"]},
     {target = "thumbv6m-none-eabi", features = ["max-handler-count-8"]},
     {target = "thumbv6m-none-eabi", features = ["block-device-driver"]},
+    {target = "thumbv6m-none-eabi", features = ["embedded-io"]},
+    {target = "thumbv6m-none-eabi", features = ["superspeed"]},
 ]
 
 [package.metadata.embassy_docs]
 src_base = "https://github.com/embassy-rs/embassy/blob/embassy-usb-v$VERSION/embassy-usb/src/"
 src_base_git = "https://github.com/embassy-rs/embassy/blob/$COMMIT/embassy-usb/src/"
-features = ["defmt", "block-device-driver"]
+features = ["defmt", "block-device-driver", "embedded-io"]
 target = "thumbv7em-none-eabi"
 
 [package.metadata.docs.rs]
-features = ["defmt", "block-device-driver"]
+features = ["defmt", "block-device-driver", "embedded-io"]
 
 [features]
-default = ["device", "host", "class-all"]
+default = ["device", "host"]
 
-# Roles. `device` and `host` are independent; a class feature only compiles the
+# Roles. `device` and `host` are independent; each class only compiles the
 # submodules for the roles that are enabled.
 device = []
-host = ["dep:embassy-time"]
+host = ["embassy-time"]
 
 # Mock host allocator/pipes and golden descriptors, plus device-side mocks
 # on targets with std, for downstream class tests.
 test-utils = ["host", "device"]
 
-# All classes, for backwards compatibility. Users that want a minimal build can
-# disable default features and enable only the classes they need.
-class-all = [
-    "class-bth",
-    "class-ccid",
-    "class-cdc-acm",
-    "class-cdc-ecm",
-    "class-cdc-ncm",
-    "class-cmsis-dap-v2",
-    "class-dfu",
-    "class-gip",
-    "class-gud",
-    "class-hid",
-    "class-hub",
-    "class-midi",
-    "class-msc",
-    "class-mtp",
-    "class-printer",
-    "class-uac",
-    "class-usbtmc",
-    "class-uvc",
-    "class-vcp",
-    "class-vendor",
-    "class-web-usb",
-]
-
-# Classes supporting both device and host.
-class-ccid = []
-class-cdc-acm = ["embedded-io"]
-class-cdc-ecm = ["dep:embassy-net-driver-channel"]
-class-hid = []
-class-midi = []
-class-msc = []
-class-printer = ["embedded-io"]
-class-uac = []
-
-# Device-only classes.
-class-bth = ["device"]
-class-cdc-ncm = ["device", "dep:embassy-net-driver-channel"]
-class-cmsis-dap-v2 = ["device"]
-class-dfu = ["device", "dep:embassy-time"]
-class-gud = ["device"]
-class-mtp = ["device"]
-class-usbtmc = ["device"]
-class-uvc = ["device"]
-class-vendor = ["device", "embedded-io"]
-class-web-usb = ["device"]
-
-# Host-only classes.
-class-gip = ["host"]
-class-hub = ["host"]
-class-vcp = ["host", "class-cdc-acm"]
-
 # Enables the `embedded-io-async` trait implementations and the shared
-# `ClassError` mapping. Pulled in by the classes that use it.
+# `ClassError` mapping.
 embedded-io = ["dep:embedded-io-async"]
+
+# Enables the app-side DFU class, which needs `embassy-time` for its timeout.
+# `host` enables it too.
+embassy-time = ["dep:embassy-time"]
 
 # USB 3.x device support: SuperSpeed / SuperSpeedPlus descriptors and the USB 3.x
 # control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). Full- and high-speed
@@ -135,7 +88,7 @@ max-handler-count-8 = []
 embassy-futures = { version = "0.1.2", path = "../embassy-futures" }
 embassy-usb-driver = { version = "0.3.0", path = "../embassy-usb-driver" }
 embassy-sync = { version = "0.8.0", path = "../embassy-sync" }
-embassy-net-driver-channel = { version = "0.4.0", path = "../embassy-net-driver-channel", optional = true }
+embassy-net-driver-channel = { version = "0.4.0", path = "../embassy-net-driver-channel" }
 embassy-time = { version = "0.5.1", path = "../embassy-time", optional = true }
 
 defmt = { version = "1", optional = true }

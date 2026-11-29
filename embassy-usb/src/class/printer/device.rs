@@ -3,6 +3,8 @@
 //! Exposes an embedded system as a USB printer (such as a thermal receipt printer,
 //! label printer, or virtual print logger). Print data sent from the host is read
 //! via [`embedded_io_async::Read`] or [`PrinterClass::read`].
+//!
+//! [`embedded_io_async::Read`]: https://docs.rs/embedded-io-async/latest/embedded_io_async/trait.Read.html
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
