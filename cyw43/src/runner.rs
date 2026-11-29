@@ -979,22 +979,26 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
                     irq &= !I_HMB_HOST_INT;
                 }
 
-                if irq & FRAME_AVAILABLE_MASK != 0 {
-                    self.check_status(buf).await;
-                }
-
-                // Clear all observed interrupt bits after consuming available frames.
-                // Previous code only cleared `irq & HOSTINTMASK` (0xF0), which left
-                // CYW4373-specific bits (e.g. bit 17 = 0x20000) permanently set,
-                // causing an infinite poll loop with no forward progress.
+                // Clear the observed interrupt bits before consuming the frames,
+                // as brcmfmac does. Clearing them after would also clear the
+                // indication of a frame that arrives while the others are read:
+                // it would sit in the chip unread, and an ioctl waiting for it
+                // would never complete.
                 // Writing the full `irq` (with I_HMB_HOST_INT already masked out by
                 // its handler above) is safe: INT_STATUS is write-1-to-clear, so we
                 // only clear the bits we actually read at the top of this function.
+                // (Clearing only `irq & HOSTINTMASK` (0xF0) left CYW4373-specific
+                // bits, e.g. bit 17 = 0x20000, permanently set: an infinite poll
+                // loop with no forward progress.)
                 if irq != 0 {
                     trace!("clear irq {:08x}", irq);
                     self.bus
                         .bp_write32(self.chip.sdiod_core_base_address() + SDIO_INT_STATUS, irq)
                         .await;
+                }
+
+                if irq & FRAME_AVAILABLE_MASK != 0 {
+                    self.check_status(buf).await;
                 }
             }
             BusType::Spi => {
