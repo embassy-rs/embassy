@@ -50,16 +50,9 @@ pub struct Config {
     /// Allows the delay of 1/2 cycle the data sampling to account for external
     /// signal delays
     pub sample_shifting: bool,
-    /// Allows hold to 1/4 cycle the data
-    pub delay_hold_quarter_cycle: bool,
     /// Enables the transaction boundary feature and defines the boundary to release
     /// the chip select
     pub chip_select_boundary: u8,
-    /// Enables the delay block bypass so the sampling is not affected by the delay block
-    pub delay_block_bypass: bool,
-    /// Enables communication regulation feature. Chip select is released when the other
-    /// HSPI requests access to the bus
-    pub max_transfer: u8,
     /// Enables the refresh feature, chip select is released every refresh + 1 clock cycles
     pub refresh: u32,
 }
@@ -76,10 +69,7 @@ impl Default for Config {
             wrap_size: WrapSize::None,
             clock_prescaler: 0,
             sample_shifting: false,
-            delay_hold_quarter_cycle: false,
             chip_select_boundary: 0, // Acceptable range 0 to 31
-            delay_block_bypass: true,
-            max_transfer: 0,
             refresh: 0,
         }
     }
@@ -322,7 +312,6 @@ impl<'d, T: Instance, M: PeriMode> Hspi<'d, T, M> {
             w.set_csht(config.chip_select_high_time.into());
             w.set_frck(false);
             w.set_ckmode(config.clock_mode);
-            w.set_dlybyp(config.delay_block_bypass);
         });
 
         T::REGS.dcr2().modify(|w| {
@@ -331,7 +320,6 @@ impl<'d, T: Instance, M: PeriMode> Hspi<'d, T, M> {
 
         T::REGS.dcr3().modify(|w| {
             w.set_csbound(config.chip_select_boundary);
-            w.set_maxtran(config.max_transfer);
         });
 
         T::REGS.dcr4().modify(|w| {
@@ -360,8 +348,11 @@ impl<'d, T: Instance, M: PeriMode> Hspi<'d, T, M> {
         }
 
         T::REGS.tcr().modify(|w| {
-            w.set_sshift(config.sample_shifting);
-            w.set_dhqc(config.delay_hold_quarter_cycle);
+            w.set_sshift(if config.sample_shifting {
+                crate::pac::hspi::vals::SampleShift::HalfCycle
+            } else {
+                crate::pac::hspi::vals::SampleShift::None
+            });
         });
 
         // Enable peripheral

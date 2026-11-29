@@ -217,19 +217,19 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         // Configure WRITE registers first (matching C HAL order)
         // Use write() for clean initialization instead of modify()
         reg.wccr().write(|w| {
-            w.set_imode(CcrImode::from_bits(write_config.iwidth.into()));
+            w.set_imode(PhaseMode::from_bits(write_config.iwidth.into()));
             w.set_idtr(write_config.idtr);
-            w.set_isize(CcrIsize::from_bits(write_config.isize.into()));
+            w.set_isize(SizeInBits::from_bits(write_config.isize.into()));
 
-            w.set_admode(CcrAdmode::from_bits(write_config.adwidth.into()));
+            w.set_admode(PhaseMode::from_bits(write_config.adwidth.into()));
             w.set_addtr(write_config.addtr);
-            w.set_adsize(CcrAdsize::from_bits(write_config.adsize.into()));
+            w.set_adsize(SizeInBits::from_bits(write_config.adsize.into()));
 
-            w.set_abmode(WccrAbmode::from_bits(write_config.abwidth.into()));
+            w.set_abmode(PhaseMode::from_bits(write_config.abwidth.into()));
             w.set_abdtr(write_config.abdtr);
-            w.set_absize(CcrAbsize::from_bits(write_config.absize.into()));
+            w.set_absize(SizeInBits::from_bits(write_config.absize.into()));
 
-            w.set_dmode(WccrDmode::from_bits(write_config.dwidth.into()));
+            w.set_dmode(PhaseMode::from_bits(write_config.dwidth.into()));
             w.set_ddtr(write_config.ddtr);
 
             w.set_dqse(write_config.dqse);
@@ -373,9 +373,14 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
                     w.set_cssel_ovr_en(true);
                     // Set override value based on pin configuration (0=NCS0, 1=NCS1)
                     // Each XSPI has its own override field in XSPIM
+                    let cssel = if ncs_cssel != 0 {
+                        crate::pac::xspim::vals::Cssel::Ncs2
+                    } else {
+                        crate::pac::xspim::vals::Cssel::Ncs1
+                    };
                     match T::SPI_IDX {
-                        1 => w.set_cssel_ovr_o1(ncs_cssel != 0),
-                        2 => w.set_cssel_ovr_o2(ncs_cssel != 0),
+                        1 => w.set_cssel_ovr_o(0, cssel),
+                        2 => w.set_cssel_ovr_o(1, cssel),
                         _ => {} // XSPI3 not supported in non-multiplexed mode
                     }
                 });
@@ -396,7 +401,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         T::REGS.dcr1().modify(|w| {
             w.set_devsize(config.device_size.into());
             w.set_mtyp(Mtyp::from_bits(config.memory_type.into()));
-            w.set_csht(Csht::from_bits(config.chip_select_high_time.into()));
+            w.set_csht(config.chip_select_high_time.into());
             w.set_frck(false);
             w.set_ckmode(Ckmode::from_bits(config.clock_mode.into()));
         });
@@ -406,19 +411,19 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         });
 
         T::REGS.dcr3().modify(|w| {
-            w.set_csbound(Csbound::from_bits(config.chip_select_boundary.into()));
+            w.set_csbound(config.chip_select_boundary.into());
             #[cfg(xspi_v1)]
             {
-                w.set_maxtran(Maxtran::from_bits(config.max_transfer.into()));
+                w.set_maxtran(config.max_transfer.into());
             }
         });
 
         T::REGS.dcr4().modify(|w| {
-            w.set_refresh(Refresh::from_bits(config.refresh.into()));
+            w.set_refresh(config.refresh.into());
         });
 
         T::REGS.cr().modify(|w| {
-            w.set_fthres(Fthres::from_bits(config.fifo_threshold.into()));
+            w.set_fthres(config.fifo_threshold.into());
         });
 
         // Wait for busy flag to clear
@@ -508,7 +513,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         } else {
             T::REGS.ccr().modify(|w| {
                 // disable alternate bytes
-                w.set_abmode(CcrAbmode::None);
+                w.set_abmode(PhaseMode::None);
             })
         }
 
@@ -546,19 +551,19 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
 
         // Configure instruction/address/alternate bytes/data modes
         T::REGS.ccr().modify(|w| {
-            w.set_imode(CcrImode::from_bits(command.iwidth.into()));
+            w.set_imode(PhaseMode::from_bits(command.iwidth.into()));
             w.set_idtr(command.idtr);
-            w.set_isize(CcrIsize::from_bits(command.isize.into()));
+            w.set_isize(SizeInBits::from_bits(command.isize.into()));
 
-            w.set_admode(CcrAdmode::from_bits(command.adwidth.into()));
+            w.set_admode(PhaseMode::from_bits(command.adwidth.into()));
             w.set_addtr(command.addtr);
-            w.set_adsize(CcrAdsize::from_bits(command.adsize.into()));
+            w.set_adsize(SizeInBits::from_bits(command.adsize.into()));
 
-            w.set_abmode(CcrAbmode::from_bits(command.abwidth.into()));
+            w.set_abmode(PhaseMode::from_bits(command.abwidth.into()));
             w.set_abdtr(command.abdtr);
-            w.set_absize(CcrAbsize::from_bits(command.absize.into()));
+            w.set_absize(SizeInBits::from_bits(command.absize.into()));
 
-            w.set_dmode(CcrDmode::from_bits(command.dwidth.into()));
+            w.set_dmode(PhaseMode::from_bits(command.dwidth.into()));
             w.set_ddtr(command.ddtr);
             w.set_dqse(command.dqse);
         });
@@ -652,7 +657,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         T::REGS
             .cr()
             .modify(|v| v.set_fmode(Fmode::from_bits(XspiMode::IndirectRead.into())));
-        if T::REGS.ccr().read().admode() == CcrAdmode::None {
+        if T::REGS.ccr().read().admode() == PhaseMode::None {
             T::REGS.ir().write(|v| v.set_instruction(current_instruction));
         } else {
             T::REGS.ar().write(|v| v.set_address(current_address));
@@ -714,7 +719,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         T::REGS.dcr1().modify(|w| {
             w.set_devsize(config.device_size.into());
             w.set_mtyp(Mtyp::from_bits(config.memory_type.into()));
-            w.set_csht(Csht::from_bits(config.chip_select_high_time.into()));
+            w.set_csht(config.chip_select_high_time.into());
             w.set_frck(false);
             w.set_ckmode(match config.clock_mode {
                 true => Ckmode::Mode3,
@@ -727,19 +732,19 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         });
 
         T::REGS.dcr3().modify(|w| {
-            w.set_csbound(Csbound::from_bits(config.chip_select_boundary.into()));
+            w.set_csbound(config.chip_select_boundary.into());
             #[cfg(xspi_v1)]
             {
-                w.set_maxtran(Maxtran::from_bits(config.max_transfer.into()));
+                w.set_maxtran(config.max_transfer.into());
             }
         });
 
         T::REGS.dcr4().modify(|w| {
-            w.set_refresh(Refresh::from_bits(config.refresh.into()));
+            w.set_refresh(config.refresh.into());
         });
 
         T::REGS.cr().modify(|w| {
-            w.set_fthres(Fthres::from_bits(config.fifo_threshold.into()));
+            w.set_fthres(config.fifo_threshold.into());
         });
 
         // Wait for busy flag to clear
@@ -1735,7 +1740,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
         T::REGS
             .cr()
             .modify(|v| v.set_fmode(Fmode::from_bits(XspiMode::IndirectRead.into())));
-        if T::REGS.ccr().read().admode() == CcrAdmode::None {
+        if T::REGS.ccr().read().admode() == PhaseMode::None {
             T::REGS.ir().write(|v| v.set_instruction(current_instruction));
         } else {
             T::REGS.ar().write(|v| v.set_address(current_address));
@@ -1807,7 +1812,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
         T::REGS
             .cr()
             .modify(|v| v.set_fmode(Fmode::from_bits(XspiMode::IndirectRead.into())));
-        if T::REGS.ccr().read().admode() == CcrAdmode::None {
+        if T::REGS.ccr().read().admode() == PhaseMode::None {
             T::REGS.ir().write(|v| v.set_instruction(current_instruction));
         } else {
             T::REGS.ar().write(|v| v.set_address(current_address));

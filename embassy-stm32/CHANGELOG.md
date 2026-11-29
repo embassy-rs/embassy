@@ -365,6 +365,7 @@ SAES:
 
 OSPI:
 - feat: stm32/ospi: add `Ospi::configure_hyperbus` + `HyperbusConfig`/`HyperbusLatencyMode` to program the HyperBus latency register (HLCR), enabling HyperBus/HyperRAM memory-mapped bring-up without reaching for `unstable-pac`
+- change: stm32/hspi: `Config::delay_block_bypass`, `Config::max_transfer` and `Config::delay_hold_quarter_cycle` are removed; the HSPI has no such bits (breaking change).
 
 RCC:
 - feat: stm32/rcc/c0: add `Config::sys_div` to configure the SYSDIV divider on chips that have it (C051, C071, C091/C092). It was previously never programmed and not accounted for in the reported SYSCLK
