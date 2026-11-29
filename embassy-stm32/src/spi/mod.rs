@@ -1198,8 +1198,8 @@ impl<'d> Spi<'d, Async, Slave> {
         )
     }
 
-    /// Create an RX-only slave without DMA, for [`read_low_power`](Self::read_low_power).
-    #[cfg(any(spi_v4, spi_v5, spi_v6))]
+    /// Create an RX-only slave without DMA for `read_low_power`.
+    #[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
     pub fn new_rxonly_slave_low_power<T: Instance, #[cfg(afio)] A>(
         peri: Peri<'d, T>,
         sck: Peri<'d, if_afio!(impl SckPin<T, A>)>,
