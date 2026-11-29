@@ -1211,6 +1211,13 @@ fn main() {
                 None => quote! { None },
             };
             let enable_offset_and_bit = get_offset_and_bit(en_reg);
+            let stop_enable_offset_and_bit = match rcc.stop_enable.as_ref() {
+                Some(stop_en) => {
+                    let offset_and_bit = get_offset_and_bit(stop_en);
+                    quote! { Some(#offset_and_bit) }
+                }
+                None => quote! { None },
+            };
 
             let needs_refcount = *rcc_field_count.get(&(en_reg.register, en_reg.field)).unwrap() > 1;
             let refcount_idx = if needs_refcount {
@@ -1260,6 +1267,8 @@ fn main() {
                             #reset_offset_and_bit,
                             #enable_offset_and_bit,
                             #refcount_idx,
+                            #[cfg(feature = "low-power")]
+                            #stop_enable_offset_and_bit,
                             #[cfg(feature = "low-power")]
                             #stop_mode,
                         )

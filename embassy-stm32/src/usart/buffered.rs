@@ -206,7 +206,7 @@ fn commit_tx(state: &State, tx_writer: &mut Writer<'_>, n: usize) {
 fn can_stop(info: &Info) -> bool {
     #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
     {
-        (info.kernel_clock_survives_stop)()
+        (info.kernel_clock_survives_stop)() && info.rcc.has_stop_clock()
     }
     #[cfg(not(all(feature = "low-power", any(usart_v3, usart_v4))))]
     {
@@ -247,6 +247,9 @@ fn configure_rx_interrupts(info: &Info, state: &State) {
     info.regs.cr3().modify(|w| w.set_rxftie(true));
     #[cfg(any(usart_v3, usart_v4))]
     if _stop_wake {
+        // Keep the peripheral clock available in Stop so WUF/RXNE can wake us.
+        #[cfg(feature = "low-power")]
+        info.rcc.enable_stop_clock();
         info.regs.icr().write(|w| w.set_wuf(true));
         info.regs.cr3().modify(|w| w.set_wufie(true));
     }
@@ -1159,6 +1162,8 @@ fn drop_tx_rx(info: &Info, state: &State) {
         #[cfg(any(usart_v3, usart_v4))]
         clear_interrupt_flags(info.regs, sr(info.regs).read());
         info.interrupt.unpend();
+        #[cfg(feature = "low-power")]
+        info.rcc.disable_stop_clock();
         info.rcc.disable();
     }
 }

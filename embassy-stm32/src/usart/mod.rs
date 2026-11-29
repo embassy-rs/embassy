@@ -1072,7 +1072,7 @@ impl<'d> UartRx<'d, Async> {
     fn can_stop(&self) -> bool {
         #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
         {
-            (self.info.kernel_clock_survives_stop)()
+            (self.info.kernel_clock_survives_stop)() && self.info.rcc.has_stop_clock()
         }
         #[cfg(not(all(feature = "low-power", any(usart_v3, usart_v4))))]
         {
@@ -1214,6 +1214,10 @@ impl<'d> UartRx<'d, Async> {
                     w.set_eie(true);
                     w.set_wufie(true);
                 });
+                // Keep the peripheral clock available in Stop so WUF/RXNE can wake us.
+                let info = self.info;
+                let _stop_clock_guard = DropGuard::new((), move |()| info.rcc.disable_stop_clock());
+                self.info.rcc.enable_stop_clock();
                 r.cr1().set_bits(|w| {
                     w.set_uesm(true);
                     w.set_rxneie(true);

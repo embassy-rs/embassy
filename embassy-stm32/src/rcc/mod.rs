@@ -260,6 +260,12 @@ pub(crate) struct RccInfo {
     /// If this peripheral shares the same xxxRSTR bit and xxxEN bit with other peripherals, we
     /// maintain a refcount in `crate::_generated::REFCOUNTS` at this index.
     refcount_idx: Option<RefcountIndex>,
+    /// Offset in 32-bit words of the xxxSMENR/LPENR/STPENR register into RCC, or 0xff if absent.
+    #[cfg(feature = "low-power")]
+    stop_enable_offset_or_0xff: u8,
+    /// Position of the Stop-mode clock enable bit within that register (0..=31).
+    #[cfg(feature = "low-power")]
+    stop_enable_bit: u8,
     /// Stop mode of the peripheral, used to maintain `REFCOUNT_STOP1` and `REFCOUNT_STOP2`.
     #[cfg(feature = "low-power")]
     stop_mode: StopMode,
@@ -303,11 +309,13 @@ impl RccInfo {
     /// Safety:
     /// - `reset_offset_and_bit`, if set, must correspond to valid xxxRST bit
     /// - `enable_offset_and_bit` must correspond to valid xxxEN bit
+    /// - `stop_enable_offset_and_bit`, if set, must correspond to a valid xxxSMEN bit
     /// - `stop_mode` must be valid
     pub(crate) const unsafe fn new(
         reset_offset_and_bit: Option<(u8, u8)>,
         enable_offset_and_bit: (u8, u8),
         refcount_idx: Option<RefcountIndex>,
+        #[cfg(feature = "low-power")] stop_enable_offset_and_bit: Option<(u8, u8)>,
         #[cfg(feature = "low-power")] stop_mode: StopMode,
     ) -> Self {
         let (reset_offset_or_0xff, reset_bit) = match reset_offset_and_bit {
@@ -315,12 +323,21 @@ impl RccInfo {
             None => (0xff, 0xff),
         };
         let (enable_offset, enable_bit) = enable_offset_and_bit;
+        #[cfg(feature = "low-power")]
+        let (stop_enable_offset_or_0xff, stop_enable_bit) = match stop_enable_offset_and_bit {
+            Some((offset, bit)) => (offset, bit),
+            None => (0xff, 0xff),
+        };
         Self {
             reset_offset_or_0xff,
             reset_bit,
             enable_offset,
             enable_bit,
             refcount_idx,
+            #[cfg(feature = "low-power")]
+            stop_enable_offset_or_0xff,
+            #[cfg(feature = "low-power")]
+            stop_enable_bit,
             #[cfg(feature = "low-power")]
             stop_mode,
         }
@@ -465,6 +482,54 @@ impl RccInfo {
         critical_section::with(|cs| self.disable_with_cs(cs))
     }
 
+    /// Whether this peripheral has a Stop-mode clock enable bit.
+    #[cfg(feature = "low-power")]
+    #[allow(dead_code)]
+    pub(crate) const fn has_stop_clock(&self) -> bool {
+        self.stop_enable_offset_or_0xff != 0xff
+    }
+
+    /// Enable the peripheral's Stop-mode clock (`*SMENR`/`*LPENR`/`*STPENR`).
+    ///
+    /// Keeps the bus/kernel clock available in Stop so the peripheral can
+    /// operate and wake the CPU. No-op when the peripheral has no such bit.
+    /// This is a raw bit set/clear, not a refcount; callers must pair it
+    /// with [`Self::disable_stop_clock`] when they are done.
+    #[cfg(feature = "low-power")]
+    #[allow(dead_code)]
+    pub(crate) fn enable_stop_clock(&self) {
+        if !self.has_stop_clock() {
+            return;
+        }
+        critical_section::with(|_| unsafe {
+            let ptr = self.stop_enable_ptr();
+            let val = ptr.read_volatile();
+            ptr.write_volatile(val | (1u32 << self.stop_enable_bit));
+            trace!(
+                "rcc: stop clock enabled 0x{:x}:{}",
+                self.stop_enable_offset_or_0xff, self.stop_enable_bit
+            );
+        });
+    }
+
+    /// Disable the peripheral's Stop-mode clock.
+    #[cfg(feature = "low-power")]
+    #[allow(dead_code)]
+    pub(crate) fn disable_stop_clock(&self) {
+        if !self.has_stop_clock() {
+            return;
+        }
+        critical_section::with(|_| unsafe {
+            let ptr = self.stop_enable_ptr();
+            let val = ptr.read_volatile();
+            ptr.write_volatile(val & !(1u32 << self.stop_enable_bit));
+            trace!(
+                "rcc: stop clock disabled 0x{:x}:{}",
+                self.stop_enable_offset_or_0xff, self.stop_enable_bit
+            );
+        });
+    }
+
     #[allow(dead_code)]
     pub(crate) fn wake_guard(&self) -> WakeGuard {
         WakeGuard::new(
@@ -490,6 +555,21 @@ impl RccInfo {
         #[cfg(not(all(stm32wl5x, feature = "_core-cm0p")))]
         unsafe {
             (RCC.as_ptr() as *mut u32).add(self.enable_offset as _)
+        }
+    }
+
+    #[cfg(feature = "low-power")]
+    const fn stop_enable_ptr(&self) -> *mut u32 {
+        #[cfg(all(stm32wl5x, feature = "_core-cm0p"))]
+        unsafe {
+            (RCC.as_ptr() as *mut u32)
+                .add(self.stop_enable_offset_or_0xff as _)
+                .add(0x100 / 4)
+        }
+
+        #[cfg(not(all(stm32wl5x, feature = "_core-cm0p")))]
+        unsafe {
+            (RCC.as_ptr() as *mut u32).add(self.stop_enable_offset_or_0xff as _)
         }
     }
 }
