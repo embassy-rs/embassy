@@ -343,6 +343,18 @@ impl<'d> CsPinType<'d> {
         }
     }
 
+    /// Wait for the master to select this slave (NSS active edge).
+    pub async fn wait_for_selection(&mut self, _polarity: SlaveSelectPolarity) {
+        match self {
+            Self::Exti(exti) => match _polarity {
+                #[cfg(any(spi_v4, spi_v5, spi_v6))]
+                SlaveSelectPolarity::ActiveHigh => exti.wait_for_rising_edge().await,
+                SlaveSelectPolarity::ActiveLow => exti.wait_for_falling_edge().await,
+            },
+            Self::Flex(_) | Self::None => core::future::pending().await,
+        }
+    }
+
     /// Returns true if the NSS pin is currently at its active (selected) level.
     pub fn is_active(&self, polarity: SlaveSelectPolarity) -> bool {
         let high = match self {
@@ -367,6 +379,11 @@ impl<'d> CsPinType<'d> {
             Self::Exti(_) => true,
             Self::Flex(_) | Self::None => false,
         }
+    }
+
+    /// Whether [`Self::wait_for_selection`] can see the selection. Without EXTI it never completes.
+    pub const fn tracks_selection(&self) -> bool {
+        self.tracks_deselect()
     }
 
     pub const unsafe fn clone_unchecked(&self) -> Self {
@@ -1674,6 +1691,20 @@ impl<'d> Spi<'d, Async, Master> {
 }
 
 impl<'d> Spi<'d, Async, Slave> {
+    /// Wait for the master to select this slave, sleeping in Stop until the NSS EXTI fires.
+    ///
+    /// Requires an EXTI channel on NSS; the master must not clock before this returns.
+    pub async fn wait_for_selection(&mut self) {
+        debug_assert!(
+            self.nss.tracks_selection(),
+            "wait_for_selection requires an EXTI channel on NSS"
+        );
+        let polarity = SlaveSelectPolarity::from_regs(self.info.regs);
+        while !self.nss.is_active(polarity) {
+            self.nss.wait_for_selection(polarity).await;
+        }
+    }
+
     /// SPI slave full-duplex transfer, using DMA.
     ///
     /// This is the core of the slave API, shared by [`transfer`](Self::transfer)

@@ -160,6 +160,23 @@ impl<'d, W: Word> RingBufferedSpiRx<'d, W> {
         compiler_fence(Ordering::SeqCst);
     }
 
+    /// Stop background reception and sleep in Stop until the master asserts NSS.
+    ///
+    /// Requires an EXTI channel on NSS; call [`start`](Self::start) or a read method afterwards.
+    pub async fn wait_for_selection(&mut self) {
+        debug_assert!(
+            self.nss.tracks_selection(),
+            "wait_for_selection requires an EXTI channel on NSS"
+        );
+        let polarity = SlaveSelectPolarity::from_regs(self.info.regs);
+        if !self.nss.is_active(polarity) {
+            self.stop();
+            while !self.nss.is_active(polarity) {
+                self.nss.wait_for_selection(polarity).await;
+            }
+        }
+    }
+
     /// Discards all data currently in the ring buffer.
     /// Returns error that were detected during background reception,
     /// and were not yet consumed by calling read functions.
