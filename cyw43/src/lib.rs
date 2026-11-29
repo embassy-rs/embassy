@@ -45,7 +45,7 @@ pub use crate::structs::BssInfo;
 
 const MTU: usize = 1514;
 
-/// Packet pool buffer size for a full received frame: 22 header bytes + 1514, word-rounded.
+/// Packet pool buffer size for a full received frame: up to 50 header bytes + 1514, word-rounded.
 ///
 /// ```ignore
 /// static POOL: ConstStaticCell<StaticPool<{ cyw43::RX_BUF_SIZE }, 16, { cyw43::RX_BUF_ALIGN }>> = ConstStaticCell::new(StaticPool::new());
@@ -57,8 +57,11 @@ pub const RX_BUF_SIZE: usize =
 /// Padding after the 12-byte SDPCM header of a received frame.
 const RX_SDPCM_PADDING: usize = 2;
 
-/// BDC data offset in front of a received frame: one 32-bit word.
-const RX_BDC_DATA_OFFSET: usize = 4;
+/// Room for the BDC data offset in front of a received frame, which the
+/// firmware sets per frame in 32-bit words: up to 8. One word is common, but
+/// the BCM43430's firmware sends some full-size frames with three, which
+/// overflowed a one-word buffer and were dropped.
+const RX_BDC_DATA_OFFSET: usize = 8 * 4;
 
 /// Packet pool buffer alignment: the bus reads frames as 32-bit words.
 pub const RX_BUF_ALIGN: usize = 4;
