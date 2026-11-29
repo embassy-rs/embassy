@@ -1,8 +1,6 @@
 //! Shared configuration types for ADF and MDF digital filter peripherals.
 
-pub use crate::pac::adf::vals::{
-    Acqmod, Bssel, Cckdir, Cckdiv, Ccken, Cicmod, Ckgmod, Datsrc, Rxfifo, Scksrc, Sitfmod,
-};
+pub use crate::pac::adf::vals::{Acqmod, Bssel, Cckdir, Cckdiv, Cicmod, Ckgmod, Datsrc, Rxfifo, Scksrc, Sitfmod};
 
 /// Clock generator configuration shared by ADF and MDF.
 #[derive(Clone, Copy)]

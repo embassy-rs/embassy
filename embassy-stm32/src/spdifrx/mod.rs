@@ -11,6 +11,7 @@ use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, TransferOptions};
 use crate::gpio::{AfType, Flex, Pull};
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac::spdifrx::Spdifrx as Regs;
+use crate::pac::spdifrx::vals::{Drfmt, Insel, Nbtr, Spdifrxen};
 use crate::rcc::SealedRccPeripheral;
 use crate::{Peri, interrupt, peripherals};
 
@@ -62,20 +63,7 @@ pub struct Spdifrx<'d, T: Instance> {
 
 /// Gives the address of the data register.
 fn dr_address(r: Regs) -> *mut u32 {
-    #[cfg(any(spdifrx_v1, spdifrx_n6))]
-    let address = r.dr().as_ptr() as _;
-    #[cfg(spdifrx_h7)]
-    let address = r.fmt0_dr().as_ptr() as _; // All fmtx_dr() implementations have the same address.
-
-    return address;
-}
-
-#[inline]
-fn set_spdifen(cr: &mut crate::pac::spdifrx::regs::Cr, val: u8) {
-    #[cfg(spdifrx_n6)]
-    cr.set_spdifrxen(val);
-    #[cfg(not(spdifrx_n6))]
-    cr.set_spdifen(val);
+    r.fmt0_dr().as_ptr() as _ // All fmtx_dr() implementations have the same address.
 }
 
 /// Gives the address of the channel status register.
@@ -181,11 +169,11 @@ impl<'d, T: Instance> Spdifrx<'d, T> {
         });
 
         regs.cr().write(|cr| {
-            set_spdifen(cr, 0x00); // Disable SPDIF receiver synchronization.
+            cr.set_spdifrxen(Spdifrxen::Disable); // Disable SPDIF receiver synchronization.
             cr.set_rxdmaen(true); // Use RX DMA for data. Enabled on `read`.
             cr.set_cbdmaen(false); // Do not capture channel info.
             cr.set_rxsteo(true); // Operate in stereo mode.
-            cr.set_drfmt(0x01); // Data is left-aligned (MSB).
+            cr.set_drfmt(Drfmt::LeftAligned); // Data is left-aligned (MSB).
 
             // Disable all status fields in the data register.
             // Status can be obtained directly with the status register DMA.
@@ -199,9 +187,9 @@ impl<'d, T: Instance> Spdifrx<'d, T> {
                 ControlChannelSelection::B => true,
             }); // Select channel status source.
 
-            cr.set_nbtr(0x02); // 16 attempts are allowed.
+            cr.set_nbtr(Nbtr::Retry15); // 16 attempts are allowed.
             cr.set_wfa(true); // Wait for activity before going to synchronization phase.
-            cr.set_insel(input_sel); // Input pin selection.
+            cr.set_insel(Insel::from_bits(input_sel)); // Input pin selection.
 
             #[cfg(stm32h7)]
             cr.set_cksen(true); // Generate a symbol clock.
@@ -216,7 +204,7 @@ impl<'d, T: Instance> Spdifrx<'d, T> {
         self.data_ring_buffer.start();
 
         T::info().regs.cr().modify(|cr| {
-            set_spdifen(cr, 0x03); // Enable S/PDIF receiver.
+            cr.set_spdifrxen(Spdifrxen::Receive); // Enable S/PDIF receiver.
         });
     }
 
@@ -254,7 +242,7 @@ impl<'d, T: Instance> Spdifrx<'d, T> {
 
 impl<'d, T: Instance> Drop for Spdifrx<'d, T> {
     fn drop(&mut self) {
-        T::info().regs.cr().modify(|cr| set_spdifen(cr, 0x00));
+        T::info().regs.cr().modify(|cr| cr.set_spdifrxen(Spdifrxen::Disable));
     }
 }
 
@@ -301,8 +289,8 @@ impl<T: Instance> interrupt::typelevel::Handler<T::GlobalInterrupt> for GlobalIn
             trace!("SPDIFRX error, resync");
 
             // Clear errors by disabling SPDIFRX, then reenable.
-            regs.cr().modify(|cr| set_spdifen(cr, 0x00));
-            regs.cr().modify(|cr| set_spdifen(cr, 0x03));
+            regs.cr().modify(|cr| cr.set_spdifrxen(Spdifrxen::Disable));
+            regs.cr().modify(|cr| cr.set_spdifrxen(Spdifrxen::Receive));
         } else if sr.syncd() {
             // Synchronization was successful.
             trace!("SPDIFRX sync success");

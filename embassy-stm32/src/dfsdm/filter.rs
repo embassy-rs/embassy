@@ -227,7 +227,7 @@ where
     fn set_parameters(params: config::FilterParameters) {
         let (order, fosr, iosr) = params.register_values();
         T::regs().flt(M::CHANNEL.index()).fcr().modify(|w| {
-            w.set_ford(order);
+            w.set_ford(crate::pac::dfsdm::vals::Ford::from_bits(order));
             w.set_fosr(fosr);
             w.set_iosr(iosr);
         });
@@ -264,7 +264,7 @@ where
 
         T::regs().flt(M::CHANNEL.index()).cr1().modify(|w| {
             w.set_jextsel(jextsel);
-            w.set_jexten(jexten);
+            w.set_jexten(crate::pac::dfsdm::vals::Jexten::from_bits(jexten));
         });
     }
 

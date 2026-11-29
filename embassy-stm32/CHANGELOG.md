@@ -148,6 +148,9 @@ SAI:
 - fix: stm32/sai l4p5, l4q5, l4r5, l4s5: `MasterClockDivider::DivN` divides the master clock by N; it divided by N/2.
 - feat: stm32/sai l4p5, l4q5, l4r5, l4s5: add `SyncInput::External`.
 
+TSC:
+- fix: stm32/tsc: the available groups match the chip: 8 on F04x/F05x/F07x/F09x, F302/F303/F328/F358/F373/F378/F398, WBA6, U3B/U3C; 7 on L41x–L46x and U3; 6 on F301/F318/F334, WBA5 and U031.
+
 Ethernet:
 - change: constructors, `Phy::phy_reset` / `phy_init`, and `StationManagement::smi_read` / `smi_write` return `Result` with `eth::Error` when MAC reset, MDIO, or PHY initialization cannot complete. `GenericPhy::new_auto` returns `PhyNotFound` when no address completes a PHY reset; link polls report down on MDIO error.
 - fix: bound v2 DMA shutdown waits and panic if DMA still owns descriptors, rather than releasing live buffers or waiting forever.
