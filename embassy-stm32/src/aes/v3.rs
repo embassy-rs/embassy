@@ -57,7 +57,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         let sr = T::regs().sr().read();
 
         // Wake on completion flag.
-        if sr.ccf() {
+        if T::regs().isr().read().ccf() {
             T::regs().icr().write(|w| w.0 = 0xFFFF_FFFF);
             AES_WAKER.wake();
         }
