@@ -18,32 +18,38 @@ build = [
     {target = "thumbv6m-none-eabi", features = ["max-interface-count-8"]},
     {target = "thumbv6m-none-eabi", features = ["max-handler-count-8"]},
     {target = "thumbv6m-none-eabi", features = ["block-device-driver"]},
+    {target = "thumbv6m-none-eabi", features = ["embedded-io"]},
+    {target = "thumbv6m-none-eabi", features = ["superspeed"]},
 ]
 
 [package.metadata.embassy_docs]
 src_base = "https://github.com/embassy-rs/embassy/blob/embassy-usb-v$VERSION/embassy-usb/src/"
 src_base_git = "https://github.com/embassy-rs/embassy/blob/$COMMIT/embassy-usb/src/"
-features = ["defmt", "block-device-driver"]
+features = ["defmt", "block-device-driver", "embedded-io"]
 target = "thumbv7em-none-eabi"
 
 [package.metadata.docs.rs]
-features = ["defmt", "block-device-driver"]
+features = ["defmt", "block-device-driver", "embedded-io"]
 
 [features]
 default = ["device", "host"]
 
-# Roles. `device` and `host` are independent; a class feature only compiles the
+# Roles. `device` and `host` are independent; each class only compiles the
 # submodules for the roles that are enabled.
 device = []
-host = ["dep:embassy-time"]
+host = ["embassy-time"]
 
 # Mock host allocator/pipes and golden descriptors, plus device-side mocks
 # on targets with std, for downstream class tests.
 test-utils = ["host", "device"]
 
 # Enables the `embedded-io-async` trait implementations and the shared
-# `ClassError` mapping. Pulled in by the classes that use it.
+# `ClassError` mapping.
 embedded-io = ["dep:embedded-io-async"]
+
+# Enables the app-side DFU class, which needs `embassy-time` for its timeout.
+# `host` enables it too.
+embassy-time = ["dep:embassy-time"]
 
 # USB 3.x device support: SuperSpeed / SuperSpeedPlus descriptors and the USB 3.x
 # control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). Full- and high-speed

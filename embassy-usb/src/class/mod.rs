@@ -1,8 +1,4 @@
 //! Implementations of well-known USB classes.
-//!
-//! Each class is gated by a `class-<name>` Cargo feature. The device and host
-//! submodules are additionally gated by the `device` and `host` roles, so a
-//! class can be compiled for either side or both.
 
 pub mod bth;
 pub mod ccid;

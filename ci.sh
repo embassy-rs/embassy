@@ -33,6 +33,12 @@ for chip in mcxn235 mcxn247 mcxn556 mcxn947; do
         --target thumbv8m.main-none-eabihf --no-default-features --features "$chip"
 done
 
+# embassy-usb without its default `device` and `host` roles.
+for features in "" device host device,embedded-io host,embedded-io; do
+    cargo check --release --manifest-path embassy-usb/Cargo.toml \
+        --target thumbv6m-none-eabi --no-default-features --features "$features"
+done
+
 if [[ -z "${TELEPROBE_TOKEN-}" ]]; then
     echo No teleprobe token found, skipping running HIL tests
     exit
