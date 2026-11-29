@@ -53,6 +53,9 @@ use crate::time::Hertz;
 pub struct RingBufferedSpiRx<'d, W: Word> {
     info: &'static Info,
     kernel_clock: Hertz,
+    #[cfg(feature = "low-power")]
+    #[allow(dead_code)]
+    kernel_clock_survives_stop: fn() -> bool,
     wake_guard: MaybeWakeGuard,
     _sck: Option<Flex<'d>>,
     _mosi: Option<Flex<'d>>,
@@ -94,13 +97,22 @@ impl<'d> Spi<'d, Async, Slave> {
 
         let info = self.info;
         let kernel_clock = self.kernel_clock;
+        #[cfg(feature = "low-power")]
+        let kernel_clock_survives_stop = self.kernel_clock_survives_stop;
         let ring_buf = unsafe { ReadableRingBuffer::new(rx_dma, request, info.regs.rx_ptr::<W>(), dma_buf, opts) };
         let sck = unsafe { self._sck.as_ref().map(|x| x.clone_unchecked()) };
         let mosi = unsafe { self._mosi.as_ref().map(|x| x.clone_unchecked()) };
         let miso = unsafe { self._miso.as_ref().map(|x| x.clone_unchecked()) };
         let nss = unsafe { self.nss.clone_unchecked() };
 
-        let wake_guard = self.info.rcc.wake_guard().into();
+        #[cfg(feature = "low-power")]
+        let wake_guard: MaybeWakeGuard = if kernel_clock_survives_stop() {
+            self.info.rcc.wake_guard().into()
+        } else {
+            crate::rcc::WakeGuard::no_stop().into()
+        };
+        #[cfg(not(feature = "low-power"))]
+        let wake_guard: MaybeWakeGuard = self.info.rcc.wake_guard().into();
 
         // Don't disable the clock
         mem::forget(self);
@@ -112,6 +124,8 @@ impl<'d> Spi<'d, Async, Slave> {
         RingBufferedSpiRx {
             info,
             kernel_clock,
+            #[cfg(feature = "low-power")]
+            kernel_clock_survives_stop,
             wake_guard,
             _sck: sck,
             _mosi: mosi,
@@ -132,10 +146,17 @@ impl<'d, W: Word> RingBufferedSpiRx<'d, W> {
 
     /// Configure and start the DMA backed SPI receiver
     ///
+    /// If the SPI kernel clock survives Stop, the receiver enables the SPI Stop
+    /// clock; otherwise Stop is blocked while it runs.
+    ///
     /// Note: This is also done automatically by the read functions if
     /// required.
     pub fn start(&mut self) {
         self.wake_guard.enable();
+        #[cfg(feature = "low-power")]
+        if (self.kernel_clock_survives_stop)() {
+            self.info.rcc.enable_stop_clock();
+        }
         compiler_fence(Ordering::SeqCst);
         self.ring_buf.start();
 
@@ -156,6 +177,8 @@ impl<'d, W: Word> RingBufferedSpiRx<'d, W> {
             w.set_spe(false);
         });
 
+        #[cfg(feature = "low-power")]
+        self.info.rcc.disable_stop_clock();
         self.wake_guard.disable();
         compiler_fence(Ordering::SeqCst);
     }

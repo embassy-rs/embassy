@@ -1080,6 +1080,8 @@ impl<'d, M: PeriMode> I2c<'d, M, Master> {
             info: self.info,
             state: self.state,
             kernel_clock: self.kernel_clock,
+            #[cfg(feature = "low-power")]
+            kernel_clock_survives_stop: self.kernel_clock_survives_stop,
             tx_dma: self.tx_dma,
             rx_dma: self.rx_dma,
             #[cfg(feature = "time")]

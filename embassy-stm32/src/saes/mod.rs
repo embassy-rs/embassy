@@ -256,7 +256,7 @@ fn enable_and_reset<T: Instance>() {
         rcc.cr().modify(|w| w.set_shsion(true));
         while !rcc.cr().read().shsirdy() {}
     }
-    rcc::enable_and_reset::<T>();
+    critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
 }
 
 /// SAES interrupt handler.
@@ -325,7 +325,7 @@ pub struct Saes<'d, T: Instance, M: Mode> {
 
 impl<'d, T: Instance, M: Mode> Drop for Saes<'d, T, M> {
     fn drop(&mut self) {
-        rcc::disable::<T>();
+        rcc::disable_no_refcount::<T>();
     }
 }
 
@@ -366,11 +366,9 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Saes<'d, T
             rcc.cr().modify(|w| w.set_shsion(true));
             while !rcc.cr().read().shsirdy() {}
         }
-        // Re-enable the clock without resetting: the driver saves and restores the
-        // cipher state itself, so a reset here would only discard it. `enable_with_cs`
-        // (unlike the `_no_refcount` variant) also re-acquires the Stop blocker, so
-        // the matching `Drop` releases exactly what this acquired.
-        critical_section::with(|cs| rcc::enable_with_cs::<T>(cs));
+        // Re-enable the clock without resetting and without taking a Stop blocker:
+        // the operation context holds its own guard while work is in flight.
+        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
         wait_ready(T::regs());
 
         Self {
@@ -382,8 +380,7 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Saes<'d, T
     }
 
     fn suspend(self) -> Self::InternalState {
-        // `self` is dropped at the end of this function; its `Drop` impl gates the
-        // peripheral clock and releases the low-power Stop blocker.
+        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
         unsafe { self._peripheral.clone_unchecked() }
     }
 }
@@ -595,6 +592,7 @@ impl<'d, T: Instance, M: Mode> Saes<'d, T, M> {
             cr: p.cr().read().0,
             iv: [p.ivr(0).read(), p.ivr(1).read(), p.ivr(2).read(), p.ivr(3).read()],
             suspr: [0; 8],
+            _wake_guard: crate::rcc::WakeGuard::no_stop(),
         }
     }
 

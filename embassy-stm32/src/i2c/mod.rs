@@ -138,6 +138,9 @@ pub struct I2c<'d, M: Mode, IM: MasterMode> {
     info: &'static Info,
     state: &'static State,
     kernel_clock: Hertz,
+    #[cfg(feature = "low-power")]
+    #[allow(dead_code)]
+    kernel_clock_survives_stop: fn() -> bool,
     tx_dma: M::IfAsync<Option<ChannelAndRequest<'d>>>,
     rx_dma: M::IfAsync<Option<ChannelAndRequest<'d>>>,
     #[cfg(feature = "time")]
@@ -239,6 +242,8 @@ impl<'d, M: Mode> I2c<'d, M, Master> {
             info: T::info(),
             state: T::state(),
             kernel_clock: T::frequency(),
+            #[cfg(feature = "low-power")]
+            kernel_clock_survives_stop: T::kernel_clock_survives_stop,
             tx_dma,
             rx_dma,
             #[cfg(feature = "time")]

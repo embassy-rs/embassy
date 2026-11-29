@@ -62,6 +62,8 @@ pub struct Pll {
 pub struct Config {
     // base clock sources
     pub hsi: bool,
+    /// Keep HSI on in Stop (`RCC_CR.HSIKERON`). Required when an LPTIM uses HSI in Stop.
+    pub hsi_keron: bool,
     pub hse: Option<Hse>,
 
     // pll
@@ -88,6 +90,7 @@ impl Config {
     pub const fn new() -> Self {
         Config {
             hsi: true,
+            hsi_keron: false,
             hse: None,
             // Match the common WBA6 example baseline:
             // HSI 16 MHz -> PLL1 (x30 /5) -> SYSCLK 96 MHz, PLL1P 16 MHz.
@@ -383,6 +386,9 @@ pub(crate) unsafe fn init(config: Config) {
         // Wait for clock switch status bits to change.
         while RCC.cfgr1().read().sws() != Sysclk::Hsi {}
     }
+
+    // Keep HSI on in Stop when requested (needed by LPTIM HSI kernels).
+    RCC.cr().modify(|w| w.set_hsikeron(config.hsi_keron));
 
     // Set voltage scale
     crate::pac::PWR.vosr().write(|w| w.set_vos(config.voltage_scale));

@@ -332,12 +332,17 @@ impl RtcDriver {
 
         #[cfg(feature = "low-power")]
         {
-            let runs_in_stop = time_driver_clock::is_lsi() || time_driver_clock::is_lse();
+            #[cfg(stm32wba)]
+            let hsi_runs_in_stop = time_driver_clock::is_hsi() && crate::pac::RCC.cr().read().hsikeron();
+            #[cfg(not(stm32wba))]
+            let hsi_runs_in_stop = false;
+
+            let runs_in_stop = time_driver_clock::is_lsi() || time_driver_clock::is_lse() || hsi_runs_in_stop;
             let blocked = self.stop_blocked.load(Ordering::Relaxed);
             if !runs_in_stop && !blocked {
                 warn!(
                     "time driver: the LPTIM clock ({}) stops in Stop mode, so Stop mode is disabled. \
-                    Select LSI or LSE for the LPTIM in `config.rcc.mux` to allow Stop.",
+                    Select a clock that survives Stop for the LPTIM in `config.rcc.mux`.",
                     time_driver_clock::name()
                 );
                 rcc::increment_stop_refcount(_cs, rcc::StopMode::Stop1);

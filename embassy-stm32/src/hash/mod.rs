@@ -274,6 +274,8 @@ where
     cr: u32,
     csr: H::Csr,
     key: H::Key,
+    /// Holds Stop off for the duration of the operation.
+    _wake_guard: crate::rcc::WakeGuard,
 }
 
 #[allow(missing_docs)]
@@ -316,7 +318,7 @@ pub struct Hash<'d, T: Instance, M: Mode> {
 
 impl<'d, T: Instance, M: Mode> Drop for Hash<'d, T, M> {
     fn drop(&mut self) {
-        rcc::disable::<T>();
+        rcc::disable_no_refcount::<T>();
     }
 }
 
@@ -360,7 +362,7 @@ impl<'d, T: Instance> Hash<'d, T, Blocking> {
         peripheral: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<HASH>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<HASH>(cs));
 
         Self {
             _peripheral: peripheral,
@@ -440,6 +442,7 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
             cr: 0,
             csr: H::Csr::new(),
             key: H::key(hmac_key),
+            _wake_guard: crate::rcc::WakeGuard::no_stop(),
         };
 
         // Configure HMAC mode with the normalized key.
@@ -833,7 +836,7 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
         + interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<HASH>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<HASH>(cs));
         let instance = Self {
             _peripheral: peripheral,
             _marker: PhantomData,
@@ -1061,14 +1064,9 @@ impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
     type InternalState = (Option<u32>, u32);
 
     fn resume(state: Self::InternalState) -> Self {
-        // Re-enable the clock without resetting: the peripheral context is
-        // saved/restored through CSR registers by the driver, so a reset here
-        // would only clobber live state (forcing a full CSR restore) and stall
-        // the bus matrix if the core is mid-digest. Measured: ~90-230k cycles
-        // per call on H7. `enable_with_cs` (unlike the `_no_refcount` variant)
-        // also re-acquires the Stop blocker, so the matching `Drop` releases
-        // exactly what this acquired.
-        critical_section::with(rcc::enable_with_cs::<HASH>);
+        // Re-enable the clock without resetting and without taking a Stop blocker:
+        // the operation context holds its own guard while work is in flight.
+        critical_section::with(rcc::enable_with_cs_no_refcount::<HASH>);
 
         Self {
             _peripheral: unsafe { core::mem::transmute(()) },
