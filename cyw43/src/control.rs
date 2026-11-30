@@ -743,7 +743,7 @@ impl<'a> Control<'a> {
     }
 
     async fn set_iovar_v<const BUFSIZE: usize>(&mut self, name: &str, val: &[u8]) {
-        debug!("iovar set {} = {:02x}", name, Bytes(val));
+        debug!("iovar set {} len={}", name, val.len());
 
         let mut buf = [0; BUFSIZE];
         buf[..name.len()].copy_from_slice(name.as_bytes());
@@ -780,7 +780,7 @@ impl<'a> Control<'a> {
 
     async fn ioctl(&mut self, kind: IoctlType, cmd: Ioctl, iface: u32, buf: &mut [u8]) -> usize {
         if kind == IoctlType::Set {
-            debug!("ioctl set {:?} iface {} = {:02x}", cmd, iface, Bytes(buf));
+            debug!("ioctl set {:?} iface {} len={}", cmd, iface, buf.len());
         }
 
         self.ioctl_inner(kind, cmd, iface, buf).await
@@ -882,6 +882,83 @@ impl<'a> Control<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "log")]
+    #[test]
+    fn credential_logs_are_metadata_only() {
+        extern crate std;
+
+        use core::future::Future;
+        use core::pin::pin;
+        use core::task::{Context, Poll, Waker};
+        use std::format;
+        use std::string::String;
+        use std::sync::Mutex;
+
+        struct Logger(Mutex<String>);
+        impl log::Log for Logger {
+            fn enabled(&self, _: &log::Metadata<'_>) -> bool {
+                true
+            }
+
+            fn log(&self, record: &log::Record<'_>) {
+                use std::fmt::Write;
+                writeln!(self.0.lock().unwrap(), "{}", record.args()).unwrap();
+            }
+
+            fn flush(&self) {}
+        }
+        static LOGGER: Logger = Logger(Mutex::new(String::new()));
+        log::set_logger(&LOGGER).unwrap();
+        log::set_max_level(log::LevelFilter::Trace);
+
+        let mut channel = ch::State::<1, 1>::new();
+        let (runner, _device) = ch::new(&mut channel, ch::driver::HardwareAddress::Ethernet([0; 6]), crate::MTU);
+        let (state_ch, _, _) = runner.split();
+        let events = Events::new();
+        let ioctl = IoctlState::new();
+        let secure = AtomicBool::new(false);
+        let mut control = Control::new(state_ch, &events, &ioctl, &secure);
+        let mut cx = Context::from_waker(Waker::noop());
+        let secret = b"CredentialMarker123";
+
+        for iovar in [false, true] {
+            let mut request = *secret;
+            let operation = async {
+                if iovar {
+                    control.set_iovar("sae_password", &request).await;
+                } else {
+                    control.ioctl(IoctlType::Set, Ioctl::SetWsecPmk, 0, &mut request).await;
+                }
+            };
+            let mut operation = pin!(operation);
+            assert!(operation.as_mut().poll(&mut cx).is_pending());
+            let mut pending = pin!(ioctl.wait_pending());
+            let Poll::Ready(pending) = pending.as_mut().poll(&mut cx) else {
+                panic!("missing ioctl request");
+            };
+            assert!(ioctl.request()[..pending.len].ends_with(secret));
+            ioctl.ioctl_done(secret);
+            assert!(operation.as_mut().poll(&mut cx).is_ready());
+        }
+
+        let mut bdc_packet = [0; 4 + 19];
+        bdc_packet[4..].copy_from_slice(secret);
+        assert_eq!(crate::structs::BdcHeader::parse(&mut bdc_packet).unwrap().1, secret);
+
+        let logs = LOGGER.0.lock().unwrap();
+
+        assert!(logs.contains("ioctl set SetWsecPmk iface 0 len=19"));
+        assert!(logs.contains("iovar set sae_password len=19"));
+        assert!(logs.contains("IOCTL Response len=19"));
+        assert!(!logs.contains(core::str::from_utf8(secret).unwrap()));
+        let hex = secret.iter().map(|byte| format!("{:02x}", byte)).collect::<String>();
+        let compact = logs
+            .chars()
+            .filter(|c| !c.is_whitespace() && *c != ',' && *c != '[' && *c != ']')
+            .collect::<String>();
+        assert!(!compact.contains(&hex[..8]));
+    }
 
     #[test]
     fn validate_join_passphrase() {

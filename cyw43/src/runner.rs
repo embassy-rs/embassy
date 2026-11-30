@@ -769,8 +769,7 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
             let b = data[self.log.last_idx];
             if b == b'\r' || b == b'\n' {
                 if self.log.buf_count != 0 {
-                    let s = unsafe { core::str::from_utf8_unchecked(&self.log.buf[..self.log.buf_count]) };
-                    debug!("LOGS: {}", s);
+                    debug!("LOGS: len={}", self.log.buf_count);
                     self.log.buf_count = 0;
                 }
             } else if self.log.buf_count < self.log.buf.len() {
@@ -1115,7 +1114,7 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
                 }
             }
 
-            trace!("rx {:02x}", Bytes(&buf[..len.min(48)]));
+            trace!("rx len={}", len);
 
             // Process every drained frame, even when there's no `DriverBuf` to
             // receive it into: credits, ioctl responses, and events must not be
@@ -1232,10 +1231,10 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
                     }
                 }
                 debug!(
-                    "=== EVENT {:?}: {:?} {:02x}",
+                    "=== EVENT {:?}: {:?} len={}",
                     event_type,
                     event_packet.msg,
-                    Bytes(evt_data)
+                    evt_data.len()
                 );
 
                 let update_link_status = match (
@@ -1638,7 +1637,7 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
         buf8[SdpcmHeader::SIZE + CdcHeader::SIZE..][..data.len()].copy_from_slice(data);
 
         let total_len = (total_len + 3) & !3; // round up to 4byte,
-        trace!("    {:02x}", Bytes(&buf8[..total_len.min(48)]));
+        trace!("    len={}", total_len);
         total_len
     }
 
