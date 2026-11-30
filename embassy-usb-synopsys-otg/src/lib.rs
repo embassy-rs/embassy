@@ -234,6 +234,36 @@ where
             state.ep_states[ep_num].in_waker.wake();
         }
     }
+
+    // Incomplete isochronous OUT transfer: raised at the end of a periodic frame in which an isochronous OUT
+    // endpoint was armed for that frame, but got no packet.
+    if ints.ipxfr_incompisoout() {
+        r.gintsts().write(|w| w.set_ipxfr_incompisoout(true));
+        let frame_is_odd = r.dsts().read().fnsof() & 0x01 == 1;
+
+        // The core only takes a packet in a frame of the parity the endpoint is armed for, and the host sends one
+        // every service interval, in frames of its choosing. Keep the endpoint armed for the next frame instead:
+        // otherwise, with a service interval of an even number of frames, the parity never matches again, and with
+        // one frame, the first packet is lost when the host starts in a frame of the other parity.
+        for ep_num in 0..ep_count {
+            state.mutex.lock(|| {
+                let doepctl = r.doepctl(ep_num).read();
+                if doepctl.eptyp() == vals::Eptyp::ISOCHRONOUS
+                    && doepctl.epena()
+                    && doepctl.eonum_dpid() == frame_is_odd
+                {
+                    trace!("No packet at EOF for iso OUT ep: {}", ep_num);
+                    r.doepctl(ep_num).modify(|w| {
+                        if frame_is_odd {
+                            w.set_sd0pid_sevnfrm(true);
+                        } else {
+                            w.set_soddfrm(true);
+                        }
+                    });
+                }
+            });
+        }
+    }
 }
 
 /// Reads a received packet from the RX FIFO into `buf`.
@@ -1172,6 +1202,7 @@ where
             w.set_srqim(true);
             w.set_otgint(true);
             w.set_iisoixfrm(true);
+            w.set_ipxfrm_iisooxfrm(true);
         });
     }
 
