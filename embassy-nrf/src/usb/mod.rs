@@ -411,6 +411,23 @@ fn set_endpoint_stalled(regs: pac::usbd::Usbd, ep_addr: EndpointAddress, stalled
             w.set_io(io);
             w.set_stall(stalled);
         });
+        if stalled && ep_addr.direction() == Direction::In {
+            // Drop the packet that was copied to the endpoint and not collected yet: once the
+            // halt is cleared, the host gets what the device writes next. Disabling and enabling
+            // the endpoint empties it. When a transfer is in progress, the packet is kept, and the
+            // transfer continues once the halt is cleared.
+            critical_section::with(|cs| {
+                let i = ep_addr.index();
+                let mask = In::mask(i);
+                let idle = EP_IN_XFERS.borrow(cs).borrow()[i - 1].is_none();
+                if idle && READY_ENDPOINTS.load(Ordering::Acquire) & mask == 0 && In::is_enabled(regs, i) {
+                    regs.epinen().modify(|w| w.0 &= !mask);
+                    regs.epinen().modify(|w| w.0 |= mask);
+                    READY_ENDPOINTS.fetch_or(mask, Ordering::AcqRel);
+                    In::waker(i).wake();
+                }
+            });
+        }
         if !stalled {
             // Clearing the halt resets the data toggle to DATA0, even when the endpoint wasn't
             // halted (USB 2.0 §9.4.5), and the hardware doesn't do it. Select the endpoint
