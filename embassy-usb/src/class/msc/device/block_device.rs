@@ -195,13 +195,11 @@ impl<'a, D: AsyncBlockDevice> AsyncBlockDevice for SectorCache<'a, D> {
 ///
 /// Buffers, such as the `block_buf` given to [`MscClass::run`](super::MscClass::run), must be
 /// aligned to `B::Align` or the call panics.
-#[cfg(feature = "block-device-driver")]
 pub struct BlockDeviceAdapter<B, const SIZE: usize> {
     device: B,
     block_count: u32,
 }
 
-#[cfg(feature = "block-device-driver")]
 impl<B: block_device_driver::BlockDevice<SIZE>, const SIZE: usize> BlockDeviceAdapter<B, SIZE> {
     /// Wrap `device`, reading its size once.
     pub async fn new(mut device: B) -> Result<Self, B::Error> {
@@ -219,7 +217,6 @@ impl<B: block_device_driver::BlockDevice<SIZE>, const SIZE: usize> BlockDeviceAd
     }
 }
 
-#[cfg(feature = "block-device-driver")]
 impl<B: block_device_driver::BlockDevice<SIZE>, const SIZE: usize> AsyncBlockDevice for BlockDeviceAdapter<B, SIZE> {
     type Error = B::Error;
 
@@ -373,7 +370,6 @@ mod tests {
         });
     }
 
-    #[cfg(feature = "block-device-driver")]
     mod adapter {
         use aligned::{A4, Aligned};
 

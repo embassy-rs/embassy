@@ -80,7 +80,6 @@ impl core::fmt::Display for ClassError {
 
 impl core::error::Error for ClassError {}
 
-#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for ClassError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         use embedded_io_async::ErrorKind;

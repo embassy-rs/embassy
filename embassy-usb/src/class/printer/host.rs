@@ -2,8 +2,6 @@
 //!
 //! Connects to USB printers (such as ESC/POS thermal printers and receipt printers).
 //! Transmits print data to the printer via [`embedded_io_async::Write`] or [`PrinterHost::write`].
-//!
-//! [`embedded_io_async::Write`]: https://docs.rs/embedded-io-async/latest/embedded_io_async/trait.Write.html
 
 use embassy_usb_driver::host::{PipeError, UsbHostAllocator, UsbPipe, pipe};
 use embassy_usb_driver::{Direction as UsbDirection, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType};
@@ -68,7 +66,6 @@ impl core::fmt::Display for PrinterError {
 
 impl core::error::Error for PrinterError {}
 
-#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for PrinterError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match self {
@@ -264,12 +261,10 @@ impl<'d, A: UsbHostAllocator<'d>> PrinterHost<'d, A> {
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, A: UsbHostAllocator<'d>> embedded_io_async::ErrorType for PrinterHost<'d, A> {
     type Error = PrinterError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, A: UsbHostAllocator<'d>> embedded_io_async::Write for PrinterHost<'d, A> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         PrinterHost::write(self, buf).await
@@ -280,7 +275,6 @@ impl<'d, A: UsbHostAllocator<'d>> embedded_io_async::Write for PrinterHost<'d, A
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, A: UsbHostAllocator<'d>> embedded_io_async::Read for PrinterHost<'d, A> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         PrinterHost::read(self, buf).await

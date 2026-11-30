@@ -89,7 +89,6 @@ impl core::fmt::Display for EcmError {
 
 impl core::error::Error for EcmError {}
 
-#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for EcmError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match self {

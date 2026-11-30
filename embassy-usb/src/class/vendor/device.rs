@@ -52,7 +52,6 @@ impl core::fmt::Display for VendorError {
 
 impl core::error::Error for VendorError {}
 
-#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for VendorError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match *self {
@@ -386,12 +385,10 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for Sender<'d, D> {
     type Error = VendorError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Write for Sender<'d, D> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         let max_packet_size = self.max_packet_size() as usize;
@@ -459,8 +456,6 @@ impl<'d, D: Driver<'d>> Receiver<'d, D> {
 /// Vendor class buffered receiver for stream-like reads.
 ///
 /// Implements [`embedded_io_async::Read`] allowing arbitrarily sized chunks of data to be read.
-///
-/// [`embedded_io_async::Read`]: https://docs.rs/embedded-io-async/latest/embedded_io_async/trait.Read.html
 pub struct BufferedReceiver<'d, D: Driver<'d>> {
     receiver: Receiver<'d, D>,
     buffer: &'d mut [u8],
@@ -513,12 +508,10 @@ impl<'d, D: Driver<'d>> BufferedReceiver<'d, D> {
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for BufferedReceiver<'d, D> {
     type Error = VendorError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         self.read(buf).await
@@ -626,17 +619,14 @@ mod tests {
         assert_eq!(format!("{}", VendorError::NotConnected), "NotConnected");
         assert_eq!(format!("{}", VendorError::BufferOverflow), "BufferOverflow");
 
-        #[cfg(feature = "embedded-io")]
-        {
-            use embedded_io_async::Error;
-            assert_eq!(
-                VendorError::NotConnected.kind(),
-                embedded_io_async::ErrorKind::NotConnected
-            );
-            assert_eq!(
-                VendorError::BufferOverflow.kind(),
-                embedded_io_async::ErrorKind::OutOfMemory
-            );
-        }
+        use embedded_io_async::Error;
+        assert_eq!(
+            VendorError::NotConnected.kind(),
+            embedded_io_async::ErrorKind::NotConnected
+        );
+        assert_eq!(
+            VendorError::BufferOverflow.kind(),
+            embedded_io_async::ErrorKind::OutOfMemory
+        );
     }
 }

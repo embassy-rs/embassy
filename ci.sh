@@ -34,7 +34,7 @@ for chip in mcxn235 mcxn247 mcxn556 mcxn947; do
 done
 
 # embassy-usb without its default `device` and `host` roles.
-for features in "" device host device,embedded-io host,embedded-io; do
+for features in "" device host; do
     cargo check --release --manifest-path embassy-usb/Cargo.toml \
         --target thumbv6m-none-eabi --no-default-features --features "$features"
 done

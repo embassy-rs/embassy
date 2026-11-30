@@ -84,7 +84,6 @@ pub enum MscError {
     /// The LUN's reported block size does not match the size requested
     /// by the caller (e.g. the `SIZE` generic on a
     /// [`block_device_driver::BlockDevice`] impl).
-    #[cfg(feature = "block-device-driver")]
     BlockSizeMismatch,
 }
 
@@ -108,7 +107,6 @@ impl core::fmt::Display for MscError {
             Self::OutOfRange => write!(f, "LBA out of range"),
             Self::NoSuchLun => write!(f, "No such LUN"),
             Self::InvalidCdb => write!(f, "Invalid CDB length"),
-            #[cfg(feature = "block-device-driver")]
             Self::BlockSizeMismatch => write!(f, "Block size mismatch"),
         }
     }

@@ -64,7 +64,6 @@ impl core::fmt::Display for CdcAcmError {
 
 impl core::error::Error for CdcAcmError {}
 
-#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for CdcAcmError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match *self {
@@ -786,12 +785,10 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for Sender<'d, D> {
     type Error = CdcAcmError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Write for Sender<'d, D> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         match self.write_ep.write_transfer(buf, false).await {
@@ -886,8 +883,6 @@ impl<'d, D: Driver<'d>> Receiver<'d, D> {
 /// less than the packet length, then it is more efficient to use the [`Receiver`] directly.
 ///
 /// You can obtain a `BufferedReceiver` with [`Receiver::into_buffered`].
-///
-/// [`embedded_io_async::Read`]: https://docs.rs/embedded-io-async/latest/embedded_io_async/trait.Read.html
 pub struct BufferedReceiver<'d, D: Driver<'d>> {
     receiver: Receiver<'d, D>,
     buffer: &'d mut [u8],
@@ -960,12 +955,10 @@ impl<'d, D: Driver<'d>> BufferedReceiver<'d, D> {
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for BufferedReceiver<'d, D> {
     type Error = CdcAcmError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         self.read(buf).await
