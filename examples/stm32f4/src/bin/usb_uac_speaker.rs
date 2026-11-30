@@ -5,7 +5,6 @@ use defmt::{panic, *};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::time::Hertz;
-use embassy_stm32::usb::{Endpoint, In, Out};
 use embassy_stm32::{Config, bind_interrupts, interrupt, peripherals, timer, usb};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
@@ -13,9 +12,7 @@ use embassy_sync::signal::Signal;
 use embassy_sync::zerocopy_channel;
 use embassy_usb::class::uac::device as uac1;
 use embassy_usb::class::uac::device::speaker::{self, FeatureUnitControls, Speaker};
-use embassy_usb::driver::{
-    Endpoint as _, EndpointError, EndpointOut as _, IsoEndpointIn, IsoInSlot as _, IsoWriteError,
-};
+use embassy_usb::driver::{EndpointError, IsoWriteError};
 use heapless::Vec;
 use micromath::F32Ext;
 use panic_probe as _;
@@ -76,15 +73,16 @@ impl From<EndpointError> for Disconnected {
 }
 
 /// Sends feedback messages to the host.
-async fn feedback_handler(feedback: &mut Endpoint<'static, In>, feedback_factor: f32) -> Result<(), Disconnected> {
+async fn feedback_handler<'d, T: usb::Instance + 'd>(
+    feedback: &mut speaker::Feedback<'d, usb::Driver<'d, T>>,
+    feedback_factor: f32,
+) -> Result<(), Disconnected> {
     let mut packet: Vec<u8, 4> = Vec::new();
 
     // Collects the fractional component of the feedback value that is lost by rounding.
     let mut rest = 0.0_f32;
 
     loop {
-        let (_skipped, slot) = feedback.ready().await.map_err(|_| Disconnected {})?;
-
         let counter = FEEDBACK_SIGNAL.wait().await;
 
         packet.clear();
@@ -98,7 +96,7 @@ async fn feedback_handler(feedback: &mut Endpoint<'static, In>, feedback_factor:
         packet.push((value >> 8) as u8).unwrap();
         packet.push((value >> 16) as u8).unwrap();
 
-        match slot.write(&packet) {
+        match feedback.write_packet(&packet).await {
             Ok(_) => debug!("feedback sent {}", value),
             Err(IsoWriteError::TooLate) => continue,
             Err(IsoWriteError::BufferOverflow) => panic!("Buffer overflow"),
@@ -108,13 +106,13 @@ async fn feedback_handler(feedback: &mut Endpoint<'static, In>, feedback_factor:
 }
 
 /// Handles streaming of audio data from the host.
-async fn stream_handler(
-    stream: &mut Endpoint<'static, Out>,
+async fn stream_handler<'d, T: usb::Instance + 'd>(
+    stream: &mut speaker::Stream<'d, usb::Driver<'d, T>>,
     sender: &mut zerocopy_channel::Sender<'static, NoopRawMutex, SampleBlock>,
 ) -> Result<(), Disconnected> {
     loop {
         let mut usb_data = [0u8; USB_MAX_PACKET_SIZE];
-        let data_size = stream.read_transfer(&mut usb_data).await?;
+        let data_size = stream.read_packet(&mut usb_data).await?;
 
         let word_count = data_size / SAMPLE_SIZE;
 
@@ -153,11 +151,11 @@ async fn audio_receiver_task(mut usb_audio_receiver: zerocopy_channel::Receiver<
 /// Receives audio samples from the host.
 #[embassy_executor::task]
 async fn usb_streaming_task(
-    mut stream: Endpoint<'static, Out>,
+    mut stream: speaker::Stream<'static, usb::Driver<'static, peripherals::USB_OTG_FS>>,
     mut sender: zerocopy_channel::Sender<'static, NoopRawMutex, SampleBlock>,
 ) {
     loop {
-        stream.wait_enabled().await;
+        stream.wait_connection().await;
         _ = stream_handler(&mut stream, &mut sender).await;
     }
 }
@@ -178,7 +176,7 @@ async fn usb_streaming_task(
 /// This simple example just uses the internal clocks for supplying the feedback timer,
 /// and does not even set up a SAI peripheral.
 #[embassy_executor::task]
-async fn usb_feedback_task(mut feedback: Endpoint<'static, In>) {
+async fn usb_feedback_task(mut feedback: speaker::Feedback<'static, usb::Driver<'static, peripherals::USB_OTG_FS>>) {
     let feedback_factor =
         ((1 << FEEDBACK_SHIFT) as f32 / TICKS_PER_SAMPLE) / FEEDBACK_REFRESH_PERIOD.frame_count() as f32;
 
@@ -186,7 +184,7 @@ async fn usb_feedback_task(mut feedback: Endpoint<'static, In>) {
     info!("Using a feedback factor of {}.", feedback_factor);
 
     loop {
-        feedback.wait_enabled().await;
+        feedback.wait_connection().await;
         _ = feedback_handler(&mut feedback, feedback_factor).await;
     }
 }

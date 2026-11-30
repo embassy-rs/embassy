@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Unreleased - ReleaseDate
 
 ### General
+- **Breaking:** `HID`: `Config` has a new `interface_name` field. When set, the interface gets a string descriptor with this name, like the vendor class. `None` keeps the previous descriptors.
+- **Breaking:** `UAC`: isochronous IN endpoints (`Stream`, `Feedback`, `LineInStream`) now require `D::EndpointIn: IsoEndpointIn`. Added `ready()` returning a borrowing `IsoInSlot`, and `write_packet()` now returns `Result<Option<NonZeroU32>, IsoWriteError>` (reporting skipped service intervals without conflating `TooLate` with `Disabled`). Uncollected packets are dropped rather than sent late.
+- **Breaking:** `CDC-ACM`: `line_coding()` on `CdcAcmClass`, `Sender`, `Receiver`, `BufferedReceiver` and `ControlChanged` returns `Option<LineCoding>`. It is `None` until the host sends `SET_LINE_CODING`, and again after a bus reset.
 
 - **Breaking:** Add independent `device`/`host` role features. The default features are `device` and `host`. With `default-features = false`, `embassy_usb::device` and `embassy_usb::descriptor` need `device`, `embassy_usb::host` needs `host`, and `embassy_usb::class` needs at least one of them
 - **Breaking:** Organize classes as `class::<name>::{device, host}`. Device implementations move to `class::<name>::device` (e.g. `class::cdc_acm::CdcAcmClass` is now `class::cdc_acm::device::CdcAcmClass`, `class::uac1` is now `class::uac::device`); items shared by both sides stay at `class::<name>` (e.g. `cdc_acm::LineCoding`, `hid::ReportId`, `midi::MidiPacket`, `uac::terminal_type::TerminalType`). Host drivers move from `embassy_usb_host::class::<name>` to `embassy_usb::class::<name>::host`
