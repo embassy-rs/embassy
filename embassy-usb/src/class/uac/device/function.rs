@@ -16,7 +16,8 @@ use heapless::Vec;
 use portable_atomic::AtomicU32;
 
 use super::{
-    Channel, ChannelConfig, FeedbackRefresh, MAX_AUDIO_CHANNEL_COUNT, MAX_AUDIO_CHANNEL_INDEX, SampleWidth, Volume,
+    Channel, ChannelConfig, Feedback, FeedbackRefresh, MAX_AUDIO_CHANNEL_COUNT, MAX_AUDIO_CHANNEL_INDEX, SampleWidth,
+    Volume,
 };
 use crate::class::uac::terminal_type::TerminalType;
 use crate::class::uac::uac1_codes::*;
@@ -554,7 +555,7 @@ impl<'d> AudioFunction<'d> {
         max_packet_size: u16,
         feedback_refresh: Option<FeedbackRefresh>,
         alloc_endpoint: impl FnOnce(&mut InterfaceAltBuilder<'_, 'd, D>, u16) -> E,
-    ) -> (E, Option<D::EndpointIn>, ControlMonitor<'d>) {
+    ) -> (E, Option<Feedback<'d, D>>, ControlMonitor<'d>) {
         assert!(
             (1..=MAX_SAMPLE_RATE_COUNT).contains(&self.sample_rates_hz.len()),
             "between one and ten sample rates"
@@ -593,6 +594,7 @@ impl<'d> AudioFunction<'d> {
 
         // The IAD's class/subclass need not match its interfaces', but Microsoft recommends
         // that the first interface of the collection match the IAD.
+        let speed = builder.max_speed();
         let mut func = builder.function(USB_AUDIO_CLASS, USB_AUDIOCONTROL_SUBCLASS, PROTOCOL_NONE);
 
         // Audio control interface (mandatory) [UAC 4.3.1]
@@ -619,24 +621,23 @@ impl<'d> AudioFunction<'d> {
             "the endpoint direction must match the USB-stream terminal"
         );
         let feedback = feedback_refresh.map(|refresh| {
-            (
-                alt.alloc_endpoint_in(
-                    EndpointType::Isochronous,
-                    None,
-                    4, // Feedback packets are 3 bytes (10.14 format) at full speed, 4 (16.16) at high speed.
-                    EndpointInterval::from_ms(1),
-                    EndpointOptions::new(),
-                ),
-                refresh,
-            )
+            let ep = alt.alloc_endpoint_in(
+                EndpointType::Isochronous,
+                None,
+                4, // Feedback packets are 3 bytes (10.14 format) at full speed, 4 (16.16) at high speed.
+                EndpointInterval::from_ms(1),
+                EndpointOptions::new(),
+            );
+            (Feedback::new(ep, speed), refresh)
         });
         // The audio data endpoint's descriptors point at the synch endpoint; the synch endpoint's go after.
         Self::write_as_endpoint_descriptors(
             &mut alt,
             &streaming_endpoint.info(),
-            &feedback.as_ref().map(|(feedback, _)| feedback.info()),
+            feedback.as_ref().map(|(feedback, _)| feedback.info()),
         );
         if let Some((feedback, refresh)) = &feedback {
+            // The synch endpoint's standard descriptor [UAC 4.6.2.1].
             alt.endpoint_descriptor(
                 &feedback.info(),
                 SynchronizationType::NoSynchronization,
@@ -797,7 +798,7 @@ impl AudioFunction<'_> {
     fn write_as_endpoint_descriptors<'d, D: Driver<'d>>(
         alt: &mut InterfaceAltBuilder<'_, 'd, D>,
         endpoint: &EndpointInfo,
-        feedback: &Option<EndpointInfo>,
+        feedback: Option<EndpointInfo>,
     ) {
         alt.endpoint_descriptor(
             endpoint,

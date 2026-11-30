@@ -55,7 +55,8 @@ impl<'d> Config<'d> {
 
 /// Implementation of the USB audio class 1.0, source side.
 pub struct AudioSource<'d, D: Driver<'d>> {
-    /// The audio stream toward the host.
+    /// The isochronous IN endpoint that streams audio to the host. Write one packet per
+    /// transfer: the samples captured since the previous one.
     pub stream: D::EndpointIn,
     /// Control Monitor
     pub control_monitor: ControlMonitor<'d>,

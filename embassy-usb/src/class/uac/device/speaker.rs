@@ -12,10 +12,10 @@
 
 use embassy_usb_driver::EndpointInterval;
 
-pub use super::Volume;
 use super::function::AudioFunction;
 pub use super::function::{ControlMonitor, FeatureUnitControls, State};
 use super::{Channel, FeedbackRefresh, MAX_AUDIO_CHANNEL_COUNT, SampleWidth};
+pub use super::{Feedback, Volume};
 use crate::class::uac::terminal_type::TerminalType;
 use crate::driver::{Driver, EndpointType};
 use crate::{Builder, EndpointOptions};
@@ -67,10 +67,13 @@ impl<'d> Config<'d> {
 
 /// Implementation of the USB audio class 1.0.
 pub struct Speaker<'d, D: Driver<'d>> {
-    /// Stream
+    /// The isochronous OUT endpoint the host streams audio to.
+    ///
+    /// Read it with a buffer of the endpoint's max packet size, so that each read returns one
+    /// packet.
     pub stream: D::EndpointOut,
-    /// Feedback
-    pub feedback: D::EndpointIn,
+    /// The explicit feedback endpoint, to report the device's sample rate to the host.
+    pub feedback: Feedback<'d, D>,
     /// Control Monitor
     pub control_monitor: ControlMonitor<'d>,
 }

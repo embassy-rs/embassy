@@ -5,7 +5,6 @@ use defmt::{panic, *};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::time::Hertz;
-use embassy_stm32::usb::{Endpoint, In, Out};
 use embassy_stm32::{Config, bind_interrupts, interrupt, peripherals, timer, usb};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
@@ -13,9 +12,7 @@ use embassy_sync::signal::Signal;
 use embassy_sync::zerocopy_channel;
 use embassy_usb::class::uac::device as uac1;
 use embassy_usb::class::uac::device::speaker::{self, FeatureUnitControls, Speaker};
-use embassy_usb::driver::{
-    Endpoint as _, EndpointError, EndpointOut as _, IsoEndpointIn, IsoInSlot as _, IsoWriteError,
-};
+use embassy_usb::driver::{Endpoint as _, EndpointDisabledError, EndpointError, EndpointOut};
 use heapless::Vec;
 use micromath::F32Ext;
 use panic_probe as _;
@@ -58,9 +55,9 @@ pub const USB_MAX_SAMPLE_COUNT: usize = USB_MAX_PACKET_SIZE / SAMPLE_SIZE;
 // The data type that is exchanged via the zero-copy channel (a sample vector).
 pub type SampleBlock = Vec<u32, USB_MAX_SAMPLE_COUNT>;
 
-// Feedback is provided in 10.14 format for full-speed endpoints.
+// Feedback values are in 16.16 format (sent as 10.14 on full-speed endpoints).
 pub const FEEDBACK_REFRESH_PERIOD: uac1::FeedbackRefresh = uac1::FeedbackRefresh::Period8Frames;
-const FEEDBACK_SHIFT: usize = 14;
+const FEEDBACK_SHIFT: usize = 16;
 
 const TICKS_PER_SAMPLE: f32 = (FEEDBACK_COUNTER_TICK_RATE as f32) / (SAMPLE_RATE_HZ as f32);
 
@@ -75,41 +72,37 @@ impl From<EndpointError> for Disconnected {
     }
 }
 
-/// Sends feedback messages to the host.
-async fn feedback_handler(feedback: &mut Endpoint<'static, In>, feedback_factor: f32) -> Result<(), Disconnected> {
-    let mut packet: Vec<u8, 4> = Vec::new();
+impl From<EndpointDisabledError> for Disconnected {
+    fn from(_: EndpointDisabledError) -> Self {
+        Disconnected {}
+    }
+}
 
+/// Sends feedback messages to the host.
+async fn feedback_handler<'d, T: usb::Instance + 'd>(
+    feedback: &mut speaker::Feedback<'d, usb::Driver<'d, T>>,
+    feedback_factor: f32,
+) -> Result<(), Disconnected> {
     // Collects the fractional component of the feedback value that is lost by rounding.
     let mut rest = 0.0_f32;
 
     loop {
-        let (_skipped, slot) = feedback.ready().await.map_err(|_| Disconnected {})?;
-
         let counter = FEEDBACK_SIGNAL.wait().await;
-
-        packet.clear();
 
         let raw_value = counter as f32 * feedback_factor + rest;
         let value = raw_value.round();
         rest = raw_value - value;
 
         let value = value as u32;
-        packet.push(value as u8).unwrap();
-        packet.push((value >> 8) as u8).unwrap();
-        packet.push((value >> 16) as u8).unwrap();
 
-        match slot.write(&packet) {
-            Ok(_) => debug!("feedback sent {}", value),
-            Err(IsoWriteError::TooLate) => continue,
-            Err(IsoWriteError::BufferOverflow) => panic!("Buffer overflow"),
-            Err(_) => return Err(Disconnected {}),
-        }
+        feedback.write(value).await?;
+        debug!("feedback sent {}", value);
     }
 }
 
 /// Handles streaming of audio data from the host.
 async fn stream_handler(
-    stream: &mut Endpoint<'static, Out>,
+    stream: &mut impl EndpointOut,
     sender: &mut zerocopy_channel::Sender<'static, NoopRawMutex, SampleBlock>,
 ) -> Result<(), Disconnected> {
     loop {
@@ -153,7 +146,7 @@ async fn audio_receiver_task(mut usb_audio_receiver: zerocopy_channel::Receiver<
 /// Receives audio samples from the host.
 #[embassy_executor::task]
 async fn usb_streaming_task(
-    mut stream: Endpoint<'static, Out>,
+    mut stream: usb::Endpoint<'static, usb::Out>,
     mut sender: zerocopy_channel::Sender<'static, NoopRawMutex, SampleBlock>,
 ) {
     loop {
@@ -165,7 +158,7 @@ async fn usb_streaming_task(
 /// Sends sample rate feedback to the host.
 ///
 /// The `feedback_factor` scales the feedback timer's counter value so that the result is the number of samples that
-/// this device played back or "consumed" during one SOF period (1 ms) - in 10.14 format.
+/// this device played back or "consumed" during one SOF period (1 ms) - in 16.16 format.
 ///
 /// Ideally, the `feedback_factor` that is calculated below would be an integer for avoiding numerical errors.
 /// This is achieved by having `TICKS_PER_SAMPLE` be a power of two. For audio applications at a sample rate of 48 kHz,
@@ -178,11 +171,11 @@ async fn usb_streaming_task(
 /// This simple example just uses the internal clocks for supplying the feedback timer,
 /// and does not even set up a SAI peripheral.
 #[embassy_executor::task]
-async fn usb_feedback_task(mut feedback: Endpoint<'static, In>) {
+async fn usb_feedback_task(mut feedback: speaker::Feedback<'static, usb::Driver<'static, peripherals::USB_OTG_FS>>) {
     let feedback_factor =
         ((1 << FEEDBACK_SHIFT) as f32 / TICKS_PER_SAMPLE) / FEEDBACK_REFRESH_PERIOD.frame_count() as f32;
 
-    // Should be 2.3405714285714287...
+    // Should be 9.362285714285715...
     info!("Using a feedback factor of {}.", feedback_factor);
 
     loop {
