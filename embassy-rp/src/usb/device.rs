@@ -868,8 +868,8 @@ fn set_endpoint_stalled<T: Instance>(ep_addr: EndpointAddress, max_packet_size: 
                     }
                 }
             });
-            abort_active_transfer(cs, ep_addr);
         });
+        // A transfer in progress continues once the halt is cleared, as with one buffer.
         let wakers = if ep_addr.is_in() { &EP_IN_WAKERS } else { &EP_OUT_WAKERS };
         wakers[n].wake();
         return;
