@@ -585,6 +585,8 @@ impl<'a> Control<'a> {
         // Temporarily set wifi down
         self.down().await;
 
+        self.set_iovar_u32x2("bsscfg:sup_wpa", 0, 0).await;
+
         // Turn off APSTA mode
         self.set_iovar_u32("apsta", 0).await;
 
@@ -977,6 +979,56 @@ mod psk_event_tests {
             panic!("expected a pending ioctl");
         };
         request
+    }
+
+    #[test]
+    fn ap_clears_station_supplicant_before_enabling_ap() {
+        for auth in [ApAuth::Open, ApAuth::Wpa2, ApAuth::Wpa3, ApAuth::Wpa2Wpa3] {
+            let mut state: crate::State = crate::State::new();
+            let (runner, _device) = ch::new(&mut state.net.ch, HardwareAddress::Ethernet([0; 6]), crate::MTU);
+            let mut control = Control::new(
+                runner.state_runner(),
+                &state.net.events,
+                &state.ioctl_state,
+                &state.net.secure_network,
+            );
+            let ioctl = &state.ioctl_state;
+            let mut cx = Context::from_waker(Waker::noop());
+            let mut ap = pin!(control.start_ap_with("test-ap", None, auth, 1));
+            let mut supplicant_enabled = true;
+            let mut resets = 0;
+            let mut ap_enabled = false;
+            let mut completed = false;
+            for _ in 0..32 {
+                if ap.as_mut().poll(&mut cx).is_ready() {
+                    assert!(ap_enabled);
+                    assert_eq!(resets, 1);
+                    completed = true;
+                    break;
+                }
+                let request = pending_ioctl(ioctl, &mut cx);
+                assert!(request.kind == IoctlType::Set);
+                assert_eq!(request.iface, 0);
+                {
+                    let data = ioctl.request();
+                    let data = &data[..request.len];
+                    if matches!(request.cmd, Ioctl::SetVar) && data.starts_with(b"bsscfg:sup_wpa\0") {
+                        assert!(!ap_enabled);
+                        assert_eq!(&data[b"bsscfg:sup_wpa\0".len()..], &[0; 8]);
+                        supplicant_enabled = false;
+                        resets += 1;
+                    }
+                    if matches!(request.cmd, Ioctl::SetAp) {
+                        assert_eq!(data, &1u32.to_le_bytes());
+                        assert!(!supplicant_enabled, "station supplicant still enabled at SetAp");
+                        ap_enabled = true;
+                    }
+                }
+                ioctl.ioctl_done(&[]);
+            }
+            assert!(completed, "AP startup did not complete within the ioctl budget");
+            assert!(ioctl.is_idle());
+        }
     }
 
     fn poll_to_join_events(
