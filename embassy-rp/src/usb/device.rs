@@ -1089,7 +1089,7 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
     }
 
     fn control_max_packet_size(&self) -> usize {
-        64
+        usize::from(self.control_max_packet_size.min(64))
     }
 
     async fn control_data_out(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
