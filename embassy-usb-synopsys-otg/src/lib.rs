@@ -207,11 +207,10 @@ where
         let frame_number = r.dsts().read().fnsof();
         let frame_is_odd = frame_number & 0x01 == 1;
 
-        // Discard the packets of the endpoints that missed their frame. Isochronous data is only worth sending in its
-        // own frame, so there is nothing to gain from keeping the late packet. Keeping it in the FIFO and sending it
-        // again in a later frame left the FIFO and the core out of step: the next transfer completed without sending
-        // its packet, which stayed in the FIFO, so that the writer waited for room in the FIFO for ever. The writer
-        // queues the next packet, with the polarity of the frame it is written in.
+        // Discard the packets of the endpoints that missed their frame, as the reference manual describes: NAK and
+        // disable the endpoint, then flush its FIFO. Keeping the packet in the FIFO and only flipping the frame parity
+        // left the FIFO and the core out of step on some cores. The writer still has the packet, and arms it again
+        // for the next frame (see `write_iso_packet`).
         for ep_num in (0..ep_count).into_iter().filter(|ep_num| {
             let diepctl = r.diepctl(*ep_num).read();
             // Find iso endpoints
@@ -223,11 +222,15 @@ where
         }) {
             trace!("Unsent message at EOF for ep: {}, frame: {}", ep_num, frame_number);
 
+            // Set before the endpoint is disabled: the writer takes a disabled endpoint without this flag as a
+            // collected packet.
+            state.ep_states[ep_num].iso_in_missed.store(true, Ordering::Release);
+
             // Set NAK and disable the endpoint, then discard the packet.
             abort_in_endpoint(r, ep_num);
             flush_tx_fifo(r, r.diepctl(ep_num).read().txfnum());
 
-            // Let the writer queue the next packet.
+            // Let the writer arm the packet again.
             state.ep_states[ep_num].in_waker.wake();
         }
     }
@@ -308,6 +311,9 @@ struct EpState {
     /// unreadable without VBUS power — such a read hangs the whole chip.
     in_enabled: AtomicBool,
     out_enabled: AtomicBool,
+    /// Set by [`on_interrupt`] when it discards an isochronous IN packet that the host did not
+    /// collect in its frame.
+    iso_in_missed: AtomicBool,
     /// The OUT transfer of [`EndpointOut::read_transfer`], if one is in progress. Accessed only
     /// with [`State::mutex`] held.
     out_xfer: UnsafeCell<Option<OutXfer>>,
@@ -530,6 +536,7 @@ where
                     out_alloc: UnsafeCell::new(None),
                     in_enabled: AtomicBool::new(false),
                     out_enabled: AtomicBool::new(false),
+                    iso_in_missed: AtomicBool::new(false),
                     out_xfer: UnsafeCell::new(None),
                 }
             }; EP_COUNT],
@@ -2190,26 +2197,73 @@ where
             w.set_xfrsiz(len as _);
         });
 
-        if self.info.ep_type == EndpointType::Isochronous {
-            // Isochronous endpoints must set the correct even/odd frame bit to
-            // correspond with the next frame's number.
-            let frame_number = self.regs.dsts().read().fnsof();
-            let frame_is_odd = frame_number & 0x01 == 1;
-
-            self.regs.diepctl(index).modify(|r| {
-                if frame_is_odd {
-                    r.set_sd0pid_sevnfrm(true);
-                } else {
-                    r.set_soddfrm_sd1pid(true);
-                }
-            });
-        }
-
         // Enable endpoint
         self.regs.diepctl(index).modify(|w| {
             w.set_cnak(true);
             w.set_epena(true);
         });
+    }
+
+    /// Sends one isochronous IN packet at the host's next poll.
+    ///
+    /// The core sends an isochronous packet only in the frame that the even/odd frame bit names, and
+    /// the host polls an endpoint with an interval above one frame only in some frames, which the
+    /// device does not know. So the packet is armed for the next frame, and when the host does not
+    /// collect it there, [`on_interrupt`] discards it and it is armed again for the frame after.
+    /// After one service interval of frames the host has had every chance to poll, and the packet
+    /// is dropped.
+    ///
+    /// Returns when the host collected the packet, or when it was dropped.
+    async fn write_iso_packet(&mut self, packet: &[u8]) -> Result<(), EndpointDisabledError> {
+        let index = self.info.addr.index();
+        let high_speed = self.regs.dsts().read().enumspd() == vals::Dspd::HIGH_SPEED;
+        // DSTS.FNSOF counts microframes at high speed (14 bits), frames at full speed (11 bits).
+        let span: u32 = if high_speed { 1 << 14 } else { 1 << 11 };
+        let interval = if high_speed {
+            self.info.interval.microframes()
+        } else {
+            self.info.interval.frames()
+        }
+        .clamp(1, span / 2);
+
+        let mut first_frame = None;
+        loop {
+            self.wait_in_idle().await?;
+            if !packet.is_empty() {
+                self.wait_fifo_space(packet.len()).await?;
+            }
+
+            // ERRATA: see `write_packet_inner`.
+            let armed = self.mutex.lock(|| {
+                let frame = (u32::from(self.regs.dsts().read().fnsof()) + 1) & (span - 1);
+                let first = *first_frame.get_or_insert(frame);
+                if frame.wrapping_sub(first) & (span - 1) > interval {
+                    trace!("write_iso ep={:?}: not collected, dropped", self.info.addr);
+                    return false;
+                }
+
+                self.state.iso_in_missed.store(false, Ordering::Relaxed);
+                self.start_in_transfer(packet.len());
+                self.regs.diepctl(index).modify(|w| {
+                    if frame & 1 == 1 {
+                        w.set_soddfrm_sd1pid(true);
+                    } else {
+                        w.set_sd0pid_sevnfrm(true);
+                    }
+                });
+                self.write_fifo(packet);
+                true
+            });
+            if !armed {
+                return Ok(());
+            }
+
+            // Wait until the host collects it, or the interrupt discards it.
+            self.wait_in_idle().await?;
+            if !self.state.iso_in_missed.load(Ordering::Acquire) {
+                return Ok(());
+            }
+        }
     }
 
     /// Writes one packet to the transmit FIFO.
@@ -2268,6 +2322,17 @@ where
     M: SharedRawMutex,
 {
     async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
+        if self.info.ep_type == EndpointType::Isochronous {
+            // One packet per service interval. `needs_zlp` does not apply: every packet is its own transfer.
+            if buf.is_empty() {
+                return self.write_iso_packet(&[]).await;
+            }
+            for packet in buf.chunks(usize::from(self.info.max_packet_size)) {
+                self.write_iso_packet(packet).await?;
+            }
+            return Ok(());
+        }
+
         if buf.is_empty() {
             return self.write_packet_inner(&[]).await;
         }
