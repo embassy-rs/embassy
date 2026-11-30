@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - added: nRF54L (secure): `config.grtc_reset_interrupts` clears GRTC compare interrupt enables and events at init, so compare interrupts left by the previous firmware (the GRTC survives a soft reset) cannot fire forever.
 - fixed: `buffered_uarte`: RX no longer hangs if interrupts are delayed while both halves of the RX buffer fill up (nRF52, nRF53, nRF91).
 - fixed: USB: clearing the halt of a bulk or interrupt endpoint that wasn't halted now resets its data toggle, so the next packet isn't lost.
+- fixed: USB: isochronous IN packets are no longer corrupted on nRF52840 (erratum 166).
 - fixed: USB: stalling a bulk or interrupt IN endpoint drops the packet it holds, so after the halt is cleared the host gets what is written next.
 - changed: PAC types no longer implement `Debug` by default.
 - added: `pac-defmt` and `pac-debug` Cargo features, which implement `defmt::Format` and `Debug` for PAC types.

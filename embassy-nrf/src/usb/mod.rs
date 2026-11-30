@@ -1437,6 +1437,17 @@ mod errata {
     pub fn post_enable() {
         post_wakeup();
 
+        // Works around Erratum 166: "USBD: ISO double buffering not functional". With the default
+        // settings, the two buffers of each ISO endpoint overlap, so a packet copied into the
+        // USBD corrupts the one the host is collecting in the same frame, and a packet the host
+        // sends corrupts the one being copied out.
+        // https://docs.nordicsemi.com/r/bundle/errata_nrf52840_rev3/page/err/nrf52840/rev3/latest/anomaly_840_166.html
+        #[cfg(feature = "nrf52840")]
+        unsafe {
+            poke(0x40027800, 0x000007E3);
+            poke(0x40027804, 0x00000040);
+        }
+
         // Works around Erratum 187 on chip revisions 1 and 2.
         #[cfg(any(feature = "nrf52840", feature = "nrf52833", feature = "nrf52820"))]
         unsafe {
