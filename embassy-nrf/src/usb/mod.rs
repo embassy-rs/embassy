@@ -400,15 +400,29 @@ fn set_endpoint_stalled(regs: pac::usbd::Usbd, ep_addr: EndpointAddress, stalled
             regs.tasks_ep0stall().write_value(1);
         }
     } else if ep_addr.index() != ISO_EP {
+        let ep = ep_addr.index() as u8 & 0b111;
+        let io = match ep_addr.direction() {
+            Direction::In => vals::Io::In,
+            Direction::Out => vals::Io::Out,
+        };
         // ISO endpoints cannot stall; EPSTALL only addresses endpoints 0..=7.
         regs.epstall().write(|w| {
-            w.set_ep(ep_addr.index() as u8 & 0b111);
-            w.set_io(match ep_addr.direction() {
-                Direction::In => vals::Io::In,
-                Direction::Out => vals::Io::Out,
-            });
+            w.set_ep(ep);
+            w.set_io(io);
             w.set_stall(stalled);
         });
+        if !stalled {
+            // Clearing the halt resets the data toggle to DATA0, even when the endpoint wasn't
+            // halted (USB 2.0 §9.4.5), and the hardware doesn't do it. Select the endpoint
+            // first, then set the toggle.
+            for value in [vals::Value::Nop, vals::Value::Data0] {
+                regs.dtoggle().write(|w| {
+                    w.set_ep(ep);
+                    w.set_io(io);
+                    w.set_value(value);
+                });
+            }
+        }
     }
 }
 
