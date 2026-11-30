@@ -48,11 +48,11 @@
 //! config.line_out_feature_unit = [FeatureUnitControls::empty(), v, v].into_iter().collect();
 //! let mut io = IoBox::new(&mut builder, state, config);
 //!
-//! // each in its own task, after `wait_connection()`:
-//! let n = io.line_out.read_packet(&mut buf).await?; // what the host plays
-//! io.line_in.write_packet(&frames).await?; // what the device records, one packet's worth
+//! // each in its own task, after `wait_enabled()`:
+//! let n = io.line_out.read_transfer(&mut buf).await?; // what the host plays
+//! io.line_in.write_transfer(&frames, false).await?; // what the device records, one packet's worth
 //! // the device's sample rate, 16.16 samples per packet, every packet or so
-//! io.feedback.write_packet((((rate_hz as u64) << 16) / io_box::packet_rate_hz(SPEED) as u64) as u32).await?;
+//! io.feedback.write((((rate_hz as u64) << 16) / io_box::packet_rate_hz(SPEED) as u64) as u32).await?;
 //!
 //! // the rate the host selected, and the first output's volume
 //! let hz = io.control_monitor.sample_rate_hz();
@@ -72,9 +72,9 @@ use heapless::Vec;
 #[cfg(not(target_has_atomic = "32"))]
 use portable_atomic::AtomicU32;
 
-pub use super::super::Volume;
 pub use super::super::function::FeatureUnitControls;
-use super::super::{Channel, SampleWidth};
+use super::super::{Channel, SampleWidth, feedback_len};
+pub use super::super::{Feedback, Volume};
 use super::channel_config;
 use crate::class::uac::terminal_type::TerminalType;
 use crate::class::uac::uac2_codes::{
@@ -291,10 +291,14 @@ impl<'d, const N: usize> State<'d, N> {
 
 /// USB Audio Class 2.0 I/O box: line out + line in with explicit feedback.
 pub struct IoBox<'d, D: Driver<'d>, const N: usize> {
-    /// Line out stream (host to device).
-    pub line_out: LineOutStream<'d, D>,
-    /// Line in stream (device to host).
-    pub line_in: LineInStream<'d, D>,
+    /// Line out stream: the isochronous OUT endpoint the host streams audio to.
+    ///
+    /// Read it with a buffer of the endpoint's max packet size, so that each read returns one
+    /// packet.
+    pub line_out: D::EndpointOut,
+    /// Line in stream: the isochronous IN endpoint that streams audio to the host. Write one
+    /// packet per transfer: the frames captured since the previous one.
+    pub line_in: D::EndpointIn,
     /// Line out's explicit feedback endpoint.
     pub feedback: Feedback<'d, D>,
     /// The AudioControl interrupt endpoint, if [`Config::interrupt_endpoint`] is set.
@@ -577,12 +581,9 @@ impl<'d, D: Driver<'d>, const N: usize> IoBox<'d, D, N> {
         builder.handler(state.control.as_mut().unwrap());
 
         Self {
-            line_out: LineOutStream { ep: out_ep },
-            line_in: LineInStream { ep: in_ep },
-            feedback: Feedback {
-                ep: feedback_ep,
-                len: feedback_len(speed),
-            },
+            line_out: out_ep,
+            line_in: in_ep,
+            feedback: Feedback::new(feedback_ep, speed),
             interrupt: interrupt_ep.map(|ep| Interrupt {
                 ep,
                 shared: &state.shared,
@@ -689,91 +690,9 @@ fn format_type_i(sample_width: SampleWidth) -> [u8; 4] {
     ]
 }
 
-/// The feedback value's size: 10.14 in 3 bytes at full speed, 16.16 in 4 at high speed and above.
-const fn feedback_len(speed: UsbDeviceSpeed) -> usize {
-    match speed {
-        UsbDeviceSpeed::Full => 3,
-        UsbDeviceSpeed::High | UsbDeviceSpeed::Super | UsbDeviceSpeed::SuperPlus => 4,
-    }
-}
-
 /// Lock delay of 8 samples.
 fn iso_data_endpoint() -> [u8; 6] {
     [endpoint_descriptor::EP_GENERAL, 0x00, 0x00, 0x02, 0x08, 0x00]
-}
-
-/// Line out stream (host to device, isochronous OUT endpoint).
-pub struct LineOutStream<'d, D: Driver<'d>> {
-    ep: D::EndpointOut,
-}
-
-impl<'d, D: Driver<'d>> LineOutStream<'d, D> {
-    /// Reads one audio packet from the host. Returns the number of bytes received.
-    pub async fn read_packet(&mut self, data: &mut [u8]) -> Result<usize, EndpointError> {
-        crate::class::read_packet(&mut self.ep, data).await
-    }
-
-    /// Waits for the host to select the streaming alternate setting.
-    pub async fn wait_connection(&mut self) {
-        self.ep.wait_enabled().await;
-    }
-
-    /// The isochronous OUT endpoint's index.
-    pub fn endpoint_index(&self) -> usize {
-        self.ep.info().addr.index()
-    }
-}
-
-/// Line in stream (device to host, isochronous IN endpoint).
-pub struct LineInStream<'d, D: Driver<'d>> {
-    ep: D::EndpointIn,
-}
-
-impl<'d, D: Driver<'d>> LineInStream<'d, D> {
-    /// Writes one audio packet to the host: the frames captured since the last one.
-    pub async fn write_packet(&mut self, data: &[u8]) -> Result<(), EndpointError> {
-        crate::class::write_packet(&mut self.ep, data).await
-    }
-
-    /// Waits for the host to select the streaming alternate setting.
-    pub async fn wait_connection(&mut self) {
-        self.ep.wait_enabled().await;
-    }
-
-    /// The isochronous IN endpoint's index.
-    pub fn endpoint_index(&self) -> usize {
-        self.ep.info().addr.index()
-    }
-}
-
-/// Line out's explicit feedback endpoint: the device's sample rate in samples per packet
-/// ([`packet_rate_hz`]).
-///
-/// Write it with [`Self::write_packet`], or from the SOF interrupt through
-/// [`Self::endpoint_index`] if the driver supports that. There the value goes on the wire as
-/// is: 16.16 in 4 bytes at high speed, 10.14 in 3 bytes at full speed.
-pub struct Feedback<'d, D: Driver<'d>> {
-    ep: D::EndpointIn,
-    len: usize,
-}
-
-impl<'d, D: Driver<'d>> Feedback<'d, D> {
-    /// Writes one feedback value: 16.16 samples per packet, at either speed. At full speed it is
-    /// sent as 10.14.
-    pub async fn write_packet(&mut self, value: u32) -> Result<(), EndpointError> {
-        let value = if self.len == 3 { value >> 2 } else { value };
-        crate::class::write_packet(&mut self.ep, &value.to_le_bytes()[..self.len]).await
-    }
-
-    /// Waits for the host to select line out's streaming alternate setting.
-    pub async fn wait_connection(&mut self) {
-        self.ep.wait_enabled().await;
-    }
-
-    /// The feedback endpoint's index.
-    pub fn endpoint_index(&self) -> usize {
-        self.ep.info().addr.index()
-    }
 }
 
 /// The AudioControl interrupt endpoint: tells the host which controls the device changed

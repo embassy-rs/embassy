@@ -12,7 +12,7 @@ use embassy_sync::signal::Signal;
 use embassy_sync::zerocopy_channel;
 use embassy_usb::class::uac::device as uac1;
 use embassy_usb::class::uac::device::speaker::{self, FeatureUnitControls, Speaker};
-use embassy_usb::driver::EndpointError;
+use embassy_usb::driver::{Endpoint as _, EndpointDisabledError, EndpointError, EndpointOut};
 use heapless::Vec;
 use micromath::F32Ext;
 use panic_probe as _;
@@ -54,9 +54,9 @@ pub const USB_MAX_SAMPLE_COUNT: usize = USB_MAX_PACKET_SIZE / SAMPLE_SIZE;
 // The data type that is exchanged via the zero-copy channel (a sample vector).
 pub type SampleBlock = Vec<u32, USB_MAX_SAMPLE_COUNT>;
 
-// Feedback is provided in 10.14 format for full-speed endpoints.
+// Feedback values are in 16.16 format (sent as 10.14 on full-speed endpoints).
 pub const FEEDBACK_REFRESH_PERIOD: uac1::FeedbackRefresh = uac1::FeedbackRefresh::Period8Frames;
-const FEEDBACK_SHIFT: usize = 14;
+const FEEDBACK_SHIFT: usize = 16;
 
 const TICKS_PER_SAMPLE: f32 = (FEEDBACK_COUNTER_TICK_RATE as f32) / (SAMPLE_RATE_HZ as f32);
 
@@ -71,20 +71,22 @@ impl From<EndpointError> for Disconnected {
     }
 }
 
+impl From<EndpointDisabledError> for Disconnected {
+    fn from(_: EndpointDisabledError) -> Self {
+        Disconnected {}
+    }
+}
+
 /// Sends feedback messages to the host.
 async fn feedback_handler<'d, T: usb::Instance + 'd>(
     feedback: &mut speaker::Feedback<'d, usb::Driver<'d, T>>,
     feedback_factor: f32,
 ) -> Result<(), Disconnected> {
-    let mut packet: Vec<u8, 4> = Vec::new();
-
     // Collects the fractional component of the feedback value that is lost by rounding.
     let mut rest = 0.0_f32;
 
     loop {
         let counter = FEEDBACK_SIGNAL.wait().await;
-
-        packet.clear();
 
         let raw_value = counter as f32 * feedback_factor + rest;
         let value = raw_value.round();
@@ -94,22 +96,18 @@ async fn feedback_handler<'d, T: usb::Instance + 'd>(
 
         debug!("Feedback value: {}", value);
 
-        packet.push(value as u8).unwrap();
-        packet.push((value >> 8) as u8).unwrap();
-        packet.push((value >> 16) as u8).unwrap();
-
-        feedback.write_packet(&packet).await?;
+        feedback.write(value).await?;
     }
 }
 
 /// Handles streaming of audio data from the host.
-async fn stream_handler<'d, T: usb::Instance + 'd>(
-    stream: &mut speaker::Stream<'d, usb::Driver<'d, T>>,
+async fn stream_handler(
+    stream: &mut impl EndpointOut,
     sender: &mut zerocopy_channel::Sender<'static, NoopRawMutex, SampleBlock>,
 ) -> Result<(), Disconnected> {
     loop {
         let mut usb_data = [0u8; USB_MAX_PACKET_SIZE];
-        let data_size = stream.read_packet(&mut usb_data).await?;
+        let data_size = stream.read_transfer(&mut usb_data).await?;
 
         let word_count = data_size / SAMPLE_SIZE;
 
@@ -148,11 +146,11 @@ async fn audio_receiver_task(mut usb_audio_receiver: zerocopy_channel::Receiver<
 /// Receives audio samples from the host.
 #[embassy_executor::task]
 async fn usb_streaming_task(
-    mut stream: speaker::Stream<'static, usb::Driver<'static, peripherals::USB>>,
+    mut stream: usb::Endpoint<'static, peripherals::USB, usb::Out>,
     mut sender: zerocopy_channel::Sender<'static, NoopRawMutex, SampleBlock>,
 ) {
     loop {
-        stream.wait_connection().await;
+        stream.wait_enabled().await;
         info!("USB connected.");
         _ = stream_handler(&mut stream, &mut sender).await;
         info!("USB disconnected.");
@@ -162,7 +160,7 @@ async fn usb_streaming_task(
 /// Sends sample rate feedback to the host.
 ///
 /// The `feedback_factor` scales the feedback timer's counter value so that the result is the number of samples that
-/// this device played back or "consumed" during one SOF period (1 ms) - in 10.14 format.
+/// this device played back or "consumed" during one SOF period (1 ms) - in 16.16 format.
 ///
 /// Ideally, the `feedback_factor` that is calculated below would be an integer for avoiding numerical errors.
 /// This is achieved by having `TICKS_PER_SAMPLE` be a power of two. For audio applications at a sample rate of 48 kHz,
@@ -173,7 +171,7 @@ async fn usb_feedback_task(mut feedback: speaker::Feedback<'static, usb::Driver<
         ((1 << FEEDBACK_SHIFT) as f32 / TICKS_PER_SAMPLE) / FEEDBACK_REFRESH_PERIOD.frame_count() as f32;
 
     loop {
-        feedback.wait_connection().await;
+        feedback.wait_enabled().await;
         _ = feedback_handler(&mut feedback, feedback_factor).await;
     }
 }
