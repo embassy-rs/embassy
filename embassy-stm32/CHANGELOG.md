@@ -68,6 +68,7 @@ VREFBUF:
 
 USB:
 - fix: stm32/usb-host: pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
+- feat: stm32/usb: re-export `Endpoint`, `In` and `Out` for the OTG peripheral, so endpoint types can be named.
 - change: stm32/usb: a control transfer stage now ends when the bus is suspended, or VBUS is removed (`exti`), so the event is not missed. The control pipe is part of `Bus`.
 - feat: stm32/usb: add optional VBUS detection for the non-OTG USB peripheral. `Driver::new_with_vbus` takes an `ExtiInput`; when VBUS goes low `Bus::poll` reports `Event::PowerRemoved`, disables the endpoints so pending transfers return `EndpointError::Disabled`, and drops the D+ pull-up where the peripheral exposes it. `Event::PowerDetected` is reported when VBUS returns.
 
