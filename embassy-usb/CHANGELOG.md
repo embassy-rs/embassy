@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Add the `test-utils` feature with `MockHost`, `MockState`, loopback pipes, `CDC_ACM_CONFIG`, and `enumeration_info`
 - Added portable-atomic for targets not supporting `core::sync::AtomicU32`
 - Generate `config.rs` in a deterministic order, so builds of the same source produce the same crate
+- Documented the Cargo features in the crate docs
 
 ### Device
 
