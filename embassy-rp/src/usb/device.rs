@@ -1113,7 +1113,11 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
                 arm_ep_in_buffer::<T>(index, !val.pid(0), first_len as u16);
 
                 let send_zlp = needs_zlp && !buf.is_empty() && buf.len().is_multiple_of(max_packet_size);
-                if first_len == buf.len() && !send_zlp {
+                // Isochronous: return once the host has collected the last packet. Returning right after
+                // arming would let the caller prepare its next packet at once, and the next write would then
+                // hold that packet until this one is collected, a frame later than needed.
+                let is_iso = self.info.ep_type == EndpointType::Isochronous;
+                if first_len == buf.len() && !send_zlp && !is_iso {
                     return Poll::Ready(Ok(false));
                 }
 
@@ -1125,7 +1129,7 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
                     max_packet_size: self.info.max_packet_size,
                     dpram_addr: self.buf.addr,
                     dpram_len: self.buf.len,
-                    wait_last_complete: false,
+                    wait_last_complete: is_iso,
                     done: false,
                     error: None,
                 });
