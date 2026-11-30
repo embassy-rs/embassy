@@ -1615,6 +1615,9 @@ where
         if self.inited {
             self.inited = false;
             self.set_clock_gating(false);
+            // Soft disconnect, so the host sees the device go away. Without it, the pull-up stays
+            // on, and the host keeps talking to a device that no longer answers.
+            self.instance.regs.dctl().modify(|w| w.set_sdis(true));
             for ep in self.instance.state.ep_states {
                 ep.in_enabled.store(false, Ordering::Release);
                 ep.out_enabled.store(false, Ordering::Release);
