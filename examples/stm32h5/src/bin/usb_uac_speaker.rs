@@ -12,7 +12,7 @@ use embassy_sync::signal::Signal;
 use embassy_sync::zerocopy_channel;
 use embassy_usb::class::uac::device as uac1;
 use embassy_usb::class::uac::device::speaker::{self, FeatureUnitControls, Speaker};
-use embassy_usb::driver::{EndpointError, IsoWriteError};
+use embassy_usb::driver::EndpointError;
 use heapless::Vec;
 use micromath::F32Ext;
 use panic_probe as _;
@@ -98,11 +98,7 @@ async fn feedback_handler<'d, T: usb::Instance + 'd>(
         packet.push((value >> 8) as u8).unwrap();
         packet.push((value >> 16) as u8).unwrap();
 
-        match feedback.write_packet(&packet).await {
-            Ok(_) | Err(IsoWriteError::TooLate) => {}
-            Err(IsoWriteError::BufferOverflow) => panic!("Buffer overflow"),
-            Err(_) => return Err(Disconnected {}),
-        }
+        feedback.write_packet(&packet).await?;
     }
 }
 
