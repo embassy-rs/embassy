@@ -3,8 +3,6 @@
 //! Exposes an embedded system as a USB printer (such as a thermal receipt printer,
 //! label printer, or virtual print logger). Print data sent from the host is read
 //! via [`embedded_io_async::Read`] or [`PrinterClass::read`].
-//!
-//! [`embedded_io_async::Read`]: https://docs.rs/embedded-io-async/latest/embedded_io_async/trait.Read.html
 
 use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
@@ -274,7 +272,6 @@ impl core::fmt::Display for PrinterError {
 
 impl core::error::Error for PrinterError {}
 
-#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for PrinterError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match self {
@@ -299,19 +296,16 @@ impl From<EndpointError> for PrinterError {
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for PrinterClass<'d, D> {
     type Error = PrinterError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Read for PrinterClass<'d, D> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         PrinterClass::read(self, buf).await.map_err(Into::into)
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Write for PrinterClass<'d, D> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         PrinterClass::write(self, buf).await?;
@@ -323,24 +317,20 @@ impl<'d, D: Driver<'d>> embedded_io_async::Write for PrinterClass<'d, D> {
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for PrinterReader<'d, D> {
     type Error = PrinterError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Read for PrinterReader<'d, D> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         PrinterReader::read(self, buf).await.map_err(Into::into)
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for PrinterWriter<'d, D> {
     type Error = PrinterError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Write for PrinterWriter<'d, D> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         PrinterWriter::write(self, buf).await?;

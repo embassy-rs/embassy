@@ -107,7 +107,6 @@ impl core::fmt::Display for FtdiError {
 
 impl core::error::Error for FtdiError {}
 
-#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for FtdiError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match self {
@@ -668,7 +667,6 @@ where
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'dev, 'd, A, M> embedded_io_async::ErrorType for FtdiPort<'dev, 'd, A, M>
 where
     A: UsbHostAllocator<'d>,
@@ -677,7 +675,6 @@ where
     type Error = FtdiError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'dev, 'd, A, M> embedded_io_async::Read for FtdiPort<'dev, 'd, A, M>
 where
     A: UsbHostAllocator<'d>,
@@ -688,7 +685,6 @@ where
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'dev, 'd, A, M> embedded_io_async::Write for FtdiPort<'dev, 'd, A, M>
 where
     A: UsbHostAllocator<'d>,
@@ -703,7 +699,6 @@ where
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'dev, 'd, A, M> embedded_io_async::ErrorType for Reader<'dev, 'd, A, M>
 where
     A: UsbHostAllocator<'d>,
@@ -712,7 +707,6 @@ where
     type Error = FtdiError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'dev, 'd, A, M> embedded_io_async::Read for Reader<'dev, 'd, A, M>
 where
     A: UsbHostAllocator<'d>,
@@ -723,7 +717,6 @@ where
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'dev, 'd, A, M> embedded_io_async::ErrorType for Writer<'dev, 'd, A, M>
 where
     A: UsbHostAllocator<'d>,
@@ -732,7 +725,6 @@ where
     type Error = FtdiError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'dev, 'd, A, M> embedded_io_async::Write for Writer<'dev, 'd, A, M>
 where
     A: UsbHostAllocator<'d>,
