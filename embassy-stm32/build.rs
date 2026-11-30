@@ -193,9 +193,10 @@ fn main() {
     };
 
     let has_bkpsram = memory.iter().any(|m| m.name == "BKPSRAM");
-    let mut sram4_params = memory.iter().find(|m| m.name == "SRAM4").map(|m| {
-        (m.address, m.address + m.size)
-    });
+    let mut sram4_params = memory
+        .iter()
+        .find(|m| m.name == "SRAM4")
+        .map(|m| (m.address, m.address + m.size));
 
     // ========
     // Generate singletons
@@ -3400,7 +3401,6 @@ fn main() {
                     DmaChannel::#ch_name => #static_name.get_mut(),
                 });
             }
-
         }
     }
 

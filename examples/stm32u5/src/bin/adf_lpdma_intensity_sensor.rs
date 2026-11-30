@@ -6,7 +6,8 @@
 use defmt::*;
 use defmt_rtt as _; // global logger
 use embassy_executor::Spawner;
-use embassy_stm32::{Config, adf, bind_interrupts, dma, gpio, peripherals, sram4, time::khz, timer};
+use embassy_stm32::time::khz;
+use embassy_stm32::{Config, adf, bind_interrupts, dma, gpio, peripherals, sram4, timer};
 use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
@@ -43,9 +44,7 @@ async fn main(_spawner: Spawner) {
 
     let lpram = sram4::SRAM4::new(p.SRAM4);
     // this needs to be within sram4 otherwise lpdma will cause a hard fault
-    let dma_buf = unsafe {
-        core::slice::from_raw_parts_mut(lpram.as_mut_ptr() as *mut u32, lpram.size() / 4)
-    };
+    let dma_buf = unsafe { core::slice::from_raw_parts_mut(lpram.as_mut_ptr() as *mut u32, lpram.size() / 4) };
 
     let mut adf_config = adf::Config::default();
     let adf_freq = embassy_stm32::rcc::frequency::<peripherals::ADF1>().0;
@@ -54,17 +53,18 @@ async fn main(_spawner: Spawner) {
     adf_config.clock.cckdiv = embassy_stm32::pac::adf::vals::Cckdiv::Div2;
     adf_config.sitf.mode = embassy_stm32::pac::adf::vals::Sitfmod::MasterSpi;
     let mut mic = adf::Adf::new(p.ADF1, adf_config, p.PE9, p.PE10, p.LPDMA1_CH0, Irqs, dma_buf);
-    
+
     let led_pin = timer::simple_pwm::PwmPin::new(p.PB7, gpio::OutputType::PushPull);
-    let mut timer = timer::simple_pwm::SimplePwm::new(p.TIM4, None, Some(led_pin), None, None, khz(1), Default::default());
+    let mut timer =
+        timer::simple_pwm::SimplePwm::new(p.TIM4, None, Some(led_pin), None, None, khz(1), Default::default());
     let mut led = timer.ch2();
     led.enable();
-    
+
     mic.start();
     loop {
         let mut buf = [0u32; 1024];
         mic.read_raw(&mut buf).await.expect("failed to read microphone");
-        let avg = buf.iter().map(|c| ((*c as i32)/256).abs() as u64).sum::<u64>() / buf.len() as u64;
+        let avg = buf.iter().map(|c| ((*c as i32) / 256).abs() as u64).sum::<u64>() / buf.len() as u64;
         let duty = (avg as u32).min(led.max_duty_cycle());
         info!("avg: {}, duty: {}", avg, duty);
         led.set_duty_cycle(duty);
