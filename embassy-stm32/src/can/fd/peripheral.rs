@@ -204,7 +204,7 @@ impl Registers {
             let header_reg = mailbox.header.read();
             let old_id = make_id(header_reg.id().bits(), header_reg.xtd().bits());
 
-            *id > old_id
+            can_replace(id, &old_id)
         } else {
             true
         }
@@ -708,6 +708,12 @@ impl Registers {
     }
 }
 
+/// A pending frame may be replaced only by a frame that wins arbitration against it.
+/// `embedded_can::Id` orders the dominant (higher priority) identifier as the smaller one.
+fn can_replace(new: &embedded_can::Id, pending: &embedded_can::Id) -> bool {
+    new < pending
+}
+
 fn make_id(id: u32, extended: bool) -> embedded_can::Id {
     if extended {
         embedded_can::Id::from(unsafe { embedded_can::ExtendedId::new_unchecked(id & 0x1FFFFFFF) })
@@ -807,4 +813,38 @@ fn extract_header(mailbox: &RxFifoElement) -> (Header, u16) {
         Header::new(id, dlc, header_reg.rtr().bits())
     };
     (header, timestamp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn std(id: u16) -> embedded_can::Id {
+        embedded_can::StandardId::new(id).unwrap().into()
+    }
+
+    fn ext(id: u32) -> embedded_can::Id {
+        embedded_can::ExtendedId::new(id).unwrap().into()
+    }
+
+    #[test]
+    fn higher_priority_frame_replaces_lower_priority_pending_frame() {
+        assert!(can_replace(&std(0x100), &std(0x500)));
+    }
+
+    #[test]
+    fn lower_priority_frame_does_not_replace_higher_priority_pending_frame() {
+        assert!(!can_replace(&std(0x500), &std(0x200)));
+    }
+
+    #[test]
+    fn equal_id_does_not_replace() {
+        assert!(!can_replace(&std(0x200), &std(0x200)));
+    }
+
+    #[test]
+    fn standard_id_beats_extended_id_with_same_base() {
+        assert!(can_replace(&std(0x200), &ext(0x200 << 18)));
+        assert!(!can_replace(&ext(0x200 << 18), &std(0x200)));
+    }
 }
