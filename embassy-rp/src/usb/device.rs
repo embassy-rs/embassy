@@ -182,7 +182,11 @@ fn toggle_next_buf(cs: CriticalSection, next: &Mutex<Cell<u16>>, index: usize) {
 fn arm_buffer_half<T: Instance>(direction: Direction, index: usize, buffer: usize, len: u16) {
     let is_in = direction == Direction::In;
     let fill = |w: &mut pac::usb_dpram::regs::EpBufferControl| {
+        // Keep a pending buffer select reset: the controller only acts on it with the next
+        // packet, and clears it then.
+        let reset = w.reset();
         w.0 = 0;
+        w.set_reset(reset);
         w.set_pid(0, buffer == 1);
         w.set_length(0, len);
         w.set_full(0, is_in);
