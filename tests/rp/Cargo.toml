@@ -12,6 +12,8 @@ rp235xb = ["embassy-rp/rp235xb"]
 
 # flash cyw fw
 flash-fw = []
+# The board's USB port is plugged into a host running `usb-server`.
+usb = ["dep:usb-client"]
 
 [dependencies]
 teleprobe-meta = "1.1"
@@ -27,6 +29,7 @@ embassy-embedded-hal = { version = "0.6.0", path = "../../embassy-embedded-hal/"
 cyw43 = { path = "../../cyw43", features = ["defmt", "firmware-logs"] }
 cyw43-pio = { path = "../../cyw43-pio", features = ["defmt"] }
 perf-client = { path = "../perf-client" }
+usb-client = { path = "../usb-client", optional = true }
 
 defmt = "1.0.1"
 defmt-rtt = "1.0.0"
@@ -66,6 +69,11 @@ name = "rtc"
 path = "src/bin/rtc.rs"
 required-features = [ "rp2040",]
 
+[[bin]]
+name = "usb"
+path = "src/bin/usb.rs"
+required-features = [ "usb",]
+
 # AON Timer is only available on RP2350
 [[bin]]
 name = "aon_timer"
@@ -104,6 +112,6 @@ overflow-checks = false
 
 [package.metadata.embassy]
 build = [
-  { target = "thumbv6m-none-eabi", features = ["rp2040"], artifact-dir = "out/tests/rpi-pico" },
+  { target = "thumbv6m-none-eabi", features = ["rp2040", "usb"], artifact-dir = "out/tests/rpi-pico" },
   { target = "thumbv8m.main-none-eabihf", features = ["rp235xb"], artifact-dir = "out/tests/pimoroni-pico-plus-2" }
 ]

@@ -20,6 +20,7 @@ embassy-net-enc28j60 = { version = "0.3.0", path = "../../embassy-net-enc28j60",
 embedded-hal-bus = { version = "0.3", features = ["async"] }
 static_cell = "2"
 perf-client = { path = "../perf-client" }
+usb-client = { path = "../usb-client", optional = true }
 
 defmt = "1.0.1"
 defmt-rtt = "1.0.0"
@@ -43,6 +44,8 @@ nrf54l15 = ["embassy-nrf/nrf54l15-app-s", "embassy-nrf/time-driver-grtc", "easyd
 
 easydma = []
 two-uarts = []
+# The board's USB port is plugged into a host running `usb-server`.
+usb = ["dep:usb-client"]
 
 # The crypto tests come in two groups that cannot be built together: the `embassy-crypto-*`
 # features of embassy-nrf remove the peripheral singletons the direct-API tests need. So the
@@ -307,6 +310,11 @@ path = "src/bin/uart_split.rs"
 required-features = [ "easydma",]
 
 [[bin]]
+name = "usb"
+path = "src/bin/usb.rs"
+required-features = [ "usb",]
+
+[[bin]]
 name = "wifi_esp_hosted_perf"
 path = "src/bin/wifi_esp_hosted_perf.rs"
 required-features = [ "nrf52840",]
@@ -318,7 +326,7 @@ build = [
   { target = "thumbv6m-none-eabi", features = ["nrf51422"], artifact-dir = "out/tests/nrf51422-dk" },
   { target = "thumbv7em-none-eabi", features = ["nrf52832"], artifact-dir = "out/tests/nrf52832-dk" },
   { target = "thumbv7em-none-eabi", features = ["nrf52833"], artifact-dir = "out/tests/nrf52833-dk" },
-  { target = "thumbv7em-none-eabi", features = ["nrf52840", "crypto"], artifact-dir = "out/tests/nrf52840-dk" },
+  { target = "thumbv7em-none-eabi", features = ["nrf52840", "crypto", "usb"], artifact-dir = "out/tests/nrf52840-dk" },
   { target = "thumbv7em-none-eabi", features = ["nrf52840", "embassy-crypto"], artifact-dir = "out/tests/nrf52840-dk" },
   { target = "thumbv8m.main-none-eabihf", features = ["nrf5340", "crypto"], artifact-dir = "out/tests/nrf5340-dk" },
   { target = "thumbv8m.main-none-eabihf", features = ["nrf5340", "embassy-crypto-aes256"], artifact-dir = "out/tests/nrf5340-dk" },

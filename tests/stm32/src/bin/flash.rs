@@ -337,6 +337,7 @@ async fn test_regions(p: Peri<'_, peripherals::FLASH>) {
     #[cfg(not(any(
         feature = "stm32f207zg",
         feature = "stm32f429zi",
+        feature = "stm32f429i-disc1",
         feature = "stm32f446re",
         feature = "stm32f767zi"
     )))]
