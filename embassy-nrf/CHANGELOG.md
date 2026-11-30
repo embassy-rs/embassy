@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fixed: USB: clearing the halt of a bulk or interrupt endpoint that wasn't halted now resets its data toggle, so the next packet isn't lost.
 - fixed: USB: isochronous OUT endpoints now receive data. Before, selecting an alternate setting with one panicked, and reads never returned.
 - fixed: USB: isochronous IN packets are no longer corrupted on nRF52840 (erratum 166).
+- fixed: USB: an isochronous IN endpoint with a service interval longer than a frame now sends one packet per interval, instead of one per frame that the host mostly didn't collect.
 - fixed: USB: stalling a bulk or interrupt IN endpoint drops the packet it holds, so after the halt is cleared the host gets what is written next.
 - changed: PAC types no longer implement `Debug` by default.
 - added: `pac-defmt` and `pac-debug` Cargo features, which implement `defmt::Format` and `Debug` for PAC types.

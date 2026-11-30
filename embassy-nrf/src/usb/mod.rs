@@ -43,7 +43,28 @@ static EP_IN_XFERS: Mutex<RefCell<[Option<InXfer>; BULK_EP_COUNT]>> =
 static EP_OUT_XFERS: Mutex<RefCell<[Option<OutXfer>; BULK_EP_COUNT]>> =
     Mutex::new(RefCell::new([const { None }; BULK_EP_COUNT]));
 static EP0_XFER: Mutex<RefCell<Option<Ep0Xfer>>> = Mutex::new(RefCell::new(None));
+static ISO_IN_XFER: Mutex<RefCell<Option<IsoInXfer>>> = Mutex::new(RefCell::new(None));
 static ISO_OUT_XFER: Mutex<RefCell<Option<IsoOutXfer>>> = Mutex::new(RefCell::new(None));
+
+/// An ISO IN packet waiting for the next SOF, when the interrupt handler copies it to the
+/// USBD's ISO buffer.
+struct IsoInXfer {
+    buf_ptr: *const u8,
+    buf_len: usize,
+    /// Service interval of the endpoint, in frames.
+    interval: u16,
+    /// Frames the packet was copied for so far.
+    frames: u16,
+}
+
+impl IsoInXfer {
+    fn done(&self) -> bool {
+        self.frames >= self.interval
+    }
+}
+
+// SAFETY: only kept while the owning future holds the buffer; accessed under critical section.
+unsafe impl Send for IsoInXfer {}
 
 /// A buffer waiting for the ISO OUT packet the interrupt handler copies at the next SOF.
 struct IsoOutXfer {
@@ -55,13 +76,19 @@ struct IsoOutXfer {
 // SAFETY: only kept while the owning future holds the buffer; accessed under critical section.
 unsafe impl Send for IsoOutXfer {}
 
-/// Clears the ISO OUT transfer of a future that is dropped.
-struct IsoOutXferGuard;
+/// Clears the ISO transfer of a future that is dropped.
+struct IsoXferGuard {
+    is_in: bool,
+}
 
-impl Drop for IsoOutXferGuard {
+impl Drop for IsoXferGuard {
     fn drop(&mut self) {
         critical_section::with(|cs| {
-            ISO_OUT_XFER.borrow(cs).borrow_mut().take();
+            if self.is_in {
+                ISO_IN_XFER.borrow(cs).borrow_mut().take();
+            } else {
+                ISO_OUT_XFER.borrow(cs).borrow_mut().take();
+            }
         });
     }
 }
@@ -289,12 +316,24 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         // written once per frame, and the ISO OUT packet received in a frame can be read from
         // the next SOF on.
         //
-        // The ISO OUT packet is copied here rather than by the endpoint future: the copy must be
-        // done before the next SOF, and here it can't be delayed by other tasks.
+        // The packets are copied here rather than by the endpoint futures: a copy must be done
+        // before the next SOF, and here it can't be delayed by other tasks.
         if regs.intenset().read().sof() && regs.events_sof().read() != 0 {
             regs.events_sof().write_value(0);
             critical_section::with(|cs| {
                 if regs.epinen().read().isoin() {
+                    // A packet copied at a SOF is only sent if the host polls in that frame, and
+                    // the device doesn't know in which frames of a service interval the host polls.
+                    // So the packet is copied again at every SOF of a service interval: the host
+                    // gets it whichever frame it polls in.
+                    if let Some(xfer) = ISO_IN_XFER.borrow(cs).borrow_mut().as_mut()
+                        && !xfer.done()
+                    {
+                        // SAFETY: the buffer is borrowed by the future that set up the transfer.
+                        let buf = unsafe { core::slice::from_raw_parts(xfer.buf_ptr, xfer.buf_len) };
+                        unsafe { write_dma_inner(cs, regs, ISO_EP, buf) };
+                        xfer.frames += 1;
+                    }
                     READY_ENDPOINTS.fetch_or(In::mask(ISO_EP), Ordering::AcqRel);
                     In::waker(ISO_EP).wake();
                 }
@@ -1204,7 +1243,7 @@ impl<'d> Endpoint<'d, Out> {
             });
             Ok(())
         })?;
-        let _guard = IsoOutXferGuard;
+        let _guard = IsoXferGuard { is_in: false };
         poll_fn(|cx| {
             Out::waker(ISO_EP).register(cx.waker());
             critical_section::with(|cs| {
@@ -1292,9 +1331,42 @@ impl<'d> Endpoint<'d, In> {
         let i = self.info.addr.index();
         assert!(i != 0);
 
+        if i == ISO_EP && slice_in_ram(buf) {
+            // The interrupt handler copies the packet at the next SOF.
+            let regs = self.regs;
+            critical_section::with(|cs| {
+                if !In::is_enabled(regs, ISO_EP) {
+                    return Err(EndpointDisabledError);
+                }
+                *ISO_IN_XFER.borrow(cs).borrow_mut() = Some(IsoInXfer {
+                    buf_ptr: buf.as_ptr(),
+                    buf_len: buf.len(),
+                    interval: self.info.interval.frames().clamp(1, u16::MAX.into()) as u16,
+                    frames: 0,
+                });
+                Ok(())
+            })?;
+            let _guard = IsoXferGuard { is_in: true };
+            return poll_fn(|cx| {
+                In::waker(ISO_EP).register(cx.waker());
+                critical_section::with(|cs| {
+                    if !In::is_enabled(regs, ISO_EP) {
+                        return Poll::Ready(Err(EndpointDisabledError));
+                    }
+                    match ISO_IN_XFER.borrow(cs).borrow().as_ref() {
+                        Some(xfer) if xfer.done() => Poll::Ready(Ok(())),
+                        _ => Poll::Pending,
+                    }
+                })
+            })
+            .await;
+        }
+
+        // Data that isn't in RAM is copied to RAM after SOF instead, which is late if the host
+        // collects the packet right after SOF.
         self.wait_data_ready().await.map_err(|_| EndpointDisabledError)?;
 
-        if i == ISO_EP && !slice_in_ram(buf) {
+        if i == ISO_EP {
             let mut ram_buf: MaybeUninit<[u8; 1024]> = MaybeUninit::uninit();
             let ptr = ram_buf.as_mut_ptr() as *mut u8;
             unsafe {
