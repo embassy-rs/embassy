@@ -6,13 +6,12 @@ use embassy_usb_driver::{
     Bus as _, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, Event,
     Unsupported,
 };
-pub use embassy_usb_synopsys_otg::Config;
 use embassy_usb_synopsys_otg::otg_v1::Otg;
 use embassy_usb_synopsys_otg::otg_v1::vals::Dspd;
 use embassy_usb_synopsys_otg::{
-    Bus as OtgBus, Driver as OtgDriver, Endpoint, In, OtgInstance, Out, PhyType, State,
-    on_interrupt as on_interrupt_impl,
+    Bus as OtgBus, Driver as OtgDriver, OtgInstance, PhyType, State, on_interrupt as on_interrupt_impl,
 };
+pub use embassy_usb_synopsys_otg::{Config, Endpoint, In, Out};
 
 use crate::exti::ExtiInput;
 use crate::gpio::{AfType, OutputType, Speed};
