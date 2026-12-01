@@ -57,6 +57,10 @@ rm -rf out/tests/nrf51422-dk
 rm -rf out/tests/stm32f767zi
 rm -f out/tests/stm32f429zi/i2s_dma
 
+# the HIL test farm boards' USB ports aren't plugged into a host running usb-server, yet
+rm -f out/tests/rpi-pico/usb
+rm -f out/tests/nrf52840-dk/usb
+
 rm -f out/tests/stm32u585ai/saes
 
 # temporarily disabled, flaky.
@@ -67,5 +71,6 @@ rm -rf out/tests/stm32c071rb
 rm -rf out/tests/stm32f100rd
 rm -rf out/tests/stm32f107vc
 rm -rf out/tests/mspm0g3507
+rm -rf out/tests/stm32f429i-disc1
 
 teleprobe client run -r out/tests

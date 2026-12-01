@@ -43,6 +43,55 @@ static EP_IN_XFERS: Mutex<RefCell<[Option<InXfer>; BULK_EP_COUNT]>> =
 static EP_OUT_XFERS: Mutex<RefCell<[Option<OutXfer>; BULK_EP_COUNT]>> =
     Mutex::new(RefCell::new([const { None }; BULK_EP_COUNT]));
 static EP0_XFER: Mutex<RefCell<Option<Ep0Xfer>>> = Mutex::new(RefCell::new(None));
+static ISO_IN_XFER: Mutex<RefCell<Option<IsoInXfer>>> = Mutex::new(RefCell::new(None));
+static ISO_OUT_XFER: Mutex<RefCell<Option<IsoOutXfer>>> = Mutex::new(RefCell::new(None));
+
+/// An ISO IN packet waiting for the next SOF, when the interrupt handler copies it to the
+/// USBD's ISO buffer.
+struct IsoInXfer {
+    buf_ptr: *const u8,
+    buf_len: usize,
+    /// Service interval of the endpoint, in frames.
+    interval: u16,
+    /// Frames the packet was copied for so far.
+    frames: u16,
+}
+
+impl IsoInXfer {
+    fn done(&self) -> bool {
+        self.frames >= self.interval
+    }
+}
+
+// SAFETY: only kept while the owning future holds the buffer; accessed under critical section.
+unsafe impl Send for IsoInXfer {}
+
+/// A buffer waiting for the ISO OUT packet the interrupt handler copies at the next SOF.
+struct IsoOutXfer {
+    buf_ptr: *mut u8,
+    buf_len: usize,
+    result: Option<Result<usize, EndpointError>>,
+}
+
+// SAFETY: only kept while the owning future holds the buffer; accessed under critical section.
+unsafe impl Send for IsoOutXfer {}
+
+/// Clears the ISO transfer of a future that is dropped.
+struct IsoXferGuard {
+    is_in: bool,
+}
+
+impl Drop for IsoXferGuard {
+    fn drop(&mut self) {
+        critical_section::with(|cs| {
+            if self.is_in {
+                ISO_IN_XFER.borrow(cs).borrow_mut().take();
+            } else {
+                ISO_OUT_XFER.borrow(cs).borrow_mut().take();
+            }
+        });
+    }
+}
 
 struct OutXfer {
     buf_ptr: *mut u8,
@@ -262,14 +311,45 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
             BUS_WAKER.wake();
         }
 
-        // Clear the SOF interrupt event independently of ISO IN state.
-        // ISO IN uses SOF instead of EPDATASTATUS to pace writes.
+        // Clear the SOF interrupt event independently of ISO state.
+        // ISO endpoints use SOF instead of EPDATASTATUS to pace transfers: an ISO IN packet is
+        // written once per frame, and the ISO OUT packet received in a frame can be read from
+        // the next SOF on.
+        //
+        // The packets are copied here rather than by the endpoint futures: a copy must be done
+        // before the next SOF, and here it can't be delayed by other tasks.
         if regs.intenset().read().sof() && regs.events_sof().read() != 0 {
             regs.events_sof().write_value(0);
-            if regs.epinen().read().isoin() {
-                READY_ENDPOINTS.fetch_or(In::mask(ISO_EP), Ordering::AcqRel);
-                In::waker(ISO_EP).wake();
-            }
+            critical_section::with(|cs| {
+                if regs.epinen().read().isoin() {
+                    // A packet copied at a SOF is only sent if the host polls in that frame, and
+                    // the device doesn't know in which frames of a service interval the host polls.
+                    // So the packet is copied again at every SOF of a service interval: the host
+                    // gets it whichever frame it polls in.
+                    if let Some(xfer) = ISO_IN_XFER.borrow(cs).borrow_mut().as_mut()
+                        && !xfer.done()
+                    {
+                        // SAFETY: the buffer is borrowed by the future that set up the transfer.
+                        let buf = unsafe { core::slice::from_raw_parts(xfer.buf_ptr, xfer.buf_len) };
+                        unsafe { write_dma_inner(cs, regs, ISO_EP, buf) };
+                        xfer.frames += 1;
+                    }
+                    READY_ENDPOINTS.fetch_or(In::mask(ISO_EP), Ordering::AcqRel);
+                    In::waker(ISO_EP).wake();
+                }
+                if regs.epouten().read().isoout() {
+                    if let Some(xfer) = ISO_OUT_XFER.borrow(cs).borrow_mut().as_mut()
+                        && xfer.result.is_none()
+                    {
+                        // SAFETY: the buffer is borrowed by the future that set up the transfer.
+                        let buf = unsafe { core::slice::from_raw_parts_mut(xfer.buf_ptr, xfer.buf_len) };
+                        xfer.result = unsafe { read_iso_out(regs, buf) };
+                        if xfer.result.is_some() {
+                            Out::waker(ISO_EP).wake();
+                        }
+                    }
+                }
+            });
         }
 
         if regs.events_epdata().read() != 0 {
@@ -382,7 +462,8 @@ impl<'d, V: VbusDetect + 'd> driver::Driver<'d> for Driver<'d, V> {
         Bus {
             regs: self.regs,
             power_available: false,
-            enable_sof: self.alloc_in.used & (1 << ISO_EP) != 0,
+            enable_sof: (self.alloc_in.used | self.alloc_out.used) & (1 << ISO_EP) != 0,
+            iso_split: self.alloc_in.used & self.alloc_out.used & (1 << ISO_EP) != 0,
             vbus_detect: self.vbus_detect,
             control_max_packet_size,
             _phantom: PhantomData,
@@ -400,15 +481,46 @@ fn set_endpoint_stalled(regs: pac::usbd::Usbd, ep_addr: EndpointAddress, stalled
             regs.tasks_ep0stall().write_value(1);
         }
     } else if ep_addr.index() != ISO_EP {
+        let ep = ep_addr.index() as u8 & 0b111;
+        let io = match ep_addr.direction() {
+            Direction::In => vals::Io::In,
+            Direction::Out => vals::Io::Out,
+        };
         // ISO endpoints cannot stall; EPSTALL only addresses endpoints 0..=7.
         regs.epstall().write(|w| {
-            w.set_ep(ep_addr.index() as u8 & 0b111);
-            w.set_io(match ep_addr.direction() {
-                Direction::In => vals::Io::In,
-                Direction::Out => vals::Io::Out,
-            });
+            w.set_ep(ep);
+            w.set_io(io);
             w.set_stall(stalled);
         });
+        if stalled && ep_addr.direction() == Direction::In {
+            // Drop the packet that was copied to the endpoint and not collected yet: once the
+            // halt is cleared, the host gets what the device writes next. Disabling and enabling
+            // the endpoint empties it. When a transfer is in progress, the packet is kept, and the
+            // transfer continues once the halt is cleared.
+            critical_section::with(|cs| {
+                let i = ep_addr.index();
+                let mask = In::mask(i);
+                let idle = EP_IN_XFERS.borrow(cs).borrow()[i - 1].is_none();
+                if idle && READY_ENDPOINTS.load(Ordering::Acquire) & mask == 0 && In::is_enabled(regs, i) {
+                    regs.epinen().modify(|w| w.0 &= !mask);
+                    regs.epinen().modify(|w| w.0 |= mask);
+                    READY_ENDPOINTS.fetch_or(mask, Ordering::AcqRel);
+                    In::waker(i).wake();
+                }
+            });
+        }
+        if !stalled {
+            // Clearing the halt resets the data toggle to DATA0, even when the endpoint wasn't
+            // halted (USB 2.0 §9.4.5), and the hardware doesn't do it. Select the endpoint
+            // first, then set the toggle.
+            for value in [vals::Value::Nop, vals::Value::Data0] {
+                regs.dtoggle().write(|w| {
+                    w.set_ep(ep);
+                    w.set_io(io);
+                    w.set_value(value);
+                });
+            }
+        }
     }
 }
 
@@ -429,6 +541,8 @@ pub struct Bus<'d, V: VbusDetect> {
     regs: pac::usbd::Usbd,
     power_available: bool,
     enable_sof: bool,
+    /// Both ISO endpoints are used, so each gets half of the ISO buffer.
+    iso_split: bool,
     vbus_detect: V,
     control_max_packet_size: u16,
     _phantom: PhantomData<&'d ()>,
@@ -457,6 +571,15 @@ impl<'d, V: VbusDetect> driver::Bus for Bus<'d, V> {
 
         errata::post_enable();
 
+        // With the whole ISO buffer given to one direction, an ISO IN and an ISO OUT endpoint
+        // overwrite each other's data.
+        regs.isosplit().write(|w| {
+            w.set_split(if self.iso_split {
+                vals::Split::HalfIn
+            } else {
+                vals::Split::OneDir
+            })
+        });
         if self.enable_sof {
             regs.isoinconfig().write(|w| w.set_response(vals::Response::ZeroData));
             regs.events_sof().write_value(0);
@@ -635,8 +758,10 @@ impl<'d, V: VbusDetect> driver::Bus for Bus<'d, V> {
                         // when first enabled, bulk/interrupt OUT endpoints will *not* receive data (the
                         // peripheral will NAK all incoming packets) until we write a zero to the SIZE
                         // register (see figure 203 of the 52840 manual). To avoid that we write a 0 to the
-                        // SIZE register
-                        regs.size().epout(i).write(|_| ());
+                        // SIZE register. The isochronous OUT endpoint has no such register.
+                        if i != ISO_EP {
+                            regs.size().epout(i).write(|_| ());
+                        }
                     } else {
                         READY_ENDPOINTS.fetch_and(!ready_mask, Ordering::AcqRel);
                         if (1..=BULK_EP_COUNT).contains(&i) {
@@ -892,7 +1017,11 @@ impl EndpointDir for Out {
 
     #[inline]
     fn is_enabled(regs: pac::usbd::Usbd, i: usize) -> bool {
-        regs.epouten().read().out(i)
+        if i == ISO_EP {
+            regs.epouten().read().isoout()
+        } else {
+            regs.epouten().read().out(i)
+        }
     }
 }
 
@@ -1020,6 +1149,35 @@ unsafe fn read_dma_in_cs(
     Ok(size)
 }
 
+/// Copies the packet received by the ISO OUT endpoint in the previous frame to `buf`. Returns
+/// `None` if the host didn't send one.
+///
+/// Must run before the next SOF: the data of a transfer that ends after it is undefined.
+unsafe fn read_iso_out(regs: pac::usbd::Usbd, buf: &mut [u8]) -> Option<Result<usize, EndpointError>> {
+    let size = regs.size().isoout().read();
+    // A zero-length packet can't be told apart from no packet: ZERO also reads as set before
+    // the first packet.
+    let len = usize::from(size.size());
+    if len == 0 {
+        return None;
+    }
+    if len > buf.len() {
+        return Some(Err(EndpointError::BufferOverflow));
+    }
+
+    let ptr = buf.as_mut_ptr();
+    regs.isoout().ptr().write_value(ptr as u32);
+    regs.isoout().maxcnt().write(|w| w.set_maxcnt(len as _));
+    dma_start();
+    regs.events_endisoout().write_value(0);
+    regs.tasks_startisoout().write_value(1);
+    while regs.events_endisoout().read() == 0 {}
+    regs.events_endisoout().write_value(0);
+    dma_end();
+
+    Some(Ok(len))
+}
+
 unsafe fn write_dma_in_cs(cs: CriticalSection, regs: pac::usbd::Usbd, i: usize, buf: &[u8]) {
     assert!(buf.len() <= if i == ISO_EP { ISO_MAX_PACKET_SIZE } else { 64 });
 
@@ -1070,13 +1228,40 @@ unsafe fn write_dma_inner(_cs: CriticalSection, regs: pac::usbd::Usbd, i: usize,
 }
 
 impl<'d> Endpoint<'d, Out> {
-    async fn read_packet_internal(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        let i = self.info.addr.index();
-        assert!(i != 0);
-
-        self.wait_data_ready().await.map_err(|_| EndpointError::Disabled)?;
-
-        critical_section::with(|cs| unsafe { read_dma_in_cs(cs, self.regs, i, buf) })
+    /// Reads the next packet the ISO OUT endpoint receives. The interrupt handler copies it at
+    /// the SOF after the frame the host sent it in.
+    async fn read_iso_packet(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        let regs = self.regs;
+        critical_section::with(|cs| {
+            if !Out::is_enabled(regs, ISO_EP) {
+                return Err(EndpointError::Disabled);
+            }
+            *ISO_OUT_XFER.borrow(cs).borrow_mut() = Some(IsoOutXfer {
+                buf_ptr: buf.as_mut_ptr(),
+                buf_len: buf.len(),
+                result: None,
+            });
+            Ok(())
+        })?;
+        let _guard = IsoXferGuard { is_in: false };
+        poll_fn(|cx| {
+            Out::waker(ISO_EP).register(cx.waker());
+            critical_section::with(|cs| {
+                if !Out::is_enabled(regs, ISO_EP) {
+                    return Poll::Ready(Err(EndpointError::Disabled));
+                }
+                match ISO_OUT_XFER
+                    .borrow(cs)
+                    .borrow_mut()
+                    .as_mut()
+                    .and_then(|x| x.result.take())
+                {
+                    Some(res) => Poll::Ready(res),
+                    None => Poll::Pending,
+                }
+            })
+        })
+        .await
     }
 }
 
@@ -1093,7 +1278,7 @@ impl<'d> driver::EndpointOut for Endpoint<'d, Out> {
                 if chunk_len == 0 && total > 0 {
                     break;
                 }
-                let n = self.read_packet_internal(&mut buf[total..total + chunk_len]).await?;
+                let n = self.read_iso_packet(&mut buf[total..total + chunk_len]).await?;
                 total += n;
                 if n < max_packet_size || total == buf.len() {
                     break;
@@ -1146,9 +1331,42 @@ impl<'d> Endpoint<'d, In> {
         let i = self.info.addr.index();
         assert!(i != 0);
 
+        if i == ISO_EP && slice_in_ram(buf) {
+            // The interrupt handler copies the packet at the next SOF.
+            let regs = self.regs;
+            critical_section::with(|cs| {
+                if !In::is_enabled(regs, ISO_EP) {
+                    return Err(EndpointDisabledError);
+                }
+                *ISO_IN_XFER.borrow(cs).borrow_mut() = Some(IsoInXfer {
+                    buf_ptr: buf.as_ptr(),
+                    buf_len: buf.len(),
+                    interval: self.info.interval.frames().clamp(1, u16::MAX.into()) as u16,
+                    frames: 0,
+                });
+                Ok(())
+            })?;
+            let _guard = IsoXferGuard { is_in: true };
+            return poll_fn(|cx| {
+                In::waker(ISO_EP).register(cx.waker());
+                critical_section::with(|cs| {
+                    if !In::is_enabled(regs, ISO_EP) {
+                        return Poll::Ready(Err(EndpointDisabledError));
+                    }
+                    match ISO_IN_XFER.borrow(cs).borrow().as_ref() {
+                        Some(xfer) if xfer.done() => Poll::Ready(Ok(())),
+                        _ => Poll::Pending,
+                    }
+                })
+            })
+            .await;
+        }
+
+        // Data that isn't in RAM is copied to RAM after SOF instead, which is late if the host
+        // collects the packet right after SOF.
         self.wait_data_ready().await.map_err(|_| EndpointDisabledError)?;
 
-        if i == ISO_EP && !slice_in_ram(buf) {
+        if i == ISO_EP {
             let mut ram_buf: MaybeUninit<[u8; 1024]> = MaybeUninit::uninit();
             let ptr = ram_buf.as_mut_ptr() as *mut u8;
             unsafe {
@@ -1405,6 +1623,17 @@ mod errata {
 
     pub fn post_enable() {
         post_wakeup();
+
+        // Works around Erratum 166: "USBD: ISO double buffering not functional". With the default
+        // settings, the two buffers of each ISO endpoint overlap, so a packet copied into the
+        // USBD corrupts the one the host is collecting in the same frame, and a packet the host
+        // sends corrupts the one being copied out.
+        // https://docs.nordicsemi.com/r/bundle/errata_nrf52840_rev3/page/err/nrf52840/rev3/latest/anomaly_840_166.html
+        #[cfg(feature = "nrf52840")]
+        unsafe {
+            poke(0x40027800, 0x000007E3);
+            poke(0x40027804, 0x00000040);
+        }
 
         // Works around Erratum 187 on chip revisions 1 and 2.
         #[cfg(any(feature = "nrf52840", feature = "nrf52833", feature = "nrf52820"))]

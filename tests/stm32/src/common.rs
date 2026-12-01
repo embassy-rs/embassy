@@ -21,6 +21,8 @@ teleprobe_meta::target!(b"nucleo-stm32g491re");
 teleprobe_meta::target!(b"nucleo-stm32g071rb");
 #[cfg(feature = "stm32f429zi")]
 teleprobe_meta::target!(b"nucleo-stm32f429zi");
+#[cfg(feature = "stm32f429i-disc1")]
+teleprobe_meta::target!(b"stm32f429i-disc1");
 #[cfg(feature = "stm32f446re")]
 teleprobe_meta::target!(b"weact-stm32f446re");
 #[cfg(feature = "stm32wb55rg")]
@@ -230,6 +232,23 @@ define_peris!(
     },
     @irq ADC_IRQ = {
         ADC => embassy_stm32::adc::InterruptHandler<embassy_stm32::peripherals::ADC1>;
+    },
+);
+#[cfg(feature = "stm32f429i-disc1")]
+define_peris!(
+    UART = USART6, UART_TX = PG14, UART_RX = PG9, UART_TX_DMA = DMA2_CH6, UART_RX_DMA = DMA2_CH1,
+    SPI = SPI1, SPI_SCK = PA5, SPI_MOSI = PA7, SPI_MISO = PA6, SPI_TX_DMA = DMA2_CH3, SPI_RX_DMA = DMA2_CH2,
+    USB = USB_OTG_HS, USB_DP = PB15, USB_DM = PB14,
+    @irq UART = {
+        USART6 => embassy_stm32::usart::InterruptHandler<embassy_stm32::peripherals::USART6>,
+            embassy_stm32::usart::BufferedInterruptHandler<embassy_stm32::peripherals::USART6>;
+        DMA2_STREAM1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA2_CH1>;
+        DMA2_STREAM6 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA2_CH6>;
+        DMA2_STREAM2 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA2_CH2>;
+        DMA2_STREAM3 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::DMA2_CH3>;
+    },
+    @irq USB = {
+        OTG_HS => embassy_stm32::usb::InterruptHandler<embassy_stm32::peripherals::USB_OTG_HS>;
     },
 );
 #[cfg(feature = "stm32f446re")]
@@ -890,6 +909,27 @@ pub fn config() -> Config {
         config.rcc.apb1_pre = APBPrescaler::Div4;
         config.rcc.apb2_pre = APBPrescaler::Div2;
         config.rcc.sys = Sysclk::Pll1P;
+    }
+
+    #[cfg(feature = "stm32f429i-disc1")]
+    {
+        config.rcc.hse = Some(Hse {
+            freq: Hertz(8_000_000),
+            mode: HseMode::Oscillator,
+        });
+        config.rcc.pll_src = PllSource::Hse;
+        config.rcc.pll = Some(Pll {
+            prediv: PllPreDiv::Div4,
+            mul: PllMul::Mul168,
+            divp: Some(PllPDiv::Div2), // 8mhz / 4 * 168 / 2 = 168 Mhz.
+            divq: Some(PllQDiv::Div7), // 8mhz / 4 * 168 / 7 = 48 Mhz.
+            divr: None,
+        });
+        config.rcc.ahb_pre = AHBPrescaler::Div1;
+        config.rcc.apb1_pre = APBPrescaler::Div4;
+        config.rcc.apb2_pre = APBPrescaler::Div2;
+        config.rcc.sys = Sysclk::Pll1P;
+        config.rcc.mux.clk48sel = mux::Clk48sel::Pll1Q;
     }
 
     #[cfg(feature = "stm32f446re")]
