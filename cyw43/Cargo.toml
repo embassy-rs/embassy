@@ -50,7 +50,7 @@ bt-hci-transport = { version = "0.1.0", optional = true }
 [dev-dependencies]
 embassy-crypto-rustcrypto = { version = "0.1.0", path = "../embassy-crypto-rustcrypto", features = ["embassy-crypto-hmac-sha1", "embassy-crypto-aes128-ecb"] }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
 critical-section = { version = "1.1", features = ["std"] }
 embassy-time = { version = "0.5.1", path = "../embassy-time", features = ["std", "generic-queue-8"] }
 
