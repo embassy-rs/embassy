@@ -17,7 +17,7 @@ pub const VID: u16 = 0xc0de;
 pub const PID: u16 = 0x7e57;
 
 /// Protocol version, the first byte of every operation. Bumped on any incompatible change.
-pub const VERSION: u8 = 1;
+pub const VERSION: u8 = 2;
 
 /// Vendor request (device recipient, IN): get the pending operation, [`OP_LEN`] bytes.
 pub const REQ_GET_OP: u8 = 0x01;
@@ -34,9 +34,9 @@ pub const REQ_CTRL_STALL: u8 = 0x12;
 /// Encoded size of an [`Op`].
 pub const OP_LEN: usize = 32;
 /// Encoded size of an [`OpResult`].
-pub const RESULT_LEN: usize = 12;
+pub const RESULT_LEN: usize = 16;
 /// Most bytes of the UTF-8 message that can follow an encoded [`OpResult`], explaining a failure.
-pub const MAX_MSG_LEN: usize = 116;
+pub const MAX_MSG_LEN: usize = 112;
 
 /// `Op::arg` flag of [`OpKind::Out`], [`OpKind::In`] and [`OpKind::InOut`]: the data is followed
 /// by a zero-length packet.
@@ -79,15 +79,16 @@ pub enum OpKind {
     /// The test is over: release the device and stop polling it.
     Done = 12,
     /// Select alternate setting `arg` of interface `ep2`, send `len` [`iso_packet`]s with
-    /// sequence numbers 0.. and `chunk` bytes each to isochronous OUT endpoint `ep`, one per
-    /// service interval, then select alternate setting 0 again. Result: `actual` = packets sent,
+    /// sequence numbers 0.. and [`iso_packet_len`] bytes of at most `chunk` each to isochronous
+    /// OUT endpoint `ep`, one per service interval, then select alternate setting 0 again. Result: `actual` = packets sent,
     /// `arg` = packets the host controller failed to send.
     IsoOut = 13,
     /// Select alternate setting `arg` of interface `ep2`, receive `len` service intervals of
-    /// [`iso_packet`]s of `chunk` bytes from isochronous IN endpoint `ep`, then select alternate
-    /// setting 0 again. The status is [`Status::Mismatch`] if a packet isn't valid or the sequence
-    /// numbers don't increase. Result: `actual` = packets received, `arg` = packets missing between
-    /// the first and the last one received.
+    /// [`iso_packet`]s of [`iso_packet_len`] bytes of at most `chunk` from isochronous IN endpoint
+    /// `ep`, then select alternate setting 0 again. The status is [`Status::Mismatch`] if a packet
+    /// isn't valid, has the wrong length, or the sequence numbers don't increase. Result: `actual` = packets received, `arg` = packets missing between
+    /// the first and the last one received, `arg2` = zero-length packets received after the first
+    /// packet.
     IsoIn = 14,
 }
 
@@ -231,6 +232,7 @@ pub struct OpResult {
     pub status: Status,
     pub actual: u32,
     pub arg: u32,
+    pub arg2: u32,
 }
 
 impl OpResult {
@@ -240,6 +242,7 @@ impl OpResult {
         b[1] = self.status as u8;
         b[4..8].copy_from_slice(&self.actual.to_le_bytes());
         b[8..12].copy_from_slice(&self.arg.to_le_bytes());
+        b[12..16].copy_from_slice(&self.arg2.to_le_bytes());
         b
     }
 
@@ -253,6 +256,7 @@ impl OpResult {
             status: Status::from_u8(b[1]),
             actual: u32_at(b, 4),
             arg: u32_at(b, 8),
+            arg2: u32_at(b, 12),
         })
     }
 }
@@ -302,6 +306,19 @@ pub fn check_pattern(seed: u32, offset: usize, buf: &[u8]) -> Result<(), usize> 
         }
     }
     Ok(())
+}
+
+/// Length of isochronous packet `seq` on an endpoint with a max packet size of `max`, which must
+/// be more than 4.
+///
+/// Half of the packets are max-size, and they come in pairs, so a driver that merges the packets
+/// of several service intervals is caught. The others are shorter, down to 4 bytes.
+pub fn iso_packet_len(seq: u32, max: usize) -> usize {
+    match seq % 4 {
+        0 | 1 => max,
+        2 => max - 1,
+        _ => 4 + (seq as usize / 4) % (max - 4),
+    }
 }
 
 /// Fills `buf` with isochronous packet `seq`: the sequence number, then the pattern.

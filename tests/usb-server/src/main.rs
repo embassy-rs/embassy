@@ -182,6 +182,7 @@ struct Outcome {
     status: Status,
     actual: u32,
     arg: u32,
+    arg2: u32,
     msg: String,
 }
 
@@ -191,6 +192,7 @@ impl Outcome {
             status: Status::Ok,
             actual,
             arg,
+            arg2: 0,
             msg: String::new(),
         }
     }
@@ -200,6 +202,7 @@ impl Outcome {
             status,
             actual: 0,
             arg: 0,
+            arg2: 0,
             msg: msg.into(),
         }
     }
@@ -207,6 +210,11 @@ impl Outcome {
     fn with(mut self, actual: u32, arg: u32) -> Self {
         self.actual = actual;
         self.arg = arg;
+        self
+    }
+
+    fn with_arg2(mut self, arg2: u32) -> Self {
+        self.arg2 = arg2;
         self
     }
 }
@@ -295,6 +303,7 @@ fn serve_inner(name: &str, info: DeviceInfo, active: &Active, id: &mut DeviceId)
             status: outcome.status,
             actual: outcome.actual,
             arg: outcome.arg,
+            arg2: outcome.arg2,
         };
         let mut data = result.encode().to_vec();
         data.extend_from_slice(&outcome.msg.as_bytes()[..outcome.msg.len().min(MAX_MSG_LEN)]);
@@ -400,6 +409,7 @@ fn execute(dev: &Dev, op: &Op) -> Outcome {
                 status,
                 actual: o.actual,
                 arg: i.actual,
+                arg2: 0,
                 msg,
             }
         }

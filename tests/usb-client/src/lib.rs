@@ -405,6 +405,7 @@ impl Handler for TestHandler<'_> {
                 status: Status::Ok,
                 actual: 0,
                 arg: 0,
+                arg2: 0,
             });
         }
     }
@@ -587,7 +588,7 @@ async fn dev_recv(ep: &mut impl EndpointOut, seed: u32, len: usize, chunk: usize
 async fn dev_send(ep: &mut impl EndpointIn, seed: u32, len: usize, chunk: usize, zlp: bool) -> Result<(), DevError> {
     let mut buf = [0; DEV_BUF_LEN];
     if len == 0 {
-        ep.write_transfer(&[], true).await.map_err(EndpointError::from)?;
+        ep.write_transfer(&[], true).await?;
         return Ok(());
     }
     let mut sent = 0;
@@ -595,9 +596,7 @@ async fn dev_send(ep: &mut impl EndpointIn, seed: u32, len: usize, chunk: usize,
         let n = chunk.min(len - sent);
         pattern(seed, sent, &mut buf[..n]);
         sent += n;
-        ep.write_transfer(&buf[..n], zlp && sent == len)
-            .await
-            .map_err(EndpointError::from)?;
+        ep.write_transfer(&buf[..n], zlp && sent == len).await?;
     }
     Ok(())
 }
@@ -1102,33 +1101,53 @@ async fn test_reset<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
 /// What the device got from an isochronous OUT endpoint.
 #[derive(Clone, Copy, Default, Format)]
 struct IsoStats {
+    /// The first read, into a buffer too small for any packet, failed with `BufferOverflow`.
+    overflowed: bool,
     received: u32,
     /// Packets missing between the first and the last one received.
     missing: u32,
-    /// Packets with bad data or out of order.
+    /// Packets with bad data, of the wrong length, or out of order.
     bad: u32,
+    /// Length of the first bad packet.
+    first_bad_len: Option<usize>,
     first: Option<u32>,
     last: Option<u32>,
 }
 
 /// Receives isochronous packets until the last one, `count - 1`, or the endpoint is disabled.
-async fn iso_recv(ep: &mut impl EndpointOut, seed: u32, count: u32, len: usize, stats: &Cell<IsoStats>) {
+///
+/// The first read is into a buffer too small for any packet, and must fail with
+/// `BufferOverflow`. The others are into a buffer of more than two max-size packets, and must
+/// each return the packet of one service interval: a driver that merges max-size packets, as a
+/// bulk transfer would, returns the wrong lengths.
+async fn iso_recv(ep: &mut impl EndpointOut, seed: u32, count: u32, stats: &Cell<IsoStats>) {
     let mut buf = [0; DEV_BUF_LEN];
     let mps = ep.info().max_packet_size as usize;
+    assert!(buf.len() > 2 * mps);
     ep.wait_enabled().await;
+
+    let overflowed = ep.read_transfer(&mut buf[..3]).await == Err(EndpointError::BufferOverflow);
+    stats.set(IsoStats {
+        overflowed,
+        ..stats.get()
+    });
+
     loop {
-        let Ok(n) = ep.read_transfer(&mut buf[..mps]).await else {
+        let Ok(n) = ep.read_transfer(&mut buf).await else {
             return;
         };
         let mut st = stats.get();
         match check_iso_packet(seed, &buf[..n]) {
-            Some(seq) if n == len && st.last.is_none_or(|last| seq > last) => {
+            Some(seq) if n == iso_packet_len(seq, mps) && st.last.is_none_or(|last| seq > last) => {
                 st.missing += seq - st.last.map_or(seq, |last| last + 1);
                 st.first.get_or_insert(seq);
                 st.last = Some(seq);
                 st.received += 1;
             }
-            _ => st.bad += 1,
+            _ => {
+                st.bad += 1;
+                st.first_bad_len.get_or_insert(n);
+            }
         }
         stats.set(st);
         if st.last == Some(count - 1) {
@@ -1137,14 +1156,28 @@ async fn iso_recv(ep: &mut impl EndpointOut, seed: u32, count: u32, len: usize, 
     }
 }
 
-/// Sends isochronous packets with increasing sequence numbers, forever.
-async fn iso_send(ep: &mut impl EndpointIn, seed: u32, len: usize) {
+/// Sends isochronous packets of [`iso_packet_len`] bytes with increasing sequence numbers,
+/// forever.
+///
+/// The packets are written with `needs_zlp`, which isochronous endpoints must ignore. A driver
+/// that doesn't sends a zero-length packet in the service interval after each max-size packet.
+///
+/// Before that, a write of more than `max_packet_size` bytes must fail with `BufferOverflow`,
+/// without sending anything. Its data is not a valid packet, so the host notices if any of it is
+/// sent. `overflowed` is set if it failed as it should.
+async fn iso_send(ep: &mut impl EndpointIn, seed: u32, overflowed: &Cell<bool>) {
     let mut buf = [0; DEV_BUF_LEN];
+    let mps = ep.info().max_packet_size as usize;
+    ep.wait_enabled().await;
+    buf[..mps + 1].fill(0xa5);
+    overflowed.set(ep.write_transfer(&buf[..mps + 1], false).await == Err(EndpointError::BufferOverflow));
+
     let mut seq = 0;
     loop {
         ep.wait_enabled().await;
+        let len = iso_packet_len(seq, mps);
         iso_packet(seed, seq, &mut buf[..len]);
-        if ep.write_transfer(&buf[..len], false).await.is_ok() {
+        if ep.write_transfer(&buf[..len], true).await.is_ok() {
             seq += 1;
         }
     }
@@ -1152,7 +1185,7 @@ async fn iso_send(ep: &mut impl EndpointIn, seed: u32, len: usize) {
 
 async fn test_iso<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
     let host = s.host;
-    let len = s.alt_in.info().max_packet_size as usize;
+    let mps = s.alt_in.info().max_packet_size;
     let interval = s.alt_in.info().interval.frames().max(1);
     // Half a second's worth at most, and at least 64 service intervals.
     let packets = (500 / interval).max(64);
@@ -1166,14 +1199,14 @@ async fn test_iso<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
         ep2: 1,
         arg: 1,
         len: packets,
-        chunk: len as u32,
+        chunk: mps.into(),
         seed,
         ..Op::new(OpKind::IsoOut)
     };
     let stats = Cell::new(IsoStats::default());
     let r_out = {
         let mut host_op = pin!(host.op(op));
-        let mut dev = pin!(iso_recv(&mut s.alt_out, seed, packets, len, &stats));
+        let mut dev = pin!(iso_recv(&mut s.alt_out, seed, packets, &stats));
         match select(host_op.as_mut(), dev.as_mut()).await {
             Either::First(r) => {
                 // The last packets may still be on their way.
@@ -1199,24 +1232,44 @@ async fn test_iso<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
         ep2: 1,
         arg: 1,
         len: packets,
-        chunk: len as u32,
+        chunk: mps.into(),
         seed,
         ..Op::new(OpKind::IsoIn)
     };
-    let r_in = match select(host.op(op), iso_send(&mut s.alt_in, seed, len)).await {
+    let in_overflowed = Cell::new(false);
+    let r_in = match select(host.op(op), iso_send(&mut s.alt_in, seed, &in_overflowed)).await {
         Either::First(r) => r,
         Either::Second(_) => unreachable!(),
     };
     host.check("isochronous IN", r_in, Status::Ok);
-    info!("isochronous IN: host got {}, missing {}", r_in.actual, r_in.arg);
+    info!(
+        "isochronous IN: host got {}, missing {}, empty {}",
+        r_in.actual, r_in.arg, r_in.arg2
+    );
 
     // Both directions ran before checking, so a failure in one doesn't hide the other.
     assert_eq!(
         r_out.actual, packets,
         "isochronous OUT: the host failed to send packets"
     );
+    assert!(
+        st.overflowed,
+        "isochronous OUT: a read into a too small buffer didn't fail with BufferOverflow"
+    );
     assert_eq!(st.bad, 0, "isochronous OUT: bad packets");
-    assert_eq!(st.received, packets, "isochronous OUT: lost packets");
+    // The packet that overflowed may be dropped, or returned by the next read.
+    let first = st.first.unwrap_or(0);
+    assert!(first <= 1, "isochronous OUT: first packet received is {}", first);
+    assert_eq!(st.missing, 0, "isochronous OUT: lost packets");
+    assert_eq!(st.received, packets - first, "isochronous OUT: lost packets");
+    assert!(
+        in_overflowed.get(),
+        "isochronous IN: a write longer than max_packet_size didn't fail with BufferOverflow"
+    );
     assert_eq!(r_in.arg, 0, "isochronous IN: packets missing");
+    assert_eq!(
+        r_in.arg2, 0,
+        "isochronous IN: empty packets between the ones with data, was needs_zlp ignored?"
+    );
     assert!(r_in.actual >= packets * 9 / 10, "isochronous IN: too few packets");
 }
