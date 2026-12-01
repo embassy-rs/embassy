@@ -108,6 +108,7 @@ pub async fn run_split_can_tests<'d>(tx: &mut can::CanTx<'d>, rx: &mut can::CanR
     }
 }
 
+#[cfg(feature = "fdcan")]
 pub async fn run_mailbox_full_test<'d>(can: &mut can::Can<'d>) {
     // Fill up the mailbox with 3 frames. The mailbox can hold 3 frames.
     for i in 0..3 {

@@ -153,14 +153,17 @@ async fn main(_spawner: Spawner) {
     run_split_can_tests(&mut tx2, &mut rx2, &options).await;
 
     // re-condigure the CAN interfaces to normal mode and test mailbox full behavior
-    let can = can::Can::join(tx, rx).into_config_mode();
-    let can2 = can::Can::join(tx2, rx2).into_config_mode();
+    #[cfg(feature = "fdcan")]
+    {
+        let can = can::Can::join(tx, rx).into_config_mode();
+        let can2 = can::Can::join(tx2, rx2).into_config_mode();
 
-    let mut can = can.into_normal_mode();
-    let mut can2 = can2.into_normal_mode();
+        let mut can = can.into_normal_mode();
+        let mut can2 = can2.into_normal_mode();
 
-    run_mailbox_full_test(&mut can).await;
-    run_mailbox_full_test(&mut can2).await;
+        run_mailbox_full_test(&mut can).await;
+        run_mailbox_full_test(&mut can2).await;
+    }
 
     info!("Test OK");
     cortex_m::asm::bkpt();
