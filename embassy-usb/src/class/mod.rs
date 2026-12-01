@@ -68,6 +68,26 @@ pub(crate) async fn read_packet<E: crate::driver::EndpointOut>(
     ep.read_transfer(&mut buf[..cap]).await
 }
 
+/// Converts the error of an endpoint operation that can't overflow into
+/// [`EndpointDisabledError`](crate::driver::EndpointDisabledError).
+#[cfg(feature = "device")]
+pub(crate) trait NoOverflow<T> {
+    /// Panics on [`EndpointError::BufferOverflow`](crate::driver::EndpointError::BufferOverflow).
+    /// Use it for writes to bulk and interrupt endpoints, and for writes of at most
+    /// `max_packet_size` bytes to isochronous endpoints.
+    fn no_overflow(self) -> Result<T, crate::driver::EndpointDisabledError>;
+}
+
+#[cfg(feature = "device")]
+impl<T> NoOverflow<T> for Result<T, crate::driver::EndpointError> {
+    fn no_overflow(self) -> Result<T, crate::driver::EndpointDisabledError> {
+        self.map_err(|e| match e {
+            crate::driver::EndpointError::Disabled => crate::driver::EndpointDisabledError,
+            _ => unreachable!("endpoint operation can't overflow"),
+        })
+    }
+}
+
 #[cfg(feature = "device")]
 #[allow(dead_code)]
 pub(crate) async fn write_packet<E: crate::driver::EndpointIn>(

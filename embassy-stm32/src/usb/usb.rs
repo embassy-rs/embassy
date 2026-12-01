@@ -1739,10 +1739,10 @@ impl<'d, T: Instance> Endpoint<'d, T, In> {
 }
 
 impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
-    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
+    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
         let max_packet_size = self.info.max_packet_size as usize;
         if buf.is_empty() {
-            return self.write_packet_internal(&[]).await;
+            return Ok(self.write_packet_internal(&[]).await?);
         }
         for chunk in buf.chunks(max_packet_size) {
             self.write_packet_internal(chunk).await?;

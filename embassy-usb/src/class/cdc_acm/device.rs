@@ -13,6 +13,7 @@ use super::{
     CDC_PROTOCOL_NONE, CDC_SUBCLASS_ACM, LineCoding, REQ_GET_LINE_CODING, REQ_SEND_BREAK, REQ_SET_CONTROL_LINE_STATE,
     REQ_SET_LINE_CODING, USB_CLASS_CDC, USB_CLASS_CDC_DATA,
 };
+use crate::class::NoOverflow;
 use crate::control::{self, InResponse, OutResponse, Recipient, Request, RequestType};
 use crate::driver::{Driver, Endpoint, EndpointDisabledError, EndpointError, EndpointIn, EndpointOut};
 use crate::types::InterfaceNumber;
@@ -670,7 +671,7 @@ impl<E: EndpointIn> SerialStateWriter<E> {
             lo,                  // UART state bitmap
             hi,                  // |
         ];
-        self.ep.write_transfer(&notification, false).await
+        self.ep.write_transfer(&notification, false).await.no_overflow()
     }
 }
 
@@ -756,7 +757,7 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
     ///
     /// The transfer can be larger than max_packet_size; the driver handles packetization.
     pub async fn write_transfer(&mut self, data: &[u8]) -> Result<(), EndpointDisabledError> {
-        let _ = self.write_ep.write_transfer(data, false).await?;
+        self.write_ep.write_transfer(data, false).await.no_overflow()?;
         let max_packet_size = self.max_packet_size() as usize;
         self.needs_zlp = !data.is_empty() && (data.len() % max_packet_size == 0);
         Ok(())
@@ -773,7 +774,7 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
     /// packet size, if [`write_transfer`](Self::write_transfer) left one pending.
     pub async fn flush(&mut self) -> Result<(), EndpointDisabledError> {
         if self.needs_zlp {
-            self.write_ep.write_transfer(&[], false).await?;
+            self.write_ep.write_transfer(&[], false).await.no_overflow()?;
             self.needs_zlp = false;
         }
         Ok(())
@@ -791,7 +792,7 @@ impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for Sender<'d, D> {
 
 impl<'d, D: Driver<'d>> embedded_io_async::Write for Sender<'d, D> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
-        match self.write_ep.write_transfer(buf, false).await {
+        match self.write_ep.write_transfer(buf, false).await.no_overflow() {
             Ok(()) => {
                 let max_packet_size = self.max_packet_size() as usize;
                 self.needs_zlp = !buf.is_empty() && (buf.len() % max_packet_size == 0);

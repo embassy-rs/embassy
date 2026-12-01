@@ -456,18 +456,42 @@ pub trait Endpoint {
 
 /// OUT Endpoint trait.
 pub trait EndpointOut: Endpoint {
-    /// Read until the buffer is full or we receive a short packet from the USB host returning the
-    /// actual length of the entire data block.
+    /// Read a transfer from the host into `buf`, returning the number of bytes received.
+    ///
+    /// What makes up a transfer depends on the endpoint type, see below.
     ///
     /// This should also clear any NAK flags and prepare the endpoint to receive the next packet or
     /// data block.
     ///
+    /// # Bulk and interrupt endpoints
+    ///
+    /// Receives packets until either:
+    /// - `buf` is full, or
+    /// - the host sends a packet shorter than `max_packet_size`, including a zero-length packet.
+    ///
+    /// # Isochronous endpoints
+    ///
+    /// Receives the data the host sends in one service interval. Data from different service
+    /// intervals is never merged into one read.
+    ///
+    /// The data of a service interval is at most:
+    /// - full speed: `max_packet_size`
+    /// - high speed: `max_packet_size * (additional_transactions + 1)`
+    /// - SuperSpeed: `bytes_per_interval`
+    ///
+    /// Isochronous data is not retried: data that is lost on the bus, or that arrives while no
+    /// read is in progress, may be missing without an error. The host may also skip a service
+    /// interval without sending anything.
+    ///
     /// # Errors
     ///
     /// * [`EndpointError::Disabled`] - The endpoint is disabled.
-    /// * [`EndpointError::BufferOverflow`] - A received packet is larger than the remaining space
-    ///   in `buf` (for example if `buf.len()` is smaller than `max_packet_size` or not a multiple
-    ///   of `max_packet_size`).
+    /// * [`EndpointError::BufferOverflow`] - The received data does not fit in `buf`:
+    ///   - bulk and interrupt: a packet is larger than the remaining space in `buf`. This can
+    ///     happen if `buf.len()` is:
+    ///     - smaller than `max_packet_size`, or
+    ///     - not a multiple of `max_packet_size`.
+    ///   - isochronous: a service interval's data is larger than `buf`.
     async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError>;
 }
 
@@ -475,17 +499,48 @@ pub trait EndpointOut: Endpoint {
 pub trait EndpointIn: Endpoint {
     /// Write all the data from `buf` to the endpoint as a transfer.
     ///
-    /// The driver is responsible for splitting large transfers into packets, sending them,
-    /// and optionally sending a zero-length packet (ZLP) if `needs_zlp` is true and `buf.len()`
-    /// is an exact non-zero multiple of `max_packet_size`. If `buf` is empty, a single zero-length
-    /// packet is sent.
+    /// What makes up a transfer depends on the endpoint type, see below.
     ///
-    /// Drivers are allowed to buffer packets/transfers and return before the host acknowledges them.
+    /// When this returns is implementation-defined, for all endpoint types. Drivers may either:
+    /// - queue the data and return immediately, or
+    /// - wait until the host has collected it.
+    ///
+    /// # Bulk and interrupt endpoints
+    ///
+    /// The driver splits `buf` into packets of `max_packet_size` bytes, the last one possibly
+    /// shorter, and sends them. A zero-length packet (ZLP) is sent:
+    /// - after the data, to end the transfer, if `needs_zlp` is true and `buf.len()` is an exact
+    ///   non-zero multiple of `max_packet_size`.
+    /// - alone, if `buf` is empty.
+    ///
+    /// # Isochronous endpoints
+    ///
+    /// `buf` is the data to send in a single service interval. An
+    /// empty `buf` is sent as a zero-length packet. `needs_zlp` is ignored.
+    ///
+    /// `buf.len()` must be at most the following, or this fails with
+    /// [`EndpointError::BufferOverflow`] without sending anything:
+    /// - full speed: `max_packet_size`
+    /// - high speed: `max_packet_size * (additional_transactions + 1)`
+    /// - SuperSpeed: `bytes_per_interval`
+    ///
+    /// The data goes out when the host next polls the endpoint, which it does once per service
+    /// interval. The driver offers it for at least one full service interval. If the host still
+    /// hasn't collected it after that, what happens is implementation-defined. The driver may:
+    /// - keep offering it, so it's sent late, at a later poll, or
+    /// - drop it, without an error.
+    ///
+    /// In a service interval with no data written, what the driver sends is
+    /// implementation-defined. It may send either:
+    /// - a zero-length packet, or
+    /// - no answer, which the host will see as an error.
     ///
     /// # Errors
     ///
-    /// * [`EndpointDisabledError`] - The endpoint is disabled.
-    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError>;
+    /// * [`EndpointError::Disabled`] - The endpoint is disabled.
+    /// * [`EndpointError::BufferOverflow`] - Isochronous endpoints only: `buf` is longer than a
+    ///   service interval's data. Bulk and interrupt endpoints never return this.
+    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError>;
 }
 
 /// Event returned by [`Bus::poll`].
@@ -541,12 +596,14 @@ impl core::fmt::Display for EndpointDisabledError {
 }
 impl core::error::Error for EndpointDisabledError {}
 
-/// Errors returned by [`EndpointOut::read_transfer`] and [`Bus::control_data_out`].
+/// Errors returned by [`EndpointOut::read_transfer`], [`EndpointIn::write_transfer`] and
+/// [`Bus::control_data_out`].
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub enum EndpointError {
-    /// The received packet is too long to fit in `buf`.
+    /// The data is too long: received data does not fit in `buf`, or the data written to an
+    /// isochronous endpoint does not fit in a service interval.
     BufferOverflow,
 
     /// The endpoint is disabled.

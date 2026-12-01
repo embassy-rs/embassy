@@ -1373,7 +1373,7 @@ impl<'d, T: Instance> driver::EndpointOut for Endpoint<'d, T, Out> {
 }
 
 impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
-    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
+    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
         trace!("WRITE WAITING, buf.len() = {}, zlp = {}", buf.len(), needs_zlp);
         let index = self.info.addr.index();
         let max_packet_size = self.info.max_packet_size as usize;
@@ -1475,7 +1475,8 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
                 Poll::Pending
             })
         })
-        .await
+        .await?;
+        Ok(())
     }
 }
 

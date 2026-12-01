@@ -24,8 +24,8 @@ use embassy_sync::waitqueue::AtomicWaker;
 #[cfg(feature = "embassy-time")]
 use embassy_time::{Duration, Instant};
 use embassy_usb_driver::{
-    Direction, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, EndpointIn,
-    EndpointInfo, EndpointInterval, EndpointOut, EndpointType, Event, Speed, Unsupported,
+    Direction, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, EndpointInfo,
+    EndpointInterval, EndpointOut, EndpointType, Event, Speed, Unsupported,
 };
 
 use crate::fmt::Bytes;
@@ -2355,11 +2355,11 @@ impl<'d, M> embassy_usb_driver::EndpointIn for Endpoint<'d, In, M>
 where
     M: SharedRawMutex,
 {
-    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
+    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
         if self.info.ep_type == EndpointType::Isochronous {
             // One packet per service interval. `needs_zlp` does not apply: every packet is its own transfer.
             if buf.is_empty() {
-                return self.write_iso_packet(&[]).await;
+                return Ok(self.write_iso_packet(&[]).await?);
             }
             for packet in buf.chunks(usize::from(self.info.max_packet_size)) {
                 self.write_iso_packet(packet).await?;
@@ -2367,6 +2367,17 @@ where
             return Ok(());
         }
 
+        Ok(self.write_non_iso_transfer(buf, needs_zlp).await?)
+    }
+}
+
+impl<'d, M> Endpoint<'d, In, M>
+where
+    M: SharedRawMutex,
+{
+    /// [`write_transfer`](embassy_usb_driver::EndpointIn::write_transfer) for control, bulk and
+    /// interrupt endpoints, which can't overflow.
+    async fn write_non_iso_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
         if buf.is_empty() {
             return self.write_packet_inner(&[]).await;
         }
@@ -2547,7 +2558,7 @@ where
             setup_state,
             ep0_out,
             power_events,
-            self.ep_in.write_transfer(data, needs_zlp),
+            self.ep_in.write_non_iso_transfer(data, needs_zlp),
         )
         .await?;
 
@@ -2598,7 +2609,7 @@ where
             setup_state,
             ep0_out,
             power_events,
-            self.ep_in.write_transfer(&[], false),
+            self.ep_in.write_non_iso_transfer(&[], false),
         )
         .await
         .ok();

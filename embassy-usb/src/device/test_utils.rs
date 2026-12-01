@@ -79,8 +79,8 @@ impl Endpoint for TestEndpoint {
 }
 
 impl EndpointIn for TestEndpoint {
-    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
-        self.io.write(self.info.addr, buf, needs_zlp)
+    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
+        Ok(self.io.write(self.info.addr, buf, needs_zlp)?)
     }
 }
 

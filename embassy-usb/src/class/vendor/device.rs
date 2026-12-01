@@ -8,6 +8,7 @@
 
 use core::mem::MaybeUninit;
 
+use crate::class::NoOverflow;
 use crate::control::{InResponse, Recipient, Request, RequestType};
 use crate::descriptor::capability_type;
 use crate::driver::{Driver, Endpoint, EndpointDisabledError, EndpointError, EndpointIn, EndpointOut};
@@ -328,7 +329,7 @@ impl<'d, D: Driver<'d>> VendorClass<'d, D> {
 
     /// Writes a multi-packet transfer into the IN endpoint.
     pub async fn write_transfer(&mut self, data: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
-        self.write_ep.write_transfer(data, needs_zlp).await
+        self.write_ep.write_transfer(data, needs_zlp).await.no_overflow()
     }
 
     /// Reads a multi-packet transfer from the OUT endpoint until a short packet is received.
@@ -376,7 +377,7 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
 
     /// Writes a multi-packet transfer into the IN endpoint.
     pub async fn write_transfer(&mut self, data: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
-        self.write_ep.write_transfer(data, needs_zlp).await
+        self.write_ep.write_transfer(data, needs_zlp).await.no_overflow()
     }
 
     /// Waits for the USB host to enable this endpoint.

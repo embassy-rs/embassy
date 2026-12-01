@@ -1383,14 +1383,14 @@ impl<'d> Endpoint<'d, In> {
 }
 
 impl<'d> driver::EndpointIn for Endpoint<'d, In> {
-    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
+    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
         let i = self.info.addr.index();
         assert!(i != 0);
         let max_packet_size = usize::from(self.info.max_packet_size);
 
         if i == ISO_EP {
             if buf.is_empty() {
-                return self.write_packet_internal(&[]).await;
+                return Ok(self.write_packet_internal(&[]).await?);
             }
             for chunk in buf.chunks(max_packet_size) {
                 self.write_packet_internal(chunk).await?;
@@ -1440,7 +1440,7 @@ impl<'d> driver::EndpointIn for Endpoint<'d, In> {
         }
 
         let _guard = InXferGuard(i);
-        poll_fn(|cx| {
+        let res: Result<(), EndpointDisabledError> = poll_fn(|cx| {
             In::waker(i).register(cx.waker());
             critical_section::with(|cs| {
                 let mut xfers = EP_IN_XFERS.borrow(cs).borrow_mut();
@@ -1460,7 +1460,8 @@ impl<'d> driver::EndpointIn for Endpoint<'d, In> {
                 Poll::Pending
             })
         })
-        .await
+        .await;
+        Ok(res?)
     }
 }
 
