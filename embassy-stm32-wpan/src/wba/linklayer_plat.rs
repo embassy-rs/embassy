@@ -661,6 +661,10 @@ pub(crate) unsafe fn run_radio_high_isr() {
     if let Some(cb) = load_callback(&RADIO_CALLBACK) {
         cb();
     }
+
+    RCC.radioenr().modify(|w| w.set_stradioclkon(false));
+    cortex_m::asm::isb();
+
     // Wake the BLE runner task to process any resulting events
     util_seq::seq_pend();
 }
