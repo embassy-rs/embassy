@@ -807,6 +807,9 @@ pub unsafe fn uicr_write_masked(address: *mut u32, value: u32, mask: u32) -> Wri
 ///
 /// This returns the peripheral singletons that can be used for creating drivers.
 ///
+/// This disables GPIO `SENSE` on all pins and clears `LATCH`. If you are interested
+/// on which pin caused a wakeup from SYSTEM OFF, read it before calling this.
+///
 /// This should only be called once at startup, otherwise it panics.
 pub fn init(config: config::Config) -> Peripherals {
     // Do this first, so that it panics if user is calling `init` a second time
@@ -820,6 +823,9 @@ pub fn init(config: config::Config) -> Peripherals {
         vpr::make_secure();
         vpr::stop_reset(pac::VPR00);
     }
+
+    // Run after stopping FLPR.
+    gpiote::clear_latched_events();
 
     #[allow(unused_mut)]
     let mut needs_reset = false;
