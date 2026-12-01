@@ -2135,6 +2135,13 @@ where
 
         // The endpoint is already armed for one packet, by `read_transfer` or when it was enabled.
         let mut n = self.read_packet_inner(buf).await?;
+
+        if self.info.ep_type == EndpointType::Isochronous {
+            // One packet per service interval, never merged with the next one.
+            self.arm_out(1);
+            return Ok(n);
+        }
+
         let mut ended = n < max_packet_size;
 
         // Receive the whole packets that fit in the rest of `buf` as multi-packet transfers.
@@ -2357,14 +2364,11 @@ where
 {
     async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
         if self.info.ep_type == EndpointType::Isochronous {
-            // One packet per service interval. `needs_zlp` does not apply: every packet is its own transfer.
-            if buf.is_empty() {
-                return Ok(self.write_iso_packet(&[]).await?);
+            // One packet per service interval, which `buf` must fit in. `needs_zlp` doesn't apply.
+            if buf.len() > usize::from(self.info.max_packet_size) {
+                return Err(EndpointError::BufferOverflow);
             }
-            for packet in buf.chunks(usize::from(self.info.max_packet_size)) {
-                self.write_iso_packet(packet).await?;
-            }
-            return Ok(());
+            return Ok(self.write_iso_packet(buf).await?);
         }
 
         Ok(self.write_non_iso_transfer(buf, needs_zlp).await?)
