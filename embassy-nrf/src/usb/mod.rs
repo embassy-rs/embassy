@@ -1272,19 +1272,8 @@ impl<'d> driver::EndpointOut for Endpoint<'d, Out> {
         let max_packet_size = usize::from(self.info.max_packet_size);
 
         if i == ISO_EP {
-            let mut total = 0;
-            loop {
-                let chunk_len = (buf.len() - total).min(max_packet_size);
-                if chunk_len == 0 && total > 0 {
-                    break;
-                }
-                let n = self.read_iso_packet(&mut buf[total..total + chunk_len]).await?;
-                total += n;
-                if n < max_packet_size || total == buf.len() {
-                    break;
-                }
-            }
-            return Ok(total);
+            // One packet per service interval, never merged with the next one.
+            return self.read_iso_packet(buf).await;
         }
 
         let immediate = critical_section::with(|cs| {
@@ -1389,16 +1378,11 @@ impl<'d> driver::EndpointIn for Endpoint<'d, In> {
         let max_packet_size = usize::from(self.info.max_packet_size);
 
         if i == ISO_EP {
-            if buf.is_empty() {
-                return Ok(self.write_packet_internal(&[]).await?);
+            // One packet per service interval, which `buf` must fit in. `needs_zlp` doesn't apply.
+            if buf.len() > max_packet_size {
+                return Err(EndpointError::BufferOverflow);
             }
-            for chunk in buf.chunks(max_packet_size) {
-                self.write_packet_internal(chunk).await?;
-            }
-            if needs_zlp && buf.len().is_multiple_of(max_packet_size) {
-                self.write_packet_internal(&[]).await?;
-            }
-            return Ok(());
+            return Ok(self.write_packet_internal(buf).await?);
         }
 
         let needs_wait = poll_fn(|cx| {
