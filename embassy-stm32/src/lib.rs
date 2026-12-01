@@ -485,6 +485,14 @@ pub struct Config {
     #[cfg(stm32wba)]
     pub enable_ulpmen: bool,
 
+    /// Supply Vcore from the SMPS instead of the LDO.
+    #[cfg(stm32wba)]
+    pub enable_smps: bool,
+
+    /// Supply the radio PA regulator from VDD11 and bypass it (requires `enable_smps`).
+    #[cfg(stm32wba)]
+    pub radio_pa_from_vdd11: bool,
+
     /// Enable flash fast wakeup from Stop 0/1 modes.
     ///
     /// When `true`, flash stays in normal mode during stop (faster wakeup,
@@ -596,6 +604,10 @@ impl Default for Config {
             enable_io_compensation: false,
             #[cfg(stm32wba)]
             enable_ulpmen: false,
+            #[cfg(stm32wba)]
+            enable_smps: false,
+            #[cfg(stm32wba)]
+            radio_pa_from_vdd11: false,
             #[cfg(stm32wba)]
             flash_fast_wakeup: false,
             #[cfg(stm32wba)]
@@ -972,6 +984,29 @@ fn init_hw(config: Config) -> Peripherals {
             crate::pac::PWR.svmcr().modify(|w| {
                 w.set_io2sv(config.enable_independent_io_supply);
             });
+
+            if config.enable_smps {
+                crate::pac::PWR.cr3().modify(|w| w.set_regsel(vals::Regsel::Smps));
+                let mut timeout = 20_000u32;
+                while crate::pac::PWR.svmsr().read().regs() != vals::Regsel::Smps && timeout != 0 {
+                    timeout -= 1;
+                }
+                if crate::pac::PWR.svmsr().read().regs() != vals::Regsel::Smps {
+                    crate::pac::PWR.cr3().modify(|w| w.set_regsel(vals::Regsel::Ldo));
+                    warn!("SMPS did not become the Vcore supply in time, staying on the LDO");
+                }
+            }
+
+            if config.radio_pa_from_vdd11 {
+                if crate::pac::PWR.svmsr().read().regs() == vals::Regsel::Smps {
+                    crate::pac::PWR
+                        .radioscr()
+                        .modify(|w| w.set_regpasel(vals::Regpasel::Auto));
+                    crate::pac::PWR.radioscr().modify(|w| w.set_regpabypen(true));
+                } else {
+                    warn!("radio_pa_from_vdd11 ignored: the SMPS is not the Vcore supply");
+                }
+            }
 
             // Ultra-low-power BOR0 mode for lowest Stop 1 / Standby consumption.
             crate::pac::PWR.cr1().modify(|w| w.set_ulpmen(config.enable_ulpmen));
