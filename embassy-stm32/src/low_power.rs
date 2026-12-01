@@ -490,6 +490,9 @@ pub unsafe fn sleep(cs: CriticalSection) {
     #[cfg(stm32wba)]
     crate::rcc::radio_before_wfi(cs);
 
+    #[cfg(all(stm32wba, icache))]
+    let icache_was_enabled = stop && wba_icache::disable();
+
     cortex_m::asm::dsb();
     #[cfg(not(any(stm32u0, stm32g0)))]
     cortex_m::asm::wfi();
@@ -499,6 +502,9 @@ pub unsafe fn sleep(cs: CriticalSection) {
     cortex_m::asm::isb();
     cortex_m::asm::dsb();
     cortex_m::asm::dmb();
+
+    #[cfg(all(stm32wba, icache))]
+    wba_icache::restore(icache_was_enabled);
 
     if stop {
         exit_stop(cs);
@@ -511,4 +517,25 @@ pub unsafe fn sleep(cs: CriticalSection) {
 
     #[cfg(stm32wba)]
     crate::rcc::radio_after_wfi(cs, stop);
+}
+
+#[cfg(all(stm32wba, icache))]
+mod wba_icache {
+    pub(super) fn disable() -> bool {
+        let icache = crate::pac::ICACHE;
+        if icache.cr().read().en() {
+            icache.cr().modify(|w| w.set_en(false));
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(super) fn restore(was_enabled: bool) {
+        if was_enabled {
+            let icache = crate::pac::ICACHE;
+            icache.cr().modify(|w| w.set_en(true));
+            while !icache.cr().read().en() {}
+        }
+    }
 }
