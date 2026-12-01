@@ -208,6 +208,8 @@ struct OutXfer {
     dpram_len: u16,
     rearm_always: bool,
     double: bool,
+    /// Isochronous: the transfer is one packet, never merged with the next service interval's.
+    one_packet: bool,
     result: Option<Result<usize, EndpointError>>,
 }
 
@@ -223,6 +225,7 @@ impl OutXfer {
         dpram_len: u16,
         rearm_always: bool,
         double: bool,
+        one_packet: bool,
     ) -> Self {
         Self {
             buf_ptr: buf.as_mut_ptr(),
@@ -233,6 +236,7 @@ impl OutXfer {
             dpram_len,
             rearm_always,
             double,
+            one_packet,
             result: None,
         }
     }
@@ -279,7 +283,7 @@ impl OutXfer {
         EndpointBuffer::<T>::new(self.dpram_addr + 64 * buffer as u16, self.dpram_len).read(dst);
         self.total += rx_len;
 
-        let ended = rx_len < self.max_packet_size as usize || self.total == self.buf_len;
+        let ended = self.one_packet || rx_len < self.max_packet_size as usize || self.total == self.buf_len;
         if self.double {
             arm_buffer_half::<T>(Direction::Out, index, buffer, self.max_packet_size);
             toggle_next_buf(cs, &EP_OUT_NEXT_BUF, index);
@@ -1111,7 +1115,8 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
             }
             let pid = !T::dpram().ep_out_buffer_control(0).read().pid(0);
             arm_ep_out_buffer::<T>(0, pid, max_packet_size);
-            EP_OUT_XFERS.borrow(cs).borrow_mut()[0] = Some(OutXfer::new(buf, max_packet_size, 0x100, 64, false, false));
+            EP_OUT_XFERS.borrow(cs).borrow_mut()[0] =
+                Some(OutXfer::new(buf, max_packet_size, 0x100, 64, false, false, false));
             None
         });
         if let Some(res) = immediate {
@@ -1340,6 +1345,7 @@ impl<'d, T: Instance> driver::EndpointOut for Endpoint<'d, T, Out> {
                 self.buf.len,
                 true,
                 double,
+                self.info.ep_type == EndpointType::Isochronous,
             );
             if xfer.service::<T>(cs, index) {
                 return xfer.result;
@@ -1378,6 +1384,11 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
         let index = self.info.addr.index();
         let max_packet_size = self.info.max_packet_size as usize;
         let double = is_double_buffered::<T>(self.info.addr);
+        let is_iso = self.info.ep_type == EndpointType::Isochronous;
+        // Isochronous: one packet per service interval, which `buf` must fit in.
+        if is_iso && buf.len() > max_packet_size {
+            return Err(EndpointError::BufferOverflow);
+        }
 
         let needs_wait = poll_fn(|cx| {
             EP_IN_WAKERS[index].register(cx.waker());
@@ -1416,11 +1427,11 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
                 self.buf.write(&buf[..first_len]);
                 arm_ep_in_buffer::<T>(index, next_in_pid::<T>(index, val), first_len as u16);
 
-                let send_zlp = needs_zlp && !buf.is_empty() && buf.len().is_multiple_of(max_packet_size);
-                // Isochronous: return once the host has collected the last packet. Returning right after
+                // Isochronous: `needs_zlp` doesn't apply.
+                let send_zlp = needs_zlp && !is_iso && !buf.is_empty() && buf.len().is_multiple_of(max_packet_size);
+                // Isochronous: return once the host has collected the packet. Returning right after
                 // arming would let the caller prepare its next packet at once, and the next write would then
                 // hold that packet until this one is collected, a frame later than needed.
-                let is_iso = self.info.ep_type == EndpointType::Isochronous;
                 if first_len == buf.len() && !send_zlp && !is_iso {
                     return Poll::Ready(Ok(false));
                 }

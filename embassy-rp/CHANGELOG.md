@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - USB device: honour `EndpointConfig::buffers >= 2` on bulk endpoints of up to 64 bytes with hardware double buffering.
 - USB device: fix control transfers with a control endpoint max packet size below 64.
 - USB device: isochronous IN packets are always sent with DATA0, instead of alternating DATA0 and DATA1.
+- USB device: on isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`, and ignores `needs_zlp`.
 - All drivers now use the shared `embassy_rp::mode::{Mode, Blocking, Async}` instead of per-module copies.
 - Add `embassy_rp::time::Hertz`.
 - GPIO: rename `get_level` to `level` and `get_output_level` to `output_level`.
