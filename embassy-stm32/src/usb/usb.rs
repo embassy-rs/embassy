@@ -1653,6 +1653,11 @@ impl<'d, T: Instance> Endpoint<'d, T, Out> {
 
 impl<'d, T: Instance> driver::EndpointOut for Endpoint<'d, T, Out> {
     async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        if self.info.ep_type == EndpointType::Isochronous {
+            // One packet per service interval, never merged with the next one.
+            return self.read_packet_internal(buf).await;
+        }
+
         let max_packet_size = self.info.max_packet_size as usize;
         let mut total = 0;
         loop {
@@ -1741,6 +1746,13 @@ impl<'d, T: Instance> Endpoint<'d, T, In> {
 impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
     async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
         let max_packet_size = self.info.max_packet_size as usize;
+        if self.info.ep_type == EndpointType::Isochronous {
+            // One packet per service interval, which `buf` must fit in. `needs_zlp` doesn't apply.
+            if buf.len() > max_packet_size {
+                return Err(EndpointError::BufferOverflow);
+            }
+            return Ok(self.write_packet_internal(buf).await?);
+        }
         if buf.is_empty() {
             return Ok(self.write_packet_internal(&[]).await?);
         }
