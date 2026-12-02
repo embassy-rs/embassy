@@ -55,11 +55,11 @@ pub async fn run_can_tests<'d>(can: &mut can::Can<'d>, options: &TestOptions) {
         // Try filling up the RX FIFO0 buffers
         //let tx_frame = if 0 != (i & 0x01) {
         let tx_frame = if i < options.max_buffered / 2 {
-            info!("Transmitting standard frame {}", i);
-            can::frame::Frame::new_standard(0x123, &[i; 1]).unwrap()
-        } else {
             info!("Transmitting extended frame {}", i);
             can::frame::Frame::new_extended(0x1232344, &[i; 1]).unwrap()
+        } else {
+            info!("Transmitting standard frame {}", i);
+            can::frame::Frame::new_standard(0x123, &[i; 1]).unwrap()
         };
         can.write(&tx_frame).await;
     }
