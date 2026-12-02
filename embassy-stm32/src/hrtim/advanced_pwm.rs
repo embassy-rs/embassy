@@ -37,7 +37,8 @@ impl<'d, T: Instance> AdvancedPwm<'d, T> {
             tim.calibrate();
         }
 
-        #[cfg(not(stm32f334))]
+        // H7 has no DLL to calibrate
+        #[cfg(not(any(stm32f334, stm32h7)))]
         tim.calibrate();
 
         Self { _inner: tim }
