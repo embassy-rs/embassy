@@ -58,7 +58,7 @@ impl<'d, T: Instance> HrTimer<'d, T> {
 
         regs.dllcr().modify(|w| {
             w.set_calen(true);
-            w.set_calrte(11);
+            w.set_calrte(0b11);
         });
     }
 
