@@ -204,7 +204,8 @@ impl Registers {
             let header_reg = mailbox.header.read();
             let old_id = make_id(header_reg.id().bits(), header_reg.xtd().bits());
 
-            *id > old_id
+            // If the new frame has a lower ID (higher priority) than the existing one, it can be sent
+            *id < old_id
         } else {
             true
         }
