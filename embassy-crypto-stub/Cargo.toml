@@ -37,7 +37,7 @@ all = [
     "embassy-crypto-md5", "embassy-crypto-sha1", "embassy-crypto-sha224", "embassy-crypto-sha256",
     "embassy-crypto-sha384", "embassy-crypto-sha512", "embassy-crypto-sha512-224", "embassy-crypto-sha512-256",
     "embassy-crypto-hmac-sha1", "embassy-crypto-hmac-sha224", "embassy-crypto-hmac-sha256", "embassy-crypto-hmac-sha384",
-    "embassy-crypto-hmac-sha512", "embassy-crypto-hmac-sha512-224", "embassy-crypto-hmac-sha512-256",
+    "embassy-crypto-hmac-sha512", "embassy-crypto-hmac-sha512-224", "embassy-crypto-hmac-sha512-256", "embassy-crypto-poly1305",
     "embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cbc", "embassy-crypto-aes128-ctr",
     "embassy-crypto-aes128-gcm", "embassy-crypto-aes128-ccm", "embassy-crypto-aes128-cmac",
     "embassy-crypto-aes256-ecb", "embassy-crypto-aes256-cbc", "embassy-crypto-aes256-ctr",
@@ -45,7 +45,7 @@ all = [
     "embassy-crypto-p256-arith", "embassy-crypto-p256-ecdh", "embassy-crypto-p256-ecdsa",
     "embassy-crypto-p384-arith", "embassy-crypto-p384-ecdh", "embassy-crypto-p384-ecdsa",
     "embassy-crypto-chacha8", "embassy-crypto-chacha12", "embassy-crypto-chacha20",
-    "embassy-crypto-chacha8-poly1305", "embassy-crypto-chacha12-poly1305", "embassy-crypto-chacha20-poly1305",
+    "embassy-crypto-chacha8-poly1305", "embassy-crypto-chacha12-poly1305", "embassy-crypto-chacha20-poly1305", "embassy-crypto-chacha20-djb",
     "embassy-crypto-x25519", "embassy-crypto-ed25519",
 ]
 
@@ -68,6 +68,7 @@ embassy-crypto-hmac-sha384 = []
 embassy-crypto-hmac-sha512 = []
 embassy-crypto-hmac-sha512-224 = []
 embassy-crypto-hmac-sha512-256 = []
+embassy-crypto-poly1305 = []
 embassy-crypto-aes128-ecb = []
 embassy-crypto-aes128-cbc = []
 embassy-crypto-aes128-ctr = []
@@ -86,6 +87,7 @@ embassy-crypto-chacha20 = []
 embassy-crypto-chacha8-poly1305 = []
 embassy-crypto-chacha12-poly1305 = []
 embassy-crypto-chacha20-poly1305 = []
+embassy-crypto-chacha20-djb = []
 embassy-crypto-p256-arith = []
 embassy-crypto-p256-ecdh = []
 embassy-crypto-p256-ecdsa = []

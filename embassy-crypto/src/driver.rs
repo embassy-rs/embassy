@@ -583,6 +583,58 @@ unitrait::unitrait! {
 }
 
 // ===========================================================================
+// Poly1305
+// ===========================================================================
+
+unitrait::unitrait! {
+    /// Poly1305 one-time authenticator driver.
+    ///
+    /// The key is single-use: authenticating two messages under the same key
+    /// breaks the algorithm. The implementation must not retain the key past
+    /// `finalize`.
+    #[symbol_prefix = "_embassy_crypto_poly1305"]
+    pub trait Poly1305 {
+        /// Opaque storage for the implementation's MAC state.
+        ///
+        /// The default size fits software implementations (the RustCrypto
+        /// driver's software state is 76 bytes on 32-bit targets).
+        /// Implementations that snapshot vector unit state instead need the
+        /// large context: the RustCrypto x86-64 driver carries a runtime
+        /// AVX2-autodetected state of 576 bytes at align 32, and future
+        /// hand-written vector drivers may need the same; on x86-64 it is
+        /// selected unconditionally, elsewhere with the `large-poly1305`
+        /// feature.
+        #[cfg_attr(
+            any(
+                target_arch = "x86_64",
+                all(target_pointer_width = "32", feature = "large-poly1305")
+            ),
+            opaque(size = 640, align = 32)
+        )]
+        #[opaque(size = 96, align = 16)]
+        pub type Context: Send + Sync + Drop;
+
+        /// Start a new MAC computation with the 256-bit one-time `key`.
+        fn init(key: &[u8; 32]) -> Self::Context;
+
+        /// Absorb `data`.
+        ///
+        /// `data` may be of any length and need not be aligned to any block
+        /// boundary.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish the computation, writing the tag to `out`.
+        fn finalize(ctx: Self::Context, out: &mut [u8; 16]);
+    }
+
+    /// The global [`Poly1305`] implementation.
+    pub(crate) struct Poly1305Impl;
+
+    /// Register the global [`Poly1305`] implementation.
+    macro poly1305_impl(path = $crate::driver);
+}
+
+// ===========================================================================
 // AES
 // ===========================================================================
 
@@ -1083,6 +1135,34 @@ unitrait::unitrait! {
 
     /// Register the global [`ChaCha20`] implementation.
     macro chacha20_impl(path = $crate::driver);
+}
+
+unitrait::unitrait! {
+    /// ChaCha20 (20 rounds, original DJB layout) stream cipher driver.
+    ///
+    /// Unlike the RFC 8439 variant ([`ChaCha20`]), this uses a 64-bit nonce and
+    /// a 64-bit block counter, as in the original ChaCha20 paper.
+    #[symbol_prefix = "_embassy_crypto_chacha20_djb"]
+    pub trait ChaCha20Djb {
+        /// Opaque storage for the key, nonce, block counter and partial keystream.
+        #[opaque(size = 128, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Initialize with a 256-bit key, a 64-bit nonce and the initial 64-bit block counter.
+        fn init(key: &[u8; 32], nonce: &[u8; 8], counter: u64) -> Self::Context;
+
+        /// XOR the keystream into `buf`.
+        ///
+        /// The counter and any unused keystream are carried in the context, so
+        /// `buf` need not be block-aligned.
+        fn apply_keystream(ctx: &mut Self::Context, buf: InOutBuf<'_, '_, u8>);
+    }
+
+    /// The global [`ChaCha20Djb`] implementation.
+    pub(crate) struct ChaCha20DjbImpl;
+
+    /// Register the global [`ChaCha20Djb`] implementation.
+    macro chacha20_djb_impl(path = $crate::driver);
 }
 
 unitrait::unitrait! {

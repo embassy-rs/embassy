@@ -179,3 +179,69 @@ impl_aead!(
     ChaCha20Poly1305Impl,
     ChaCha20Poly1305ImplContext
 );
+
+/// Original ("DJB") ChaCha20 layout: a64-bit block counter in state words
+/// 12–13 and a64-bit nonce in words14–15, as defined by Bernstein before
+/// RFC8439 reorganized them into a32-bit counter and a96-bit nonce (see
+/// [`ChaCha20`]).
+///
+/// Stream cipher with a256-bit key. Encryption and decryption are the same
+/// operation. Data of any length is accepted, in any number of calls: the
+/// keystream position is kept across calls. The (key, nonce) pair must never
+/// be reused.
+///
+/// This is the layout OpenSSH's `chacha20-poly1305@openssh.com` operates in:
+/// the nonce is the packet sequence number in **big-endian** byte order, and
+/// the block counter restarts at0 for every packet — block0 yields the
+/// Poly1305 key, block1 onwards encrypts the payload. The endianness is not
+/// a detail: little-endian sequence numbers produce a different keystream
+/// from sequence number1 onward, while sequence number0 is identical under
+/// both encodings, which hides the mistake during the first packet of a
+/// handshake.
+///
+/// For counters below2^32 both layouts produce identical state when
+/// [`ChaCha20`]'s nonce is four zero bytes followed by the same8-byte nonce;
+/// that equivalence is a useful cross-check between the two types, but code
+/// that depends on it is relying on an undocumented padding convention —
+/// this type exists so callers do not have to.
+#[derive(Clone)]
+pub struct ChaCha20Djb {
+    ctx: driver::ChaCha20DjbImplContext,
+}
+
+impl ChaCha20Djb {
+    /// Size of the key, in bytes.
+    pub const KEY_SIZE: usize = 32;
+
+    /// Size of the nonce, in bytes.
+    pub const NONCE_SIZE: usize = 8;
+
+    /// Initialize with `key` and `nonce`, starting at block counter 0.
+    pub fn new(key: &[u8; 32], nonce: &[u8; 8]) -> Self {
+        Self::with_counter(key, nonce, 0)
+    }
+
+    /// Initialize with `key` and `nonce`, starting at block `counter`.
+    pub fn with_counter(key: &[u8; 32], nonce: &[u8; 8], counter: u64) -> Self {
+        Self {
+            ctx: driver::ChaCha20DjbImpl::init(key, nonce, counter),
+        }
+    }
+
+    /// XOR the keystream into `buf`.
+    pub fn apply_keystream(&mut self, buf: &mut [u8]) {
+        driver::ChaCha20DjbImpl::apply_keystream(&mut self.ctx, buf.into());
+    }
+
+    /// XOR the keystream with `input`, writing the result to `output`.
+    pub fn apply_keystream_to(&mut self, input: &[u8], output: &mut [u8]) -> Result<(), Error> {
+        driver::ChaCha20DjbImpl::apply_keystream(&mut self.ctx, inout(input, output)?);
+        Ok(())
+    }
+}
+
+impl core::fmt::Debug for ChaCha20Djb {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ChaCha20Djb").finish_non_exhaustive()
+    }
+}

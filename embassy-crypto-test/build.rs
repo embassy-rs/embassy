@@ -1283,6 +1283,206 @@ fn ed25519_sign(out: &mut Out, msg: &[u8]) {
 
 // =============================================================================
 
+/// Poly1305 tags over the `poly1305` crate. Wycheproof has no Poly1305 file.
+/// Starts from the RFC 8439 section 2.5.2 vector, then message lengths around
+/// the 16-byte block and long ones.
+fn poly1305(out: &mut Out, msg: &[u8]) {
+    use poly1305::universal_hash::{KeyInit, UniversalHash};
+    use poly1305::{Key, Poly1305};
+
+    // The RFC 8439 section 2.5.2 vector, checked here so a regression in the
+    // reference crate cannot slip into the vectors.
+    let rfc_key = hex("85d6be7857556d337f4452fe42d506a80103808afb0db2fd4abff6af4149f51b");
+    let rfc_msg = b"Cryptographic Forum Research Group";
+    let rfc_tag = hex("a8061dc1305136c6c22b8baf0c0127a9");
+    assert_eq!(
+        Poly1305::new(&Key::try_from(&rfc_key[..]).unwrap())
+            .compute_unpadded(rfc_msg)
+            .as_slice(),
+        &rfc_tag[..]
+    );
+
+    let mut cases: Vec<String> = vec![format!(
+        "Mac {{ tc_id: 0, key: {}, msg: {}, tag: {}, result: Expected::Valid }}",
+        out.bytes(&rfc_key),
+        out.bytes(rfc_msg),
+        out.bytes(&rfc_tag)
+    )];
+
+    let lens = [
+        0usize, 1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 255, 256, 257, 1000, 2048,
+    ];
+    cases.extend(lens.iter().enumerate().map(|(i, &len)| {
+        let key: [u8; 32] = pattern(0x30 + i as u8, 32).try_into().unwrap();
+        // Standard Poly1305 MAC semantics, as in the RFC self-check above.
+        let tag = Poly1305::new(&Key::try_from(&key[..]).unwrap()).compute_unpadded(&msg[..len]);
+        format!(
+            "Mac {{ tc_id: {i}, key: {}, msg: {}, tag: {}, result: Expected::Valid }}",
+            out.bytes(&key),
+            out.bytes(&msg[..len]),
+            out.bytes(&tag)
+        )
+    }));
+    out.suite("poly1305", "Mac", cases);
+}
+
+/// ChaCha20 keystreams in the original DJB layout (64-bit nonce and block
+/// counter) with the `chacha20` crate's legacy core, with counters chosen to
+/// cross the 32-bit word boundary and to wrap. The core is driven directly,
+/// as in the driver: the stream wrapper refuses to step the counter past its
+/// wrap.
+fn chacha20_djb(out: &mut Out, msg: &[u8]) {
+    use chacha20::ChaChaCore;
+    use chacha20::variants::Legacy;
+    use cipher::{KeyIvInit, StreamCipherCore};
+
+    fn keystream(key: &[u8; 32], nonce: &[u8; 8], counter: u64, len: usize) -> Vec<u8> {
+        let mut out = vec![0u8; len];
+        for (b, chunk) in out.chunks_mut(64).enumerate() {
+            let mut core = ChaChaCore::<chacha20::R20, Legacy>::new(key.into(), nonce.into());
+            core.set_block_pos(counter.wrapping_add(b as u64));
+            let mut ks = [0u8; 64];
+            let zero = [0u8; 64];
+            let buf = cipher::inout::InOutBuf::new(&zero, &mut ks).unwrap();
+            let (blocks, _) = buf.into_chunks();
+            core.apply_keystream_blocks_inout(blocks);
+            for (x, k) in chunk.iter_mut().zip(&ks) {
+                *x ^= k;
+            }
+        }
+        out
+    }
+
+    let cases: Vec<String> = [
+        (0u64, 1usize),
+        (0, 32),
+        (0, 63),
+        (0, 64),
+        (1, 65),
+        (7, 200),
+        (0, 1000),
+        (0, MSG_LEN),
+        (0xffff_fffd, 128),
+        (0xffff_fffe, 200),
+        (0xffff_ffff, 64),
+        (0x1_0000_0000, 100),
+        (0xffff_ffff_ffff_fffe, 128),
+        (0xffff_ffff_ffff_ffff, 64),
+    ]
+    .iter()
+    .enumerate()
+    .map(|(i, &(counter, pt_len))| {
+        let key: [u8; 32] = pattern(0x90 + i as u8, 32).try_into().unwrap();
+        let nonce: [u8; 8] = pattern(0xa0 + i as u8, 8).try_into().unwrap();
+        let ks = keystream(&key, &nonce, counter, pt_len);
+        let mut ct = msg[..pt_len].to_vec();
+        for (x, k) in ct.iter_mut().zip(&ks) {
+            *x ^= k;
+        }
+        format!(
+            "ChaChaDjb {{ key: {}, nonce: {}, counter: {counter:#x}, pt_len: {pt_len}, ct: {} }}",
+            out.bytes(&key),
+            out.bytes(&nonce),
+            out.bytes(&ct)
+        )
+    })
+    .collect();
+    out.suite("chacha20_djb", "ChaChaDjb", cases);
+}
+
+/// OpenSSH `chacha20-poly1305@openssh.com` packets over the `chacha20`
+/// (legacy) and `poly1305` crates: the length field under the header key
+/// (second key half), the payload under the main key (first key half) at
+/// block counter 1, and a Poly1305 tag, keyed by the first keystream block of
+/// the main key, over the whole ciphertext. Every valid case is accompanied
+/// by one with a tampered tag.
+fn openssh_chacha20_poly1305(out: &mut Out, msg: &[u8]) {
+    use chacha20::ChaChaCore;
+    use chacha20::variants::Legacy;
+    use cipher::{KeyIvInit, StreamCipherCore};
+    use poly1305::universal_hash::{KeyInit, UniversalHash};
+    use poly1305::{Key, Poly1305};
+
+    fn keystream(key: &[u8; 32], nonce: &[u8; 8], counter: u64, len: usize) -> Vec<u8> {
+        let mut out = vec![0u8; len];
+        for (b, chunk) in out.chunks_mut(64).enumerate() {
+            let mut core = ChaChaCore::<chacha20::R20, Legacy>::new(key.into(), nonce.into());
+            core.set_block_pos(counter.wrapping_add(b as u64));
+            let mut ks = [0u8; 64];
+            let zero = [0u8; 64];
+            let buf = cipher::inout::InOutBuf::new(&zero, &mut ks).unwrap();
+            let (blocks, _) = buf.into_chunks();
+            core.apply_keystream_blocks_inout(blocks);
+            for (x, k) in chunk.iter_mut().zip(&ks) {
+                *x ^= k;
+            }
+        }
+        out
+    }
+
+    let lens = [0usize, 1, 8, 12, 16, 28, 60, 64, 100, 256, 512, 1000];
+    let seqs = [0u32, 1, 3, 0xffff_fffe];
+    let mut cases: Vec<String> = Vec::new();
+    for (i, &len) in lens.iter().enumerate() {
+        let key: [u8; 64] = pattern(0x40 + i as u8, 64).try_into().unwrap();
+        let nonce: [u8; 8] = pattern(0x50 + i as u8, 8).try_into().unwrap();
+        let seq = seqs[i % seqs.len()];
+        let main: [u8; 32] = key[..32].try_into().unwrap();
+        let header: [u8; 32] = key[32..].try_into().unwrap();
+
+        // The sequence number goes into the first half of the nonce.
+        let mut n = nonce;
+        for (b, s) in n.iter_mut().zip(seq.to_be_bytes()) {
+            *b ^= s;
+        }
+
+        // Plaintext packet: length field, then the payload.
+        let mut pt = (len as u32).to_be_bytes().to_vec();
+        pt.extend_from_slice(&msg[..len]);
+
+        // On-the-wire packet: length under the header key, payload under the
+        // main key starting at block counter 1.
+        let mut lenb = (len as u32).to_be_bytes();
+        for (x, k) in lenb.iter_mut().zip(keystream(&header, &n, 0, 4)) {
+            *x ^= k;
+        }
+        let mut ct = lenb.to_vec();
+        let mut body = msg[..len].to_vec();
+        for (x, k) in body.iter_mut().zip(keystream(&main, &n, 1, len)) {
+            *x ^= k;
+        }
+        ct.extend_from_slice(&body);
+
+        // The Poly1305 key is the first keystream block of the main key.
+        let main_ks = keystream(&main, &n, 0, 32);
+        let tag = Poly1305::new(&Key::try_from(&main_ks[..]).unwrap()).compute_unpadded(&ct);
+
+        let tc_id = (2 * i) as u32;
+        cases.push(format!(
+            "OpenSsh {{ tc_id: {tc_id}, key: {}, nonce: {}, seq: {seq:#x}, msg: {}, ct: {}, tag: {}, result: Expected::Valid }}",
+            out.bytes(&key),
+            out.bytes(&nonce),
+            out.bytes(&pt),
+            out.bytes(&ct),
+            out.bytes(&tag)
+        ));
+
+        // The twin case, with a tampered tag.
+        let mut bad = tag;
+        bad[0] ^= 1;
+        let tc_id = tc_id + 1;
+        cases.push(format!(
+            "OpenSsh {{ tc_id: {tc_id}, key: {}, nonce: {}, seq: {seq:#x}, msg: {}, ct: {}, tag: {}, result: Expected::Invalid }}",
+            out.bytes(&key),
+            out.bytes(&nonce),
+            out.bytes(&pt),
+            out.bytes(&ct),
+            out.bytes(&bad)
+        ));
+    }
+    out.suite("openssh_chacha20_poly1305", "OpenSsh", cases);
+}
+
 fn main() {
     let out_dir = PathBuf::from(env::var("OUT_DIR").unwrap());
     let w = Wycheproof::checkout(&out_dir);
@@ -1351,6 +1551,9 @@ fn main() {
     for rounds in [8, 12] {
         chacha_poly1305(&mut out, &msg, rounds);
     }
+    poly1305(&mut out, &msg);
+    chacha20_djb(&mut out, &msg);
+    openssh_chacha20_poly1305(&mut out, &msg);
     aead_suite(&mut out, &w, "chacha20_poly1305", "chacha20_poly1305", |_| true, &[]);
 
     rsa(&mut out, &w);
