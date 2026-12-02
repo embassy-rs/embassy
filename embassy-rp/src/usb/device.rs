@@ -371,7 +371,7 @@ impl InXfer {
             let chunk = unsafe { slice::from_raw_parts(self.buf_ptr.add(self.offset), chunk_len) };
             EndpointBuffer::<T>::new(self.dpram_addr, self.dpram_len).write(chunk);
             self.offset += chunk_len;
-            arm_ep_in_buffer::<T>(index, !val.pid(0), chunk_len as u16);
+            arm_ep_in_buffer::<T>(index, next_in_pid::<T>(index, val), chunk_len as u16);
 
             if !self.wait_last_complete && !self.has_more() {
                 self.done = true;
@@ -380,7 +380,7 @@ impl InXfer {
             false
         } else if self.send_zlp {
             self.send_zlp = false;
-            arm_ep_in_buffer::<T>(index, !val.pid(0), 0);
+            arm_ep_in_buffer::<T>(index, next_in_pid::<T>(index, val), 0);
 
             if !self.wait_last_complete {
                 self.done = true;
@@ -416,6 +416,15 @@ fn arm_ep_out_buffer<T: Instance>(index: usize, pid: bool, len: u16) {
         w.set_pid(0, pid);
         w.set_available(0, true);
     });
+}
+
+/// PID of the next packet of a single-buffered IN endpoint, whose last one used `val`'s PID.
+/// Isochronous packets are always DATA0 at full speed.
+fn next_in_pid<T: Instance>(index: usize, val: pac::usb_dpram::regs::EpBufferControl) -> bool {
+    let iso = index != 0
+        && T::dpram().ep_in_control(index - 1).read().endpoint_type()
+            == pac::usb_dpram::vals::EpControlEndpointType::Isochronous;
+    !iso && !val.pid(0)
 }
 
 fn arm_ep_in_buffer<T: Instance>(index: usize, pid: bool, len: u16) {
@@ -1405,7 +1414,7 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
 
                 let first_len = buf.len().min(max_packet_size);
                 self.buf.write(&buf[..first_len]);
-                arm_ep_in_buffer::<T>(index, !val.pid(0), first_len as u16);
+                arm_ep_in_buffer::<T>(index, next_in_pid::<T>(index, val), first_len as u16);
 
                 let send_zlp = needs_zlp && !buf.is_empty() && buf.len().is_multiple_of(max_packet_size);
                 // Isochronous: return once the host has collected the last packet. Returning right after
