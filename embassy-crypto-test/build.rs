@@ -1287,7 +1287,7 @@ fn ed25519_sign(out: &mut Out, msg: &[u8]) {
 /// Starts from the RFC 8439 section 2.5.2 vector, then message lengths around
 /// the 16-byte block and long ones.
 fn poly1305(out: &mut Out, msg: &[u8]) {
-    use poly1305::universal_hash::{KeyInit, UniversalHash};
+    use poly1305::universal_hash::KeyInit;
     use poly1305::{Key, Poly1305};
 
     // The RFC 8439 section 2.5.2 vector, checked here so a regression in the
@@ -1400,7 +1400,7 @@ fn openssh_chacha20_poly1305(out: &mut Out, msg: &[u8]) {
     use chacha20::ChaChaCore;
     use chacha20::variants::Legacy;
     use cipher::{KeyIvInit, StreamCipherCore};
-    use poly1305::universal_hash::{KeyInit, UniversalHash};
+    use poly1305::universal_hash::KeyInit;
     use poly1305::{Key, Poly1305};
 
     fn keystream(key: &[u8; 32], nonce: &[u8; 8], counter: u64, len: usize) -> Vec<u8> {
