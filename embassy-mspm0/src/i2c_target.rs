@@ -151,13 +151,7 @@ impl<'d> I2cTarget<'d, Async> {
         let scl = Flex::with_config(scl, scl_pf, scl_config);
         let sda = Flex::with_config(sda, sda_pf, sda_config);
 
-        let mut this = Self::new_inner(
-            peri,
-            scl,
-            sda,
-            config,
-            target_config,
-        );
+        let mut this = Self::new_inner(peri, scl, sda, config, target_config);
         this.reset()?;
         Ok(this)
     }
@@ -191,13 +185,7 @@ impl<'d> I2cTarget<'d, Blocking> {
         let scl = Flex::with_config(scl, scl_pf, scl_config);
         let sda = Flex::with_config(sda, sda_pf, sda_config);
 
-        let mut this = Self::new_inner(
-            peri,
-            scl,
-            sda,
-            config,
-            target_config,
-        );
+        let mut this = Self::new_inner(peri, scl, sda, config, target_config);
         this.reset()?;
         Ok(this)
     }

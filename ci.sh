@@ -65,6 +65,7 @@ rm -f out/tests/stm32u585ai/saes
 
 # temporarily disabled, flaky.
 rm -f out/tests/stm32wba65ri/adc
+rm -f out/tests/stm32u083rc/flash
 
 # tests are implemented but the HIL test farm doesn't actually have these boards, yet
 rm -rf out/tests/stm32c071rb

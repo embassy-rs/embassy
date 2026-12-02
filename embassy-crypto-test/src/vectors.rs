@@ -99,6 +99,33 @@ pub struct ChaCha {
     pub ct: &'static [u8],
 }
 
+/// A ChaCha20 "DJB" (original layout) case: 64-bit nonce and 64-bit block
+/// counter. `ct` is the encryption of the first `pt_len` bytes of [`MESSAGE`]
+/// with the keystream starting at block `counter`.
+pub struct ChaChaDjb {
+    pub key: &'static [u8],
+    pub nonce: &'static [u8],
+    pub counter: u64,
+    pub pt_len: usize,
+    pub ct: &'static [u8],
+}
+
+/// An OpenSSH `chacha20-poly1305@openssh.com` packet case. `key` is 64 bytes
+/// (main key, then header key); `nonce` is 8 bytes, to be XORed with `seq` as
+/// the protocol prescribes. `msg` is the plaintext packet (4-byte length
+/// followed by the payload); `ct` is the on-the-wire packet (encrypted length,
+/// encrypted payload); `tag` is the Poly1305 tag over the whole ciphertext.
+pub struct OpenSsh {
+    pub tc_id: u32,
+    pub key: &'static [u8],
+    pub nonce: &'static [u8],
+    pub seq: u32,
+    pub msg: &'static [u8],
+    pub ct: &'static [u8],
+    pub tag: &'static [u8],
+    pub result: Expected,
+}
+
 /// An RSA key and one raw (unpadded) operation under it. Every integer is
 /// big-endian; `n`, `d`, `m` and `c` have the size of the modulus, the CRT
 /// values half of it, `e` is as short as it gets.
