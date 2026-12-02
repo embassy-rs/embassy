@@ -50,6 +50,34 @@ const INTNUM: usize = 1;
 #[cfg(any(not(feature = "_nrf54l"), feature = "_s"))]
 const INTNUM: usize = 0;
 
+pub(crate) fn clear_latched_events() {
+    let ports = [
+        #[cfg(feature = "_nrf51")]
+        pac::GPIO,
+        #[cfg(not(feature = "_nrf51"))]
+        pac::P0,
+        #[cfg(feature = "_gpio-p1")]
+        pac::P1,
+        #[cfg(feature = "_gpio-p3")]
+        pac::P3,
+    ];
+    for port in ports {
+        for pin in 0..32 {
+            port.pin_cnf(pin)
+                .modify(|w| w.set_sense(pac::gpio::vals::Sense::Disabled));
+        }
+        #[cfg(not(feature = "_nrf51"))]
+        port.latch().write(|w| w.0 = 0xFFFF_FFFF);
+    }
+    #[cfg(not(feature = "_nrf54l"))]
+    clear_port_event(PIN_REGS);
+    #[cfg(feature = "_nrf54l")]
+    {
+        clear_port_event(pac::GPIOTE20);
+        clear_port_event(pac::GPIOTE30);
+    }
+}
+
 /// Set up `T`'s port and GPIOTE for async waits on the PORT event: latched detection, the PORT
 /// interrupt enable, and the interrupt in the NVIC.
 pub(crate) fn enable_port_interrupt<T: GpiotePin>() {

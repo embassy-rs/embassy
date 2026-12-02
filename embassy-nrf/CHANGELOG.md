@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- fixed: clear inherited GPIO wake sources in `init()` so unhandled pins do not block async GPIO PORT interrupts.
 - added: support for nrf54lm20b (`nrf54lm20b-app-s` feature). It shares the nrf54lm20a drivers and additionally has the `AXONS` interrupt.
 
 - added: nRF54L (secure): `config.grtc_reset_interrupts` clears GRTC compare interrupt enables and events at init, so compare interrupts left by the previous firmware (the GRTC survives a soft reset) cannot fire forever.

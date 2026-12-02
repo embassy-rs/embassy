@@ -220,6 +220,11 @@ path = "src/bin/gpiote.rs"
 required-features = []
 
 [[bin]]
+name = "gpiote_init"
+path = "src/bin/gpiote_init.rs"
+required-features = [ "nrf52840",]
+
+[[bin]]
 name = "gpiote_mixed"
 path = "src/bin/gpiote_mixed.rs"
 required-features = [ "easydma",]
