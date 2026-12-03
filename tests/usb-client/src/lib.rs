@@ -1248,14 +1248,14 @@ async fn test_iso<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
     );
 
     // The device has a packet ready every service interval, so the host must get one every
-    // service interval once it starts polling.
+    // service interval once it starts polling. An odd number of them, see below.
     info!("isochronous IN");
     let seed = 0x5000;
     let op = Op {
         ep: s.alt_in.info().addr.into(),
         ep2: 1,
         arg: 1,
-        len: packets,
+        len: packets | 1,
         chunk: mps.into(),
         seed,
         ..Op::new(OpKind::IsoIn)
@@ -1269,6 +1269,30 @@ async fn test_iso<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
     info!(
         "isochronous IN: host got {}, missing {}, empty {}",
         r_in.actual, r_in.arg, r_in.arg2
+    );
+
+    // A new stream must start with its own packets, in order: not with the ones queued for the
+    // last stream, nor from the buffer the last stream stopped at. The last stream sent an odd
+    // number of packets, which leaves a double-buffered endpoint on its second buffer.
+    info!("isochronous IN again");
+    let seed = 0x5800;
+    let op = Op {
+        ep: s.alt_in.info().addr.into(),
+        ep2: 1,
+        arg: 1,
+        len: 16,
+        chunk: mps.into(),
+        seed,
+        ..Op::new(OpKind::IsoIn)
+    };
+    let r_again = match select(host.op(op), iso_send(&mut s.alt_in, seed, None, &Cell::new(false))).await {
+        Either::First(r) => r,
+        Either::Second(_) => unreachable!(),
+    };
+    host.check("isochronous IN again", r_again, Status::Ok);
+    info!(
+        "isochronous IN again: host got {}, missing {}, empty {}",
+        r_again.actual, r_again.arg, r_again.arg2
     );
 
     // Both directions ran before checking, so a failure in one doesn't hide the other.
@@ -1296,6 +1320,12 @@ async fn test_iso<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
         "isochronous IN: empty packets between the ones with data, was needs_zlp ignored?"
     );
     assert!(r_in.actual >= packets * 9 / 10, "isochronous IN: too few packets");
+    assert_eq!(r_again.arg, 0, "isochronous IN again: packets missing");
+    assert_eq!(
+        r_again.arg2, 0,
+        "isochronous IN again: empty packets between the ones with data"
+    );
+    assert!(r_again.actual >= 14, "isochronous IN again: too few packets");
 }
 
 /// Isochronous transfers when the device pauses now and then, missing service intervals.
