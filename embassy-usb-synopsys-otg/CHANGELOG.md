@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased - ReleaseDate
 
+- Fixed: host sends a ZLP after a full-packet OUT transfer
 - Fixed: USB host pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
 
 
