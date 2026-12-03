@@ -23,7 +23,6 @@ pub use resonant_converter::ResonantConverter;
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::rcc::RccPeripheral;
-use crate::time::Hertz;
 use crate::timer::simple_pwm::PwmPinConfig;
 
 /// Timer channel.
@@ -239,30 +238,46 @@ pin_trait!(HRTimerComplementaryPin, Instance, HRTimerChannel, @A);
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Prescaler {
     /// Prescaler ratio 1
+    #[cfg(not(stm32h7))]
     Div1 = 1,
     /// Prescaler ratio 2
+    #[cfg(not(stm32h7))]
     Div2 = 2,
     /// Prescaler ratio 4
+    #[cfg(not(stm32h7))]
     Div4 = 4,
     /// Prescaler ratio 8
+    #[cfg(not(stm32h7))]
     Div8 = 8,
     /// Prescaler ratio 16
+    #[cfg(not(stm32h7))]
     Div16 = 16,
     /// Prescaler ratio 32
+    ///
+    /// NOTE: For H7, RM0433 calls this /1
     Div32 = 32,
     /// Prescaler ratio 64
+    ///
+    /// NOTE: For H7, RM0433 calls this /2
     Div64 = 64,
     /// Prescaler ratio 128
+    ///
+    /// NOTE: For H7, RM0433 calls this /4
     Div128 = 128,
 }
 
 impl From<Prescaler> for u8 {
     fn from(val: Prescaler) -> Self {
         match val {
+            #[cfg(not(stm32h7))]
             Prescaler::Div1 => 0b000,
+            #[cfg(not(stm32h7))]
             Prescaler::Div2 => 0b001,
+            #[cfg(not(stm32h7))]
             Prescaler::Div4 => 0b010,
+            #[cfg(not(stm32h7))]
             Prescaler::Div8 => 0b011,
+            #[cfg(not(stm32h7))]
             Prescaler::Div16 => 0b100,
             Prescaler::Div32 => 0b101,
             Prescaler::Div64 => 0b110,
@@ -274,10 +289,15 @@ impl From<Prescaler> for u8 {
 impl From<u8> for Prescaler {
     fn from(val: u8) -> Self {
         match val {
+            #[cfg(not(stm32h7))]
             0b000 => Prescaler::Div1,
+            #[cfg(not(stm32h7))]
             0b001 => Prescaler::Div2,
+            #[cfg(not(stm32h7))]
             0b010 => Prescaler::Div4,
+            #[cfg(not(stm32h7))]
             0b011 => Prescaler::Div8,
+            #[cfg(not(stm32h7))]
             0b100 => Prescaler::Div16,
             0b101 => Prescaler::Div32,
             0b110 => Prescaler::Div64,
@@ -289,6 +309,7 @@ impl From<u8> for Prescaler {
 
 impl Prescaler {
     /// Computer the minimum prescaler for high resolution
+    #[cfg(not(stm32h7))]
     pub fn compute_min_high_res(val: u32) -> Self {
         *[
             Prescaler::Div1,
@@ -318,32 +339,6 @@ impl Prescaler {
 
 pub(crate) trait SealedInstance: RccPeripheral {
     fn regs() -> crate::pac::hrtim::Hrtim;
-
-    #[allow(unused)]
-    fn set_master_frequency(frequency: Hertz) {
-        let f = frequency.0;
-
-        // TODO: wire up HRTIM to the RCC mux infra.
-        //#[cfg(stm32f334)]
-        //let timer_f = unsafe { crate::rcc::get_freqs() }.hrtim.unwrap_or(Self::frequency()).0;
-        //#[cfg(not(stm32f334))]
-        let timer_f = Self::frequency().0;
-
-        let psc_min = (timer_f / f) / (u16::MAX as u32 / 32);
-        let psc = if Self::regs().isr().read().dllrdy() {
-            Prescaler::compute_min_high_res(psc_min)
-        } else {
-            Prescaler::compute_min_low_res(psc_min)
-        };
-
-        let timer_f = 32 * (timer_f / psc as u32);
-        let per: u16 = (timer_f / f) as u16;
-
-        let regs = Self::regs();
-
-        regs.mcr().modify(|w| w.set_ckpsc(psc.into()));
-        regs.mper().modify(|w| w.set_mper(per));
-    }
 }
 
 /// HRTIM instance trait.

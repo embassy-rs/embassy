@@ -37,11 +37,7 @@ pub trait AdvancedChannel<T: Instance>: SealedAdvancedChannel<T> {
         let timer_f = T::frequency().0;
 
         let psc_min = (timer_f / f) / (u16::MAX as u32 / 32);
-        let psc = if T::regs().isr().read().dllrdy() {
-            Prescaler::compute_min_high_res(psc_min)
-        } else {
-            Prescaler::compute_min_low_res(psc_min)
-        };
+        let psc = compute_min_prescaler::<T>(psc_min);
 
         let timer_f = 32 * (timer_f as u64 / psc as u64);
         let per: u16 = (timer_f / f as u64) as u16;
@@ -59,11 +55,7 @@ pub trait AdvancedChannel<T: Instance>: SealedAdvancedChannel<T> {
         // The dead-time base clock runs 4 times slower than the hrtim base clock
         // u9::MAX = 511
         let psc_min = (channel_psc as u32 * dead_time as u32) / (4 * 511);
-        let psc = if T::regs().isr().read().dllrdy() {
-            Prescaler::compute_min_high_res(psc_min)
-        } else {
-            Prescaler::compute_min_low_res(psc_min)
-        };
+        let psc = compute_min_prescaler::<T>(psc_min);
 
         let dt_val = (psc as u32 * dead_time as u32) / (4 * channel_psc as u32);
 
@@ -122,6 +114,18 @@ pub trait AdvancedChannel<T: Instance>: SealedAdvancedChannel<T> {
     }
 }
 
+fn compute_min_prescaler<T: Instance>(psc_min: u32) -> Prescaler {
+    #[cfg(not(stm32h7))]
+    if T::regs().isr().read().dllrdy() {
+        Prescaler::compute_min_high_res(psc_min)
+    } else {
+        Prescaler::compute_min_low_res(psc_min)
+    }
+
+    #[cfg(stm32h7)]
+    Prescaler::compute_min_low_res(psc_min)
+}
+
 #[allow(unused)]
 trait SealedAdvancedChannelMaster<T: Instance> {}
 
@@ -140,11 +144,7 @@ pub trait AdvancedChannelMaster<T: Instance>: SealedAdvancedChannelMaster<T> {
         let timer_f = T::frequency().0;
 
         let psc_min = (timer_f / f) / (u16::MAX as u32 / 32);
-        let psc = if T::regs().isr().read().dllrdy() {
-            Prescaler::compute_min_high_res(psc_min)
-        } else {
-            Prescaler::compute_min_low_res(psc_min)
-        };
+        let psc = compute_min_prescaler::<T>(psc_min);
 
         let timer_f = 32 * (timer_f as u64 / psc as u64);
         let per: u16 = (timer_f / f as u64) as u16;
