@@ -45,6 +45,17 @@ static EP_OUT_XFERS: Mutex<RefCell<[Option<OutXfer>; EP_COUNT]>> = Mutex::new(Re
 static EP_IN_NEXT_BUF: Mutex<Cell<u16>> = Mutex::new(Cell::new(0));
 static EP_OUT_NEXT_BUF: Mutex<Cell<u16>> = Mutex::new(Cell::new(0));
 
+// Offset of buffer 1 from buffer 0: 64 bytes, or 128 to 1024 for isochronous.
+const DOUBLE_BUFFER_STRIDE: u16 = 64;
+const ISO_MIN_STRIDE: u16 = 128;
+
+/// Offset of buffer 1 from buffer 0 of a double-buffered isochronous endpoint: 128, 256, 512 or 1024.
+fn iso_stride(max_packet_size: u16) -> u16 {
+    (max_packet_size.div_ceil(64) * 64)
+        .max(ISO_MIN_STRIDE)
+        .next_power_of_two()
+}
+
 fn ep_control<T: Instance>(
     ep_addr: EndpointAddress,
 ) -> pac::common::Reg<pac::usb_dpram::regs::EpControl, pac::common::RW> {
@@ -120,7 +131,8 @@ fn abort_active_transfer(cs: CriticalSection, ep_addr: EndpointAddress) {
     }
 }
 
-/// Write one half without clobbering the controller's update to the other.
+/// Write one half without clobbering the controller's update to the other. `f` sees the whole
+/// register, with `buffer`'s fields in place.
 fn update_buffer_half<T: Instance>(
     direction: Direction,
     endpoint: usize,
@@ -134,10 +146,11 @@ fn update_buffer_half<T: Instance>(
     let ptr = reg.as_ptr() as *mut u16;
     // SAFETY: `buffer` is 0 or 1, and the register has two aligned 16-bit halves.
     let half: pac::common::Reg<u16, pac::common::RW> = unsafe { pac::common::Reg::from_ptr(ptr.add(buffer)) };
+    let shift = 16 * buffer;
     half.modify(|w| {
-        let mut value = pac::usb_dpram::regs::EpBufferControl(*w as u32);
+        let mut value = pac::usb_dpram::regs::EpBufferControl(u32::from(*w) << shift);
         f(&mut value);
-        *w = value.0 as u16;
+        *w = (value.0 >> shift) as u16;
     });
 }
 
@@ -156,14 +169,14 @@ fn reset_double_buffered_out<T: Instance>(cs: CriticalSection, index: usize, max
         update_buffer_half::<T>(Direction::Out, index, buffer, |w| {
             w.0 = 0;
             w.set_reset(buffer == 0);
-            w.set_pid(0, buffer == 1);
-            w.set_length(0, max_packet_size);
+            w.set_pid(buffer, buffer == 1);
+            w.set_length(buffer, max_packet_size);
         });
     }
     if armed {
         cortex_m::asm::delay(12);
         for buffer in 0..2 {
-            update_buffer_half::<T>(Direction::Out, index, buffer, |w| w.set_available(0, true));
+            update_buffer_half::<T>(Direction::Out, index, buffer, |w| w.set_available(buffer, true));
         }
     }
     let next = EP_OUT_NEXT_BUF.borrow(cs);
@@ -179,7 +192,7 @@ fn toggle_next_buf(cs: CriticalSection, next: &Mutex<Cell<u16>>, index: usize) {
     next.set(next.get() ^ (1 << index));
 }
 
-fn arm_buffer_half<T: Instance>(direction: Direction, index: usize, buffer: usize, len: u16) {
+fn arm_buffer_half<T: Instance>(direction: Direction, index: usize, buffer: usize, len: u16, iso_stride: Option<u16>) {
     let is_in = direction == Direction::In;
     let fill = |w: &mut pac::usb_dpram::regs::EpBufferControl| {
         // Keep a pending buffer select reset: the controller only acts on it with the next
@@ -187,15 +200,22 @@ fn arm_buffer_half<T: Instance>(direction: Direction, index: usize, buffer: usiz
         let reset = w.reset();
         w.0 = 0;
         w.set_reset(reset);
-        w.set_pid(0, buffer == 1);
-        w.set_length(0, len);
-        w.set_full(0, is_in);
+        // Isochronous data is always DATA0.
+        w.set_pid(buffer, buffer == 1 && iso_stride.is_none());
+        w.set_length(buffer, len);
+        w.set_full(buffer, is_in);
+        // The controller clears the isochronous offset on write-back.
+        if let (1, Some(stride)) = (buffer, iso_stride) {
+            w.set_double_buffer_iso_offset(pac::usb_dpram::vals::EpBufferControlDoubleBufferIsoOffset::from_bits(
+                (stride / ISO_MIN_STRIDE).trailing_zeros() as u8,
+            ));
+        }
     };
     update_buffer_half::<T>(direction, index, buffer, fill);
     cortex_m::asm::delay(12);
     update_buffer_half::<T>(direction, index, buffer, |w| {
         fill(w);
-        w.set_available(0, true);
+        w.set_available(buffer, true);
     });
 }
 
@@ -285,7 +305,7 @@ impl OutXfer {
 
         let ended = self.one_packet || rx_len < self.max_packet_size as usize || self.total == self.buf_len;
         if self.double {
-            arm_buffer_half::<T>(Direction::Out, index, buffer, self.max_packet_size);
+            arm_buffer_half::<T>(Direction::Out, index, buffer, self.max_packet_size, None);
             toggle_next_buf(cs, &EP_OUT_NEXT_BUF, index);
         } else if self.rearm_always || !ended {
             arm_ep_out_buffer::<T>(index, !val.pid(0), self.max_packet_size);
@@ -353,8 +373,12 @@ impl InXfer {
             // SAFETY: `self.buf_ptr..self.buf_ptr + self.buf_len` is borrowed for the lifetime
             // of the active transfer future.
             let chunk = unsafe { slice::from_raw_parts(self.buf_ptr.add(self.offset), chunk_len) };
-            EndpointBuffer::<T>::new(self.dpram_addr + 64 * buffer as u16, self.dpram_len).write(chunk);
-            arm_buffer_half::<T>(Direction::In, index, buffer, chunk_len as u16);
+            let iso = T::dpram().ep_in_control(index - 1).read().endpoint_type()
+                == pac::usb_dpram::vals::EpControlEndpointType::Isochronous;
+            let iso_stride = iso.then(|| iso_stride(self.max_packet_size));
+            let stride = iso_stride.unwrap_or(DOUBLE_BUFFER_STRIDE);
+            EndpointBuffer::<T>::new(self.dpram_addr + stride * buffer as u16, self.dpram_len).write(chunk);
+            arm_buffer_half::<T>(Direction::In, index, buffer, chunk_len as u16, iso_stride);
             toggle_next_buf(cs, &EP_IN_NEXT_BUF, index);
             self.offset += chunk_len;
             self.send_zlp &= chunk_len != 0;
@@ -503,6 +527,8 @@ pub struct Driver<'d, T: Instance> {
     ep_in: [EndpointData; EP_COUNT],
     ep_out: [EndpointData; EP_COUNT],
     ep_mem_free: u16, // first free address in EP mem, in bytes.
+    // Free space between isochronous buffers: address, length.
+    ep_mem_gap: (u16, u16),
 }
 
 impl<'d, T: Instance> Driver<'d, T> {
@@ -549,6 +575,7 @@ impl<'d, T: Instance> Driver<'d, T> {
             ep_in: [EndpointData::new(); EP_COUNT],
             ep_out: [EndpointData::new(); EP_COUNT],
             ep_mem_free: 0x180, // data buffer region
+            ep_mem_gap: (0, 0),
         }
     }
 
@@ -603,21 +630,39 @@ impl<'d, T: Instance> Driver<'d, T> {
             return Err(EndpointAllocError);
         }
 
-        // `buffers` is a hint: only bulk endpoints of a valid FS size get the second buffer.
-        let double_buffered =
-            buffers >= 2 && ep_type == EndpointType::Bulk && matches!(max_packet_size, 8 | 16 | 32 | 64);
+        // `buffers` is a hint: only FS-size bulk and isochronous IN get a second buffer.
+        let double_buffered = buffers >= 2
+            && match ep_type {
+                EndpointType::Bulk => matches!(max_packet_size, 8 | 16 | 32 | 64),
+                EndpointType::Isochronous => D::dir() == Direction::In,
+                _ => false,
+            };
 
         // ep mem addrs must be 64-byte aligned, so there's no point in trying
         // to allocate smaller chunks to save memory.
         let len = max_packet_size.div_ceil(64) * 64;
-        let total_len = if double_buffered { 2 * len } else { len };
+        // Isochronous buffer 1 is 128, 256, 512 or 1024 bytes after buffer 0.
+        let iso = double_buffered && ep_type == EndpointType::Isochronous;
+        let stride = if iso { iso_stride(max_packet_size) } else { len };
+        let gap = stride - len;
+        let total_len = if double_buffered { stride + len } else { len };
 
-        let addr = self.ep_mem_free;
-        if addr + total_len > EP_MEMORY_SIZE as u16 {
-            warn!("Endpoint memory full");
-            return Err(EndpointAllocError);
-        }
-        self.ep_mem_free += total_len;
+        let (gap_addr, gap_len) = self.ep_mem_gap;
+        let addr = if !double_buffered && len <= gap_len {
+            self.ep_mem_gap = (gap_addr + len, gap_len - len);
+            gap_addr
+        } else {
+            let addr = self.ep_mem_free;
+            if addr + total_len > EP_MEMORY_SIZE as u16 {
+                warn!("Endpoint memory full");
+                return Err(EndpointAllocError);
+            }
+            self.ep_mem_free += total_len;
+            if gap > gap_len {
+                self.ep_mem_gap = (addr + len, gap);
+            }
+            addr
+        };
 
         let buf = EndpointBuffer {
             addr,
@@ -1402,7 +1447,7 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
                         buf_ptr: buf.as_ptr(),
                         buf_len: buf.len(),
                         offset: 0,
-                        send_zlp: buf.is_empty() || (needs_zlp && buf.len().is_multiple_of(max_packet_size)),
+                        send_zlp: buf.is_empty() || (needs_zlp && !is_iso && buf.len().is_multiple_of(max_packet_size)),
                         max_packet_size: self.info.max_packet_size,
                         dpram_addr: self.buf.addr,
                         dpram_len: self.buf.len,
