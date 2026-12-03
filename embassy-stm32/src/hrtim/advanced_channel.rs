@@ -1,6 +1,7 @@
 //! AdvancedChannel
 
 use super::{Instance, Prescaler};
+use crate::hrtim::{CompareRegister, Output, TriggerSource};
 use crate::time::Hertz;
 
 trait SealedAdvancedChannel<T: Instance> {
@@ -71,6 +72,53 @@ pub trait AdvancedChannel<T: Instance>: SealedAdvancedChannel<T> {
             w.set_dtf(dt_val as u16);
             w.set_dtr(dt_val as u16);
         });
+    }
+
+    /// Enable set source for output
+    ///
+    /// The output will be set to active level if the source triggers
+    fn enable_set_src(output: Output, src: TriggerSource) {
+        T::regs()
+            .tim(Self::index())
+            .setr(output as usize)
+            .modify(|w| match src {
+                TriggerSource::Period => w.set_per(true),
+                TriggerSource::Cmp1 => w.set_cmp(0, true),
+                TriggerSource::Cmp2 => w.set_cmp(1, true),
+                TriggerSource::Cmp3 => w.set_cmp(2, true),
+                TriggerSource::Cmp4 => w.set_cmp(3, true),
+            });
+    }
+
+    /// Enable reset source for output
+    ///
+    /// The output will be set to inactive level if the source triggers
+    fn enable_rst_src(output: Output, src: TriggerSource) {
+        T::regs()
+            .tim(Self::index())
+            .rstr(output as usize)
+            .modify(|w| match src {
+                TriggerSource::Period => w.set_per(true),
+                TriggerSource::Cmp1 => w.set_cmp(0, true),
+                TriggerSource::Cmp2 => w.set_cmp(1, true),
+                TriggerSource::Cmp3 => w.set_cmp(2, true),
+                TriggerSource::Cmp4 => w.set_cmp(3, true),
+            });
+    }
+
+    /// Set compare register value
+    fn set_cmp(cmp_idx: CompareRegister, value: u16) {
+        // TODO: Add debug check to check for value too close to 0 or period.
+        // See "Table 420. Period and compare registers min and max values" in RM0514 Rev 1
+        T::regs()
+            .tim(Self::index())
+            .cmp(cmp_idx as usize)
+            .write(|w| w.set_cmp(value));
+    }
+
+    /// Get the maximum compare value of a duty cycle
+    fn get_max_compare_value(&mut self) -> u16 {
+        T::regs().tim(Self::index()).per().read().per()
     }
 }
 
