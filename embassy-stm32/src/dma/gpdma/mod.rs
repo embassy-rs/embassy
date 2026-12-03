@@ -577,6 +577,14 @@ pub(crate) unsafe fn init(cs: critical_section::CriticalSection, irq_priority: c
             #[cfg(not(feature = "_dual-core"))]
             crate::interrupt::typelevel::$irq::enable();
         };
+        // Chips with both controllers (e.g. STM32U5): LPDMA channels must get
+        // their interrupt enabled too, or LPDMA transfers never notify the
+        // ring buffers waiting on them.
+        ($peri:ident, lpdma, $block:ident, $signal_name:ident, $irq:ident) => {
+            crate::interrupt::typelevel::$irq::set_priority_with_cs(cs, irq_priority);
+            #[cfg(not(feature = "_dual-core"))]
+            crate::interrupt::typelevel::$irq::enable();
+        };
     }
 
     // Only LPDMA available
