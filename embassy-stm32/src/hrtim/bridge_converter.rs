@@ -26,7 +26,7 @@ pub struct BridgeConverter<T: Instance, C: AdvancedChannel<T>> {
 impl<T: Instance, C: AdvancedChannel<T>> BridgeConverter<T, C> {
     /// Create a new HRTIM bridge converter driver.
     pub fn new(_channel: C, frequency: Hertz) -> Self {
-        C::set_channel_frequency(C::index(), frequency);
+        C::set_channel_frequency(frequency);
 
         // Always enable preload
         T::regs().tim(C::index()).cr().modify(|w| {

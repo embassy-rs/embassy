@@ -24,7 +24,7 @@ impl<'d, T: Instance> AdvancedPwm<'d, T> {
         _chc: Option<if_afio!(HRPin<'d, T, ChC, A>)>,
         _chd: Option<if_afio!(HRPin<'d, T, ChD, A>)>,
         _che: Option<if_afio!(HRPin<'d, T, ChE, A>)>,
-        #[cfg(hrtim_v2)] _chf: Option<if_afio!(HRPin<'d, T, ChF, A>)>,
+        #[cfg(any(hrtim_v2, hrtim_g5))] _chf: Option<if_afio!(HRPin<'d, T, ChF, A>)>,
     ) -> Self {
         Self::new_inner(tim)
     }

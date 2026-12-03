@@ -20,7 +20,7 @@ pub struct ResonantConverter<T: Instance, C: AdvancedChannel<T>> {
 impl<T: Instance, C: AdvancedChannel<T>> ResonantConverter<T, C> {
     /// Create a new variable-frequency resonant converter driver.
     pub fn new(_channel: C, min_frequency: Hertz, max_frequency: Hertz) -> Self {
-        C::set_channel_frequency(C::index(), min_frequency);
+        C::set_channel_frequency(min_frequency);
 
         // Always enable preload
         T::regs().tim(C::index()).cr().modify(|w| {
@@ -54,7 +54,7 @@ impl<T: Instance, C: AdvancedChannel<T>> ResonantConverter<T, C> {
 
     /// Set the dead time as a proportion of the maximum compare value
     pub fn set_dead_time(&mut self, value: u16) {
-        C::set_channel_dead_time(C::index(), value);
+        C::set_channel_dead_time(value);
     }
 
     /// Set the timer period.
