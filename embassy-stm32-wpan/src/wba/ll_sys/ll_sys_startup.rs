@@ -2,7 +2,8 @@
 use crate::wba::bindings::ble::{BleStack_Init, BleStack_init_t, tBleStatus};
 #[cfg(feature = "wba-ble")]
 use crate::wba::bindings::link_layer::{
-    ble_buff_hdr_p, hci_dispatch_tbl, hst_cbk, ll_intf_init, ll_intf_rgstr_hst_cbk, ll_intf_rgstr_hst_cbk_ll_queue_full,
+    ble_buff_hdr_p, hci_dispatch_tbl, hst_cbk, hst_cbk_queue_full, ll_intf_init, ll_intf_rgstr_hst_cbk,
+    ll_intf_rgstr_hst_cbk_ll_queue_full,
 };
 use crate::wba::bindings::link_layer::{
     ll_sys_assert, ll_sys_bg_process_init, ll_sys_config_params, ll_sys_dp_slp_init, ll_sys_status_t,
@@ -73,13 +74,18 @@ unsafe extern "C" fn ll_sys_event_missed_cb(_ptr_evnt_hdr: ble_buff_hdr_p) {
 #[cfg(feature = "wba-ble")]
 /**
  * @brief  Initialize the Link Layer IP BLE controller
- * @param  host_callback - callback function for HCI events
- * @retval None
  *
  * This function is called by BleStack_Init internally.
  */
 #[unsafe(no_mangle)]
-pub unsafe extern "C" fn ll_sys_ble_cntrl_init(host_callback: hst_cbk) {
+pub unsafe extern "C" fn ll_sys_ble_cntrl_init(
+    host_callback: hst_cbk,
+    event_missed_callback: hst_cbk_queue_full,
+    num_sm_needed: u8,
+    ll_memory_buffer: *mut i8,
+    ll_memory_buffer_size: u16,
+    supported_feature: u32,
+) {
     trace!("ll_sys_ble_cntrl_init: starting");
 
     let p_hci_dis_tbl: *const hci_dispatch_tbl = core::ptr::null();
@@ -88,21 +94,34 @@ pub unsafe extern "C" fn ll_sys_ble_cntrl_init(host_callback: hst_cbk) {
 
     trace!("ll_sys_ble_cntrl_init: hci_get_dis_tbl done");
 
-    ll_intf_init(p_hci_dis_tbl);
+    ll_intf_init(
+        p_hci_dis_tbl,
+        num_sm_needed,
+        ll_memory_buffer,
+        ll_memory_buffer_size,
+        supported_feature,
+    );
 
     trace!("ll_sys_ble_cntrl_init: ll_intf_init done");
+
+    ll_sys_dependencies_init();
+
+    trace!("ll_sys_ble_cntrl_init: ll_sys_dependencies_init done");
 
     ll_intf_rgstr_hst_cbk(host_callback);
 
     trace!("ll_sys_ble_cntrl_init: ll_intf_rgstr_hst_cbk done");
 
-    ll_intf_rgstr_hst_cbk_ll_queue_full(Some(ll_sys_event_missed_cb));
+    let missed_cb = event_missed_callback.or(Some(ll_sys_event_missed_cb));
+    ll_intf_rgstr_hst_cbk_ll_queue_full(missed_cb);
 
     trace!("ll_sys_ble_cntrl_init: ll_intf_rgstr_hst_cbk_ll_queue_full done");
+}
 
-    ll_sys_dependencies_init();
-
-    trace!("ll_sys_ble_cntrl_init: ll_sys_dependencies_init done");
+#[cfg(feature = "wba-ble")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn ll_sys_handle_missed_event_cb(length: u16, _data: *mut u8) {
+    warn!("ll_sys_handle_missed_event_cb: dropped event ({} bytes)", length);
 }
 
 // NOTE: init_ble_link_layer and init_ble_link_layer_minimal have been removed.
@@ -117,6 +136,9 @@ pub unsafe extern "C" fn ll_sys_ble_cntrl_init(host_callback: hst_cbk) {
 pub mod ble_config {
     /// Maximum number of simultaneous BLE connections
     pub const CFG_BLE_NUM_LINK: u8 = 2;
+    /// Maximum number of simultaneous Link Layer state machines (`1..=20`, must be `>= CFG_BLE_NUM_LINK`).
+    /// Needs one per ACL connection plus active advertising/scanning/initiating roles.
+    pub const CFG_BLE_NUM_STATE_MACHINES: u8 = 4;
     /// Maximum ATT MTU size
     pub const CFG_BLE_ATT_MTU_MAX: u16 = 247;
     /// Number of GATT attributes
@@ -131,8 +153,8 @@ pub mod ble_config {
     pub const CFG_BLE_MBLOCK_COUNT_MARGIN: u16 = 0x15; // 21
     /// Maximum COC number
     pub const CFG_BLE_COC_NBR_MAX: u8 = 0;
-    /// Maximum COC MPS
-    pub const CFG_BLE_COC_MPS_MAX: u16 = 0;
+    /// Maximum COC MPS (CubeWBA 1.11.0 minimum is 23 when CoC is unused)
+    pub const CFG_BLE_COC_MPS_MAX: u16 = 23;
     /// Maximum COC initiator number
     pub const CFG_BLE_COC_INITIATOR_NBR_MAX: u8 = 0;
     /// Number of EATT bearers per link
@@ -157,22 +179,27 @@ pub mod ble_config {
     pub mod ble_options {
         /// Link Layer only: brings up no host stack, so GAP and GATT commands are
         /// all rejected with 0x0C. Never set this for a GAP application.
-        pub const LL_ONLY: u16 = 0x0001;
-        pub const NO_SVC_CHANGE_DESC: u16 = 0x0002;
-        pub const DEV_NAME_READ_ONLY: u16 = 0x0004;
+        pub const LL_ONLY: u32 = 0x0000_0001;
+        pub const NO_SVC_CHANGE_DESC: u32 = 0x0000_0002;
+        pub const DEV_NAME_READ_ONLY: u32 = 0x0000_0004;
         /// Switches the stack to extended advertising, which *disables* the legacy
         /// advertising commands. Do not set this: this crate only wraps the legacy
         /// ones (`aci_gap_set_discoverable` and
         /// `aci_gap_set_undirected_connectable`), and both are rejected with 0x0C
         /// while it is on. Enabling it would require wrapping
         /// `aci_gap_adv_set_configuration` / `aci_gap_adv_set_enable` instead.
-        pub const EXTENDED_ADV: u16 = 0x0008;
-        pub const CS_ALGO_2: u16 = 0x0010;
-        pub const REDUCED_DB_IN_NVM: u16 = 0x0020;
-        pub const GATT_CACHING: u16 = 0x0040;
-        pub const POWER_CLASS_1: u16 = 0x0080;
-        pub const APPEARANCE_WRITABLE: u16 = 0x0100;
-        pub const ENHANCED_ATT: u16 = 0x0200;
+        pub const EXTENDED_ADV: u32 = 0x0000_0008;
+        pub const CS_ALGO_2: u32 = 0x0000_0010;
+        pub const REDUCED_DB_IN_NVM: u32 = 0x0000_0020;
+        pub const GATT_CACHING: u32 = 0x0000_0040;
+        pub const POWER_CLASS_1: u32 = 0x0000_0080;
+        pub const APPEARANCE_WRITABLE: u32 = 0x0000_0100;
+        pub const ENHANCED_ATT: u32 = 0x0000_0200;
+        pub const NO_NRPA_TIMEOUT: u32 = 0x0000_0400;
+        pub const CIS: u32 = 0x0001_0000;
+        pub const BIS: u32 = 0x0002_0000;
+        pub const PAWR: u32 = 0x0004_0000;
+        pub const CHAN_SOUNDING: u32 = 0x0008_0000;
     }
 
     /// BLE options.
@@ -195,7 +222,7 @@ pub mod ble_config {
     /// owns GAP/GATT/SMP (Trouble). This is exactly what Zephyr's
     /// `hci_stm32wba.c` does (`options = BLE_OPTIONS_LL_ONLY`) against the same
     /// `libstm32wba_ble_stack_llo.a`.
-    pub const CFG_BLE_OPTIONS: u16 = if cfg!(feature = "ble-stack-llo") {
+    pub const CFG_BLE_OPTIONS: u32 = if cfg!(feature = "ble-stack-llo") {
         ble_options::LL_ONLY
     } else {
         ble_options::DEV_NAME_READ_ONLY
@@ -272,6 +299,93 @@ pub mod ble_config {
 
         16 + BLE_FIXED_BUFFER_SIZE_BYTES + (BLE_PER_LINK_SIZE_BYTES * n_link) + ((BLE_MEM_BLOCK_SIZE + 8) * mblocks)
     }
+
+    /// Per-profile Link Layer buffer sizing constants (from CubeWBA 1.11.0 `ble_bufsize.h` for WBA5/WBA6).
+    struct LlMemSizes {
+        static_size: usize,
+        per_sm_size: usize,
+        ext_adv: usize,
+        iso_common: usize,
+        iso_cis: usize,
+        iso_bis: usize,
+    }
+
+    impl LlMemSizes {
+        const ZERO: Self = Self {
+            static_size: 0,
+            per_sm_size: 0,
+            ext_adv: 0,
+            iso_common: 0,
+            iso_cis: 0,
+            iso_bis: 0,
+        };
+
+        const FULL: Self = Self {
+            static_size: 1872,
+            per_sm_size: 928,
+            ext_adv: 1236,
+            iso_common: 5536,
+            iso_cis: 96,
+            iso_bis: 1512,
+        };
+    }
+
+    const LL_MEM: LlMemSizes = if cfg!(feature = "linklayer-ble-full") {
+        LlMemSizes::FULL
+    } else if cfg!(feature = "linklayer-ble-basic-plus") {
+        LlMemSizes {
+            static_size: 1668,
+            per_sm_size: 776,
+            ext_adv: 1236,
+            ..LlMemSizes::ZERO
+        }
+    } else if cfg!(feature = "linklayer-ble-basic") {
+        LlMemSizes {
+            static_size: 1376,
+            per_sm_size: 668,
+            ..LlMemSizes::ZERO
+        }
+    } else if cfg!(feature = "linklayer-ble-peripheral-only") {
+        LlMemSizes {
+            static_size: 1204,
+            per_sm_size: 668,
+            ..LlMemSizes::ZERO
+        }
+    } else {
+        LlMemSizes::FULL
+    };
+
+    /// Calculate Link Layer RAM buffer size using `BLE_LL_BUFFER_SIZE` from `ble_bufsize.h`.
+    pub const fn ll_buffer_size() -> usize {
+        const STATIC_MARGIN: usize = 8;
+        const PER_SM_MARGIN: usize = 8;
+
+        let n_sm = CFG_BLE_NUM_STATE_MACHINES as usize;
+        let opts = CFG_BLE_OPTIONS;
+
+        (LL_MEM.static_size + STATIC_MARGIN)
+            + ((LL_MEM.per_sm_size + PER_SM_MARGIN) * n_sm)
+            + if (opts & ble_options::EXTENDED_ADV) != 0 {
+                LL_MEM.ext_adv
+            } else {
+                0
+            }
+            + if (opts & ble_options::CIS) != 0 {
+                LL_MEM.iso_cis
+            } else {
+                0
+            }
+            + if (opts & ble_options::BIS) != 0 {
+                LL_MEM.iso_bis
+            } else {
+                0
+            }
+            + if (opts & (ble_options::CIS | ble_options::BIS)) != 0 {
+                LL_MEM.iso_common
+            } else {
+                0
+            }
+    }
 }
 
 /// Static buffers for BLE stack
@@ -295,10 +409,15 @@ mod ble_buffers {
     #[repr(align(4))]
     pub struct HostEventBuffer(pub [u16; ble_config::host_event_fifo_len()]);
 
+    /// Link Layer RAM buffer (CubeWBA 1.11.0 dynamic LL allocation; must be 32-bit aligned).
+    #[repr(align(4))]
+    pub struct LlBuffer(pub [u8; ble_config::ll_buffer_size()]);
+
     pub static mut DYN_ALLOC_BUFFER: DynAllocBuffer = DynAllocBuffer([0u8; ble_config::dyn_alloc_buffer_size()]);
     pub static mut GATT_BUFFER: GattBuffer = GattBuffer([0u8; ble_config::gatt_buffer_size()]);
     pub static mut NVM_CACHE_BUFFER: NvmCacheBuffer = NvmCacheBuffer([0u64; ble_config::CFG_BLE_NVM_SIZE_MAX as usize]);
     pub static mut HOST_EVENT_BUFFER: HostEventBuffer = HostEventBuffer([0u16; ble_config::host_event_fifo_len()]);
+    pub static mut LL_BUFFER: LlBuffer = LlBuffer([0u8; ble_config::ll_buffer_size()]);
 }
 
 #[cfg(feature = "wba-ble")]
@@ -319,8 +438,10 @@ pub fn init_ble_stack() -> Result<(), u8> {
         debug!("init_ble_stack: buffer sizes:");
         debug!("  DYN_ALLOC_BUFFER: {} bytes", dyn_alloc_buffer_size());
         debug!("  GATT_BUFFER: {} bytes", gatt_buffer_size());
+        debug!("  LL_BUFFER: {} bytes", ll_buffer_size());
         debug!("  mblockCount: {}", mblock_count());
         debug!("  numOfLinks: {}", CFG_BLE_NUM_LINK);
+        debug!("  llSmNum: {}", CFG_BLE_NUM_STATE_MACHINES);
         debug!("  attMtu: {}", CFG_BLE_ATT_MTU_MAX);
     }
 
@@ -367,6 +488,9 @@ pub fn init_ble_stack() -> Result<(), u8> {
             extra_data_buffer_size: 0,
             host_event_fifo_buffer: ble_buffers::HOST_EVENT_BUFFER.0.as_mut_ptr(),
             host_event_fifo_buffer_size: ble_config::host_event_fifo_len() as u16,
+            ll_buffer: ble_buffers::LL_BUFFER.0.as_mut_ptr(),
+            ll_buffer_size: ble_buffers::LL_BUFFER.0.len() as u16,
+            ll_sm_num: CFG_BLE_NUM_STATE_MACHINES,
             numAttrRecord: CFG_BLE_NUM_GATT_ATTRIBUTES,
             numAttrServ: CFG_BLE_NUM_GATT_SERVICES,
             attrValueArrSize: CFG_BLE_ATT_VALUE_ARRAY_SIZE,
@@ -485,5 +609,7 @@ pub fn reset_ble_stack() {
         ble_buffers::DYN_ALLOC_BUFFER.0.fill(0);
         ble_buffers::GATT_BUFFER.0.fill(0);
         ble_buffers::NVM_CACHE_BUFFER.0.fill(0);
+        ble_buffers::HOST_EVENT_BUFFER.0.fill(0);
+        ble_buffers::LL_BUFFER.0.fill(0);
     }
 }

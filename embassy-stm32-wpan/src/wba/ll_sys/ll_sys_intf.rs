@@ -1,10 +1,9 @@
 use crate::wba::bindings::link_layer::{
     Evnt_timing_t, HostStack_Process, LINKLAYER_PLAT_AclkCtrl, LINKLAYER_PLAT_Assert, LINKLAYER_PLAT_ClockInit,
-    LINKLAYER_PLAT_DelayUs, LINKLAYER_PLAT_GetRNG, LINKLAYER_PLAT_RCOStartClbr, LINKLAYER_PLAT_RCOStopClbr,
-    LINKLAYER_PLAT_RequestTemperature, LINKLAYER_PLAT_SCHLDR_TIMING_UPDATE_NOT, LINKLAYER_PLAT_SetupRadioIT,
-    LINKLAYER_PLAT_SetupSwLowIT, LINKLAYER_PLAT_StartRadioEvt, LINKLAYER_PLAT_StopRadioEvt,
-    LINKLAYER_PLAT_TriggerSwLowIT, LINKLAYER_PLAT_WaitHclkRdy, MAX_NUM_CNCRT_STAT_MCHNS, emngr_can_mcu_sleep,
-    emngr_handle_all_events, ll_sys_schedule_bg_process,
+    LINKLAYER_PLAT_GetRNG, LINKLAYER_PLAT_RCOStartClbr, LINKLAYER_PLAT_RCOStopClbr, LINKLAYER_PLAT_RequestTemperature,
+    LINKLAYER_PLAT_SCHLDR_TIMING_UPDATE_NOT, LINKLAYER_PLAT_SetupRadioIT, LINKLAYER_PLAT_SetupSwLowIT,
+    LINKLAYER_PLAT_StartRadioEvt, LINKLAYER_PLAT_StopRadioEvt, LINKLAYER_PLAT_TriggerSwLowIT,
+    LINKLAYER_PLAT_WaitHclkRdy, emngr_can_mcu_sleep, emngr_handle_all_events, ll_sys_schedule_bg_process,
 };
 
 // /**
@@ -39,16 +38,6 @@ use crate::wba::bindings::link_layer::{
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ll_sys_init() {
     LINKLAYER_PLAT_ClockInit();
-}
-//
-/**
- * @brief  Blocking delay in us
- * @param  None
- * @retval None
- */
-#[unsafe(no_mangle)]
-unsafe extern "C" fn ll_sys_delay_us(delay: u32) {
-    LINKLAYER_PLAT_DelayUs(delay);
 }
 
 /**
@@ -180,16 +169,6 @@ unsafe extern "C" fn ll_sys_bg_process() {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn ll_sys_schldr_timing_update_not(p_evnt_timing: *mut Evnt_timing_t) {
     LINKLAYER_PLAT_SCHLDR_TIMING_UPDATE_NOT(p_evnt_timing);
-}
-
-/**
- * @brief  Get the number of concurrent state machines for the Link Layer
- * @param  None
- * @retval Supported number of concurrent state machines
- */
-#[unsafe(no_mangle)]
-unsafe extern "C" fn ll_sys_get_concurrent_state_machines_num() -> u8 {
-    return MAX_NUM_CNCRT_STAT_MCHNS as u8;
 }
 //
 // __WEAK void HostStack_Process(void)
