@@ -609,6 +609,6 @@ impl<'d> bt_hci_transport::Transport for BtDriver<'d> {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 #[path = "bluetooth_tests.rs"]
 mod tests;
