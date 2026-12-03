@@ -1293,15 +1293,25 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
     }
 
     async fn enable(&mut self) {
-        if self.vbus.is_some() {
-            #[cfg(any(usb_v3, usb_v4))]
-            T::regs().bcdr().modify(|w| w.set_dppu(true));
-            #[cfg(stm32l1)]
-            crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(true));
-        }
+        #[cfg(any(usb_v3, usb_v4))]
+        T::regs().bcdr().modify(|w| w.set_dppu(true));
+        #[cfg(stm32l1)]
+        crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(true));
     }
 
-    async fn disable(&mut self) {}
+    async fn disable(&mut self) {
+        // Soft disconnect, so the host sees the device go away and reenumerates
+        // when enabling it again.
+        #[cfg(any(usb_v3, usb_v4))]
+        T::regs().bcdr().modify(|w| w.set_dppu(false));
+        #[cfg(stm32l1)]
+        crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(false));
+
+        // Report power again on the next poll (with VBUS detection, once VBUS is present), which
+        // makes the stack call `enable` and connect again.
+        self.inited = false;
+        self.power_present = false;
+    }
 
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
         let regs = T::regs();
