@@ -38,6 +38,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: `SET_CONFIGURATION` returns every interface to alternate setting 0 and calls `Handler::set_alternate_setting()` for the ones that changed. Before, an interface kept the alternate setting the host had selected until the next bus reset, so a class could keep streaming after the host re-selected the configuration.
 - Fixed: a string descriptor longer than 126 UTF-16 code units no longer gets a wrapped `bLength`. It is cut at 254 bytes, or at the size of the control buffer if that is smaller, without splitting a surrogate pair. Before, a string that did not fit the control buffer panicked.
 - Fix full-speed isochronous `bInterval` encoding to use exponential format ($2^{bInterval-1}$ frames) per USB 2.0 §9.6.6 instead of linear milliseconds.
+- Fixed: a control IN request with `wLength` 0 gets only a status stage. Before, the device sent a data stage the host doesn't ask for, which hung the request on nRF.
 
 ### Host
 

@@ -619,6 +619,8 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
         }
 
         match self.inner.handle_control_in(&mut self.bus, req, self.control_buf).await {
+            // No data stage: only the status stage, as for an OUT request without data.
+            InResponse::Accepted(_) if resp_length == 0 => self.bus.control_accept().await,
             InResponse::Accepted(data) => {
                 let len = data.len().min(resp_length);
                 let needs_zlp = len != resp_length && (len % max_packet_size) == 0;
