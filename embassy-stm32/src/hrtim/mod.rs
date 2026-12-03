@@ -25,22 +25,22 @@ use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::rcc::RccPeripheral;
 use crate::timer::simple_pwm::PwmPinConfig;
 
-/// Timer channel.
+/// Timing unit.
 #[derive(Clone, Copy)]
-pub enum Channel {
-    /// Channel A.
-    ChA,
-    /// Channel B.
-    ChB,
-    /// Channel C.
-    ChC,
-    /// Channel D.
-    ChD,
-    /// Channel E.
-    ChE,
+pub enum TimerId {
+    /// Timing unit A.
+    TimA,
+    /// Timing unit B.
+    TimB,
+    /// Timing unit C.
+    TimC,
+    /// Timing unit D.
+    TimD,
+    /// Timing unit E.
+    TimE,
     #[cfg(any(hrtim_v2, hrtim_g5))]
-    /// Channel F.
-    ChF,
+    /// Timing unit F.
+    TimF,
 }
 
 /// Compare register.
@@ -89,63 +89,62 @@ pub enum BurstController {}
 /// Master marker type.
 pub enum Master {}
 
-/// Channel A marker type.
-pub enum ChA {}
-/// Channel B marker type.
-pub enum ChB {}
-/// Channel C marker type.
-pub enum ChC {}
-/// Channel D marker type.
-pub enum ChD {}
-
-/// Channel E marker type.
-pub enum ChE {}
+/// Timing unit A marker type.
+pub enum TimA {}
+/// Timing unit B marker type.
+pub enum TimB {}
+/// Timing unit C marker type.
+pub enum TimC {}
+/// Timing unit D marker type.
+pub enum TimD {}
+/// Timing unit E marker type.
+pub enum TimE {}
 
 #[cfg(any(hrtim_v2, hrtim_g5))]
-/// Channel F marker type.
-pub enum ChF {}
+/// Timing unit F marker type.
+pub enum TimF {}
 
-/// Timer channel trait.
+/// Timer unit trait.
 #[allow(private_bounds)]
-pub trait HRTimerChannel: SealedTimerChannel {
-    /// The runtime channel.
-    const CHANNEL: Channel;
+pub trait TimingUnitInstance: SealedTimingUnitInstance {
+    /// The runtime index.
+    const INDEX: TimerId;
 }
 
-trait SealedTimerChannel {}
+trait SealedTimingUnitInstance {}
 
-impl HRTimerChannel for ChA {
-    const CHANNEL: Channel = Channel::ChA;
+impl TimingUnitInstance for TimA {
+    const INDEX: TimerId = TimerId::TimA;
 }
 
-impl HRTimerChannel for ChB {
-    const CHANNEL: Channel = Channel::ChB;
+impl TimingUnitInstance for TimB {
+    const INDEX: TimerId = TimerId::TimB;
 }
 
-impl HRTimerChannel for ChC {
-    const CHANNEL: Channel = Channel::ChC;
+impl TimingUnitInstance for TimC {
+    const INDEX: TimerId = TimerId::TimC;
 }
 
-impl HRTimerChannel for ChD {
-    const CHANNEL: Channel = Channel::ChD;
+impl TimingUnitInstance for TimD {
+    const INDEX: TimerId = TimerId::TimD;
 }
 
-impl HRTimerChannel for ChE {
-    const CHANNEL: Channel = Channel::ChE;
+impl TimingUnitInstance for TimE {
+    const INDEX: TimerId = TimerId::TimE;
 }
 
 #[cfg(any(hrtim_v2, hrtim_g5))]
-impl HRTimerChannel for ChF {
-    const CHANNEL: Channel = Channel::ChF;
+impl TimingUnitInstance for TimF {
+    const INDEX: TimerId = TimerId::TimF;
 }
 
-impl SealedTimerChannel for ChA {}
-impl SealedTimerChannel for ChB {}
-impl SealedTimerChannel for ChC {}
-impl SealedTimerChannel for ChD {}
-impl SealedTimerChannel for ChE {}
+impl SealedTimingUnitInstance for TimA {}
+impl SealedTimingUnitInstance for TimB {}
+impl SealedTimingUnitInstance for TimC {}
+impl SealedTimingUnitInstance for TimD {}
+impl SealedTimingUnitInstance for TimE {}
 #[cfg(any(hrtim_v2, hrtim_g5))]
-impl SealedTimerChannel for ChF {}
+impl SealedTimingUnitInstance for TimF {}
 
 /// PWM pin wrapper.
 ///
@@ -156,7 +155,7 @@ pub struct HRPin<'d, T, C, #[cfg(afio)] A> {
     phantom: PhantomData<if_afio!((T, C, A))>,
 }
 
-impl<'d, T: Instance, C: HRTimerChannel, #[cfg(afio)] A> if_afio!(HRPin<'d, T, C, A>) {
+impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HRPin<'d, T, C, A>) {
     /// Create a new PWM pin instance.
     pub fn new(pin: Peri<'d, if_afio!(impl HRTimerPin<T, C, A>)>, output_type: OutputType) -> Self {
         let pin =
@@ -191,7 +190,7 @@ pub struct ComplementaryHRPin<'d, T, C, #[cfg(afio)] A> {
     phantom: PhantomData<if_afio!((T, C, A))>,
 }
 
-impl<'d, T: Instance, C: HRTimerChannel, #[cfg(afio)] A> if_afio!(ComplementaryHRPin<'d, T, C, A>) {
+impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(ComplementaryHRPin<'d, T, C, A>) {
     /// Create a new PWM pin instance.
     pub fn new(pin: Peri<'d, if_afio!(impl HRTimerComplementaryPin<T, C, A>)>, output_type: OutputType) -> Self {
         let pin =
@@ -229,8 +228,8 @@ pub struct Pin<P> {
     pub pin: P,
 }
 
-pin_trait!(HRTimerPin, Instance, HRTimerChannel, @A);
-pin_trait!(HRTimerComplementaryPin, Instance, HRTimerChannel, @A);
+pin_trait!(HRTimerPin, Instance, TimingUnitInstance, @A);
+pin_trait!(HRTimerComplementaryPin, Instance, TimingUnitInstance, @A);
 
 /// Prescaler
 #[repr(u8)]

@@ -9,8 +9,8 @@ use ::stm32_hrtim::{DacResetTrigger, DacStepTrigger, HrParts, HrPwmBuilder};
 use embassy_hal_internal::Peri;
 
 #[cfg(hrtim_v2)]
-use crate::hrtim::ChF;
-use crate::hrtim::{AfType, ChA, ChB, ChC, ChD, ChE, HRTimerComplementaryPin, HRTimerPin, OutputType, Pin};
+use crate::hrtim::TimF;
+use crate::hrtim::{AfType, HRTimerComplementaryPin, HRTimerPin, OutputType, Pin, TimA, TimB, TimC, TimD, TimE};
 use crate::peripherals::HRTIM1;
 use crate::rcc;
 
@@ -156,14 +156,14 @@ macro_rules! pins {
 }
 
 pins! {
-    HRTIM_TIMA: CH1: HRTimerPin<ChA>, CH2: HRTimerComplementaryPin<ChA>,
-    HRTIM_TIMB: CH1: HRTimerPin<ChB>, CH2: HRTimerComplementaryPin<ChB>,
-    HRTIM_TIMC: CH1: HRTimerPin<ChC>, CH2: HRTimerComplementaryPin<ChC>,
-    HRTIM_TIMD: CH1: HRTimerPin<ChD>, CH2: HRTimerComplementaryPin<ChD>,
-    HRTIM_TIME: CH1: HRTimerPin<ChE>, CH2: HRTimerComplementaryPin<ChE>
+    HRTIM_TIMA: CH1: HRTimerPin<TimA>, CH2: HRTimerComplementaryPin<TimA>,
+    HRTIM_TIMB: CH1: HRTimerPin<TimB>, CH2: HRTimerComplementaryPin<TimB>,
+    HRTIM_TIMC: CH1: HRTimerPin<TimC>, CH2: HRTimerComplementaryPin<TimC>,
+    HRTIM_TIMD: CH1: HRTimerPin<TimD>, CH2: HRTimerComplementaryPin<TimD>,
+    HRTIM_TIME: CH1: HRTimerPin<TimE>, CH2: HRTimerComplementaryPin<TimE>
 }
 
 #[cfg(hrtim_v2)]
 pins! {
-    HRTIM_TIMF: CH1: HRTimerPin<ChF>, CH2: HRTimerComplementaryPin<ChF>
+    HRTIM_TIMF: CH1: HRTimerPin<TimF>, CH2: HRTimerComplementaryPin<TimF>
 }
