@@ -10,7 +10,7 @@ mod double_buffer;
 use core::cell::RefCell;
 use core::future::poll_fn;
 use core::marker::PhantomData;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::task::{Context, Poll};
 
 #[cfg(any(usb_v1, usb_v3, usb_v4))]
@@ -132,8 +132,23 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
                 });
                 return;
             }
+            if epr.ep_type() == EpType::Iso {
+                // Isochronous endpoints use both packet buffers: the peripheral uses buffer DTOG,
+                // and switches to the other one after each transaction. So the buffer of the
+                // transaction that just completed is buffer !DTOG.
+                if epr.ctr_tx() {
+                    let sent = (!epr.dtog_tx()) as usize;
+                    // Empty it, so if the host polls again before the next packet is written, it gets
+                    // a zero-length packet, not this one again.
+                    btable::clear_in_len(index, sent);
+                    ISO_IN_ARMED[index][sent].store(false, Ordering::Release);
+                }
+                if epr.ctr_rx() {
+                    let received = (!epr.dtog_rx()) as u8;
+                    ISO_OUT_READY[index].store(1 + received, Ordering::Release);
+                }
+            }
             if epr.ctr_rx() {
-                RX_COMPLETE[index].store(true, Ordering::Relaxed);
                 if index == 0 && epr.setup() {
                     EP0_SETUP.store(true, Ordering::Relaxed);
                 }
@@ -141,7 +156,6 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
                 EP_OUT_WAKERS[index].wake();
             }
             if epr.ctr_tx() {
-                TX_PENDING[index].store(false, Ordering::Relaxed);
                 //trace!("EP {} TX", index);
                 EP_IN_WAKERS[index].wake();
             }
@@ -184,8 +198,11 @@ enum DoubleState {
 #[cfg(any(usb_v1, usb_v3, usb_v4))]
 static DOUBLE_BUFFERED: Mutex<RefCell<[Option<DoubleState>; EP_COUNT]>> = Mutex::new(RefCell::new([None; EP_COUNT]));
 
-static TX_PENDING: [AtomicBool; EP_COUNT] = [const { AtomicBool::new(false) }; EP_COUNT];
-static RX_COMPLETE: [AtomicBool; EP_COUNT] = [const { AtomicBool::new(false) }; EP_COUNT];
+/// Isochronous IN endpoints: the packet buffers that hold a packet the host hasn't collected yet.
+static ISO_IN_ARMED: [[AtomicBool; 2]; EP_COUNT] = [const { [const { AtomicBool::new(false) }; 2] }; EP_COUNT];
+/// Isochronous OUT endpoints: 1 + the packet buffer that holds the last packet received and not
+/// read yet, or 0 if there's none.
+static ISO_OUT_READY: [AtomicU8; EP_COUNT] = [const { AtomicU8::new(0) }; EP_COUNT];
 static EP_IN_WAKERS: [AtomicWaker; EP_COUNT] = [const { AtomicWaker::new() }; EP_COUNT];
 static EP_OUT_WAKERS: [AtomicWaker; EP_COUNT] = [const { AtomicWaker::new() }; EP_COUNT];
 static IRQ_RESET: AtomicBool = AtomicBool::new(false);
@@ -466,6 +483,11 @@ mod btable {
         USBRAM.mem(index * 4 + 1).read()
     }
 
+    /// Sets the length of IN packet buffer `buffer` (0: TX, 1: RX) to 0.
+    pub(super) fn clear_in_len(index: usize, buffer: usize) {
+        USBRAM.mem(index * 4 + buffer * 2 + 1).write_value(0);
+    }
+
     pub(super) fn read_out_len_rx<T: Instance>(index: usize) -> u16 {
         USBRAM.mem(index * 4 + 3).read()
     }
@@ -508,6 +530,12 @@ mod btable {
 
     pub(super) fn read_out_len_tx<T: Instance>(index: usize) -> u16 {
         (USBRAM.mem(index * 2).read() >> 16) as u16
+    }
+
+    /// Sets the length of IN packet buffer `buffer` (0: TX, 1: RX) to 0.
+    pub(super) fn clear_in_len(index: usize, buffer: usize) {
+        let bd = USBRAM.mem(index * 2 + buffer);
+        bd.write_value(bd.read() & !(0x03ff << 16));
     }
 
     pub(super) fn read_out_len_rx<T: Instance>(index: usize) -> u16 {
@@ -565,8 +593,7 @@ impl<T: Instance> EndpointBuffer<T> {
         }
     }
 
-    /// Packet buffer `n` of a double-buffered endpoint whose first buffer is `self`.
-    #[cfg(any(usb_v1, usb_v3, usb_v4))]
+    /// Packet buffer `n` of a double-buffered or isochronous endpoint whose first buffer is `self`.
     fn double_buffer_half(&self, n: usize) -> Self {
         Self {
             addr: self.addr + n as u16 * self.len,
@@ -862,14 +889,20 @@ impl<'d, T: Instance> Driver<'d, T> {
                 ep.used_out = true;
 
                 let (len, len_bits) = calc_out_len(max_packet_size);
-                let addr = self.alloc_ep_mem(len);
 
                 trace!("  len_bits = {:04x}", len_bits);
-                btable::write_out_rx::<T>(index, addr, len_bits);
-
-                if ep_type == EndpointType::Isochronous {
+                let addr = if ep_type == EndpointType::Isochronous {
+                    // Two packet buffers, used in turn: buffer 0 in the TX half of the buffer
+                    // descriptor, buffer 1 in the RX half.
+                    let addr = self.alloc_ep_mem(len * 2);
                     btable::write_out_tx::<T>(index, addr, len_bits);
-                }
+                    btable::write_out_rx::<T>(index, addr + len, len_bits);
+                    addr
+                } else {
+                    let addr = self.alloc_ep_mem(len);
+                    btable::write_out_rx::<T>(index, addr, len_bits);
+                    addr
+                };
 
                 EndpointBuffer {
                     addr,
@@ -882,26 +915,27 @@ impl<'d, T: Instance> Driver<'d, T> {
                 ep.used_in = true;
 
                 let len = align_len_up(max_packet_size);
-                let addr = self.alloc_ep_mem(len);
-
-                #[cfg(not(any(usbram_32_2048, usbram_32_1024)))]
-                {
-                    // ep_in_len is written when actually transmitting packets.
-                    btable::write_in_tx::<T>(index, addr);
-
-                    if ep_type == EndpointType::Isochronous {
-                        btable::write_in_rx::<T>(index, addr);
+                let addr = if ep_type == EndpointType::Isochronous {
+                    // Two packet buffers, used in turn: buffer 0 in the TX half of the buffer
+                    // descriptor, buffer 1 in the RX half. Both start empty.
+                    let addr = self.alloc_ep_mem(len * 2);
+                    #[cfg(not(any(usbram_32_2048, usbram_32_1024)))]
+                    {
+                        btable::write_in_tx::<T>(index, addr);
+                        btable::write_in_rx::<T>(index, addr + len);
                     }
-                }
-
-                #[cfg(any(usbram_32_2048, usbram_32_1024))]
-                {
                     btable::write_in_len_tx::<T>(index, addr, 0);
-
-                    if ep_type == EndpointType::Isochronous {
-                        btable::write_in_len_rx::<T>(index, addr, 0);
-                    }
-                }
+                    btable::write_in_len_rx::<T>(index, addr + len, 0);
+                    addr
+                } else {
+                    let addr = self.alloc_ep_mem(len);
+                    // ep_in_len is written when actually transmitting packets.
+                    #[cfg(not(any(usbram_32_2048, usbram_32_1024)))]
+                    btable::write_in_tx::<T>(index, addr);
+                    #[cfg(any(usbram_32_2048, usbram_32_1024))]
+                    btable::write_in_len_tx::<T>(index, addr, 0);
+                    addr
+                };
 
                 EndpointBuffer {
                     addr,
@@ -1051,6 +1085,19 @@ impl<'d, T: Instance> Bus<'d, T> {
         // Isochronous endpoints use DTOG as the buffer selector and are left alone.
         let epr = T::regs().epr(ep_addr.index() as _);
         trace!("EPR before: {:04x}", epr.read().0);
+        if epr.read().ep_type() == EpType::Iso {
+            // Drop the packets of the previous time the endpoint was enabled.
+            let index = ep_addr.index();
+            match ep_addr.direction() {
+                Direction::In => {
+                    for buffer in 0..2 {
+                        btable::clear_in_len(index, buffer);
+                        ISO_IN_ARMED[index][buffer].store(false, Ordering::Release);
+                    }
+                }
+                Direction::Out => ISO_OUT_READY[index].store(0, Ordering::Release),
+            }
+        }
         match ep_addr.direction() {
             Direction::In => {
                 loop {
@@ -1293,15 +1340,25 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
     }
 
     async fn enable(&mut self) {
-        if self.vbus.is_some() {
-            #[cfg(any(usb_v3, usb_v4))]
-            T::regs().bcdr().modify(|w| w.set_dppu(true));
-            #[cfg(stm32l1)]
-            crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(true));
-        }
+        #[cfg(any(usb_v3, usb_v4))]
+        T::regs().bcdr().modify(|w| w.set_dppu(true));
+        #[cfg(stm32l1)]
+        crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(true));
     }
 
-    async fn disable(&mut self) {}
+    async fn disable(&mut self) {
+        // Soft disconnect, so the host sees the device go away and reenumerates
+        // when enabling it again.
+        #[cfg(any(usb_v3, usb_v4))]
+        T::regs().bcdr().modify(|w| w.set_dppu(false));
+        #[cfg(stm32l1)]
+        crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(false));
+
+        // Report power again on the next poll (with VBUS detection, once VBUS is present), which
+        // makes the stack call `enable` and connect again.
+        self.inited = false;
+        self.power_present = false;
+    }
 
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
         let regs = T::regs();
@@ -1343,19 +1400,6 @@ impl Dir for Out {
     fn dir() -> Direction {
         Direction::Out
     }
-}
-
-/// Selects the packet buffer.
-///
-/// For double-buffered endpoints, both the `Rx` and `Tx` buffer from a channel are used for the same
-/// direction of transfer. This is opposed to single-buffered endpoints, where one channel can serve
-/// two directions at the same time.
-#[derive(Clone, Copy, Debug)]
-enum PacketBuffer {
-    /// The RX buffer - must be used for single-buffered OUT endpoints
-    Rx,
-    /// The TX buffer - must be used for single-buffered IN endpoints
-    Tx,
 }
 
 /// USB endpoint.
@@ -1420,45 +1464,17 @@ impl<'d, T: Instance> Endpoint<'d, T, In> {
 }
 
 impl<'d, T: Instance, D> Endpoint<'d, T, D> {
-    /// Write to a double-buffered endpoint.
-    ///
-    /// For double-buffered endpoints, the data buffers overlap, but we still need to write to the right counter field.
-    /// The DTOG_TX bit indicates the buffer that is currently in use by the USB peripheral, that is, the buffer in
-    /// which the next transmit packet will be stored, so we need to write the counter of the OTHER buffer, which is
-    /// where the last transmitted packet was stored.
-    fn write_data_double_buffered(&mut self, buf: &[u8], packet_buffer: PacketBuffer) {
+    /// Write to a single-buffered endpoint, which uses the TX half of the buffer descriptor.
+    fn write_data(&mut self, buf: &[u8]) {
         let index = self.info.addr.index();
         self.buf.write(buf);
-
-        match packet_buffer {
-            PacketBuffer::Rx => btable::write_in_len_rx::<T>(index, self.buf.addr, buf.len() as _),
-            PacketBuffer::Tx => btable::write_in_len_tx::<T>(index, self.buf.addr, buf.len() as _),
-        }
+        btable::write_in_len_tx::<T>(index, self.buf.addr, buf.len() as _);
     }
 
-    /// Write to a single-buffered endpoint.
-    fn write_data(&mut self, buf: &[u8]) {
-        self.write_data_double_buffered(buf, PacketBuffer::Tx);
-    }
-
-    /// Read from a double-buffered endpoint.
-    ///
-    /// For double-buffered endpoints, the data buffers overlap, but we still need to read from the right counter field.
-    /// The DTOG_RX bit indicates the buffer that is currently in use by the USB peripheral, that is, the buffer in
-    /// which the next received packet will be stored, so we need to read the counter of the OTHER buffer, which is
-    /// where the last received packet was stored.
-    fn read_data_double_buffered(
-        &mut self,
-        buf: &mut [u8],
-        packet_buffer: PacketBuffer,
-    ) -> Result<usize, EndpointError> {
+    /// Read from a single-buffered endpoint, which uses the RX half of the buffer descriptor.
+    fn read_data(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
         let index = self.info.addr.index();
-
-        let rx_len = match packet_buffer {
-            PacketBuffer::Rx => btable::read_out_len_rx::<T>(index),
-            PacketBuffer::Tx => btable::read_out_len_tx::<T>(index),
-        } as usize
-            & 0x3FF;
+        let rx_len = btable::read_out_len_rx::<T>(index) as usize & 0x3FF;
 
         trace!("READ DONE, rx_len = {}", rx_len);
         if rx_len > buf.len() {
@@ -1466,11 +1482,6 @@ impl<'d, T: Instance, D> Endpoint<'d, T, D> {
         }
         self.buf.read(&mut buf[..rx_len]);
         Ok(rx_len)
-    }
-
-    /// Read from a single-buffered endpoint.
-    fn read_data(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        self.read_data_double_buffered(buf, PacketBuffer::Rx)
     }
 }
 
@@ -1588,32 +1599,23 @@ impl<'d, T: Instance> Endpoint<'d, T, Out> {
             return self.read_double_buffered(buf).await;
         }
 
+        if self.info.ep_type == EndpointType::Isochronous {
+            return self.read_iso(buf).await;
+        }
+
         trace!("READ WAITING, buf.len() = {}", buf.len());
         let index = self.info.addr.index();
         let stat = poll_fn(|cx| {
             EP_OUT_WAKERS[index].register(cx.waker());
             let regs = T::regs();
             let stat = regs.epr(index).read().stat_rx();
-            if self.info.ep_type == EndpointType::Isochronous {
-                // The isochronous endpoint does not change its `STAT_RX` field to `NAK` when receiving a packet.
-                // Therefore, this instead waits until the `CTR` interrupt was triggered.
-                if matches!(stat, Stat::Disabled) || RX_COMPLETE[index].load(Ordering::Relaxed) {
-                    assert!(matches!(stat, Stat::Valid | Stat::Disabled));
-                    Poll::Ready(stat)
-                } else {
-                    Poll::Pending
-                }
+            if matches!(stat, Stat::Nak | Stat::Disabled) {
+                Poll::Ready(stat)
             } else {
-                if matches!(stat, Stat::Nak | Stat::Disabled) {
-                    Poll::Ready(stat)
-                } else {
-                    Poll::Pending
-                }
+                Poll::Pending
             }
         })
         .await;
-
-        RX_COMPLETE[index].store(false, Ordering::Relaxed);
 
         if stat == Stat::Disabled {
             return Err(EndpointError::Disabled);
@@ -1621,33 +1623,58 @@ impl<'d, T: Instance> Endpoint<'d, T, Out> {
 
         wait_for_out_packet_memory();
 
-        let regs = T::regs();
+        let rx_len = self.read_data(buf)?;
 
-        let rx_len = if self.info.ep_type == EndpointType::Isochronous {
-            // Find the buffer, which is currently in use. Read from the OTHER buffer.
-            let packet_buffer = if regs.epr(index).read().dtog_rx() {
-                PacketBuffer::Tx
-            } else {
-                PacketBuffer::Rx
-            };
-            self.read_data_double_buffered(buf, packet_buffer)?
-        } else {
-            let len = self.read_data(buf)?;
-
-            regs.epr(index).write(|w| {
-                w.set_ep_type(convert_type(self.info.ep_type));
-                w.set_ea(self.info.addr.index() as _);
-                w.set_stat_rx(Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits()));
-                w.set_stat_tx(Stat::from_bits(0));
-                w.set_ctr_rx(true); // don't clear
-                w.set_ctr_tx(true); // don't clear
-            });
-
-            len
-        };
+        T::regs().epr(index).write(|w| {
+            w.set_ep_type(convert_type(self.info.ep_type));
+            w.set_ea(self.info.addr.index() as _);
+            w.set_stat_rx(Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits()));
+            w.set_stat_tx(Stat::from_bits(0));
+            w.set_ctr_rx(true); // don't clear
+            w.set_ctr_tx(true); // don't clear
+        });
         trace!("READ OK, rx_len = {}", rx_len);
 
         Ok(rx_len)
+    }
+
+    /// Reads the last isochronous packet received.
+    ///
+    /// The peripheral receives into the two packet buffers in turn, so the last packet received
+    /// stays intact for a service interval while the next one comes into the other buffer. A
+    /// packet that isn't read before the one after it arrives is lost.
+    async fn read_iso(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        let index = self.info.addr.index();
+        let buffer = poll_fn(|cx| {
+            EP_OUT_WAKERS[index].register(cx.waker());
+            if T::regs().epr(index).read().stat_rx() == Stat::Disabled {
+                return Poll::Ready(Err(EndpointError::Disabled));
+            }
+            let ready = critical_section::with(|_| {
+                let ready = ISO_OUT_READY[index].load(Ordering::Acquire);
+                ISO_OUT_READY[index].store(0, Ordering::Relaxed);
+                ready
+            });
+            match ready {
+                0 => Poll::Pending,
+                n => Poll::Ready(Ok(n as usize - 1)),
+            }
+        })
+        .await?;
+
+        wait_for_out_packet_memory();
+
+        let len = match buffer {
+            0 => btable::read_out_len_tx::<T>(index),
+            _ => btable::read_out_len_rx::<T>(index),
+        } as usize
+            & 0x3FF;
+        if len > buf.len() {
+            return Err(EndpointError::BufferOverflow);
+        }
+        self.buf.double_buffer_half(buffer).read(&mut buf[..len]);
+        trace!("READ ISO OK, rx_len = {}", len);
+        Ok(len)
     }
 }
 
@@ -1681,41 +1708,21 @@ impl<'d, T: Instance> Endpoint<'d, T, In> {
         if self.double_buffered {
             return self.write_double_buffered(buf).await;
         }
+        if self.info.ep_type == EndpointType::Isochronous {
+            return self.write_iso(buf).await;
+        }
         trace!("WRITE WAITING, buf.len() = {}", buf.len());
 
         let regs = T::regs();
         let index = self.info.addr.index();
 
-        if self.info.ep_type == EndpointType::Isochronous {
-            // Find the buffer, which is currently in use. Write to the OTHER buffer.
-            let packet_buffer = if regs.epr(index).read().dtog_tx() {
-                PacketBuffer::Rx
-            } else {
-                PacketBuffer::Tx
-            };
-
-            self.write_data_double_buffered(buf, packet_buffer);
-        }
-
         let stat = poll_fn(|cx| {
             EP_IN_WAKERS[index].register(cx.waker());
-            let regs = T::regs();
-            let stat = regs.epr(index).read().stat_tx();
-            if self.info.ep_type == EndpointType::Isochronous {
-                // The isochronous endpoint does not change its `STAT_TX` field to `NAK` after sending a packet.
-                // Therefore, this instead waits until the `CTR` interrupt was triggered.
-                if matches!(stat, Stat::Disabled) || !TX_PENDING[index].load(Ordering::Relaxed) {
-                    assert!(matches!(stat, Stat::Valid | Stat::Disabled));
-                    Poll::Ready(stat)
-                } else {
-                    Poll::Pending
-                }
+            let stat = T::regs().epr(index).read().stat_tx();
+            if matches!(stat, Stat::Nak | Stat::Disabled) {
+                Poll::Ready(stat)
             } else {
-                if matches!(stat, Stat::Nak | Stat::Disabled) {
-                    Poll::Ready(stat)
-                } else {
-                    Poll::Pending
-                }
+                Poll::Pending
             }
         })
         .await;
@@ -1724,21 +1731,52 @@ impl<'d, T: Instance> Endpoint<'d, T, In> {
             return Err(EndpointDisabledError);
         }
 
-        if self.info.ep_type != EndpointType::Isochronous {
-            self.write_data(buf);
+        self.write_data(buf);
 
-            regs.epr(index).write(|w| {
-                w.set_ep_type(convert_type(self.info.ep_type));
-                w.set_ea(self.info.addr.index() as _);
-                w.set_stat_tx(Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits()));
-                w.set_stat_rx(Stat::from_bits(0));
-                w.set_ctr_rx(true); // don't clear
-                w.set_ctr_tx(true); // don't clear
-            });
-        }
-        TX_PENDING[index].store(true, Ordering::Relaxed);
+        regs.epr(index).write(|w| {
+            w.set_ep_type(convert_type(self.info.ep_type));
+            w.set_ea(self.info.addr.index() as _);
+            w.set_stat_tx(Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits()));
+            w.set_stat_rx(Stat::from_bits(0));
+            w.set_ctr_rx(true); // don't clear
+            w.set_ctr_tx(true); // don't clear
+        });
         trace!("WRITE OK");
 
+        Ok(())
+    }
+
+    /// Queues an isochronous packet.
+    ///
+    /// At each poll, the peripheral sends packet buffer DTOG, then switches to the other one. The
+    /// packet goes into the other buffer, which the peripheral sends at the poll after the next
+    /// one, once the packet that was in it was sent. The buffer isn't written while the peripheral
+    /// can send it, and the packet is offered from the poll before it until the host collects it.
+    async fn write_iso(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
+        let index = self.info.addr.index();
+        let buffer = poll_fn(|cx| {
+            EP_IN_WAKERS[index].register(cx.waker());
+            let epr = T::regs().epr(index).read();
+            if epr.stat_tx() == Stat::Disabled {
+                return Poll::Ready(Err(EndpointDisabledError));
+            }
+            let buffer = (!epr.dtog_tx()) as usize;
+            if ISO_IN_ARMED[index][buffer].load(Ordering::Acquire) {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(buffer))
+            }
+        })
+        .await?;
+
+        let mut packet = self.buf.double_buffer_half(buffer);
+        packet.write(buf);
+        match buffer {
+            0 => btable::write_in_len_tx::<T>(index, packet.addr, buf.len() as _),
+            _ => btable::write_in_len_rx::<T>(index, packet.addr, buf.len() as _),
+        }
+        ISO_IN_ARMED[index][buffer].store(true, Ordering::Release);
+        trace!("WRITE ISO OK, buffer {}", buffer);
         Ok(())
     }
 }
