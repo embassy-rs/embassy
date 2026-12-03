@@ -1186,6 +1186,18 @@ fn test_endpoint_interval_and_other_speed_config() {
         &[],
     );
 
+    // 6. Isochronous IN with 3 ms: the driver gets the 4 ms the host polls with.
+    let iso_3ms = alt.endpoint_isochronous_in(
+        Some(0x86.into()),
+        64,
+        3,
+        SynchronizationType::NoSynchronization,
+        UsageType::DataEndpoint,
+        &[],
+        EndpointOptions::new(),
+    );
+    assert_eq!(iso_3ms.info().interval, EndpointInterval::from_ms(4));
+
     drop(function);
     let mut usb = builder.build();
 
@@ -1216,6 +1228,9 @@ fn test_endpoint_interval_and_other_speed_config() {
     // 5. Described after allocation: 2 microframes -> bInterval = 2
     assert_eq!(find_interval(hs_desc, 0x85), 2);
 
+    // 6. Isochronous IN: 3 ms -> rounded up to 32 microframes -> bInterval = 6
+    assert_eq!(find_interval(hs_desc, 0x86), 6);
+
     // Check Other-Speed (Full-Speed) Configuration Descriptor
     let other_desc = usb
         .inner
@@ -1238,6 +1253,9 @@ fn test_endpoint_interval_and_other_speed_config() {
 
     // 5. Described after allocation, at FS: 2 microframes -> 1 frame -> bInterval = 1
     assert_eq!(find_interval(other_desc, 0x85), 1);
+
+    // 6. Isochronous IN at FS: 3 ms -> rounded up to 4 frames -> bInterval = 3
+    assert_eq!(find_interval(other_desc, 0x86), 3);
 
     // Test GET_DESCRIPTOR for OTHER_SPEED_CONFIGURATION via control transfer
     let mut buf = [0u8; 256];
