@@ -18,8 +18,8 @@ pub struct FullBridgeConverter<T: Instance, CH1: AdvancedChannel<T>, CH2: Advanc
 impl<T: Instance, CH1: AdvancedChannel<T>, CH2: AdvancedChannel<T>> FullBridgeConverter<T, CH1, CH2> {
     /// Create a new HRTIM bridge converter driver.
     pub fn new(_ch1: &mut CH1, _ch2: &mut CH2, frequency: Hertz) -> Self {
-        CH1::set_channel_frequency(CH1::index(), frequency);
-        CH2::set_channel_frequency(CH2::index(), frequency);
+        CH1::set_channel_frequency(frequency);
+        CH2::set_channel_frequency(frequency);
 
         T::regs().mcr().modify(|w| {
             w.set_preen(true);
@@ -129,8 +129,8 @@ impl<T: Instance, CH1: AdvancedChannel<T>, CH2: AdvancedChannel<T>> FullBridgeCo
     /// Set the dead time as a proportion of the maximum compare value
     pub fn set_dead_time(&mut self, value: u16) {
         self.dead_time = value;
-        CH1::set_channel_dead_time(CH1::index(), value);
-        CH2::set_channel_dead_time(CH2::index(), value);
+        CH1::set_channel_dead_time(value);
+        CH2::set_channel_dead_time(value);
     }
 
     /// The duty is the period in which the primary switch is active

@@ -44,6 +44,46 @@ pub enum Channel {
     ChF,
 }
 
+/// Compare register.
+#[derive(Clone, Copy)]
+pub enum CompareRegister {
+    /// Compare register 1.
+    Cmp1,
+    /// Compare register 2.
+    Cmp2,
+    /// Compare register 3.
+    Cmp3,
+    /// Compare register 4.
+    Cmp4,
+}
+
+/// Timer channel output
+#[derive(Clone, Copy)]
+pub enum Output {
+    /// Output 1
+    One,
+    /// Output 2
+    Two,
+}
+
+/// Timer output trigger source
+///
+/// A timer output can listen to one or several of these
+#[derive(Clone, Copy)]
+pub enum TriggerSource {
+    /// Period event
+    Period,
+    /// Compare match 1
+    Cmp1,
+    /// Compare match 2
+    Cmp2,
+    /// Compare match 3
+    Cmp3,
+    /// Compare match 4
+    Cmp4,
+    // TODO: Add all the outer trigger sources
+}
+
 /// Burst Controller marker type.
 pub enum BurstController {}
 

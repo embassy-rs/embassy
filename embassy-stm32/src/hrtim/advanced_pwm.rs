@@ -2,7 +2,7 @@
 
 use embassy_hal_internal::Peri;
 
-#[cfg(hrtim_v2)]
+#[cfg(any(hrtim_v2, hrtim_g5))]
 use super::ChF;
 use super::low_level::HrTimer;
 use super::{ChA, ChB, ChC, ChD, ChE, Instance};
@@ -24,12 +24,13 @@ impl<'d, T: Instance> AdvancedPwm<'d, T> {
         _chc: Option<if_afio!(HRPin<'d, T, ChC, A>)>,
         _chd: Option<if_afio!(HRPin<'d, T, ChD, A>)>,
         _che: Option<if_afio!(HRPin<'d, T, ChE, A>)>,
-        #[cfg(hrtim_v2)] _chf: Option<if_afio!(HRPin<'d, T, ChF, A>)>,
+        #[cfg(any(hrtim_v2, hrtim_g5))] _chf: Option<if_afio!(HRPin<'d, T, ChF, A>)>,
     ) -> Self {
         Self::new_inner(tim)
     }
 
     fn new_inner(tim: Peri<'d, T>) -> Self {
+        #[allow(unused_mut)]
         let mut tim = HrTimer::new(tim);
 
         #[cfg(stm32f334)]
@@ -37,7 +38,8 @@ impl<'d, T: Instance> AdvancedPwm<'d, T> {
             tim.calibrate();
         }
 
-        #[cfg(not(stm32f334))]
+        // H7 has no DLL to calibrate
+        #[cfg(not(any(stm32f334, stm32h7)))]
         tim.calibrate();
 
         Self { _inner: tim }
