@@ -33,6 +33,8 @@ enum Op {
     Read32(u8, u32, u32),
     WlanRead(Vec<u8>),
     WlanWrite { pause: bool },
+    // A control-channel frame (an ioctl), as opposed to a data frame.
+    WlanWriteIoctl,
 }
 
 struct BusState {
@@ -87,6 +89,11 @@ impl SealedBus for ScriptBus {
                 if pause {
                     core::future::pending::<()>().await;
                 }
+                Ok(())
+            }
+            Op::WlanWriteIoctl => {
+                core::assert_eq!(data.buf()[5], CHANNEL_TYPE_CONTROL);
+                self.0.wlan_writes.set(self.0.wlan_writes.get() + 1);
                 Ok(())
             }
             op => core::panic!("unexpected wlan_write; expected {:?}", op),
@@ -498,4 +505,106 @@ fn deferred_rx_progresses_while_wifi_transmit_stays_ready() {
     for index in 1..5 {
         host_receive(&host, 0x10 + index);
     }
+}
+
+/// The runner starts with no transmit credit: neither a queued ioctl nor a
+/// queued data frame may reach the bus until the firmware's startup SDPCM
+/// frame grants credit, and the ioctl must be the first thing sent after it.
+#[test]
+fn startup_credit_gates_the_first_transmission() {
+    let bus = Rc::new(BusState {
+        ops: RefCell::new(VecDeque::new()),
+        published: Cell::new(0),
+        wlan_reads: Cell::new(0),
+        wlan_writes: Cell::new(0),
+        irq_pending: Cell::new(false),
+        irq_waker: RefCell::new(None),
+        interrupts: Cell::new(0),
+    });
+    let mut state: crate::State = crate::State::new();
+    let (channel, mut device) = ch::new(
+        &mut state.net.ch,
+        ch::driver::HardwareAddress::Ethernet([0; 6]),
+        crate::MTU,
+    );
+    let runner = Runner::new(
+        channel,
+        ScriptBus(bus.clone()),
+        Cyw43439,
+        &state.ioctl_state,
+        &state.net.events,
+        &state.net.secure_network,
+        None,
+    );
+    let mut cx = Context::from_waker(Waker::noop());
+    let mut running = pin!(runner.run());
+
+    // With no credit granted yet, the runner parks without touching the bus.
+    core::assert!(running.as_mut().poll(&mut cx).is_pending());
+    core::assert!(bus.ops.borrow().is_empty());
+    core::assert_eq!(bus.wlan_writes.get(), 0);
+
+    // A queued ioctl and a queued data frame must both wait for credit.
+    let mut req = [0u8; 4];
+    let mut ioctl = pin!(
+        state
+            .ioctl_state
+            .do_ioctl(crate::ioctl::IoctlType::Set, Ioctl::SetVar, 0, &mut req)
+    );
+    core::assert!(ioctl.as_mut().poll(&mut cx).is_pending());
+    core::assert!(device.transmit(wifi_packet()).is_ok());
+    core::assert!(running.as_mut().poll(&mut cx).is_pending());
+    core::assert!(
+        bus.ops.borrow().is_empty(),
+        "the runner must not touch the bus without credit"
+    );
+    core::assert_eq!(
+        bus.wlan_writes.get(),
+        0,
+        "nothing may be sent before the startup credit frame"
+    );
+
+    // The firmware's startup credit-only frame arrives on an empty RX pool.
+    let len = SdpcmHeader::SIZE as u16;
+    let frame = SdpcmHeader {
+        len,
+        len_inv: !len,
+        sequence: 0,
+        channel_and_flags: CHANNEL_TYPE_DATA,
+        next_length: 0,
+        header_length: SdpcmHeader::SIZE as u8,
+        wireless_flow_control: 0,
+        bus_data_credit: 4,
+        reserved: [0; 2],
+    };
+    *bus.ops.borrow_mut() = [
+        Op::Read16(FUNC_BUS, REG_BUS_INTERRUPT, IRQ_F2_PACKET_AVAILABLE),
+        Op::Read32(
+            FUNC_BUS,
+            SPI_STATUS_REGISTER,
+            STATUS_F2_PKT_AVAILABLE | ((len as u32) << STATUS_F2_PKT_LEN_SHIFT),
+        ),
+        Op::WlanRead(frame.to_bytes().to_vec()),
+        Op::Read32(FUNC_BUS, SPI_STATUS_REGISTER, 0),
+        // Credit unlocks the queued ioctl first, then the data frame.
+        Op::WlanWriteIoctl,
+        Op::Read32(FUNC_BUS, SPI_STATUS_REGISTER, 0),
+        Op::WlanWrite { pause: false },
+        Op::Read32(FUNC_BUS, SPI_STATUS_REGISTER, 0),
+    ]
+    .into();
+    bus.interrupt();
+
+    core::assert!(running.as_mut().poll(&mut cx).is_pending());
+    core::assert!(bus.ops.borrow().is_empty());
+    core::assert_eq!(bus.wlan_reads.get(), 1, "exactly the startup frame was read");
+    core::assert_eq!(
+        bus.wlan_writes.get(),
+        2,
+        "credit must unlock the queued ioctl and data frame"
+    );
+    core::assert!(
+        !state.ioctl_state.is_idle(),
+        "the ioctl was sent but its response has not arrived"
+    );
 }

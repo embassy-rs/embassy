@@ -512,6 +512,7 @@ pub(crate) fn as_eapol(frame: &[u8]) -> Option<([u8; 6], &[u8])> {
 #[cfg(test)]
 mod tests {
     // Software drivers for embassy-crypto.
+    use embassy_crypto_rand as _;
     use embassy_crypto_rustcrypto as _;
 
     use super::*;

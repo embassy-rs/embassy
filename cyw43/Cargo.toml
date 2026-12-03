@@ -48,9 +48,16 @@ embedded-io-async = { version = "0.7.0", optional = true }
 bt-hci-transport = { version = "0.1.0", optional = true }
 
 [dev-dependencies]
-embassy-crypto-rustcrypto = { version = "0.1.0", path = "../embassy-crypto-rustcrypto", features = ["embassy-crypto-hmac-sha1", "embassy-crypto-aes128-ecb"] }
+# Every driver embassy-crypto declares lives in one codegen unit with the
+# drivers cyw43's host-auth code actually uses, so the test binary must
+# resolve all of their symbols on linkers that keep that unit whole (MSVC).
+embassy-crypto-rustcrypto = { version = "0.1.0", path = "../embassy-crypto-rustcrypto", features = ["all"] }
+# The global RNG driver for those tests, backed by the OS through `getrandom`.
+embassy-crypto-rand = { version = "0.1.0", path = "../embassy-crypto-rand" }
 
-[target.'cfg(any(target_os = "linux", target_os = "macos"))'.dev-dependencies]
+# Host-test implementations for the symbols embassy-sync and embassy-time
+# reference: a critical-section impl and a time driver. Unconditional so
+# `cargo test` links on every host OS, not just linux/macos.
 critical-section = { version = "1.1", features = ["std"] }
 embassy-time = { version = "0.5.1", path = "../embassy-time", features = ["std", "generic-queue-8"] }
 
