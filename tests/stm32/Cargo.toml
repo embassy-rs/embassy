@@ -42,6 +42,7 @@ stm32h7s3l8 = ["embassy-stm32/stm32h7s3l8", "not-stop", "spi-v345", "rng", "cord
 stm32u083rc = ["embassy-stm32/stm32u083rc", "stop", "cm0", "rng", "jiff", "aes", "aes-driver", "adc"]
 # Boards that aren't a Nucleo with the chip of the same name.
 stm32f429i-disc1 = ["embassy-stm32/stm32f429zi", "not-stop", "spi-v1", "not-gpdma", "usb"]
+stm32h5f5j-dk = ["embassy-stm32/stm32h5f5lj", "stop", "spi-v345", "jiff", "eth", "rng", "fdcan", "hash-v34", "cordic", "adc", "dac", "edata", "pka", "aes", "saes-full"]
 
 i2s_f4 = []
 spi-v1 = []
@@ -449,5 +450,6 @@ build = [
   { target = "thumbv7em-none-eabi", features = ["stm32h723zg"], artifact-dir = "out/tests/stm32h723zg" },
   { target = "thumbv6m-none-eabi", features = ["stm32f091rc"], artifact-dir = "out/tests/stm32f091rc" },
   { target = "thumbv8m.main-none-eabihf", features = ["stm32h503rb"], artifact-dir = "out/tests/stm32h503rb" },
+  { target = "thumbv8m.main-none-eabihf", features = ["stm32h5f5j-dk"], artifact-dir = "out/tests/stm32h5f5j-dk" },
   { target = "thumbv6m-none-eabi", features = ["stm32u083rc"], artifact-dir = "out/tests/stm32u083rc" }
 ]

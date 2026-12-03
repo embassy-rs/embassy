@@ -752,17 +752,15 @@ async fn run_codec<'d, T: Instance>(
     let dir_ptr = regs.jpeg_dir().as_ptr() as *mut u32;
     let dor_ptr = regs.jpeg_dor().as_ptr() as *mut u32;
 
-    // The JPEG peripheral on N6 sits behind RISAF (so DMA transactions need
-    // SSEC=DSEC=1) and only asserts its DMA request line for bursts above
-    // ~2 beats. ST CubeN6 uses burst-of-8 with the secure attribute set;
-    // we mirror that. The `secure` and `burst_length` fields only exist on
-    // gpdma-stm32n6 builds; other backends use their native burst encoding.
+    // The JPEG peripheral only asserts its DMA request line for bursts above
+    // ~2 beats: ST Cube uses burst-of-8, we mirror that. On N6 it
+    // also sits behind RISAF, so DMA transactions need SSEC=DSEC=1.
+    // Other backends use their native burst encoding.
     #[cfg(gpdma)]
     let opts = TransferOptions {
         priority: crate::dma::Priority::High,
         #[cfg(stm32n6)]
         secure: true,
-        #[cfg(stm32n6)]
         burst_length: crate::dma::Burst::_8Beats,
         ..Default::default()
     };

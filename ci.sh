@@ -75,5 +75,6 @@ rm -rf out/tests/stm32f100rd
 rm -rf out/tests/stm32f107vc
 rm -rf out/tests/mspm0g3507
 rm -rf out/tests/stm32f429i-disc1
+rm -rf out/tests/stm32h5f5j-dk
 
 teleprobe client run -r out/tests

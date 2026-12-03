@@ -77,6 +77,7 @@ async fn main(_spawner: Spawner) {
 
     #[cfg(any(
         feature = "stm32h563zi",
+        feature = "stm32h5f5j-dk",
         feature = "stm32u585ai",
         feature = "stm32u5a5zj",
         feature = "stm32h7s3l8"

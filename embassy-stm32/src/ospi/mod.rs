@@ -635,6 +635,9 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
 
         T::REGS.cr().modify(|w| {
             w.set_fthres(config.fifo_threshold.into());
+            // CSSEL resets to NCS2 on OCTOSPI2 (RM0517 §27.4.4), but the NSSPin impls are NCS1 pins.
+            #[cfg(octospim_v2)]
+            w.set_cssel(vals::Cssel::Ncs1);
         });
 
         // Wait for busy flag to clear
