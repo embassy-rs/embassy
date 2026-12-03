@@ -369,7 +369,7 @@ impl<'d> UdpSocket<'d> {
     /// `Poll::Ready` with the function's returned value.
     pub async fn recv_from_with<R>(&mut self, f: impl FnOnce(&[u8], UdpMetadata) -> R) -> Result<R, RecvError> {
         let packet = self.recv().await?;
-        Ok(f(packet.payload(), packet.meta()))
+        Ok(f(&packet.buf, packet.meta))
     }
 
     /// Receive a datagram with a zero-copy function.
@@ -379,7 +379,7 @@ impl<'d> UdpSocket<'d> {
     /// If no datagram is available, this method will return `Err(TryError::WouldBlock)`.
     pub fn try_recv_from_with<R>(&mut self, f: impl FnOnce(&[u8], UdpMetadata) -> R) -> Result<R, TryError<RecvError>> {
         let packet = self.try_recv()?;
-        Ok(f(packet.payload(), packet.meta()))
+        Ok(f(&packet.buf, packet.meta))
     }
 
     /// Peek at the next received datagram without dequeueing it, copying the payload
