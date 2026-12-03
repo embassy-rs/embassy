@@ -87,7 +87,7 @@ use embassy_stm32::NVIC_PRIO_BITS;
 use embassy_stm32::pac::{FLASH, PWR, RCC};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::zerocopy_channel;
-use embassy_time::{Duration, Instant, block_for};
+use embassy_time::{Duration, Instant};
 #[cfg(not(feature = "ble-stack-llo"))]
 use stm32_bindings::ble::BLEPLATCB_TimerExpiry;
 
@@ -704,66 +704,6 @@ pub unsafe extern "C" fn LINKLAYER_PLAT_ClockInit() {
     compiler_fence(Ordering::SeqCst);
 
     trace!("LINKLAYER_PLAT_ClockInit: radio clock enabled");
-}
-
-// /**
-//   * @brief  Link Layer active waiting loop.
-//   * @param  delay: delay in us
-//   * @retval None
-//   */
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn LINKLAYER_PLAT_DelayUs(delay: u32) {
-    //   static uint8_t lock = 0;
-    //   uint32_t t0;
-    //   uint32_t primask_bit;
-    //
-    //   /* Enter critical section */
-    //   primask_bit= __get_PRIMASK();
-    //   __disable_irq();
-    //
-    //   if (lock == 0U)
-    //   {
-    //     /* Initialize counter */
-    //     /* Reset cycle counter to prevent overflow
-    //        As a us counter, it is assumed than even with re-entrancy,
-    //        overflow will never happen before re-initializing this counter */
-    //     DWT->CYCCNT = 0U;
-    //     /* Enable DWT by safety but should be useless (as already set) */
-    //     SET_BIT(DCB->DEMCR, DCB_DEMCR_TRCENA_Msk);
-    //     /* Enable counter */
-    //     SET_BIT(DWT->CTRL, DWT_CTRL_CYCCNTENA_Msk);
-    //   }
-    //   /* Increment 're-entrance' counter */
-    //   lock++;
-    //   /* Get starting time stamp */
-    //   t0 = DWT->CYCCNT;
-    //   /* Exit critical section */
-    //  __set_PRIMASK(primask_bit);
-    //
-    //   /* Turn us into cycles */
-    //   delay = delay * (SystemCoreClock / 1000000U);
-    //   delay += t0;
-    //
-    //   /* Busy waiting loop */
-    //   while (DWT->CYCCNT < delay)
-    //   {
-    //   };
-    //
-    //   /* Enter critical section */
-    //   primask_bit= __get_PRIMASK();
-    //   __disable_irq();
-    //   if (lock == 1U)
-    //   {
-    //     /* Disable counter */
-    //     CLEAR_BIT(DWT->CTRL, DWT_CTRL_CYCCNTENA_Msk);
-    //   }
-    //   /* Decrement 're-entrance' counter */
-    //   lock--;
-    //   /* Exit critical section */
-    //  __set_PRIMASK(primask_bit);
-    //
-    trace!("LINKLAYER_PLAT_DelayUs: delay={}", delay);
-    block_for(Duration::from_micros(u64::from(delay)));
 }
 
 // /**
