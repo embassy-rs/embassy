@@ -26,6 +26,7 @@ bind_interrupts!(struct Irqs {
     feature = "stm32l552ze",
     feature = "stm32h563zi",
     feature = "stm32h503rb",
+    feature = "stm32h5f5j-dk",
     feature = "stm32u5a5zj",
     feature = "stm32u585ai",
     feature = "stm32h7s3l8"

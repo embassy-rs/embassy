@@ -300,6 +300,12 @@ impl<'d, T: Instance> Bus<'d, T> {
         #[cfg(any(all(stm32u5, peri_usb_otg_hs), all(stm32wba, peri_usb_otg_hs)))]
         otghs_phy_enable();
 
+        // H5E/F also has an OTG_FS, with its own PHY.
+        #[cfg(all(stm32h5ef, peri_usb_otg_hs))]
+        if T::HIGH_SPEED {
+            otghs_phy_enable_h5(T::frequency());
+        }
+
         let r = T::regs();
         let core_id = r.cid().read().0;
         trace!("Core id {:08x}", core_id);
@@ -313,8 +319,10 @@ impl<'d, T: Instance> Bus<'d, T> {
         // Configuring Vbus sense and SOF output
         match core_id {
             0x0000_1200 | 0x0000_1100 | 0x0000_1000 => self.inner.config_v1(),
-            0x0000_2000 | 0x0000_2100 | 0x0000_2300 | 0x0000_3000 | 0x0000_3100 => self.inner.config_v2v3(),
-            0x0000_5000 | 0x0000_6100 => self.inner.config_v5(),
+            0x0000_2000 | 0x0000_2100 | 0x0000_2300 | 0x0000_3000 | 0x0000_3100 | 0x0000_5100 => {
+                self.inner.config_v2v3()
+            }
+            0x0000_5000 | 0x0000_6100 | 0x0000_6200 => self.inner.config_v5(),
             _ => unimplemented!("Unknown USB core id {:X}", core_id),
         }
     }
@@ -337,6 +345,14 @@ impl<'d, T: Instance> Bus<'d, T> {
                     w.set_usbpwren(false);
                     w.set_vdd11usbdis(true);
                 });
+            });
+        }
+
+        #[cfg(all(stm32h5ef, peri_usb_otg_hs))]
+        if T::HIGH_SPEED {
+            critical_section::with(|_| {
+                crate::pac::PWR.usbscr().modify(|w| w.set_otghsen(false));
+                crate::pac::RCC.ahb2enr().modify(|w| w.set_usb_otg_hs_phyen(false));
             });
         }
 
@@ -479,6 +495,38 @@ fn otghs_phy_enable() {
     crate::pac::SYSCFG.otghsphycr().modify(|w| {
         w.set_en(true);
     });
+}
+
+/// H5E/F: enable the OTG_HS PHY, following RM0517 §14.3.4 "Configuring the OTG_HS PHY".
+///
+/// Unlike U5 and WBA, the PHY is told the frequency of its reference clock, `refclk`, in
+/// `RCC_CCIPR4.OTGPHYREFCKSEL`, and it's enabled by `PWR_USBSCR.OTGHSEN`.
+#[cfg(all(stm32h5ef, peri_usb_otg_hs))]
+fn otghs_phy_enable_h5(refclk: crate::time::Hertz) {
+    use crate::pac::rcc::vals::Otgphyrefcksel;
+
+    let refcksel = match refclk.0 {
+        16_000_000 => Otgphyrefcksel::Mhz16,
+        19_200_000 => Otgphyrefcksel::Mhz19_2,
+        20_000_000 => Otgphyrefcksel::Mhz20,
+        24_000_000 => Otgphyrefcksel::Mhz24,
+        26_000_000 => Otgphyrefcksel::Mhz26,
+        32_000_000 => Otgphyrefcksel::Mhz32,
+        // Checked by `common_init`.
+        _ => unreachable!(),
+    };
+    critical_section::with(|_| {
+        crate::pac::RCC.ahb2enr().modify(|w| w.set_usb_otg_hs_phyen(true));
+        crate::pac::RCC.ccipr4().modify(|w| w.set_otgphyrefcksel(refcksel));
+    });
+
+    // Recommended values: +5.9% disconnect threshold, +15% squelch threshold.
+    crate::pac::SYSCFG.otghsphytuner2().modify(|w| {
+        w.set_compdistune(0b010);
+        w.set_sqrxtune(0b000);
+    });
+
+    critical_section::with(|_| crate::pac::PWR.usbscr().modify(|w| w.set_otghsen(true)));
 }
 
 /// USB instance trait.

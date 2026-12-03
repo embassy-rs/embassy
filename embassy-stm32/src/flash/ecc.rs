@@ -193,7 +193,6 @@ fn armed(f: impl FnOnce()) -> bool {
 
 /// Reads `bytes.len()` bytes at `address` from an area with 16-bit words (EDATA, OTP), with
 /// 16-bit accesses. Words that were not programmed since they were erased read as `0xFFFF`.
-#[cfg(not(stm32h5ef))]
 #[cfg(any(flash_v5_h5, flash_v5_h50, flash_v5_c5))]
 pub(super) fn read_half_words(address: u32, bytes: &mut [u8]) -> Result<(), Error> {
     if bytes.is_empty() {
@@ -218,7 +217,7 @@ pub(super) fn read_half_words(address: u32, bytes: &mut [u8]) -> Result<(), Erro
 /// was not programmed since it was erased.
 ///
 /// Must be called inside [`half_word_reads`].
-#[cfg(all(any(flash_v5_h5, flash_v5_h50, flash_v5_c5), not(stm32h5ef)))]
+#[cfg(any(flash_v5_h5, flash_v5_h50, flash_v5_c5))]
 pub(super) fn read_half_word(address: u32) -> Result<Option<u16>, Error> {
     // In a critical section: while the flag is set, the hardware doesn't flag (or raise the NMI
     // for) other double errors, and another read through the driver would clear it.
@@ -240,7 +239,6 @@ pub(super) fn read_half_word(address: u32) -> Result<Option<u16>, Error> {
 /// Runs `f` with the double ECC error NMI of the areas with 16-bit words masked, and the
 /// instruction cache disabled. These areas must not be cached: a cache line fill would read
 /// words that the driver doesn't check, and on C5 it's a HardFault.
-#[cfg(not(stm32h5ef))]
 #[cfg(any(flash_v5_h5, flash_v5_h50, flash_v5_c5))]
 pub(super) fn half_word_reads<R>(f: impl FnOnce() -> R) -> R {
     let eccnmir = crate::pac::SYSCFG.eccnmir();

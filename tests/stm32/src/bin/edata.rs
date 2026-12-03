@@ -28,10 +28,13 @@ bind_interrupts!(struct Irqs {
 });
 
 /// EDATA sectors enabled in bank 1 and bank 2.
-const SECTORS: [u32; 2] = [2, 8];
+const SECTORS: [u32; 2] = [2, MAX_SECTORS];
 const SECTOR: u32 = EDATA_ERASE_SIZE as u32;
 /// Sectors per bank that can be EDATA.
+#[cfg(not(feature = "stm32h5f5j-dk"))]
 const MAX_SECTORS: u32 = 8;
+#[cfg(feature = "stm32h5f5j-dk")]
+const MAX_SECTORS: u32 = 16;
 
 #[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
@@ -128,8 +131,18 @@ fn set_edata_option_bytes(values: [u32; 2]) {
     assert_eq!(f.optsr2_prg().read().0, f.optsr2_cur().read().0);
     assert_eq!(f.nsbootr_prg().read().0, f.nsbootr_cur().read().0);
     assert_eq!(f.otpblr_prg().read().0, f.otpblr_cur().read().0);
-    assert_eq!(f.wrp1r_prg().read().0, f.wrp1r_cur().read().0);
-    assert_eq!(f.wrp2r_prg().read().0, f.wrp2r_cur().read().0);
+    #[cfg(not(feature = "stm32h5f5j-dk"))]
+    {
+        assert_eq!(f.wrp1r_prg().read().0, f.wrp1r_cur().read().0);
+        assert_eq!(f.wrp2r_prg().read().0, f.wrp2r_cur().read().0);
+    }
+    #[cfg(feature = "stm32h5f5j-dk")]
+    {
+        assert_eq!(f.wrp11r_prg().read().0, f.wrp11r_cur().read().0);
+        assert_eq!(f.wrp12r_prg().read().0, f.wrp12r_cur().read().0);
+        assert_eq!(f.wrp21r_prg().read().0, f.wrp21r_cur().read().0);
+        assert_eq!(f.wrp22r_prg().read().0, f.wrp22r_cur().read().0);
+    }
     assert_eq!(f.hdp1r_prg().read().0, f.hdp1r_cur().read().0);
     assert_eq!(f.hdp2r_prg().read().0, f.hdp2r_cur().read().0);
     f.edata1r_prg().write_value(pac::flash::regs::Edata(values[0]));
@@ -305,7 +318,7 @@ fn bank2_address(offset: u32) -> u32 {
     let base = if flash::banks_swapped() {
         0x0900_0000
     } else {
-        0x0900_C000
+        0x0900_0000 + MAX_SECTORS * SECTOR
     };
     base + (MAX_SECTORS - SECTORS[1]) * SECTOR + offset
 }

@@ -247,7 +247,6 @@ pub(super) fn ecc_double_error() -> bool {
 
 /// The data of the 16-bit word that gave the last double ECC error, in the areas with 16-bit
 /// words (EDATA, OTP).
-#[cfg(not(stm32h5ef))]
 #[cfg(any(flash_v5_h5, flash_v5_h50, flash_v5_c5))]
 pub(super) fn ecc_data() -> u16 {
     pac::FLASH.eccdr().read().data_ecc()

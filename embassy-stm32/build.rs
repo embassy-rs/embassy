@@ -543,23 +543,27 @@ fn main() {
             "v5_h7" | "v5_h7ab" | "v5_h7rs" => cfgs.enable("flash_ecc_bus_error"),
             // C0 has no ECC.
             "v4_c0" => {}
-            v if v.starts_with("v4_") || matches!(v, "v5_h5" | "v5_h50" | "v5_c5") => cfgs.enable("flash_ecc_nmi"),
+            v if v.starts_with("v4_") || matches!(v, "v5_h5" | "v5_h5_ef" | "v5_h50" | "v5_c5") => {
+                cfgs.enable("flash_ecc_nmi")
+            }
             // F0/F1/F3/F2/F4/F7 have no ECC. L0/L1 correct single errors, but don't report
             // double errors.
             _ => {}
         }
 
-        if matches!(flash_version, "v5_h5" | "v5_c5") {
+        if matches!(flash_version, "v5_h5" | "v5_h5_ef" | "v5_c5") {
             cfgs.enable("flash_edata");
         }
-        // On H5 the EDATA sectors of a bank are erased as the last 8 sectors of the bank, counting
+        // On H5 the EDATA sectors of a bank are erased as the last sectors of the bank, counting
         // the sectors of the largest part of the line: 24-31 on H52x/H53x, 120-127 on H56x/H57x
-        // (RM0481 §7.3.10).
-        if flash_version == "v5_h5" {
+        // (RM0481 §7.3.10), 240-255 on H5Ex/H5Fx (RM0517 §7.3.10).
+        if matches!(flash_version, "v5_h5" | "v5_h5_ef") {
             let first_sector: u8 = if chip_name.starts_with("stm32h52") || chip_name.starts_with("stm32h53") {
                 24
             } else if chip_name.starts_with("stm32h56") || chip_name.starts_with("stm32h57") {
                 120
+            } else if chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5f") {
+                240
             } else {
                 panic!("EDATA sectors of {chip_name} are unknown");
             };
@@ -684,7 +688,7 @@ fn main() {
                 eeprom: crate::flash::Eeprom::new(unsafe { p.clone_unchecked() })
             });
         }
-        if matches!(flash_version, "v5_h5" | "v5_c5") {
+        if matches!(flash_version, "v5_h5" | "v5_h5_ef" | "v5_c5") {
             for (field, bank) in [("edata_bank1", "Bank1"), ("edata_bank2", "Bank2")] {
                 let doc = format!("The EDATA area of flash bank {}.", &bank[4..]);
                 let (field, bank) = (format_ident!("{}", field), format_ident!("{}", bank));
@@ -2166,8 +2170,29 @@ fn main() {
                 }
             }
 
+            // OCTOSPIM v2 can't route single signals, only swap or multiplex the two ports. It's
+            // left in direct mode, its reset state, where port n carries OCTOSPIn (RM0517 §27.5.1).
+            let mut peri_name = p.name;
+            if regs.kind == "octospim" && regs.version == "v2" {
+                let (port, signal) = pin.signal.split_once('_').unwrap();
+                peri_name = match port {
+                    "P1" => "OCTOSPI1",
+                    "P2" => "OCTOSPI2",
+                    _ => panic!("unknown OCTOSPIM port {port}"),
+                };
+                key = (
+                    "octospi",
+                    match signal {
+                        // OCTOSPI_CR.CSSEL is left at its reset value, which selects NCS1.
+                        "NCS1" => "NCS",
+                        "NCS2" => continue,
+                        signal => signal,
+                    },
+                );
+            }
+
             for tr in signals.get(&key).unwrap_or(&Vec::new()) {
-                let mut peri = format_ident!("{}", p.name);
+                let mut peri = format_ident!("{}", peri_name);
 
                 let pin_name = {
                     // If we encounter a _C pin but the split_feature for this pin is not enabled, skip it
@@ -2186,7 +2211,7 @@ fn main() {
                 }
 
                 // OCTOSPIM is special
-                if p.name == "OCTOSPIM" && !(chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5f")) {
+                if peri_name == "OCTOSPIM" {
                     // Some chips have OCTOSPIM but not OCTOSPI2.
                     if METADATA.peripherals.iter().any(|p| p.name == "OCTOSPI2") {
                         peri = format_ident!("{}", "OCTOSPI2");
@@ -2282,7 +2307,7 @@ fn main() {
                         quote!()
                     };
 
-                    if (p.name == "OCTOSPIM" && (pin.signal.starts_with("P1_") || pin.signal.starts_with("P2_")))
+                    if (peri_name == "OCTOSPIM" && (pin.signal.starts_with("P1_") || pin.signal.starts_with("P2_")))
                         || p.name == "XSPIM"
                     {
                         // already handled above
@@ -2521,7 +2546,11 @@ fn main() {
 
     // JPEG HAL: emit dma_trait impls on chips that use RX/TX DMA signal names.
     // ST naming: jpeg_rx_dma = mem→peri (input), jpeg_tx_dma = peri→mem (output).
-    if chip_name.starts_with("stm32n6") || chip_name.starts_with("stm32u5f9") || chip_name.starts_with("stm32u5g9") {
+    if chip_name.starts_with("stm32h5")
+        || chip_name.starts_with("stm32n6")
+        || chip_name.starts_with("stm32u5f9")
+        || chip_name.starts_with("stm32u5g9")
+    {
         signals.insert(("jpeg", "RX"), quote!(crate::jpeg::DmaIn));
         signals.insert(("jpeg", "TX"), quote!(crate::jpeg::DmaOut));
     }

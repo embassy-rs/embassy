@@ -114,7 +114,7 @@ async fn main(_spawner: Spawner) {
 
     test_regions(p.FLASH.reborrow()).await;
 
-    #[cfg(any(feature = "stm32h563zi", feature = "stm32h503rb"))]
+    #[cfg(any(feature = "stm32h563zi", feature = "stm32h503rb", feature = "stm32h5f5j-dk"))]
     test_otp(p.FLASH.reborrow());
 
     info!("Test OK");
@@ -124,7 +124,7 @@ async fn main(_spawner: Spawner) {
 /// The OTP area has 16-bit words that can't be read by byte, and that give an ECC error when
 /// they are not programmed. Reads return them as erased. The test doesn't write it, as it can't
 /// be erased.
-#[cfg(any(feature = "stm32h563zi", feature = "stm32h503rb"))]
+#[cfg(any(feature = "stm32h563zi", feature = "stm32h503rb", feature = "stm32h5f5j-dk"))]
 fn test_otp(p: Peri<'_, peripherals::FLASH>) {
     let mut otp = Flash::new_blocking(p, Config::default())
         .into_blocking_regions()
@@ -161,7 +161,7 @@ fn test_sectors() -> [Option<Sector>; 2] {
             if sfsa != 0 { end.min(limit) } else { end }
         };
         // On H5, the last sectors of a bank can be enabled as EDATA instead.
-        #[cfg(feature = "stm32h563zi")]
+        #[cfg(any(feature = "stm32h563zi", feature = "stm32h5f5j-dk"))]
         let end = {
             let f = embassy_stm32::pac::FLASH;
             let (enabled, start) = match bank {
@@ -377,6 +377,7 @@ fn test_error_recovery(f: &mut Flash<'_, embassy_stm32::mode::Blocking>, s: &Sec
         feature = "stm32h7a3zi",
         feature = "stm32h563zi",
         feature = "stm32h503rb",
+        feature = "stm32h5f5j-dk",
         feature = "stm32h7s3l8"
     ))]
     {
@@ -403,7 +404,7 @@ fn test_error_recovery(f: &mut Flash<'_, embassy_stm32::mode::Blocking>, s: &Sec
             error
         };
         // H5: writing the same write buffer location twice raises STRBERR.
-        #[cfg(any(feature = "stm32h563zi", feature = "stm32h503rb"))]
+        #[cfg(any(feature = "stm32h563zi", feature = "stm32h503rb", feature = "stm32h5f5j-dk"))]
         let error = {
             let f = pac::FLASH;
             if f.nscr().read().lock() {

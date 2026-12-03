@@ -473,7 +473,7 @@ impl AdcRegs for Regs {
             // For ADC2:
             //   0: VDDCORE channel disabled (for both ADC2 and ADC3)
             //   1: VDDCORE channel enabled (for both ADC2 and ADC3)
-            // For ADC3: (only available on STM32H543/553 devices)
+            // For ADC3 (STM32H543/553 and H5E/F devices):
             //   0: INP0 GPIO switch control disabled
             //   1: INP0 GPIO switch control enabled
             #[cfg(stm32h5)]
