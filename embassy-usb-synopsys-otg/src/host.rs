@@ -1389,6 +1389,22 @@ where
         res
     }
 
+    async fn write_transfer(&mut self, buf: &[u8]) -> Result<(), PipeError> {
+        let dpid = if self.data_toggle {
+            vals::Dpid::DATA1
+        } else {
+            vals::Dpid::DATA0
+        };
+
+        self.do_out_transfer(T::ep_type(), buf, dpid.to_bits()).await?;
+        let mps = self.max_packet_size as usize;
+        let packets = if buf.is_empty() { 1 } else { buf.len().div_ceil(mps) };
+        if packets & 1 != 0 {
+            self.data_toggle = !self.data_toggle;
+        }
+        Ok(())
+    }
+
     /// Perform a control IN transfer (SETUP -> DATA IN -> STATUS OUT).
     async fn do_control_in(&mut self, setup: &[u8], buf: &mut [u8]) -> Result<usize, PipeError> {
         // SETUP phase
@@ -1510,21 +1526,14 @@ where
         Ok(n)
     }
 
-    async fn request_out(&mut self, buf: &[u8], _ensure_transaction_end: bool) -> Result<(), PipeError>
+    async fn request_out(&mut self, buf: &[u8], ensure_transaction_end: bool) -> Result<(), PipeError>
     where
         D: pipe::IsOut,
     {
-        let dpid = if self.data_toggle {
-            vals::Dpid::DATA1
-        } else {
-            vals::Dpid::DATA0
-        };
-
-        self.do_out_transfer(T::ep_type(), buf, dpid.to_bits()).await?;
+        self.write_transfer(buf).await?;
         let mps = self.max_packet_size as usize;
-        let packets = if buf.is_empty() { 1 } else { buf.len().div_ceil(mps) };
-        if packets & 1 != 0 {
-            self.data_toggle = !self.data_toggle;
+        if ensure_transaction_end && !buf.is_empty() && buf.len() % mps == 0 {
+            self.write_transfer(&[]).await?;
         }
         Ok(())
     }
