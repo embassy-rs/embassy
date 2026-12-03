@@ -67,6 +67,7 @@ VREFBUF:
 - feat: stm32/vrefbuf g0x1: enable the VREFBUF clock. On G0x1, including G0B1, it is `SYSCFGEN` in `RCC_APBENR2`, shared with SYSCFG and COMP (RM0444 5.4.16). Without it `VoltageReferenceBuffer::new` never sees `VRR` and waits forever.
 
 USB:
+- fix: stm32/usb-host: size host channel storage correctly on STM32H7
 - fix: stm32/usb-host: pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
 - feat: stm32/usb: re-export `Endpoint`, `In` and `Out` for the OTG peripheral, so endpoint types can be named.
 - change: stm32/usb: a control transfer stage now ends when the bus is suspended, or VBUS is removed (`exti`), so the event is not missed. The control pipe is part of `Bus`.

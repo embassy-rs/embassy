@@ -1244,7 +1244,7 @@ mod host_impl {
                     use embassy_usb_synopsys_otg::host::HostStateStorage;
                     use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 
-                    const CH_COUNT:usize = crate::peripherals::USB_OTG_FS::ENDPOINT_COUNT;
+                    const CH_COUNT: usize = if cfg!(stm32h7) { 16 } else { crate::peripherals::USB_OTG_FS::ENDPOINT_COUNT };
                     static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
                     STATE.as_host_state()
                 }
@@ -1256,7 +1256,7 @@ mod host_impl {
                     use embassy_usb_synopsys_otg::host::HostStateStorage;
                     use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 
-                    const CH_COUNT:usize = crate::peripherals::USB_OTG_HS::ENDPOINT_COUNT;
+                    const CH_COUNT: usize = if cfg!(stm32h7) { 16 } else { crate::peripherals::USB_OTG_HS::ENDPOINT_COUNT };
                     static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
                     STATE.as_host_state()
                 }
