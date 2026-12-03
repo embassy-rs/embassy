@@ -30,6 +30,7 @@ impl<'d, T: Instance> AdvancedPwm<'d, T> {
     }
 
     fn new_inner(tim: Peri<'d, T>) -> Self {
+        #[allow(unused_mut)]
         let mut tim = HrTimer::new(tim);
 
         #[cfg(stm32f334)]
