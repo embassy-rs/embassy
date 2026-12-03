@@ -98,6 +98,7 @@ pub async fn run<F: DriverFactory>(factory: &mut F, caps: &Caps) {
                     Layout::Iso { mps, interval_ms },
                     async |s| {
                         test_iso(s).await;
+                        test_iso_pauses(s).await;
                     },
                 )
                 .await;
@@ -1120,7 +1121,9 @@ struct IsoStats {
 /// `BufferOverflow`. The others are into a buffer of more than two max-size packets, and must
 /// each return the packet of one service interval: a driver that merges max-size packets, as a
 /// bulk transfer would, returns the wrong lengths.
-async fn iso_recv(ep: &mut impl EndpointOut, seed: u32, count: u32, stats: &Cell<IsoStats>) {
+///
+/// With `pauses` (the service interval in ms), stops reading now and then, see [`pause`].
+async fn iso_recv(ep: &mut impl EndpointOut, seed: u32, count: u32, pauses: Option<u8>, stats: &Cell<IsoStats>) {
     let mut buf = [0; DEV_BUF_LEN];
     let mps = ep.info().max_packet_size as usize;
     assert!(buf.len() > 2 * mps);
@@ -1153,8 +1156,23 @@ async fn iso_recv(ep: &mut impl EndpointOut, seed: u32, count: u32, stats: &Cell
         if st.last == Some(count - 1) {
             return;
         }
+        if let Some(interval) = pauses {
+            pause(st.received + st.bad, interval).await;
+        }
     }
 }
+
+/// With pauses, after every [`BURST`] packets, waits for 1 to 4 service intervals, so the
+/// device misses the service intervals in between.
+async fn pause(done: u32, interval_ms: u8) {
+    if done % BURST == 0 {
+        let intervals = 1 + (done / BURST) % 4;
+        Timer::after_millis(u64::from(intervals) * u64::from(interval_ms)).await;
+    }
+}
+
+/// Packets between pauses.
+const BURST: u32 = 4;
 
 /// Sends isochronous packets of [`iso_packet_len`] bytes with increasing sequence numbers,
 /// forever.
@@ -1165,7 +1183,9 @@ async fn iso_recv(ep: &mut impl EndpointOut, seed: u32, count: u32, stats: &Cell
 /// Before that, a write of more than `max_packet_size` bytes must fail with `BufferOverflow`,
 /// without sending anything. Its data is not a valid packet, so the host notices if any of it is
 /// sent. `overflowed` is set if it failed as it should.
-async fn iso_send(ep: &mut impl EndpointIn, seed: u32, overflowed: &Cell<bool>) {
+///
+/// With `pauses` (the service interval in ms), stops writing now and then, see [`pause`].
+async fn iso_send(ep: &mut impl EndpointIn, seed: u32, pauses: Option<u8>, overflowed: &Cell<bool>) {
     let mut buf = [0; DEV_BUF_LEN];
     let mps = ep.info().max_packet_size as usize;
     ep.wait_enabled().await;
@@ -1179,6 +1199,9 @@ async fn iso_send(ep: &mut impl EndpointIn, seed: u32, overflowed: &Cell<bool>) 
         iso_packet(seed, seq, &mut buf[..len]);
         if ep.write_transfer(&buf[..len], true).await.is_ok() {
             seq += 1;
+            if let Some(interval) = pauses {
+                pause(seq, interval).await;
+            }
         }
     }
 }
@@ -1206,7 +1229,7 @@ async fn test_iso<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
     let stats = Cell::new(IsoStats::default());
     let r_out = {
         let mut host_op = pin!(host.op(op));
-        let mut dev = pin!(iso_recv(&mut s.alt_out, seed, packets, &stats));
+        let mut dev = pin!(iso_recv(&mut s.alt_out, seed, packets, None, &stats));
         match select(host_op.as_mut(), dev.as_mut()).await {
             Either::First(r) => {
                 // The last packets may still be on their way.
@@ -1237,7 +1260,7 @@ async fn test_iso<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
         ..Op::new(OpKind::IsoIn)
     };
     let in_overflowed = Cell::new(false);
-    let r_in = match select(host.op(op), iso_send(&mut s.alt_in, seed, &in_overflowed)).await {
+    let r_in = match select(host.op(op), iso_send(&mut s.alt_in, seed, None, &in_overflowed)).await {
         Either::First(r) => r,
         Either::Second(_) => unreachable!(),
     };
@@ -1272,4 +1295,83 @@ async fn test_iso<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
         "isochronous IN: empty packets between the ones with data, was needs_zlp ignored?"
     );
     assert!(r_in.actual >= packets * 9 / 10, "isochronous IN: too few packets");
+}
+
+/// Isochronous transfers when the device pauses now and then, missing service intervals.
+///
+/// OUT packets that arrive while the device isn't reading may be lost, but the packets it reads
+/// must be whole packets, in order. Every IN packet written must be sent once, in order, and in
+/// the service intervals without data the host must get a zero-length packet or nothing, not
+/// an old packet again.
+async fn test_iso_pauses<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
+    let host = s.host;
+    let mps = s.alt_in.info().max_packet_size;
+    let interval = s.alt_in.info().interval.frames().max(1);
+    let packets = (500 / interval).max(64);
+    let interval = interval as u8;
+    info!("isochronous with pauses, every {} frames", interval);
+
+    info!("isochronous OUT with pauses");
+    let seed = 0x6000;
+    let op = Op {
+        ep: s.alt_out.info().addr.into(),
+        ep2: 1,
+        arg: 1,
+        len: packets,
+        chunk: mps.into(),
+        seed,
+        ..Op::new(OpKind::IsoOut)
+    };
+    let stats = Cell::new(IsoStats::default());
+    let r_out = {
+        let mut host_op = pin!(host.op(op));
+        let mut dev = pin!(iso_recv(&mut s.alt_out, seed, packets, Some(interval), &stats));
+        match select(host_op.as_mut(), dev.as_mut()).await {
+            Either::First(r) => {
+                let _ = with_timeout(Duration::from_millis(50), dev).await;
+                r
+            }
+            Either::Second(()) => host_op.await,
+        }
+    };
+    host.check("isochronous OUT with pauses", r_out, Status::Ok);
+    let st = stats.get();
+    info!(
+        "isochronous OUT with pauses: host sent {}, device got {}",
+        r_out.actual, st
+    );
+
+    info!("isochronous IN with pauses");
+    let seed = 0x7000;
+    let op = Op {
+        ep: s.alt_in.info().addr.into(),
+        ep2: 1,
+        arg: 1,
+        len: packets,
+        chunk: mps.into(),
+        seed,
+        ..Op::new(OpKind::IsoIn)
+    };
+    let overflowed = Cell::new(false);
+    let r_in = match select(host.op(op), iso_send(&mut s.alt_in, seed, Some(interval), &overflowed)).await {
+        Either::First(r) => r,
+        Either::Second(_) => unreachable!(),
+    };
+    host.check("isochronous IN with pauses", r_in, Status::Ok);
+    info!(
+        "isochronous IN with pauses: host got {}, missing {}, empty {}",
+        r_in.actual, r_in.arg, r_in.arg2
+    );
+
+    assert_eq!(st.bad, 0, "isochronous OUT with pauses: bad packets");
+    // At most 4 service intervals of each 8 have no reads.
+    assert!(
+        st.received >= packets / 3,
+        "isochronous OUT with pauses: too few packets"
+    );
+    assert_eq!(r_in.arg, 0, "isochronous IN with pauses: packets missing");
+    assert!(
+        r_in.actual >= packets / 3,
+        "isochronous IN with pauses: too few packets"
+    );
 }
