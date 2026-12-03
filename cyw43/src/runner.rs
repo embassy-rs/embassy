@@ -100,6 +100,11 @@ pub struct Runner<'a, BUS: Bus, CHIP: Chip> {
     ioctl_id: u16,
     sdpcm_seq: u8,
     sdpcm_seq_max: u8,
+    /// A valid SDPCM header has been received from the firmware, so the credit
+    /// state reflects a real grant instead of the pre-init state. This must not
+    /// be inferred from `sdpcm_seq_max == 0`: zero is a valid credit count once
+    /// the 8-bit sequence space wraps.
+    credit_initialized: bool,
 
     /// An ioctl sent by the runner itself is in flight: its response goes to
     /// `rx` and clears this flag, instead of going to `ioctl_state`.
@@ -147,7 +152,12 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
             ioctl_state,
             ioctl_id: 0,
             sdpcm_seq: 0,
-            sdpcm_seq_max: 1,
+            // Start with no transmit credit: the firmware's startup SDPCM
+            // exchange grants the first credit, and transmitting before it is
+            // received races that exchange (the first control frame can be
+            // silently dropped by the chip).
+            sdpcm_seq_max: 0,
+            credit_initialized: false,
             inline_ioctl_pending: false,
             mcast_gen: 0,
             allmulti: false,
@@ -923,7 +933,14 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
                     }
                 }
             } else {
-                warn!("TX stalled");
+                if self.credit_initialized {
+                    // A stall after credit has been granted is a real problem.
+                    warn!("TX stalled");
+                } else {
+                    // Normal startup: wait for the firmware's first credit
+                    // grant instead of warning about a state we expect.
+                    trace!("waiting for initial SDPCM credit");
+                }
                 if matches!(self.bus.bus_type(), BusType::Sdio) {
                     // whd_bus_sdio_poke_wlan
                     self.bus
@@ -1380,6 +1397,10 @@ impl<'a, BUS: Bus, CHIP: Chip> Runner<'a, BUS, CHIP> {
     }
 
     fn update_credit(&mut self, sdpcm_header: &SdpcmHeader) {
+        // Only reached with a header that parsed successfully, so the firmware
+        // is talking: the startup credit wait is over.
+        self.credit_initialized = true;
+
         if sdpcm_header.channel_and_flags & 0xf < 3 {
             let mut sdpcm_seq_max = sdpcm_header.bus_data_credit;
             if sdpcm_seq_max.wrapping_sub(self.sdpcm_seq) > 0x40 {
