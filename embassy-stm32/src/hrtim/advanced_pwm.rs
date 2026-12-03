@@ -2,7 +2,7 @@
 
 use embassy_hal_internal::Peri;
 
-#[cfg(hrtim_v2)]
+#[cfg(any(hrtim_v2, hrtim_g5))]
 use super::ChF;
 use super::low_level::HrTimer;
 use super::{ChA, ChB, ChC, ChD, ChE, Instance};
