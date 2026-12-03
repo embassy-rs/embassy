@@ -146,18 +146,18 @@ impl SealedTimingUnitInstance for TimE {}
 #[cfg(any(hrtim_v2, hrtim_g5))]
 impl SealedTimingUnitInstance for TimF {}
 
-/// PWM pin wrapper.
+/// HRTIM pin1 wrapper.
 ///
-/// This wraps a pin to make it usable with PWM.
-pub struct HRPin<'d, T, C, #[cfg(afio)] A> {
+/// This wraps a pin for timer output 1 to make it usable with a HRTIM timing unit
+pub struct HrPin1<'d, T, C, #[cfg(afio)] A> {
     #[allow(unused)]
     pub(crate) pin: Flex<'d>,
     phantom: PhantomData<if_afio!((T, C, A))>,
 }
 
-impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HRPin<'d, T, C, A>) {
+impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin1<'d, T, C, A>) {
     /// Create a new PWM pin instance.
-    pub fn new(pin: Peri<'d, if_afio!(impl HRTimerPin<T, C, A>)>, output_type: OutputType) -> Self {
+    pub fn new(pin: Peri<'d, if_afio!(impl Out1Pin<T, C, A>)>, output_type: OutputType) -> Self {
         let pin =
             critical_section::with(|_| set_as_af!(pin, AfType::output(output_type, Speed::VeryHigh), Flex::set_low));
         Self {
@@ -167,7 +167,7 @@ impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HRPin<'d, 
     }
 
     /// Create a new PWM pin instance with a specific configuration.
-    pub fn new_with_config(pin: Peri<'d, if_afio!(impl HRTimerPin<T, C, A>)>, pin_config: PwmPinConfig) -> Self {
+    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out1Pin<T, C, A>)>, pin_config: PwmPinConfig) -> Self {
         #[cfg(gpio_v1)]
         let af_type = AfType::output(pin_config.output_type, pin_config.speed);
         #[cfg(gpio_v2)]
@@ -181,18 +181,18 @@ impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HRPin<'d, 
     }
 }
 
-/// PWM pin wrapper.
+/// HRTIM pin2 wrapper.
 ///
-/// This wraps a pin to make it usable with PWM.
-pub struct ComplementaryHRPin<'d, T, C, #[cfg(afio)] A> {
+/// This wraps a pin for timer output 2 to make it usable with a HRTIM timing unit
+pub struct HrPin2<'d, T, C, #[cfg(afio)] A> {
     #[allow(unused)]
     pub(crate) pin: Flex<'d>,
     phantom: PhantomData<if_afio!((T, C, A))>,
 }
 
-impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(ComplementaryHRPin<'d, T, C, A>) {
+impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin2<'d, T, C, A>) {
     /// Create a new PWM pin instance.
-    pub fn new(pin: Peri<'d, if_afio!(impl HRTimerComplementaryPin<T, C, A>)>, output_type: OutputType) -> Self {
+    pub fn new(pin: Peri<'d, if_afio!(impl Out2Pin<T, C, A>)>, output_type: OutputType) -> Self {
         let pin =
             critical_section::with(|_| set_as_af!(pin, AfType::output(output_type, Speed::VeryHigh), Flex::set_low));
         Self {
@@ -202,10 +202,7 @@ impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(Complement
     }
 
     /// Create a new PWM pin instance with a specific configuration.
-    pub fn new_with_config(
-        pin: Peri<'d, if_afio!(impl HRTimerComplementaryPin<T, C, A>)>,
-        pin_config: PwmPinConfig,
-    ) -> Self {
+    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out2Pin<T, C, A>)>, pin_config: PwmPinConfig) -> Self {
         #[cfg(gpio_v1)]
         let af_type = AfType::output(pin_config.output_type, pin_config.speed);
         #[cfg(gpio_v2)]
@@ -228,8 +225,8 @@ pub struct Pin<P> {
     pub pin: P,
 }
 
-pin_trait!(HRTimerPin, Instance, TimingUnitInstance, @A);
-pin_trait!(HRTimerComplementaryPin, Instance, TimingUnitInstance, @A);
+pin_trait!(Out1Pin, Instance, TimingUnitInstance, @A);
+pin_trait!(Out2Pin, Instance, TimingUnitInstance, @A);
 
 /// Prescaler
 #[repr(u8)]

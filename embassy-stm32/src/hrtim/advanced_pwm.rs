@@ -6,7 +6,7 @@ use embassy_hal_internal::Peri;
 use super::TimF;
 use super::low_level::HrTimer;
 use super::{Instance, TimA, TimB, TimC, TimD, TimE};
-use crate::hrtim::HRPin;
+use crate::hrtim::HrPin1;
 
 /// Struct used to divide a high resolution timer into multiple channels
 pub struct AdvancedPwm<'d, T: Instance> {
@@ -19,12 +19,12 @@ impl<'d, T: Instance> AdvancedPwm<'d, T> {
     /// This splits the HRTIM into its constituent parts, which you can then use individually.
     pub fn new(
         tim: Peri<'d, T>,
-        _cha: Option<if_afio!(HRPin<'d, T, TimA, A>)>,
-        _chb: Option<if_afio!(HRPin<'d, T, TimB, A>)>,
-        _chc: Option<if_afio!(HRPin<'d, T, TimC, A>)>,
-        _chd: Option<if_afio!(HRPin<'d, T, TimD, A>)>,
-        _che: Option<if_afio!(HRPin<'d, T, TimE, A>)>,
-        #[cfg(any(hrtim_v2, hrtim_g5))] _chf: Option<if_afio!(HRPin<'d, T, TimF, A>)>,
+        _cha: Option<if_afio!(HrPin1<'d, T, TimA, A>)>,
+        _chb: Option<if_afio!(HrPin1<'d, T, TimB, A>)>,
+        _chc: Option<if_afio!(HrPin1<'d, T, TimC, A>)>,
+        _chd: Option<if_afio!(HrPin1<'d, T, TimD, A>)>,
+        _che: Option<if_afio!(HrPin1<'d, T, TimE, A>)>,
+        #[cfg(any(hrtim_v2, hrtim_g5))] _chf: Option<if_afio!(HrPin1<'d, T, TimF, A>)>,
     ) -> Self {
         Self::new_inner(tim)
     }
