@@ -890,6 +890,8 @@ foreach_interrupt!(
                     stm32f439,
                 ) => {
                     const ENDPOINT_COUNT: usize = 4;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 8;
                 }
                 any(
                     stm32f412,
@@ -905,12 +907,18 @@ foreach_interrupt!(
                     stm32h7rs,
                 ) => {
                     const ENDPOINT_COUNT: usize = 6;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 12;
                 }
                 stm32g0x1 => {
                     const ENDPOINT_COUNT: usize = 8;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 8;
                 }
                 stm32h7 => {
                     const ENDPOINT_COUNT: usize = 9;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
                     compile_error!("USB_OTG_FS peripheral is not supported by this chip.");
@@ -994,6 +1002,8 @@ foreach_interrupt!(
                     stm32f439,
                 ) => {
                     const ENDPOINT_COUNT: usize = 6;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 12;
                 }
                 any(
                     stm32f446,
@@ -1003,9 +1013,13 @@ foreach_interrupt!(
                     stm32h7, stm32h7rs,
                 ) => {
                     const ENDPOINT_COUNT: usize = 9;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 any(stm32u5, stm32wba) => {
                     const ENDPOINT_COUNT: usize = 9;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
                     compile_error!("USB_OTG_HS peripheral is not supported by this chip.");
@@ -1245,7 +1259,7 @@ mod host_impl {
                     use embassy_usb_synopsys_otg::host::HostStateStorage;
                     use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 
-                    const CH_COUNT:usize = crate::peripherals::USB_OTG_FS::ENDPOINT_COUNT;
+                    const CH_COUNT: usize = crate::peripherals::USB_OTG_FS::HOST_CHANNEL_COUNT;
                     static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
                     STATE.as_host_state()
                 }
@@ -1257,7 +1271,7 @@ mod host_impl {
                     use embassy_usb_synopsys_otg::host::HostStateStorage;
                     use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 
-                    const CH_COUNT:usize = crate::peripherals::USB_OTG_HS::ENDPOINT_COUNT;
+                    const CH_COUNT: usize = crate::peripherals::USB_OTG_HS::HOST_CHANNEL_COUNT;
                     static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
                     STATE.as_host_state()
                 }
