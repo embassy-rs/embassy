@@ -148,6 +148,8 @@ pub fn transfer(info: &DeviceInfo, op: &Op) -> Outcome {
 struct InStats {
     received: u32,
     missing: u32,
+    /// Zero-length packets after the first packet with data.
+    empty: u32,
     last: Option<u32>,
     error: Option<String>,
 }
@@ -195,21 +197,26 @@ fn run(fd: &Fd, op: &Op) -> Outcome {
             let n = PACKETS_PER_URB.min(total - submitted);
             let urb = &mut urbs[i];
             let buf = &mut bufs[i];
+            // usbfs packs the packets of an isochronous URB back to back in its buffer.
+            let mut offset = 0;
             for p in 0..n {
+                // IN packets get room for a max-size packet, OUT packets are as long as they are.
+                let len = if is_in {
+                    packet_len
+                } else {
+                    let seq = (submitted + p) as u32;
+                    let len = iso_packet_len(seq, packet_len);
+                    iso_packet(op.seed, seq, &mut buf[offset..][..len]);
+                    len
+                };
                 urb.desc[p] = IsoPacketDesc {
-                    length: packet_len as u32,
+                    length: len as u32,
                     ..Default::default()
                 };
-                if !is_in {
-                    iso_packet(
-                        op.seed,
-                        (submitted + p) as u32,
-                        &mut buf[p * packet_len..][..packet_len],
-                    );
-                }
+                offset += len;
             }
             urb.buffer = buf.as_mut_ptr();
-            urb.buffer_length = (n * packet_len) as i32;
+            urb.buffer_length = offset as i32;
             urb.number_of_packets = n as i32;
             urb.usercontext = i as *mut c_void;
             urb.status = 0;
@@ -253,7 +260,11 @@ fn run(fd: &Fd, op: &Op) -> Outcome {
                 }
                 continue;
             }
-            // A packet the device didn't send has no data, and maybe an error status.
+            // A packet the device didn't send has no data, and maybe an error status. Empty packets
+            // before the first one with data are fine: the device may not have been writing yet.
+            if d.status == 0 && d.actual_length == 0 && stats.last.is_some() {
+                stats.empty += 1;
+            }
             if d.status != 0 || d.actual_length == 0 {
                 continue;
             }
@@ -262,7 +273,7 @@ fn run(fd: &Fd, op: &Op) -> Outcome {
                 continue;
             }
             match check_iso_packet(op.seed, data) {
-                Some(seq) if data.len() == packet_len => {
+                Some(seq) if data.len() == iso_packet_len(seq, packet_len) => {
                     match stats.last {
                         Some(last) if seq <= last => {
                             stats.error = Some(format!("packet {seq} received after packet {last}"));
@@ -282,9 +293,11 @@ fn run(fd: &Fd, op: &Op) -> Outcome {
                         }
                         None => None,
                     };
+                    let expected_len = check_iso_packet(op.seed, data).map(|seq| iso_packet_len(seq, packet_len));
                     stats.error = Some(format!(
-                        "bad packet of {} bytes after packet {:?}, wrong from byte {:?}: {:02x?}",
+                        "bad packet of {} bytes (expected {:?}) after packet {:?}, wrong from byte {:?}: {:02x?}",
                         data.len(),
+                        expected_len,
                         stats.last,
                         wrong_at,
                         &data[wrong_at.unwrap_or(0).saturating_sub(4)..data.len().min(wrong_at.unwrap_or(0) + 12)]
@@ -299,8 +312,10 @@ fn run(fd: &Fd, op: &Op) -> Outcome {
     }
     if is_in {
         match stats.error {
-            Some(e) => Outcome::fail(Status::Mismatch, e).with(stats.received, stats.missing),
-            None => Outcome::ok(stats.received, stats.missing),
+            Some(e) => Outcome::fail(Status::Mismatch, e)
+                .with(stats.received, stats.missing)
+                .with_arg2(stats.empty),
+            None => Outcome::ok(stats.received, stats.missing).with_arg2(stats.empty),
         }
     } else {
         Outcome::ok(sent, send_errors)

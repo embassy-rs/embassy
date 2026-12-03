@@ -14,6 +14,7 @@ pub mod uac2;
 mod function;
 
 use crate::UsbDeviceSpeed;
+use crate::class::NoOverflow;
 use crate::driver::{Driver, Endpoint, EndpointDisabledError, EndpointIn, EndpointInfo};
 
 /// Explicit feedback endpoint [USB 2.0 5.12.4.2]: tells the host the device's sample rate, so
@@ -38,7 +39,11 @@ impl<'d, D: Driver<'d>> Feedback<'d, D> {
     /// At full speed it is sent as 10.14 in 3 bytes, at high speed and above as 16.16 in 4 bytes.
     pub async fn write(&mut self, value: u32) -> Result<(), EndpointDisabledError> {
         let value = if self.len == 3 { value >> 2 } else { value };
-        self.ep.write_transfer(&value.to_le_bytes()[..self.len], false).await
+        // The feedback endpoint is isochronous, and `self.len` fits in its max packet size.
+        self.ep
+            .write_transfer(&value.to_le_bytes()[..self.len], false)
+            .await
+            .no_overflow()
     }
 
     /// Waits for the host to select the streaming alternate setting.

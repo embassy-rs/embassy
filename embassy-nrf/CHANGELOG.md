@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fixed: USB: isochronous IN packets are no longer corrupted on nRF52840 (erratum 166).
 - fixed: USB: an isochronous IN endpoint with a service interval longer than a frame now sends one packet per interval, instead of one per frame that the host mostly didn't collect.
 - fixed: USB: stalling a bulk or interrupt IN endpoint drops the packet it holds, so after the halt is cleared the host gets what is written next.
+- changed: USB: on the isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`, and ignores `needs_zlp`.
 - changed: PAC types no longer implement `Debug` by default.
 - added: `pac-defmt` and `pac-debug` Cargo features, which implement `defmt::Format` and `Debug` for PAC types.
 - changed: usb: the control pipe is part of `Bus`, and a control transfer stage now ends when the bus is suspended, so the suspend is not missed.

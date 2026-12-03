@@ -13,6 +13,7 @@ use super::{
     PRINTER_SUBCLASS_PRINTER, PROTOCOL_BIDIRECTIONAL, PortStatus, REQ_GET_DEVICE_ID, REQ_GET_PORT_STATUS,
     REQ_SOFT_RESET, USB_CLASS_PRINTER,
 };
+use crate::class::NoOverflow;
 use crate::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use crate::types::InterfaceNumber;
 use crate::{Builder, EndpointOptions, Handler, InterfaceHandler};
@@ -196,7 +197,7 @@ impl<'d, D: Driver<'d>> PrinterClass<'d, D> {
 
     /// Write status or response data back to the USB host.
     pub async fn write(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
-        self.write_ep.write_transfer(buf, true).await
+        self.write_ep.write_transfer(buf, true).await.no_overflow()
     }
 
     /// Update the printer port status returned by `GET_PORT_STATUS`.
@@ -247,7 +248,7 @@ pub struct PrinterWriter<'d, D: Driver<'d>> {
 impl<'d, D: Driver<'d>> PrinterWriter<'d, D> {
     /// Write status or response data back to the USB host.
     pub async fn write(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
-        self.write_ep.write_transfer(buf, true).await
+        self.write_ep.write_transfer(buf, true).await.no_overflow()
     }
 }
 
