@@ -1358,7 +1358,7 @@ where
         }
     }
 
-    /// Gate or ungate the OTG PHY clock (and HCLK on high-speed cores) via `PCGCCTL`.
+    /// Gate or ungate the OTG PHY clock (and HCLK on high-speed cores with `hclk_gating`) via `PCGCCTL`.
     ///
     /// See RM0368 §22.8 / RM0515 §44.4 (`STPPCLK` and `GATEHCLK`).
     #[inline(never)]
@@ -1366,7 +1366,7 @@ where
         self.instance.regs.pcgcctl().modify(|w| {
             w.set_stppclk(gated);
             // GATEHCLK is only present on HS cores.
-            if self.instance.phy_type.high_speed() {
+            if self.instance.phy_type.high_speed() && (self.instance.hclk_gating || !gated) {
                 w.set_gatehclk(gated);
             }
         });
@@ -2744,6 +2744,9 @@ where
     /// This value can be less than [`State::endpoint_count`].
     /// If there is no free TX FIFO, allocation of an IN endpoint fails.
     pub tx_fifo_count: u8,
+    /// Gate HCLK while the bus is suspended. Only for high-speed cores that can detect a resume or
+    /// a reset with HCLK gated.
+    pub hclk_gating: bool,
     /// Function to calculate TRDT value based on some internal clock speed.
     pub calculate_trdt_fn: fn(speed: vals::Dspd) -> u8,
 }
@@ -2760,6 +2763,7 @@ where
             phy_type: self.phy_type,
             extra_rx_fifo_words: self.extra_rx_fifo_words,
             tx_fifo_count: self.tx_fifo_count,
+            hclk_gating: self.hclk_gating,
             calculate_trdt_fn: self.calculate_trdt_fn,
         }
     }
@@ -2779,6 +2783,7 @@ mod tests {
             phy_type: PhyType::InternalFullSpeed,
             extra_rx_fifo_words: 30,
             tx_fifo_count: 4,
+            hclk_gating: false,
             calculate_trdt_fn: |_| 0,
         }
     }

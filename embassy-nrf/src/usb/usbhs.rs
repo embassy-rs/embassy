@@ -70,6 +70,7 @@ impl<'d, V: VbusDetect> Driver<'d, V> {
             tx_fifo_count: MAX_EP_COUNT as u8,
             phy_type: PhyType::InternalHighSpeed,
             extra_rx_fifo_words: RX_FIFO_EXTRA_SIZE_WORDS,
+            hclk_gating: false,
             calculate_trdt_fn: calculate_trdt,
         };
 
