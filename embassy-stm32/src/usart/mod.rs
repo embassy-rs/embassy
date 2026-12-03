@@ -668,10 +668,16 @@ impl<'d> UartTx<'d, Async> {
         r.cr3().set_bits(|reg| {
             reg.set_dmat(true);
         });
+        let clear_dmat = DropGuard::new((), move |()| {
+            r.cr3().modify(|reg| {
+                reg.set_dmat(false);
+            });
+        });
         // If we don't assign future to a variable, the data register pointer
         // is held across an await and makes the future non-Send.
         let transfer = unsafe { ch.write(buffer, W::tdr_ptr(r), Default::default()) };
         transfer.await;
+        drop(clear_dmat);
 
         if half_duplex {
             // A concurrently running reader (e.g. a long-lived task parked in
