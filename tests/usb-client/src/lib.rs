@@ -59,8 +59,9 @@ pub struct Caps {
 
 /// Size of the control buffer, and the largest control transfer tested.
 const CONTROL_BUF_LEN: usize = 1024;
-/// Largest transfer done by the device in one call.
-const DEV_BUF_LEN: usize = 512;
+/// Largest transfer done by the device in one call. Some tests need room for more than two
+/// max-size packets, which are 512 bytes at high speed.
+const DEV_BUF_LEN: usize = 2048;
 /// How long an operation, both sides, may take.
 const OP_TIMEOUT: Duration = Duration::from_secs(20);
 /// How long the device side may take after the host is done.
