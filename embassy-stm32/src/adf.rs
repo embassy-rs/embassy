@@ -89,6 +89,7 @@ impl<'d, T: Instance> Adf<'d, T> {
         + interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'd,
         dma_buf: &'d mut [u32],
+        slot: &mut RingBufferTableSlot,
     ) -> Self
     where
         D: RxDma<T, Flt0>,
@@ -110,6 +111,7 @@ impl<'d, T: Instance> Adf<'d, T> {
                 request,
                 regs.dfltdr().as_ptr() as *mut u32,
                 dma_buf,
+                slot,
                 Self::dma_opts(),
             )
         };

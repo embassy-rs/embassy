@@ -10,6 +10,7 @@ use super::{
     RingBufferedAdc, RxDma, SampleTimeOf, State, check_dma_len,
 };
 use crate::atomic::AtomicClear;
+use crate::dma::RingBufferTableSlot;
 use crate::interrupt::typelevel::Handler;
 use crate::mode::{Async, Blocking, Mode, NoHandler};
 
@@ -204,7 +205,7 @@ where
         self,
         dma: crate::Peri<'a, D>,
         dma_buf: &'a mut [u16],
-        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
         _irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'a
         + crate::interrupt::typelevel::Binding<T::Interrupt, IM::Handler<T>>
@@ -260,7 +261,6 @@ where
                 dma,
                 _irq,
                 dma_buf,
-                #[cfg(any(gpdma, lpdma))]
                 slot,
                 sequence_len,
             ),

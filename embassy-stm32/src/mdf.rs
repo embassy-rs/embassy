@@ -175,6 +175,7 @@ impl<'d, T: Instance, F: Filter> Mdf<'d, T, F> {
         + interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'd,
         dma_buf: &'d mut [u32],
+        slot: &mut RingBufferTableSlot,
     ) -> Self
     where
         D: RxDma<T, F>,
@@ -198,6 +199,7 @@ impl<'d, T: Instance, F: Filter> Mdf<'d, T, F> {
                 request,
                 regs.dfltdr(index).as_ptr() as *mut u32,
                 dma_buf,
+                slot,
                 Self::dma_opts(),
             )
         };

@@ -1,6 +1,7 @@
 #![macro_use]
 
 use core::future::Future;
+use core::mem::MaybeUninit;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicUsize, Ordering, compiler_fence, fence};
 use core::task::{Context, Poll};
@@ -17,6 +18,7 @@ use pac::lpdma::{Channel as BaseChannel, Lpdma as BaseRegs, vals};
 use super::word::{Word, WordSize};
 use super::{Channel, Dir, Request, STATE};
 use crate::_generated::DmaChannel;
+use crate::dma::LinearItem;
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac;
 use crate::rcc::WakeGuard;

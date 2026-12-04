@@ -34,6 +34,7 @@ use core::sync::atomic::AtomicBool;
 
 use embassy_sync::waitqueue::AtomicWaker;
 
+use crate::dma::RingBufferTableSlot;
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
 use crate::time::Hertz;
@@ -1146,7 +1147,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         self,
         dma: Peri<'a, D>,
         dma_buf: &'a mut [u16],
-        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'a,
         sequence: impl ExactSizeIterator<Item = (BorrowedAdcChannel<'ch, T>, SampleTimeOf<T>)>,
         trigger: Option<RegularAdcTrigger<T>>,
@@ -1170,7 +1171,6 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
             dma,
             irq,
             dma_buf,
-            #[cfg(any(gpdma, lpdma))]
             slot,
             sequence_len,
         )

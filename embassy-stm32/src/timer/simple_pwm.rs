@@ -7,6 +7,7 @@ use super::low_level::{CountingMode, OutputCompareMode, OutputPolarity, RoundTo,
 use super::ringbuffered::RingBufferedPwmChannel;
 use super::{Ch1, Ch2, Ch3, Ch4, Channel, GeneralInstance4Channel, TimerChannel, TimerPin};
 use crate::Peri;
+use crate::dma::RingBufferTableSlot;
 use crate::dma::word::Word;
 #[cfg(gpio_v2)]
 use crate::gpio::Pull;
@@ -183,7 +184,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
         mut self,
         tx_dma: Peri<'d, D>,
         dma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
     ) -> RingBufferedPwmChannel<'d, T, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);
@@ -199,7 +200,6 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
                 irq,
                 self.channel,
                 dma_buf,
-                #[cfg(any(gpdma, lpdma))]
                 slot,
             ),
             self.pin,

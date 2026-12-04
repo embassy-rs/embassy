@@ -7,7 +7,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::atomic::AtomicDecrement;
 pub use crate::dma::word;
-use crate::dma::{self, Channel, ReadableRingBuffer, Request, RingBufferError, TransferOptions, WritableRingBuffer};
+use crate::dma::{self, Channel, ReadableRingBuffer, Request, RingBufferError, RingBufferTableSlot, TransferOptions, WritableRingBuffer};
 use crate::gpio::{AfType, Flex, OutputType, Pull, Speed};
 pub use crate::pac::sai::vals::Mckdiv as MasterClockDivider;
 use crate::pac::sai::{Sai as Regs, vals};
@@ -472,7 +472,7 @@ fn get_ring_buffer<'d, T: Instance, W: word::Word>(
     dma_buf: &'d mut [W],
     request: Request,
     sub_block: WhichSubBlock,
-    #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
+    slot: &mut RingBufferTableSlot,
     tx_rx: TxRx,
 ) -> RingBuffer<'d, W> {
     let opts = TransferOptions {
@@ -487,7 +487,6 @@ fn get_ring_buffer<'d, T: Instance, W: word::Word>(
                 request,
                 dr(T::info().regs, sub_block) as *mut W,
                 dma_buf,
-                #[cfg(any(gpdma, lpdma))]
                 slot,
                 opts,
             )
@@ -498,7 +497,6 @@ fn get_ring_buffer<'d, T: Instance, W: word::Word>(
                 request,
                 dr(T::info().regs, sub_block) as *mut W,
                 dma_buf,
-                #[cfg(any(gpdma, lpdma))]
                 slot,
                 opts,
             )
@@ -589,7 +587,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         dma: Peri<'d, D>,
         _irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         let (_sd_af_type, ck_af_type) = get_af_types(config.mode, config.tx_rx);
@@ -603,7 +601,6 @@ impl<'d, W: word::Word> Sai<'d, W> {
             dma,
             _irq,
             dma_buf,
-            #[cfg(any(gpdma, lpdma))]
             slot,
             config,
         )
@@ -620,7 +617,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         let peri = peri.take();
@@ -642,7 +639,6 @@ impl<'d, W: word::Word> Sai<'d, W> {
                 dma_buf,
                 request,
                 sub_block,
-                #[cfg(any(gpdma, lpdma))]
                 slot,
                 config.tx_rx,
             ),
@@ -659,7 +655,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
         mut config: Config,
     ) -> Self {
         update_synchronous_config(&mut config);
@@ -683,7 +679,6 @@ impl<'d, W: word::Word> Sai<'d, W> {
                 dma_buf,
                 request,
                 sub_block,
-                #[cfg(any(gpdma, lpdma))]
                 slot,
                 config.tx_rx,
             ),

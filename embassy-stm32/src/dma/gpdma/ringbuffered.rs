@@ -2,6 +2,7 @@
 //!
 //! FIXME: Stop the DMA, if a user does not queue new transfers (chain of linked-list items ends automatically).
 use core::future::poll_fn;
+use core::mem::MaybeUninit;
 use core::sync::atomic::{Ordering, fence};
 use core::task::Waker;
 
@@ -9,8 +10,23 @@ use super::{Channel, STATE, TransferOptions};
 use crate::dma::gpdma::linked_list::{LinearItem, RunMode, Table};
 use crate::dma::ringbuffer::{DmaCtrl, ReadableDmaRingBuffer, WritableDmaRingBuffer};
 use crate::dma::word::Word;
-use crate::dma::{Dir, LinearTableSlot, Request, RingBufferError};
+use crate::dma::{Dir, Request, RingBufferError};
 use crate::rcc::MaybeWakeGuard;
+
+/// Storage for the ring buffer DMA linked-list table.
+/// `Table<LinearItem, 1>` is 24 bytes.
+pub struct RingBufferTableSlot {
+    pub(crate) inner: MaybeUninit<Table<LinearItem, 1>>,
+}
+
+impl RingBufferTableSlot {
+    /// Create storage for the ring buffer DMA linked-list table.
+    pub const fn new() -> Self {
+        Self {
+            inner: MaybeUninit::uninit(),
+        }
+    }
+}
 
 /// DmaCtrl implementation for GPDMA linked-list ring buffers.
 ///
@@ -99,13 +115,13 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
         request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
-        slot: &mut LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
         mut options: TransferOptions,
     ) -> Self {
         options.half_transfer_ir = true;
         options.complete_transfer_ir = true;
 
-        let table = slot.write(Table::<LinearItem, 1>::new_circular::<W, PW>(
+        let table = slot.inner.write(Table::<LinearItem, 1>::new_circular::<W, PW>(
             request,
             peri_addr,
             buffer,
@@ -275,13 +291,13 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
-        slot: &mut LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
         mut options: TransferOptions,
     ) -> Self {
         options.half_transfer_ir = true;
         options.complete_transfer_ir = true;
 
-        let table = slot.write(Table::<LinearItem, 1>::new_circular::<W, PW>(
+        let table = slot.inner.write(Table::<LinearItem, 1>::new_circular::<W, PW>(
             request,
             peri_addr,
             buffer,

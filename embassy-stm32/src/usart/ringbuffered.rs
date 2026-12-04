@@ -13,7 +13,7 @@ use super::{
     Config, ConfigError, Error, Info, State, UartRx, UsartWord, clear_interrupt_flags, flush, reconfigure,
     set_baudrate, sr,
 };
-use crate::dma::{ReadableRingBuffer, RingBufferError};
+use crate::dma::{ReadableRingBuffer, RingBufferError, RingBufferTableSlot};
 use crate::gpio::Flex;
 use crate::interrupt::InterruptExt;
 use crate::mode::Async;
@@ -113,7 +113,7 @@ impl<'d> UartRx<'d, Async> {
     pub fn into_ring_buffered<W: UsartWord>(
         mut self,
         dma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
     ) -> RingBufferedUartRx<'d, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);
 
@@ -133,7 +133,6 @@ impl<'d> UartRx<'d, Async> {
                 request,
                 W::rdr_ptr(info.regs),
                 dma_buf,
-                #[cfg(any(gpdma, lpdma))]
                 slot,
                 opts,
             )

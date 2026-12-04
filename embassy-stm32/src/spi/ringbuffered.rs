@@ -8,7 +8,7 @@ use embassy_embedded_hal::SetConfig;
 use embassy_futures::select::select;
 use embedded_io_async::ReadReady;
 
-use crate::dma::{ReadableRingBuffer, RingBufferError};
+use crate::dma::{ReadableRingBuffer, RingBufferError, RingBufferTableSlot};
 use crate::gpio::Flex;
 use crate::mode::Async;
 use crate::rcc::MaybeWakeGuard;
@@ -80,7 +80,7 @@ impl<'d> Spi<'d, Async, Slave> {
     pub fn into_ring_buffered<W: Word>(
         mut self,
         dma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
     ) -> RingBufferedSpiRx<'d, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);
 
@@ -109,7 +109,6 @@ impl<'d> Spi<'d, Async, Slave> {
                 request,
                 info.regs.rx_ptr::<W>(),
                 dma_buf,
-                #[cfg(any(gpdma, lpdma))]
                 slot,
                 opts,
             )

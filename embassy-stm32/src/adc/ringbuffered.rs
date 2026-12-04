@@ -6,7 +6,7 @@ use embassy_hal_internal::Peri;
 use super::AdcRegs;
 #[allow(unused_imports)]
 use crate::adc::{Instance, RxDma};
-use crate::dma::Channel;
+use crate::dma::{Channel, RingBufferTableSlot};
 #[allow(unused_imports)]
 use crate::dma::{ReadableRingBuffer, TransferOptions};
 use crate::rcc::{MaybeWakeGuard, RccInfo};
@@ -30,7 +30,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         dma: Peri<'d, D>,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [u16],
-        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
+        slot: &mut RingBufferTableSlot,
         sequence_len: usize,
     ) -> Self {
         let opts = Default::default();
@@ -44,7 +44,6 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
                 request,
                 T::regs().data(),
                 dma_buf,
-                #[cfg(any(gpdma, lpdma))]
                 slot,
                 opts,
             )
