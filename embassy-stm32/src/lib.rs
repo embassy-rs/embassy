@@ -101,7 +101,7 @@ pub(crate) mod dflt;
 
 #[cfg(adc)]
 pub mod adc;
-#[cfg(adf)]
+#[cfg(all(adf, not(stm32h5ef)))]
 pub mod adf;
 #[cfg(aes)]
 pub mod aes;
@@ -196,16 +196,16 @@ pub mod dcmipp;
 pub mod dfsdm;
 #[cfg(dlybsd)]
 pub mod dlyb;
-#[cfg(dma2d)]
+#[cfg(all(dma2d, not(stm32h5ef)))]
 pub mod dma2d;
 #[cfg(dsihost)]
 pub mod dsihost;
 #[cfg(all(dts, not(stm32g5)))]
 pub mod dts;
-#[cfg(eth)]
+#[cfg(all(eth, not(stm32h5ef)))]
 pub mod eth;
 pub mod exti;
-#[cfg(flash)]
+#[cfg(all(flash, not(stm32h5ef)))]
 pub mod flash;
 #[cfg(fmac)]
 pub mod fmac;
@@ -300,7 +300,7 @@ pub mod ucpd;
 pub mod uid;
 #[cfg(usart)]
 pub mod usart;
-#[cfg(any(usb, otg))]
+#[cfg(all(any(usb, otg), not(stm32h5ef)))]
 pub mod usb;
 #[cfg(vrefbuf)]
 pub mod vrefbuf;

@@ -95,6 +95,7 @@ build = [
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32h503rb", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32h523cc", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32h562ag", "time", "time-driver-any", "embassy-crypto-rng"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32h5e4ij", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32wba50ke", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32wba55ug", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "dual-bank", "stm32wba62cg", "time", "time-driver-any"]},
@@ -1470,6 +1471,30 @@ stm32h573mi = [ "stm32-metapac/stm32h573mi" ]
 stm32h573ri = [ "stm32-metapac/stm32h573ri" ]
 stm32h573vi = [ "stm32-metapac/stm32h573vi" ]
 stm32h573zi = [ "stm32-metapac/stm32h573zi" ]
+stm32h5e4aj = [ "stm32-metapac/stm32h5e4aj" ]
+stm32h5e4ak = [ "stm32-metapac/stm32h5e4ak" ]
+stm32h5e4ij = [ "stm32-metapac/stm32h5e4ij" ]
+stm32h5e4ik = [ "stm32-metapac/stm32h5e4ik" ]
+stm32h5e4vj = [ "stm32-metapac/stm32h5e4vj" ]
+stm32h5e4vk = [ "stm32-metapac/stm32h5e4vk" ]
+stm32h5e4zj = [ "stm32-metapac/stm32h5e4zj" ]
+stm32h5e4zk = [ "stm32-metapac/stm32h5e4zk" ]
+stm32h5e5ij = [ "stm32-metapac/stm32h5e5ij" ]
+stm32h5e5ik = [ "stm32-metapac/stm32h5e5ik" ]
+stm32h5e5lj = [ "stm32-metapac/stm32h5e5lj" ]
+stm32h5e5lk = [ "stm32-metapac/stm32h5e5lk" ]
+stm32h5e5vj = [ "stm32-metapac/stm32h5e5vj" ]
+stm32h5e5vk = [ "stm32-metapac/stm32h5e5vk" ]
+stm32h5e5zj = [ "stm32-metapac/stm32h5e5zj" ]
+stm32h5e5zk = [ "stm32-metapac/stm32h5e5zk" ]
+stm32h5f4aj = [ "stm32-metapac/stm32h5f4aj" ]
+stm32h5f4ij = [ "stm32-metapac/stm32h5f4ij" ]
+stm32h5f4vj = [ "stm32-metapac/stm32h5f4vj" ]
+stm32h5f4zj = [ "stm32-metapac/stm32h5f4zj" ]
+stm32h5f5ij = [ "stm32-metapac/stm32h5f5ij" ]
+stm32h5f5lj = [ "stm32-metapac/stm32h5f5lj" ]
+stm32h5f5vj = [ "stm32-metapac/stm32h5f5vj" ]
+stm32h5f5zj = [ "stm32-metapac/stm32h5f5zj" ]
 stm32h723ve = [ "stm32-metapac/stm32h723ve" ]
 stm32h723vg = [ "stm32-metapac/stm32h723vg" ]
 stm32h723ze = [ "stm32-metapac/stm32h723ze" ]

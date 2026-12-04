@@ -871,6 +871,8 @@ pub(crate) unsafe fn init(config: Config) {
         pclk4: Some(apb4),
         #[cfg(stm32h7rs)]
         pclk5: Some(apb5),
+        #[cfg(stm32h5ef)]
+        clk48mohci: None,
 
         pclk1_tim: Some(apb1_tim),
         pclk2_tim: Some(apb2_tim),
