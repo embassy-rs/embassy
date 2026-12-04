@@ -14,7 +14,7 @@ use embassy_mspm0::adc::{self, Adc, Conversion, TempSenseChannel};
 use embassy_mspm0::factoryregion::read_temp_calibration_constant;
 use embassy_mspm0::{bind_interrupts, peripherals};
 use embassy_time::Timer;
-use panic_halt as _;
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     ADC0 => adc::InterruptHandler<peripherals::ADC0>;
