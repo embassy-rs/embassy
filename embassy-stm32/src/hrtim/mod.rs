@@ -19,7 +19,7 @@ use embassy_hal_internal::Peri;
 pub use fullbridge::FullBridgeConverter;
 pub use hrtim::Hrtim;
 pub use resonant_converter::ResonantConverter;
-pub use timer_unit::TimingUnit;
+pub use timer_unit::{Config, TimingUnit};
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::rcc::RccPeripheral;
@@ -120,7 +120,7 @@ pub enum TimF {}
 
 /// Sub timer token
 ///
-/// You get this from [Hrtim]
+/// You get this from [Hrtim], use it with [TimingUnit::new]
 pub struct SubTimer<'d, T, C> {
     _p: PhantomData<&'d (T, C)>,
 }
@@ -185,6 +185,7 @@ pub struct HrPin1<'d, T, C, #[cfg(afio)] A> {
 impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin1<'d, T, C, A>) {
     /// Create a new PWM pin instance.
     pub fn new(pin: Peri<'d, if_afio!(impl Out1Pin<T, C, A>)>, output_type: OutputType) -> Self {
+        // TODO: Dont force low as default. Also
         let pin =
             critical_section::with(|_| set_as_af!(pin, AfType::output(output_type, Speed::VeryHigh), Flex::set_low));
         Self {

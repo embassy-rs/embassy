@@ -3,17 +3,73 @@
 use core::marker::PhantomData;
 
 use super::{Instance, Prescaler};
-use crate::hrtim::{Common, CompareRegister, Output, TimerId, TriggerSource};
+use crate::gpio::Flex;
+use crate::hrtim::{
+    Common, CompareRegister, HrPin1, HrPin2, Output, SubTimer, TimerId, TimingUnitInstance, TriggerSource,
+};
 use crate::time::Hertz;
+
+/// Timer config
+#[non_exhaustive]
+pub struct Config {
+    /// Prescaler factor
+    ///
+    /// The resulting counting clock will be
+    ///     f_cnt = 32 * f_HRTIM / prescaler
+    ///
+    /// Assuming a regular PWM form, the switching frequency will be
+    ///     f_sw = f_cnt / period
+    ///
+    pub prescaler: Prescaler,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            prescaler: Prescaler::Div32,
+        }
+    }
+}
 
 /// Advanced timing unit
 pub struct TimingUnit<'d, T: Instance> {
     _inner: PhantomData<&'d T>,
     tim: TimerId,
+    _pin1: Option<Flex<'d>>,
+    _pin2: Option<Flex<'d>>,
+}
+
+impl<'d, T: Instance> Drop for TimingUnit<'d, T> {
+    fn drop(&mut self) {
+        T::regs().odisr().write(|w| {
+            w.set_t1odis(self.index(), true);
+            w.set_t2odis(self.index(), true);
+        });
+    }
 }
 
 #[allow(private_bounds)]
 impl<'d, T: Instance> TimingUnit<'d, T> {
+    /// Create a new HRTIM timing unit driver.
+    pub fn new<C: TimingUnitInstance, #[cfg(afio)] A>(
+        _tim: SubTimer<'d, T, C>,
+        pin1: Option<if_afio!(HrPin1<'d, T, C, A>)>,
+        pin2: Option<if_afio!(HrPin2<'d, T, C, A>)>,
+        config: Config,
+    ) -> Self {
+        let mut s = Self {
+            _inner: PhantomData,
+            tim: C::INDEX,
+            _pin1: pin1.map(|x| x.pin),
+            _pin2: pin2.map(|x| x.pin),
+        };
+
+        // TODO: Set preloads etc
+        s.set_prescaler(config.prescaler);
+
+        s
+    }
+
     /// Timing unit index
     pub fn index(&self) -> usize {
         self.tim.index()
