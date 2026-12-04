@@ -81,6 +81,7 @@ USB:
 - fix: stm32/usb: fix corrupted/repeated packets on in/out isochronous endpoints when the device is slow.
 - change: stm32/usb: a control transfer stage now ends when the bus is suspended, or VBUS is removed (`exti`), so the event is not missed. The control pipe is part of `Bus`.
 - feat: stm32/usb: add optional VBUS detection for the non-OTG USB peripheral. `Driver::new_with_vbus` takes an `ExtiInput`; when VBUS goes low `Bus::poll` reports `Event::PowerRemoved`, disables the endpoints so pending transfers return `EndpointError::Disabled`, and drops the D+ pull-up where the peripheral exposes it. `Event::PowerDetected` is reported when VBUS returns.
+- fix: stm32/usb: bus suspend is no longer lost on the non-OTG USB peripheral (seen on L432 and G431). The interrupt handler set `LP_MODE` in the same write as `FSUSP`, which raises a wake-up at once, so `Bus::poll` reported `Event::Resume` and never `Event::Suspend`. `LP_MODE` is now set in a second step, once the suspend state is effective.
 
 RCC:
 - fix: stm32/rcc g0: enable the flash prefetch after setting the latency; with 2 wait states at 64 MHz and prefetch off code ran 8-16% slower.
