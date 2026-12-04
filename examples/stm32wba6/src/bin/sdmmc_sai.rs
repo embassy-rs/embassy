@@ -6,6 +6,7 @@ use core::ops::ControlFlow;
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_stm32::sai::{self, Sai};
 use embassy_stm32::spi::{self, Spi};
@@ -297,7 +298,9 @@ async fn main(_spawner: Spawner) {
     let (sai_a, _sai_b) = sai::split_subblocks(p.SAI1);
 
     static SAI_DMA_BUF: StaticCell<[u16; 4096]> = StaticCell::new();
+    static mut SLOT: RingBufferTableSlot = RingBufferTableSlot::new();
     let sai_dma_buf = SAI_DMA_BUF.init([0u16; 4096]);
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(SLOT) };
 
     let mut sai_cfg = sai::Config::default();
     sai_cfg.mode = sai::Mode::Master;
@@ -316,7 +319,17 @@ async fn main(_spawner: Spawner) {
     sai_cfg.fifo_threshold = sai::FifoThreshold::Quarter;
     sai_cfg.master_clock_divider = sai::MasterClockDivider::Div4;
 
-    let mut sai_tx = Sai::new_asynchronous(sai_a, p.PA7, p.PB14, p.PA8, p.GPDMA1_CH2, Irqs, sai_dma_buf, sai_cfg);
+    let mut sai_tx = Sai::new_asynchronous(
+        sai_a,
+        p.PA7,
+        p.PB14,
+        p.PA8,
+        p.GPDMA1_CH2,
+        Irqs,
+        sai_dma_buf,
+        slot,
+        sai_cfg,
+    );
 
     // Tracks whether the SAI ring has been filled and started (its `write` does not
     // start the ring buffer automatically).
