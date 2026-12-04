@@ -30,7 +30,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         dma: Peri<'d, D>,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [u16],
-        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot<1>,
         sequence_len: usize,
     ) -> Self {
         let opts = Default::default();
@@ -38,8 +38,17 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         // Safety: we forget the struct before this function returns.
         let request = dma.request();
 
-        let mut ring_buf =
-            unsafe { ReadableRingBuffer::new(Channel::new(dma, irq), request, T::regs().data(), dma_buf, #[cfg(any(gpdma, lpdma))] slot, opts) };
+        let mut ring_buf = unsafe {
+            ReadableRingBuffer::new(
+                Channel::new(dma, irq),
+                request,
+                T::regs().data(),
+                dma_buf,
+                #[cfg(any(gpdma, lpdma))]
+                slot,
+                opts,
+            )
+        };
 
         // Align reads to the scan sequence boundary so that channel assignments
         // never shift after an overrun recovery.

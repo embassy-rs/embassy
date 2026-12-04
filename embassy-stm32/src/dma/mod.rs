@@ -10,7 +10,9 @@ pub use dma_bdma::*;
 #[cfg(any(gpdma, lpdma))]
 pub(crate) mod gpdma;
 #[cfg(any(gpdma, lpdma))]
-pub use gpdma::linked_list::{Item, ItemConfig, LinearItem, LinearItemConfig, LinkedListItem, RunMode, Table, LinearTableSlot};
+pub use gpdma::linked_list::{
+    Item, ItemConfig, LinearItem, LinearItemConfig, LinearTableSlot, LinkedListItem, RunMode, Table,
+};
 #[cfg(any(gpdma, lpdma))]
 pub use gpdma::ringbuffered::*;
 #[cfg(gpdma2d)]

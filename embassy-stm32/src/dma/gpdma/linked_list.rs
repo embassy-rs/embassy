@@ -1,6 +1,8 @@
 //! Implementation of the GPDMA linked list and linked list items.
 #![macro_use]
 
+use core::mem::MaybeUninit;
+
 #[cfg(gpdma)]
 use stm32_metapac::gpdma::regs;
 #[cfg(gpdma)]
@@ -12,8 +14,6 @@ use stm32_metapac::lpdma::vals::Swreq;
 
 use crate::dma::word::{Word, WordSize};
 use crate::dma::{Dir, Request};
-
-use core::mem::MaybeUninit;
 
 pub type LinearTableSlot<const N: usize> = MaybeUninit<Table<LinearItem, N>>;
 

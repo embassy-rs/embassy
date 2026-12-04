@@ -254,7 +254,7 @@ impl<'d, W: Word> I2S<'d, W> {
         txdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         txdma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] txdma_slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] txdma_slot: &mut crate::dma::LinearTableSlot<1>,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -266,7 +266,14 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, #[cfg(any(gpdma, lpdma))] txdma_slot)),
+            new_dma!(txdma, _irq).map(|d| {
+                (
+                    d,
+                    txdma_buf,
+                    #[cfg(any(gpdma, lpdma))]
+                    txdma_slot,
+                )
+            }),
             None,
             config,
             Function::Transmit,
@@ -282,7 +289,7 @@ impl<'d, W: Word> I2S<'d, W> {
         txdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         txdma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] txdma_slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] txdma_slot: &mut crate::dma::LinearTableSlot<1>,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -294,7 +301,14 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             None,
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, #[cfg(any(gpdma, lpdma))] txdma_slot)),
+            new_dma!(txdma, _irq).map(|d| {
+                (
+                    d,
+                    txdma_buf,
+                    #[cfg(any(gpdma, lpdma))]
+                    txdma_slot,
+                )
+            }),
             None,
             config,
             Function::Transmit,
@@ -311,7 +325,7 @@ impl<'d, W: Word> I2S<'d, W> {
         rxdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         rxdma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] rxdma_slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] rxdma_slot: &mut crate::dma::LinearTableSlot<1>,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -324,7 +338,14 @@ impl<'d, W: Word> I2S<'d, W> {
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
             None,
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, #[cfg(any(gpdma, lpdma))] rxdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| {
+                (
+                    d,
+                    rxdma_buf,
+                    #[cfg(any(gpdma, lpdma))]
+                    rxdma_slot,
+                )
+            }),
             config,
             Function::Receive,
         )
@@ -339,7 +360,7 @@ impl<'d, W: Word> I2S<'d, W> {
         rxdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         rxdma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] rxdma_slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] rxdma_slot: &mut crate::dma::LinearTableSlot<1>,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -352,7 +373,14 @@ impl<'d, W: Word> I2S<'d, W> {
             ck,
             None,
             None,
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, #[cfg(any(gpdma, lpdma))] rxdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| {
+                (
+                    d,
+                    rxdma_buf,
+                    #[cfg(any(gpdma, lpdma))]
+                    rxdma_slot,
+                )
+            }),
             config,
             Function::Receive,
         )
@@ -369,13 +397,13 @@ impl<'d, W: Word> I2S<'d, W> {
         mck: Peri<'d, if_afio!(impl MckPin<T, A>)>,
         txdma: Peri<'d, D1>,
         txdma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] txdma_slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] txdma_slot: &mut crate::dma::LinearTableSlot<1>,
         rxdma: Peri<'d, D2>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
         + crate::interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
         rxdma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] rxdma_slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] rxdma_slot: &mut crate::dma::LinearTableSlot<1>,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -386,8 +414,22 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, #[cfg(any(gpdma, lpdma))] txdma_slot)),
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, #[cfg(any(gpdma, lpdma))] rxdma_slot)),
+            new_dma!(txdma, _irq).map(|d| {
+                (
+                    d,
+                    txdma_buf,
+                    #[cfg(any(gpdma, lpdma))]
+                    txdma_slot,
+                )
+            }),
+            new_dma!(rxdma, _irq).map(|d| {
+                (
+                    d,
+                    rxdma_buf,
+                    #[cfg(any(gpdma, lpdma))]
+                    rxdma_slot,
+                )
+            }),
             config,
             Function::Transmit,
         )
@@ -404,13 +446,13 @@ impl<'d, W: Word> I2S<'d, W> {
         mck: Peri<'d, if_afio!(impl MckPin<T, A>)>,
         txdma: Peri<'d, D1>,
         txdma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] txdma_slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] txdma_slot: &mut crate::dma::LinearTableSlot<1>,
         rxdma: Peri<'d, D2>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
         + crate::interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
         rxdma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] rxdma_slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] rxdma_slot: &mut crate::dma::LinearTableSlot<1>,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -437,13 +479,13 @@ impl<'d, W: Word> I2S<'d, W> {
         ck: Peri<'d, if_afio!(impl CkPin<T, A>)>,
         txdma: Peri<'d, D1>,
         txdma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] txdma_slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] txdma_slot: &mut crate::dma::LinearTableSlot<1>,
         rxdma: Peri<'d, D2>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
         + crate::interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
         rxdma_buf: &'d mut [W],
-        #[cfg(any(gpdma, lpdma))] rxdma_slot: &mut crate::dma::LinearTableSlot::<1>,
+        #[cfg(any(gpdma, lpdma))] rxdma_slot: &mut crate::dma::LinearTableSlot<1>,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -650,14 +692,18 @@ impl<'d, W: Word> I2S<'d, W> {
         ws: Peri<'d, if_afio!(impl WsPin<T, A>)>,
         ck: Peri<'d, if_afio!(impl CkPin<T, A>)>,
         mck: Option<Flex<'d>>,
-        #[cfg(not(any(gpdma, lpdma)))]
-        txdma: Option<(ChannelAndRequest<'d>, &'d mut [W])>,
-        #[cfg(not(any(gpdma, lpdma)))]
-        rxdma: Option<(ChannelAndRequest<'d>, &'d mut [W])>,
-        #[cfg(any(gpdma, lpdma))]
-        txdma: Option<(ChannelAndRequest<'d>, &'d mut [W], &mut crate::dma::LinearTableSlot::<1>)>,
-        #[cfg(any(gpdma, lpdma))]
-        rxdma: Option<(ChannelAndRequest<'d>, &'d mut [W], &mut crate::dma::LinearTableSlot::<1>)>,
+        #[cfg(not(any(gpdma, lpdma)))] txdma: Option<(ChannelAndRequest<'d>, &'d mut [W])>,
+        #[cfg(not(any(gpdma, lpdma)))] rxdma: Option<(ChannelAndRequest<'d>, &'d mut [W])>,
+        #[cfg(any(gpdma, lpdma))] txdma: Option<(
+            ChannelAndRequest<'d>,
+            &'d mut [W],
+            &mut crate::dma::LinearTableSlot<1>,
+        )>,
+        #[cfg(any(gpdma, lpdma))] rxdma: Option<(
+            ChannelAndRequest<'d>,
+            &'d mut [W],
+            &mut crate::dma::LinearTableSlot<1>,
+        )>,
         config: Config,
         function: Function,
     ) -> Self {
@@ -814,14 +860,34 @@ impl<'d, W: Word> I2S<'d, W> {
             _ws: new_pin!(ws, AfType::output(OutputType::PushPull, config.gpio_speed)),
             _ck: new_pin!(ck, AfType::output(OutputType::PushPull, config.gpio_speed)),
             _mck: mck.map(|w| w),
-            tx_ring_buffer: txdma.map(|#[cfg(any(gpdma, lpdma))] (ch, buf, slot), #[cfg(not(any(gpdma, lpdma)))] (ch, buf)| unsafe {
-                WritableRingBuffer::new(ch.channel, ch.request, regs.tx_ptr() as *mut W, buf, #[cfg(any(gpdma, lpdma))] slot, opts)
-            }),
-            rx_ring_buffer: rxdma.map(|#[cfg(any(gpdma, lpdma))] (ch, buf, slot), #[cfg(not(any(gpdma, lpdma)))] (ch, buf)| unsafe {
-                let mut rb = ReadableRingBuffer::new(ch.channel, ch.request, regs_rx.rx_ptr() as *mut W, buf, #[cfg(any(gpdma, lpdma))] slot, opts);
-                rb.set_alignment(frame_words);
-                rb
-            }),
+            tx_ring_buffer: txdma.map(
+                |#[cfg(any(gpdma, lpdma))] (ch, buf, slot), #[cfg(not(any(gpdma, lpdma)))] (ch, buf)| unsafe {
+                    WritableRingBuffer::new(
+                        ch.channel,
+                        ch.request,
+                        regs.tx_ptr() as *mut W,
+                        buf,
+                        #[cfg(any(gpdma, lpdma))]
+                        slot,
+                        opts,
+                    )
+                },
+            ),
+            rx_ring_buffer: rxdma.map(
+                |#[cfg(any(gpdma, lpdma))] (ch, buf, slot), #[cfg(not(any(gpdma, lpdma)))] (ch, buf)| unsafe {
+                    let mut rb = ReadableRingBuffer::new(
+                        ch.channel,
+                        ch.request,
+                        regs_rx.rx_ptr() as *mut W,
+                        buf,
+                        #[cfg(any(gpdma, lpdma))]
+                        slot,
+                        opts,
+                    );
+                    rb.set_alignment(frame_words);
+                    rb
+                },
+            ),
         }
     }
 }

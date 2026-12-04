@@ -275,7 +275,7 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
-        slot: &mut LinearTableSlot::<1>,
+        slot: &mut LinearTableSlot<1>,
         mut options: TransferOptions,
     ) -> Self {
         options.half_transfer_ir = true;
