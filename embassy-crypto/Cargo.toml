@@ -43,7 +43,10 @@ defmt = ["dep:defmt"]
 ## Enlarge every driver context. Shorthand for all the `large-*` features below.
 large-contexts = [
     "large-md5", "large-sha1", "large-sha224", "large-sha256", "large-sha384", "large-sha512-224", "large-sha512-256", "large-sha512",
+    "large-sha3-224", "large-sha3-256", "large-sha3-384", "large-sha3-512",
     "large-hmac-sha1", "large-hmac-sha224", "large-hmac-sha256", "large-hmac-sha384", "large-hmac-sha512-224", "large-hmac-sha512-256", "large-hmac-sha512",
+    "large-hmac-sha3-224", "large-hmac-sha3-256", "large-hmac-sha3-384", "large-hmac-sha3-512",
+    "large-shake128", "large-shake256",
     "large-poly1305",
 ]
 
@@ -64,6 +67,10 @@ large-sha384 = []
 large-sha512-224 = []
 large-sha512-256 = []
 large-sha512 = []
+large-sha3-224 = []
+large-sha3-256 = []
+large-sha3-384 = []
+large-sha3-512 = []
 large-hmac-sha1 = []
 large-hmac-sha224 = []
 large-hmac-sha256 = []
@@ -71,4 +78,10 @@ large-hmac-sha384 = []
 large-hmac-sha512-224 = []
 large-hmac-sha512-256 = []
 large-hmac-sha512 = []
+large-hmac-sha3-224 = []
+large-hmac-sha3-256 = []
+large-hmac-sha3-384 = []
+large-hmac-sha3-512 = []
+large-shake128 = []
+large-shake256 = []
 large-poly1305 = []

@@ -127,6 +127,8 @@ fn main() {
     .unwrap()
     .to_ascii_lowercase();
 
+    let stm32h5ef = chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5f");
+
     eprintln!("chip: {chip_name}");
 
     for p in METADATA.peripherals {
@@ -2263,7 +2265,6 @@ fn main() {
         let mut adc_pairs: BTreeMap<u8, (Option<Ident>, Option<Ident>)> = BTreeMap::new();
         let mut seen_lcd_seg_pins = HashSet::new();
 
-        let stm32h5ef = chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5ef");
         if stm32h5ef && (regs.kind == "adf" || regs.kind == "usb" || regs.kind == "otg") {
             continue;
         }
@@ -2683,7 +2684,6 @@ fn main() {
 
     let mut has_dfsdm_adc = false;
     for (p, regs) in &peripheral_list {
-        let stm32h5ef = chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5ef");
         if stm32h5ef && regs.kind == "adf" {
             continue;
         }

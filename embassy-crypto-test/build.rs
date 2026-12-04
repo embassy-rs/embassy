@@ -5,6 +5,7 @@
 //! with the RustCrypto crates for the algorithms Wycheproof has no file for:
 //!
 //! - plain digests
+//! - SHAKE128/SHAKE256 extendable output
 //! - AES-ECB
 //! - AES-CTR
 //! - ChaCha
@@ -412,6 +413,34 @@ fn digests(out: &mut Out, msg: &[u8]) {
     suite!("sha512", sha2::Sha512);
     suite!("sha512_224", sha2::Sha512_224);
     suite!("sha512_256", sha2::Sha512_256);
+    suite!("sha3_224", sha3::Sha3_224);
+    suite!("sha3_256", sha3::Sha3_256);
+    suite!("sha3_384", sha3::Sha3_384);
+    suite!("sha3_512", sha3::Sha3_512);
+}
+
+/// SHAKE128 and SHAKE256: the output of each prefix of the message, squeezed
+/// to 256 bytes so that it crosses the sponge rate of both (168 and 136).
+fn shake(out: &mut Out, msg: &[u8]) {
+    use sha3::digest::{ExtendableOutput, Update};
+    const OUT_LEN: usize = 256;
+    macro_rules! suite {
+        ($name:literal, $ty:ty) => {{
+            let cases: Vec<String> = DIGEST_LENS
+                .iter()
+                .map(|&len| {
+                    let mut x = <$ty>::default();
+                    x.update(&msg[..len]);
+                    let mut buf = vec![0u8; OUT_LEN];
+                    x.finalize_xof_into(&mut buf);
+                    format!("Digest {{ len: {len}, digest: {} }}", out.bytes(&buf))
+                })
+                .collect();
+            out.suite($name, "Digest", cases);
+        }};
+    }
+    suite!("shake128", sha3::Shake128);
+    suite!("shake256", sha3::Shake256);
 }
 
 fn aes_ecb_ctr(out: &mut Out, msg: &[u8]) {
@@ -773,7 +802,7 @@ struct BigUint(BoxedUint);
 
 impl BigUint {
     fn new(x: BoxedUint) -> Self {
-        let bits = x.bits_vartime().max(1);
+        let bits = x.bit_width_vartime().max(1);
         Self(x.resize(bits))
     }
 
@@ -786,7 +815,7 @@ impl BigUint {
     }
 
     fn bits(&self) -> usize {
-        self.0.bits_vartime() as usize
+        self.0.bit_width_vartime() as usize
     }
 
     fn bit(&self, i: usize) -> bool {
@@ -1512,6 +1541,7 @@ fn main() {
     .unwrap();
 
     digests(&mut out, &msg);
+    shake(&mut out, &msg);
     for (file, suite) in [
         ("hmac_sha1", "hmac_sha1"),
         ("hmac_sha224", "hmac_sha224"),
@@ -1520,6 +1550,10 @@ fn main() {
         ("hmac_sha512", "hmac_sha512"),
         ("hmac_sha512_224", "hmac_sha512_224"),
         ("hmac_sha512_256", "hmac_sha512_256"),
+        ("hmac_sha3_224", "hmac_sha3_224"),
+        ("hmac_sha3_256", "hmac_sha3_256"),
+        ("hmac_sha3_384", "hmac_sha3_384"),
+        ("hmac_sha3_512", "hmac_sha3_512"),
     ] {
         mac(&mut out, &w, file, suite, |_| true);
     }

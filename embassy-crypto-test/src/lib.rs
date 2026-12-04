@@ -160,7 +160,9 @@ macro_rules! impl_digest {
         }
     )*};
 }
-impl_digest!(Md5, Sha1, Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256);
+impl_digest!(
+    Md5, Sha1, Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256, Sha3_224, Sha3_256, Sha3_384, Sha3_512
+);
 
 /// Run a digest suite: one-shot, in odd-sized chunks with a second hasher of
 /// the same type interleaved, and with the state cloned mid-way.
@@ -211,6 +213,124 @@ pub fn digest<D: Digest>(suite: &Suite<vectors::Digest>) -> Outcome {
 }
 
 // =============================================================================
+// Extendable output
+// =============================================================================
+
+/// The output side of an XOF type of `embassy_crypto`.
+pub trait XofReader {
+    /// See `embassy_crypto::Shake128Reader::squeeze`.
+    fn squeeze(&mut self, out: &mut [u8]);
+}
+
+/// A SHAKE-style extendable-output function of `embassy_crypto`.
+pub trait Xof: Clone {
+    /// The output side of the computation.
+    type Reader: XofReader;
+    /// See `embassy_crypto::Shake128::new`.
+    fn new() -> Self;
+    /// See `embassy_crypto::Shake128::update`.
+    fn update(&mut self, data: &[u8]);
+    /// See `embassy_crypto::Shake128::finalize`.
+    fn finalize(self) -> Self::Reader;
+}
+
+macro_rules! impl_xof {
+    ($($t:ident => $r:ident),* $(,)?) => {$(
+        impl Xof for embassy_crypto::$t {
+            type Reader = embassy_crypto::$r;
+            fn new() -> Self {
+                embassy_crypto::$t::new()
+            }
+            fn update(&mut self, data: &[u8]) {
+                embassy_crypto::$t::update(self, data)
+            }
+            fn finalize(self) -> Self::Reader {
+                embassy_crypto::$t::finalize(self)
+            }
+        }
+        impl XofReader for embassy_crypto::$r {
+            fn squeeze(&mut self, out: &mut [u8]) {
+                embassy_crypto::$r::squeeze(self, out)
+            }
+        }
+    )*};
+}
+impl_xof!(Shake128 => Shake128Reader, Shake256 => Shake256Reader);
+
+/// Run an XOF suite: the output squeezed in one go and in chunks around the
+/// sponge rate, over odd-sized absorb chunks with a second hasher of the same
+/// type interleaved, and with the state cloned mid-way.
+pub fn xof<X: Xof>(suite: &Suite<vectors::Digest>) -> Outcome {
+    run(
+        suite,
+        |i, _| i as u32,
+        |case| {
+            let msg = &MESSAGE[..case.len];
+            let expected = case.digest;
+            if expected.len() > 256 {
+                return Err("vector longer than the runner's buffer");
+            }
+            let mut buf = [0u8; 256];
+            let out = &mut buf[..expected.len()];
+
+            // One-shot absorb and squeeze.
+            let mut h = X::new();
+            h.update(msg);
+            h.finalize().squeeze(out);
+            if out != expected {
+                return Err("one-shot output mismatch");
+            }
+
+            // Odd-sized absorb chunks with a second hasher interleaved, and a
+            // clone finalized after extra data.
+            let mut a = X::new();
+            let mut b = X::new();
+            for (i, chunk) in msg.chunks(37).enumerate() {
+                if i % 2 == 0 {
+                    a.update(chunk);
+                    b.update(chunk);
+                } else {
+                    b.update(chunk);
+                    a.update(chunk);
+                }
+            }
+            let fork = a.clone();
+            a.update(b"more");
+            fork.finalize().squeeze(out);
+            if out != expected {
+                return Err("cloned state output mismatch");
+            }
+            b.finalize().squeeze(out);
+            if out != expected {
+                return Err("interleaved output mismatch");
+            }
+            a.finalize().squeeze(out);
+            if out == expected {
+                return Err("output unchanged by extra data");
+            }
+
+            // Output squeezed in chunks around the sponge rate.
+            let mut h = X::new();
+            h.update(msg);
+            let mut reader = h.finalize();
+            let mut pos = 0;
+            for n in [1usize, 7, 168, 169, 33] {
+                if pos + n > out.len() {
+                    break;
+                }
+                reader.squeeze(&mut out[pos..pos + n]);
+                pos += n;
+            }
+            reader.squeeze(&mut out[pos..]);
+            if out != expected {
+                return Err("chunked squeeze mismatch");
+            }
+            Ok(Verdict::Pass)
+        },
+    )
+}
+
+// =============================================================================
 // MACs
 // =============================================================================
 
@@ -254,7 +374,11 @@ impl_hmac!(
     HmacSha384,
     HmacSha512,
     HmacSha512_224,
-    HmacSha512_256
+    HmacSha512_256,
+    HmacSha3_224,
+    HmacSha3_256,
+    HmacSha3_384,
+    HmacSha3_512
 );
 
 macro_rules! impl_cmac {
@@ -1818,6 +1942,18 @@ named! {
     sha512_224 => digest::<embassy_crypto::Sha512_224>(&SHA512_224);
     /// SHA-512/256 (generated).
     sha512_256 => digest::<embassy_crypto::Sha512_256>(&SHA512_256);
+    /// SHA3-224 (generated).
+    sha3_224 => digest::<embassy_crypto::Sha3_224>(&SHA3_224);
+    /// SHA3-256 (generated).
+    sha3_256 => digest::<embassy_crypto::Sha3_256>(&SHA3_256);
+    /// SHA3-384 (generated).
+    sha3_384 => digest::<embassy_crypto::Sha3_384>(&SHA3_384);
+    /// SHA3-512 (generated).
+    sha3_512 => digest::<embassy_crypto::Sha3_512>(&SHA3_512);
+    /// SHAKE128 (generated).
+    shake128 => xof::<embassy_crypto::Shake128>(&SHAKE128);
+    /// SHAKE256 (generated).
+    shake256 => xof::<embassy_crypto::Shake256>(&SHAKE256);
 
     /// HMAC-SHA-1 (Wycheproof `hmac_sha1_test`).
     hmac_sha1 => mac::<embassy_crypto::HmacSha1>(&HMAC_SHA1);
@@ -1833,6 +1969,14 @@ named! {
     hmac_sha512_224 => mac::<embassy_crypto::HmacSha512_224>(&HMAC_SHA512_224);
     /// HMAC-SHA-512/256 (Wycheproof `hmac_sha512_256_test`).
     hmac_sha512_256 => mac::<embassy_crypto::HmacSha512_256>(&HMAC_SHA512_256);
+    /// HMAC-SHA3-224 (Wycheproof `hmac_sha3_224_test`).
+    hmac_sha3_224 => mac::<embassy_crypto::HmacSha3_224>(&HMAC_SHA3_224);
+    /// HMAC-SHA3-256 (Wycheproof `hmac_sha3_256_test`).
+    hmac_sha3_256 => mac::<embassy_crypto::HmacSha3_256>(&HMAC_SHA3_256);
+    /// HMAC-SHA3-384 (Wycheproof `hmac_sha3_384_test`).
+    hmac_sha3_384 => mac::<embassy_crypto::HmacSha3_384>(&HMAC_SHA3_384);
+    /// HMAC-SHA3-512 (Wycheproof `hmac_sha3_512_test`).
+    hmac_sha3_512 => mac::<embassy_crypto::HmacSha3_512>(&HMAC_SHA3_512);
 
     /// Poly1305 (generated; includes the RFC 8439 section 2.5.2 vector).
     poly1305 => poly1305_mac(&POLY1305);
