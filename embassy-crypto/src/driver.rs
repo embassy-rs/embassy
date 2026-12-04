@@ -595,15 +595,6 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_poly1305"]
     pub trait Poly1305 {
         /// Opaque storage for the implementation's MAC state.
-        ///
-        /// The default size fits software implementations (the RustCrypto
-        /// driver's software state is 76 bytes on 32-bit targets).
-        /// Implementations that snapshot vector unit state instead need the
-        /// large context: the RustCrypto x86-64 driver carries a runtime
-        /// AVX2-autodetected state of 576 bytes at align 32, and future
-        /// hand-written vector drivers may need the same; on 64-bit targets
-        /// it is selected unconditionally, elsewhere with the
-        /// `large-poly1305` feature.
         #[cfg_attr(
             any(target_pointer_width = "64", feature = "large-poly1305"),
             opaque(size = 640, align = 32)
