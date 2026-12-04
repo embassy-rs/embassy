@@ -11,6 +11,7 @@ use defmt_rtt as _;
 use embassy_stm32::adc::{
     Adc, AdcChannel as _, Exten, InjectedAdc, InjectedAdcTrigger, RegularAdcTrigger, SampleTime, VrefInt,
 };
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::mode::Blocking;
 use embassy_stm32::pac::adc::Adc as AdcRegs;
 use embassy_stm32::time::Hertz;
@@ -106,10 +107,12 @@ async fn main(_spawner: embassy_executor::Spawner) {
     let dma1_ch1 = p.DMA1_CH1;
     // Using buffer of double size means the half-full interrupts will generate at the expected rate
     let mut readings = [0u16; 4];
+    let mut slot = RingBufferTableSlot::new();
 
     let (mut ring_buffered_adc, injected_adc) = adc1.into_ring_buffered_and_injected(
         dma1_ch1,
         &mut readings,
+        &mut slot,
         Irqs,
         regular_sequence,
         Some(RegularAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge)),

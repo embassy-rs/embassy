@@ -13,6 +13,7 @@ use embassy_stm32::adc::{
     Adc, AdcChannel as _, Config as AdcConfig, Exten, OversamplingRatio, RegularAdcTrigger, Resolution,
     RingBufferedAdc, SampleTime,
 };
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::peripherals::GPDMA1_CH1;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::complementary_pwm::{ComplementaryPwm, Mms2};
@@ -67,9 +68,11 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
     // Double-buffer pattern: read half while DMA fills the other half.
     let mut dma_buf = [0u16; 3 * 32];
+    let mut slot = RingBufferTableSlot::new();
     let mut ring_adc: RingBufferedAdc<_> = adc.into_ring_buffered(
         p.GPDMA1_CH1,
         &mut dma_buf,
+        &mut slot,
         Irqs,
         sequence,
         Some(RegularAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge)),

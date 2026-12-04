@@ -23,6 +23,7 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::mdf::{self, Config, Flt0, Mdf, samples_from_dma_words};
 use embassy_stm32::rcc::{self, mux};
 use embassy_stm32::{Config as StmConfig, bind_interrupts, dma, peripherals};
@@ -63,6 +64,7 @@ async fn main(_spawner: Spawner) {
     let mut dma_buf = [0u32; RAW_BUF_LEN];
     let mut raw = [0u32; RAW_BUF_LEN];
     let mut samples = [0i32; RAW_BUF_LEN];
+    let mut slot = RingBufferTableSlot::new();
 
     let mut mdf = Mdf::new(
         p.MDF1,
@@ -73,6 +75,7 @@ async fn main(_spawner: Spawner) {
         p.GPDMA1_CH0,
         Irqs,
         &mut dma_buf,
+        &mut slot,
     );
 
     info!(

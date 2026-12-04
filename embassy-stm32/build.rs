@@ -3386,73 +3386,6 @@ fn main() {
         }
     });
 
-    // Generate per-channel ringbuffer table statics and lookup function.
-    let mut ringbuffer_statics = TokenStream::new();
-    let mut ringbuffer_arms = TokenStream::new();
-
-    // Memory regions that hold the descriptor tables of DMA controllers whose
-    // access is restricted (stm32-data `dma_memory_regions`), so that
-    // `gen_memory_x` can emit the matching linker region and section.
-    let mut dma_table_regions: BTreeSet<&str> = BTreeSet::new();
-    let default_ram = get_memory_range(memory, MemoryRegionKind::Ram);
-
-    for ch in METADATA.dma_channels.iter() {
-        let dma_peri = peripheral_map.get(ch.dma).unwrap().0;
-        let bi = dma_peri.registers.as_ref().unwrap();
-        if bi.kind == "gpdma" || bi.kind == "lpdma" {
-            let ch_name = format_ident!("{}", ch.name);
-            let static_name = format_ident!("_RINGBUFFER_TABLE_{}", ch.name);
-
-            // A controller with restricted memory access must find its
-            // descriptor in a region it can reach: LPDMA1 on U5 can only
-            // access SRAM4, for instance, so a table in the default RAM
-            // layout would hard fault. Put the table in the first allowed
-            // region that the default RAM layout does not already cover;
-            // `gen_memory_x` emits the section rule that places it there.
-            let section = dma_peri
-                .dma_memory_regions
-                .and_then(|regions| {
-                    regions.iter().copied().find(|region| {
-                        memory.iter().any(|m| {
-                            m.name == *region
-                                && m.kind == MemoryRegionKind::Ram
-                                && !(m.address >= default_ram.0 && m.address + m.size <= default_ram.0 + default_ram.1)
-                        })
-                    })
-                })
-                .map(|region| {
-                    dma_table_regions.insert(region);
-                    format!(".{}", region.to_ascii_lowercase())
-                });
-
-            let section_attr = section.map_or_else(TokenStream::new, |section| {
-                quote! { #[unsafe(link_section = #section)] }
-            });
-
-            ringbuffer_statics.extend(quote! {
-                #section_attr
-                static #static_name: crate::dma::RingbufferTableSlot = crate::dma::RingbufferTableSlot::new();
-            });
-
-            ringbuffer_arms.extend(quote! {
-                DmaChannel::#ch_name => #static_name.get_mut(),
-            });
-        }
-    }
-
-    g.extend(quote! {
-        #[cfg(any(gpdma, lpdma))]
-        #[allow(unused)]
-        pub(crate) unsafe fn ringbuffer_table(channel: DmaChannel) -> &'static mut core::mem::MaybeUninit<crate::dma::Table<crate::dma::LinearItem, 1>> {
-            #ringbuffer_statics
-            match channel {
-                #ringbuffer_arms
-                #[allow(unreachable_patterns)]
-                _ => unreachable!(),
-            }
-        }
-    });
-
     // ========
     // Generate gpio_block() function
 
@@ -3719,23 +3652,8 @@ fn main() {
     println!("cargo:rerun-if-changed=src/dfsdm/codegen.rs");
 
     if cfg!(feature = "memory-x") {
-        gen_memory_x(memory, out_dir, &dma_table_regions);
+        gen_memory_x(memory, out_dir);
         println!("cargo:rustc-link-search={}", out_dir.display());
-    } else {
-        // Without `memory-x` the linker script is the user's to write: spell
-        // out what their `memory.x` needs for restricted DMA controllers to
-        // find their descriptor tables.
-        for region in &dma_table_regions {
-            let m = memory.iter().find(|m| m.name == *region).unwrap();
-            let section = format!(".{}", region.to_ascii_lowercase());
-            println!(
-                "cargo:warning=embassy-stm32: DMA descriptor tables must be placed in {region} (0x{:08x}..0x{:08x}), but the `memory-x` feature is off; add to memory.x: `{region} : ORIGIN = 0x{:08x}, LENGTH = {}K` in MEMORY and `SECTIONS {{ {section} (NOLOAD) : {{ *({section}) *({section}.*) }} > {region} }}`",
-                m.address,
-                m.address + m.size,
-                m.address,
-                m.size / 1024,
-            );
-        }
     }
 }
 
@@ -3823,11 +3741,13 @@ fn rustfmt(path: impl AsRef<Path>) {
     }
 }
 
-fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path, dma_table_regions: &BTreeSet<&str>) {
+fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path) {
     let mut memory_x = String::new();
 
     let flash = get_memory_range(memory, MemoryRegionKind::Flash);
     let ram = get_memory_range(memory, MemoryRegionKind::Ram);
+    let flash_end = flash.0 + flash.1;
+    let ram_end = ram.0 + ram.1;
 
     write!(memory_x, "MEMORY\n{{\n").unwrap();
     writeln!(
@@ -3847,12 +3767,20 @@ fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path, dma_table_regions: &BTr
     )
     .unwrap();
 
-    // Regions that hold the descriptor tables of DMA controllers whose access
-    // is restricted (stm32-data `dma_memory_regions`), e.g. SRAM4 for U5
-    // LPDMA1. They sit outside the default RAM layout, so they need a memory
-    // region of their own here.
-    for region in dma_table_regions {
-        let m = memory.iter().find(|m| m.name == *region).unwrap();
+    // Regions not absorbed into the FLASH or RAM blocks above — either their
+    // kind isn't flash/ram, or they're same-kind but discontiguous from the
+    // chosen block (e.g. SRAM4, BKPSRAM). They sit outside the default
+    // layout, so they get a memory region of their own here.
+    let other: Vec<&MemoryRegion> = memory
+        .iter()
+        .filter(|m| m.size != 0)
+        .filter(|m| mem_filter(METADATA.name, m.name))
+        .filter(|m| {
+            let end = m.address + m.size;
+            !(m.address >= flash.0 && end <= flash_end) && !(m.address >= ram.0 && end <= ram_end)
+        })
+        .collect();
+    for m in &other {
         writeln!(
             memory_x,
             "    {:<7} : ORIGIN = 0x{:08x}, LENGTH = {:>4}K /* {} */",
@@ -3865,17 +3793,17 @@ fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path, dma_table_regions: &BTr
     }
     write!(memory_x, "}}\n").unwrap();
 
-    // Sections collecting those descriptor tables (and anything else the user
-    // links there) in the regions above. NOLOAD: the tables are `MaybeUninit`
-    // and written before the DMA controller reads them.
-    if !dma_table_regions.is_empty() {
+    // NOLOAD sections collecting anything the user links into those regions
+    // (e.g. `#[link_section]` DMA descriptor tables).
+    if !other.is_empty() {
         write!(memory_x, "\nSECTIONS\n{{\n").unwrap();
-        for region in dma_table_regions {
-            let section = format!(".{}", region.to_ascii_lowercase());
+        for m in &other {
+            let section = format!(".{}", m.name.to_ascii_lowercase());
             writeln!(memory_x, "    {section} (NOLOAD) : {{").unwrap();
             write!(
                 memory_x,
-                "        *({section})\n        *({section}.*)\n    }} > {region}\n"
+                "        *({section})\n        *({section}.*)\n    }} > {}\n",
+                m.name
             )
             .unwrap();
         }

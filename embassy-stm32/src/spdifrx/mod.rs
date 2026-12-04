@@ -7,7 +7,7 @@ use core::marker::PhantomData;
 use embassy_sync::waitqueue::AtomicWaker;
 
 pub use crate::dma::word;
-use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, TransferOptions};
+use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, RingBufferTableSlot, TransferOptions};
 use crate::gpio::{AfType, Flex, Pull};
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac::spdifrx::Spdifrx as Regs;
@@ -130,6 +130,7 @@ impl<'d, T: Instance> Spdifrx<'d, T> {
         + interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'd,
         data_dma_buf: &'d mut [u32],
+        slot: &'d mut RingBufferTableSlot,
     ) -> Self
     where
         D: Dma<T>,
@@ -145,6 +146,7 @@ impl<'d, T: Instance> Spdifrx<'d, T> {
                 dr_request,
                 dr_address(regs),
                 data_dma_buf,
+                slot,
                 Self::dma_opts(),
             )
         };

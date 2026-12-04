@@ -6,6 +6,7 @@
 use defmt::*;
 use defmt_rtt as _; // global logger
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::time::khz;
 use embassy_stm32::{Config, adf, bind_interrupts, dma, gpio, peripherals, timer};
 use panic_probe as _;
@@ -18,6 +19,8 @@ use panic_probe as _;
 /// `.sram4` to the SRAM4 region.
 #[unsafe(link_section = ".sram4.dma_buf")]
 static mut DMA_BUF: [u32; 1024] = [0; 1024];
+#[unsafe(link_section = ".sram4.dma_buf")]
+static mut SLOT: RingBufferTableSlot = RingBufferTableSlot::new();
 
 bind_interrupts!(struct Irqs {
     ADF1 => adf::InterruptHandler<peripherals::ADF1>;
@@ -54,6 +57,7 @@ async fn main(_spawner: Spawner) {
     // The section is NOLOAD, so the buffer starts out undefined; the ring
     // buffer indices are set up by the driver before the transfer starts.
     let dma_buf = unsafe { &mut *core::ptr::addr_of_mut!(DMA_BUF) };
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(SLOT) };
 
     let mut adf_config = adf::Config::default();
     let adf_freq = embassy_stm32::rcc::frequency::<peripherals::ADF1>().0;
@@ -61,7 +65,7 @@ async fn main(_spawner: Spawner) {
     adf_config.clock.procdiv = 0;
     adf_config.clock.cckdiv = embassy_stm32::pac::adf::vals::Cckdiv::Div2;
     adf_config.sitf.mode = embassy_stm32::pac::adf::vals::Sitfmod::MasterSpi;
-    let mut mic = adf::Adf::new(p.ADF1, adf_config, p.PE9, p.PE10, p.LPDMA1_CH0, Irqs, dma_buf);
+    let mut mic = adf::Adf::new(p.ADF1, adf_config, p.PE9, p.PE10, p.LPDMA1_CH0, Irqs, dma_buf, slot);
 
     let led_pin = timer::simple_pwm::PwmPin::new(p.PB7, gpio::OutputType::PushPull);
     let mut timer =

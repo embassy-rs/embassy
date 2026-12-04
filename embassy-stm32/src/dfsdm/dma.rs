@@ -2,7 +2,7 @@
 //! converted samples via DMA.
 
 use super::*;
-use crate::dma::{Channel, ReadableRingBuffer, RingBufferError};
+use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, RingBufferTableSlot};
 use crate::interrupt::typelevel::Binding;
 use crate::rcc::WakeGuard;
 
@@ -47,8 +47,9 @@ where
         dma: Peri<'e, D>,
         irq: impl Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'e,
         dma_buf: &'e mut [u32],
+        slot: &'e mut RingBufferTableSlot,
     ) -> RingBufferedFilter<'e, T, M, RegDma> {
-        let mut buf = RingBufferedFilter::<T, M, RegDma>::new_inner(self, dma, irq, dma_buf);
+        let mut buf = RingBufferedFilter::<T, M, RegDma>::new_inner(self, dma, irq, dma_buf, slot);
         buf.ring_buf.set_alignment(1);
         buf
     }
@@ -65,9 +66,10 @@ where
         dma: Peri<'e, D>,
         irq: impl Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'e,
         dma_buf: &'e mut [u32],
+        slot: &'e mut RingBufferTableSlot,
     ) -> RingBufferedFilter<'e, T, M, InjDma> {
         let alignment = self.assigned_count();
-        let mut buf = RingBufferedFilter::<T, M, InjDma>::new_inner(self, dma, irq, dma_buf);
+        let mut buf = RingBufferedFilter::<T, M, InjDma>::new_inner(self, dma, irq, dma_buf, slot);
         buf.ring_buf.set_alignment(alignment);
         buf
     }
@@ -89,6 +91,7 @@ where
         dma: Peri<'e, D>,
         irq: impl Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'e,
         dma_buf: &'e mut [u32],
+        slot: &'e mut RingBufferTableSlot,
     ) -> RingBufferedFilter<'e, T, M, DMODE> {
         let opts = Default::default();
 
@@ -101,8 +104,16 @@ where
         // data register (RDATAR or JDATAR), which is a valid DMA source. The register
         // is memory-mapped and remains accessible for the lifetime of the filter.
         let request = dma.request();
-        let ring_buf =
-            unsafe { ReadableRingBuffer::new(Channel::new(dma, irq), request, filter.data_register(), dma_buf, opts) };
+        let ring_buf = unsafe {
+            ReadableRingBuffer::new(
+                Channel::new(dma, irq),
+                request,
+                filter.data_register(),
+                dma_buf,
+                slot,
+                opts,
+            )
+        };
 
         RingBufferedFilter {
             _dma_marker: PhantomData,

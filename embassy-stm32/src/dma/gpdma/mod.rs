@@ -1,8 +1,6 @@
 #![macro_use]
 
-use core::cell::UnsafeCell;
 use core::future::Future;
-use core::mem::MaybeUninit;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicUsize, Ordering, compiler_fence, fence};
 use core::task::{Context, Poll};
@@ -19,7 +17,6 @@ use pac::lpdma::{Channel as BaseChannel, Lpdma as BaseRegs, vals};
 use super::word::{Word, WordSize};
 use super::{Channel, Dir, Request, STATE};
 use crate::_generated::DmaChannel;
-use crate::dma::LinearItem;
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac;
 use crate::rcc::WakeGuard;
@@ -30,29 +27,6 @@ pub mod ringbuffered;
 pub mod two_d;
 
 pub use vals::Pam as Packing;
-
-/// Per-channel static storage for the GPDMA linked-list descriptor used by
-/// ringbuffers.  `Table<LinearItem, 1>` is 24 bytes.
-pub(crate) struct RingbufferTableSlot {
-    inner: UnsafeCell<MaybeUninit<Table<LinearItem, 1>>>,
-}
-
-unsafe impl Sync for RingbufferTableSlot {}
-
-impl RingbufferTableSlot {
-    pub const fn new() -> Self {
-        Self {
-            inner: UnsafeCell::new(MaybeUninit::uninit()),
-        }
-    }
-
-    /// # Safety
-    /// The caller must ensure this is the only live mutable access.
-    #[inline]
-    pub unsafe fn get_mut(&self) -> &'static mut MaybeUninit<Table<LinearItem, 1>> {
-        &mut *self.inner.get()
-    }
-}
 
 pub(crate) enum DmaInfo {
     #[cfg(gpdma)]

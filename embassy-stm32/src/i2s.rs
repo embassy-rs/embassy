@@ -6,7 +6,9 @@ use embassy_futures::join::join;
 use stm32_metapac::spi::vals;
 
 use crate::Peri;
-use crate::dma::{ChannelAndRequest, ReadableRingBuffer, RingBufferError, TransferOptions, WritableRingBuffer};
+use crate::dma::{
+    ChannelAndRequest, ReadableRingBuffer, RingBufferError, RingBufferTableSlot, TransferOptions, WritableRingBuffer,
+};
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::mode::Async;
 use crate::pac::spi::Spi as Regs;
@@ -254,6 +256,7 @@ impl<'d, W: Word> I2S<'d, W> {
         txdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         txdma_buf: &'d mut [W],
+        txdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -265,7 +268,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf)),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
             None,
             config,
             Function::Transmit,
@@ -281,6 +284,7 @@ impl<'d, W: Word> I2S<'d, W> {
         txdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         txdma_buf: &'d mut [W],
+        txdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -292,7 +296,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             None,
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf)),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
             None,
             config,
             Function::Transmit,
@@ -309,6 +313,7 @@ impl<'d, W: Word> I2S<'d, W> {
         rxdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         rxdma_buf: &'d mut [W],
+        rxdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -321,7 +326,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
             None,
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
             config,
             Function::Receive,
         )
@@ -336,6 +341,7 @@ impl<'d, W: Word> I2S<'d, W> {
         rxdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         rxdma_buf: &'d mut [W],
+        rxdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -348,7 +354,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ck,
             None,
             None,
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
             config,
             Function::Receive,
         )
@@ -365,11 +371,13 @@ impl<'d, W: Word> I2S<'d, W> {
         mck: Peri<'d, if_afio!(impl MckPin<T, A>)>,
         txdma: Peri<'d, D1>,
         txdma_buf: &'d mut [W],
+        txdma_slot: &'d mut RingBufferTableSlot,
         rxdma: Peri<'d, D2>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
         + crate::interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
         rxdma_buf: &'d mut [W],
+        rxdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -380,8 +388,8 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf)),
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf)),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
             config,
             Function::Transmit,
         )
@@ -398,11 +406,13 @@ impl<'d, W: Word> I2S<'d, W> {
         mck: Peri<'d, if_afio!(impl MckPin<T, A>)>,
         txdma: Peri<'d, D1>,
         txdma_buf: &'d mut [W],
+        txdma_slot: &'d mut RingBufferTableSlot,
         rxdma: Peri<'d, D2>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
         + crate::interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
         rxdma_buf: &'d mut [W],
+        rxdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -412,8 +422,8 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf)),
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf)),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
             config,
             Function::FullDuplex,
         )
@@ -429,11 +439,13 @@ impl<'d, W: Word> I2S<'d, W> {
         ck: Peri<'d, if_afio!(impl CkPin<T, A>)>,
         txdma: Peri<'d, D1>,
         txdma_buf: &'d mut [W],
+        txdma_slot: &'d mut RingBufferTableSlot,
         rxdma: Peri<'d, D2>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
         + crate::interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
         rxdma_buf: &'d mut [W],
+        rxdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -443,8 +455,8 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             None,
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf)),
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf)),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
             config,
             Function::FullDuplex,
         )
@@ -640,8 +652,8 @@ impl<'d, W: Word> I2S<'d, W> {
         ws: Peri<'d, if_afio!(impl WsPin<T, A>)>,
         ck: Peri<'d, if_afio!(impl CkPin<T, A>)>,
         mck: Option<Flex<'d>>,
-        txdma: Option<(ChannelAndRequest<'d>, &'d mut [W])>,
-        rxdma: Option<(ChannelAndRequest<'d>, &'d mut [W])>,
+        txdma: Option<(ChannelAndRequest<'d>, &'d mut [W], &'d mut RingBufferTableSlot)>,
+        rxdma: Option<(ChannelAndRequest<'d>, &'d mut [W], &'d mut RingBufferTableSlot)>,
         config: Config,
         function: Function,
     ) -> Self {
@@ -798,11 +810,12 @@ impl<'d, W: Word> I2S<'d, W> {
             _ws: new_pin!(ws, AfType::output(OutputType::PushPull, config.gpio_speed)),
             _ck: new_pin!(ck, AfType::output(OutputType::PushPull, config.gpio_speed)),
             _mck: mck.map(|w| w),
-            tx_ring_buffer: txdma.map(|(ch, buf)| unsafe {
-                WritableRingBuffer::new(ch.channel, ch.request, regs.tx_ptr() as *mut W, buf, opts)
+            tx_ring_buffer: txdma.map(|(ch, buf, slot)| unsafe {
+                WritableRingBuffer::new(ch.channel, ch.request, regs.tx_ptr() as *mut W, buf, slot, opts)
             }),
-            rx_ring_buffer: rxdma.map(|(ch, buf)| unsafe {
-                let mut rb = ReadableRingBuffer::new(ch.channel, ch.request, regs_rx.rx_ptr() as *mut W, buf, opts);
+            rx_ring_buffer: rxdma.map(|(ch, buf, slot)| unsafe {
+                let mut rb =
+                    ReadableRingBuffer::new(ch.channel, ch.request, regs_rx.rx_ptr() as *mut W, buf, slot, opts);
                 rb.set_alignment(frame_words);
                 rb
             }),

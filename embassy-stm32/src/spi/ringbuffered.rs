@@ -8,7 +8,7 @@ use embassy_embedded_hal::SetConfig;
 use embassy_futures::select::select;
 use embedded_io_async::ReadReady;
 
-use crate::dma::{ReadableRingBuffer, RingBufferError};
+use crate::dma::{ReadableRingBuffer, RingBufferError, RingBufferTableSlot};
 use crate::gpio::Flex;
 use crate::mode::Async;
 use crate::rcc::MaybeWakeGuard;
@@ -77,7 +77,11 @@ impl<'d> Spi<'d, Async, Slave> {
     /// Turn the `Spi` into a buffered spi which can continuously receive in the background
     /// without the possibility of losing bytes. The `dma_buf` is a buffer registered to the
     /// DMA controller, and must be large enough to prevent overflows.
-    pub fn into_ring_buffered<W: Word>(mut self, dma_buf: &'d mut [W]) -> RingBufferedSpiRx<'d, W> {
+    pub fn into_ring_buffered<W: Word>(
+        mut self,
+        dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
+    ) -> RingBufferedSpiRx<'d, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);
 
         self.info.regs.cr1().modify(|w| {
@@ -99,7 +103,8 @@ impl<'d> Spi<'d, Async, Slave> {
         let kernel_clock = self.kernel_clock;
         #[cfg(feature = "low-power")]
         let kernel_clock_survives_stop = self.kernel_clock_survives_stop;
-        let ring_buf = unsafe { ReadableRingBuffer::new(rx_dma, request, info.regs.rx_ptr::<W>(), dma_buf, opts) };
+        let ring_buf =
+            unsafe { ReadableRingBuffer::new(rx_dma, request, info.regs.rx_ptr::<W>(), dma_buf, slot, opts) };
         let sck = unsafe { self._sck.as_ref().map(|x| x.clone_unchecked()) };
         let mosi = unsafe { self._mosi.as_ref().map(|x| x.clone_unchecked()) };
         let miso = unsafe { self._miso.as_ref().map(|x| x.clone_unchecked()) };

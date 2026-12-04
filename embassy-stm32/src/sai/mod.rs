@@ -7,7 +7,10 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::atomic::AtomicDecrement;
 pub use crate::dma::word;
-use crate::dma::{self, Channel, ReadableRingBuffer, Request, RingBufferError, TransferOptions, WritableRingBuffer};
+use crate::dma::{
+    self, Channel, ReadableRingBuffer, Request, RingBufferError, RingBufferTableSlot, TransferOptions,
+    WritableRingBuffer,
+};
 use crate::gpio::{AfType, Flex, OutputType, Pull, Speed};
 pub use crate::pac::sai::vals::Mckdiv as MasterClockDivider;
 use crate::pac::sai::{Sai as Regs, vals};
@@ -472,6 +475,7 @@ fn get_ring_buffer<'d, T: Instance, W: word::Word>(
     dma_buf: &'d mut [W],
     request: Request,
     sub_block: WhichSubBlock,
+    slot: &'d mut RingBufferTableSlot,
     tx_rx: TxRx,
 ) -> RingBuffer<'d, W> {
     let opts = TransferOptions {
@@ -481,10 +485,24 @@ fn get_ring_buffer<'d, T: Instance, W: word::Word>(
     };
     match tx_rx {
         TxRx::Transmitter => RingBuffer::Writable(unsafe {
-            WritableRingBuffer::new(dma, request, dr(T::info().regs, sub_block) as *mut W, dma_buf, opts)
+            WritableRingBuffer::new(
+                dma,
+                request,
+                dr(T::info().regs, sub_block) as *mut W,
+                dma_buf,
+                slot,
+                opts,
+            )
         }),
         TxRx::Receiver => RingBuffer::Readable(unsafe {
-            ReadableRingBuffer::new(dma, request, dr(T::info().regs, sub_block) as *mut W, dma_buf, opts)
+            ReadableRingBuffer::new(
+                dma,
+                request,
+                dr(T::info().regs, sub_block) as *mut W,
+                dma_buf,
+                slot,
+                opts,
+            )
         }),
     }
 }
@@ -572,12 +590,13 @@ impl<'d, W: word::Word> Sai<'d, W> {
         dma: Peri<'d, D>,
         _irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         let (_sd_af_type, ck_af_type) = get_af_types(config.mode, config.tx_rx);
         set_as_af!(mclk, ck_af_type).persist();
 
-        Self::new_asynchronous(peri, sck, sd, fs, dma, _irq, dma_buf, config)
+        Self::new_asynchronous(peri, sck, sd, fs, dma, _irq, dma_buf, slot, config)
     }
 
     /// Create a new SAI driver in asynchronous mode without MCLK.
@@ -591,6 +610,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         let peri = peri.take();
@@ -607,7 +627,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
             None,
             new_pin!(sd, sd_af_type),
             new_pin!(fs, ck_af_type),
-            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, config.tx_rx),
+            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, slot, config.tx_rx),
             config,
         )
     }
@@ -621,6 +641,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
         mut config: Config,
     ) -> Self {
         update_synchronous_config(&mut config);
@@ -639,7 +660,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
             None,
             new_pin!(sd, sd_af_type),
             None,
-            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, config.tx_rx),
+            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, slot, config.tx_rx),
             config,
         )
     }
