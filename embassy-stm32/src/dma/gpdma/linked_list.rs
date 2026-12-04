@@ -15,6 +15,7 @@ use stm32_metapac::lpdma::vals::Swreq;
 use crate::dma::word::{Word, WordSize};
 use crate::dma::{Dir, Request};
 
+/// Storage for the DMA linked-list of linear items.
 pub type LinearTableSlot<const N: usize> = MaybeUninit<Table<LinearItem, N>>;
 
 /// The mode in which to run the linked list.
