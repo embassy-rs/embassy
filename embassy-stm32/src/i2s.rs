@@ -256,7 +256,7 @@ impl<'d, W: Word> I2S<'d, W> {
         txdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         txdma_buf: &'d mut [W],
-        txdma_slot: &mut RingBufferTableSlot,
+        txdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -284,7 +284,7 @@ impl<'d, W: Word> I2S<'d, W> {
         txdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         txdma_buf: &'d mut [W],
-        txdma_slot: &mut RingBufferTableSlot,
+        txdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -313,7 +313,7 @@ impl<'d, W: Word> I2S<'d, W> {
         rxdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         rxdma_buf: &'d mut [W],
-        rxdma_slot: &mut RingBufferTableSlot,
+        rxdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -341,7 +341,7 @@ impl<'d, W: Word> I2S<'d, W> {
         rxdma: Peri<'d, D1>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>> + 'd,
         rxdma_buf: &'d mut [W],
-        rxdma_slot: &mut RingBufferTableSlot,
+        rxdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -371,13 +371,13 @@ impl<'d, W: Word> I2S<'d, W> {
         mck: Peri<'d, if_afio!(impl MckPin<T, A>)>,
         txdma: Peri<'d, D1>,
         txdma_buf: &'d mut [W],
-        txdma_slot: &mut RingBufferTableSlot,
+        txdma_slot: &'d mut RingBufferTableSlot,
         rxdma: Peri<'d, D2>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
         + crate::interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
         rxdma_buf: &'d mut [W],
-        rxdma_slot: &mut RingBufferTableSlot,
+        rxdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -406,13 +406,13 @@ impl<'d, W: Word> I2S<'d, W> {
         mck: Peri<'d, if_afio!(impl MckPin<T, A>)>,
         txdma: Peri<'d, D1>,
         txdma_buf: &'d mut [W],
-        txdma_slot: &mut RingBufferTableSlot,
+        txdma_slot: &'d mut RingBufferTableSlot,
         rxdma: Peri<'d, D2>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
         + crate::interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
         rxdma_buf: &'d mut [W],
-        rxdma_slot: &mut RingBufferTableSlot,
+        rxdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -439,13 +439,13 @@ impl<'d, W: Word> I2S<'d, W> {
         ck: Peri<'d, if_afio!(impl CkPin<T, A>)>,
         txdma: Peri<'d, D1>,
         txdma_buf: &'d mut [W],
-        txdma_slot: &mut RingBufferTableSlot,
+        txdma_slot: &'d mut RingBufferTableSlot,
         rxdma: Peri<'d, D2>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
         + crate::interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
         rxdma_buf: &'d mut [W],
-        rxdma_slot: &mut RingBufferTableSlot,
+        rxdma_slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         Self::new_inner(
@@ -652,8 +652,8 @@ impl<'d, W: Word> I2S<'d, W> {
         ws: Peri<'d, if_afio!(impl WsPin<T, A>)>,
         ck: Peri<'d, if_afio!(impl CkPin<T, A>)>,
         mck: Option<Flex<'d>>,
-        txdma: Option<(ChannelAndRequest<'d>, &'d mut [W], &mut RingBufferTableSlot)>,
-        rxdma: Option<(ChannelAndRequest<'d>, &'d mut [W], &mut RingBufferTableSlot)>,
+        txdma: Option<(ChannelAndRequest<'d>, &'d mut [W], &'d mut RingBufferTableSlot)>,
+        rxdma: Option<(ChannelAndRequest<'d>, &'d mut [W], &'d mut RingBufferTableSlot)>,
         config: Config,
         function: Function,
     ) -> Self {

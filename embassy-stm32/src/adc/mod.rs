@@ -1147,7 +1147,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         self,
         dma: Peri<'a, D>,
         dma_buf: &'a mut [u16],
-        slot: &mut RingBufferTableSlot,
+        slot: &'a mut RingBufferTableSlot,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'a,
         sequence: impl ExactSizeIterator<Item = (BorrowedAdcChannel<'ch, T>, SampleTimeOf<T>)>,
         trigger: Option<RegularAdcTrigger<T>>,

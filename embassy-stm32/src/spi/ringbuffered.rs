@@ -80,7 +80,7 @@ impl<'d> Spi<'d, Async, Slave> {
     pub fn into_ring_buffered<W: Word>(
         mut self,
         dma_buf: &'d mut [W],
-        slot: &mut RingBufferTableSlot,
+        slot: &'d mut RingBufferTableSlot,
     ) -> RingBufferedSpiRx<'d, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);
 

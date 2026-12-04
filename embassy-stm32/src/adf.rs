@@ -6,7 +6,7 @@ use embassy_hal_internal::PeripheralType;
 
 use crate::dflt::{Acqmod, Cckdir, Cicmod, Ckgmod, Datsrc, Rxfifo};
 pub use crate::dflt::{ClockConfig, FilterConfig, SitfConfig, sample_from_dma_word, samples_from_dma_words};
-use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, TransferOptions};
+use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, RingBufferTableSlot, TransferOptions};
 use crate::gpio::{AfType, OutputType, Pull, Speed};
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac::adf::Adf as Regs;
@@ -89,7 +89,7 @@ impl<'d, T: Instance> Adf<'d, T> {
         + interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'd,
         dma_buf: &'d mut [u32],
-        slot: &mut RingBufferTableSlot,
+        slot: &'d mut RingBufferTableSlot,
     ) -> Self
     where
         D: RxDma<T, Flt0>,

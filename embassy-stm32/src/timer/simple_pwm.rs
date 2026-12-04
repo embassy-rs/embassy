@@ -184,7 +184,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
         mut self,
         tx_dma: Peri<'d, D>,
         dma_buf: &'d mut [W],
-        slot: &mut RingBufferTableSlot,
+        slot: &'d mut RingBufferTableSlot,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
     ) -> RingBufferedPwmChannel<'d, T, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);

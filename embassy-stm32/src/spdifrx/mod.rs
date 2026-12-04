@@ -130,7 +130,7 @@ impl<'d, T: Instance> Spdifrx<'d, T> {
         + interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'd,
         data_dma_buf: &'d mut [u32],
-        slot: &mut RingBufferTableSlot,
+        slot: &'d mut RingBufferTableSlot,
     ) -> Self
     where
         D: Dma<T>,

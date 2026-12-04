@@ -30,7 +30,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         dma: Peri<'d, D>,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [u16],
-        slot: &mut RingBufferTableSlot,
+        slot: &'d mut RingBufferTableSlot,
         sequence_len: usize,
     ) -> Self {
         let opts = Default::default();

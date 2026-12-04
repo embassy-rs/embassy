@@ -115,7 +115,7 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
         request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
-        slot: &mut RingBufferTableSlot,
+        slot: &'a mut RingBufferTableSlot,
         mut options: TransferOptions,
     ) -> Self {
         options.half_transfer_ir = true;
@@ -291,7 +291,7 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
-        slot: &mut RingBufferTableSlot,
+        slot: &'a mut RingBufferTableSlot,
         mut options: TransferOptions,
     ) -> Self {
         options.half_transfer_ir = true;

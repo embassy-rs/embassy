@@ -113,7 +113,7 @@ impl<'d> UartRx<'d, Async> {
     pub fn into_ring_buffered<W: UsartWord>(
         mut self,
         dma_buf: &'d mut [W],
-        slot: &mut RingBufferTableSlot,
+        slot: &'d mut RingBufferTableSlot,
     ) -> RingBufferedUartRx<'d, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);
 

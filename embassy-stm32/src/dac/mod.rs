@@ -281,7 +281,7 @@ impl<'d> DacChannel<'d, Async> {
     pub fn into_ring_buffered<W: Word>(
         self,
         dma_buf: &'d mut [W],
-        slot: &mut RingBufferTableSlot,
+        slot: &'d mut RingBufferTableSlot,
     ) -> RingBufferedDacChannel<'d, W> {
         let info = self.info;
         let state = self.state;

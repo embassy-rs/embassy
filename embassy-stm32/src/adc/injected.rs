@@ -205,7 +205,7 @@ where
         self,
         dma: crate::Peri<'a, D>,
         dma_buf: &'a mut [u16],
-        slot: &mut RingBufferTableSlot,
+        slot: &'a mut RingBufferTableSlot,
         _irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'a
         + crate::interrupt::typelevel::Binding<T::Interrupt, IM::Handler<T>>

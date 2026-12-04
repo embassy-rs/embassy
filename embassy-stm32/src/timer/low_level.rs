@@ -1135,7 +1135,7 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'a,
         channel: Channel,
         dma_buf: &'a mut [W],
-        slot: &mut RingBufferTableSlot,
+        slot: &'a mut RingBufferTableSlot,
     ) -> WritableRingBuffer<'a, W> {
         #[allow(clippy::let_unit_value)] // eg. stm32f334
         let req = dma.request();

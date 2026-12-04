@@ -59,7 +59,7 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
         _request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
-        _slot: &mut RingBufferTableSlot,
+        _slot: &'a mut RingBufferTableSlot,
         mut options: TransferOptions,
     ) -> Self {
         let mut channel: Channel<'a> = channel.into();
@@ -233,7 +233,7 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         _request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
-        _slot: &mut RingBufferTableSlot,
+        _slot: &'a mut RingBufferTableSlot,
         mut options: TransferOptions,
     ) -> Self {
         let mut channel: Channel<'a> = channel.into();

@@ -475,7 +475,7 @@ fn get_ring_buffer<'d, T: Instance, W: word::Word>(
     dma_buf: &'d mut [W],
     request: Request,
     sub_block: WhichSubBlock,
-    slot: &mut RingBufferTableSlot,
+    slot: &'d mut RingBufferTableSlot,
     tx_rx: TxRx,
 ) -> RingBuffer<'d, W> {
     let opts = TransferOptions {
@@ -590,7 +590,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         dma: Peri<'d, D>,
         _irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [W],
-        slot: &mut RingBufferTableSlot,
+        slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         let (_sd_af_type, ck_af_type) = get_af_types(config.mode, config.tx_rx);
@@ -610,7 +610,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [W],
-        slot: &mut RingBufferTableSlot,
+        slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         let peri = peri.take();
@@ -641,7 +641,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [W],
-        slot: &mut RingBufferTableSlot,
+        slot: &'d mut RingBufferTableSlot,
         mut config: Config,
     ) -> Self {
         update_synchronous_config(&mut config);
