@@ -3732,6 +3732,8 @@ fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path) {
 
     let flash = get_memory_range(memory, MemoryRegionKind::Flash);
     let ram = get_memory_range(memory, MemoryRegionKind::Ram);
+    let flash_end = flash.0 + flash.1;
+    let ram_end = ram.0 + ram.1;
 
     write!(memory_x, "MEMORY\n{{\n").unwrap();
     writeln!(
@@ -3750,7 +3752,49 @@ fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path) {
         ram.2
     )
     .unwrap();
-    write!(memory_x, "}}").unwrap();
+
+    // Regions not absorbed into the FLASH or RAM blocks above — either their
+    // kind isn't flash/ram, or they're same-kind but discontiguous from the
+    // chosen block (e.g. SRAM4, BKPSRAM). They sit outside the default
+    // layout, so they get a memory region of their own here.
+    let other: Vec<&MemoryRegion> = memory
+        .iter()
+        .filter(|m| m.size != 0)
+        .filter(|m| mem_filter(METADATA.name, m.name))
+        .filter(|m| {
+            let end = m.address + m.size;
+            !(m.address >= flash.0 && end <= flash_end) && !(m.address >= ram.0 && end <= ram_end)
+        })
+        .collect();
+    for m in &other {
+        writeln!(
+            memory_x,
+            "    {:<7} : ORIGIN = 0x{:08x}, LENGTH = {:>4}K /* {} */",
+            m.name,
+            m.address,
+            m.size / 1024,
+            m.name
+        )
+        .unwrap();
+    }
+    write!(memory_x, "}}\n").unwrap();
+
+    // NOLOAD sections collecting anything the user links into those regions
+    // (e.g. `#[link_section]` DMA descriptor tables).
+    if !other.is_empty() {
+        write!(memory_x, "\nSECTIONS\n{{\n").unwrap();
+        for m in &other {
+            let section = format!(".{}", m.name.to_ascii_lowercase());
+            writeln!(memory_x, "    {section} (NOLOAD) : {{").unwrap();
+            write!(
+                memory_x,
+                "        *({section})\n        *({section}.*)\n    }} > {}\n",
+                m.name
+            )
+            .unwrap();
+        }
+        write!(memory_x, "}}").unwrap();
+    }
 
     std::fs::write(out_dir.join("memory.x"), memory_x.as_bytes()).unwrap();
 }
