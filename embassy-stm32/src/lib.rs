@@ -205,7 +205,7 @@ pub mod dts;
 #[cfg(all(eth, not(stm32h5ef)))]
 pub mod eth;
 pub mod exti;
-#[cfg(all(flash, not(stm32h5ef)))]
+#[cfg(flash)]
 pub mod flash;
 #[cfg(fmac)]
 pub mod fmac;
