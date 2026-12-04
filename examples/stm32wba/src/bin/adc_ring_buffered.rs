@@ -21,6 +21,7 @@ use defmt_rtt as _;
 use embassy_stm32::adc::{
     Adc, AdcChannel, Calibration, Config as AdcConfig, OversamplingRatio, Resolution, RingBufferedAdc, SampleTime,
 };
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::peripherals::GPDMA1_CH1;
 use embassy_stm32::rcc::{
     AHB5Prescaler, AHBPrescaler, APBPrescaler, PllDiv, PllMul, PllPreDiv, PllSource, Sysclk, VoltageScale,
