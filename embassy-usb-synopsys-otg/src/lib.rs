@@ -2560,6 +2560,14 @@ where
             // Discard a packet that an aborted stage of the previous transfer did not read.
             self.ep_out.state.out_size.store(EP_OUT_BUFFER_EMPTY, Ordering::Release);
 
+            // Discard the data of an IN stage that the host abandoned. The core only clears EPENA
+            // once the host collects it, so the next IN stage would wait for it forever.
+            let in_index = self.ep_in.info.addr.index();
+            if self.regs.diepctl(in_index).read().epena() {
+                abort_in_endpoint(self.regs, in_index);
+                flush_tx_fifo(self.regs, self.regs.diepctl(in_index).read().txfnum());
+            }
+
             // Clear NAK to indicate we are ready to receive more data. This is the only place
             // that arms EP0 OUT for the first packet of a transfer: the status stage does
             // not arm it again.
