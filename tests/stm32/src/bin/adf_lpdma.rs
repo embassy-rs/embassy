@@ -7,6 +7,7 @@ mod common;
 use common::*;
 use defmt::assert;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::rcc::mux;
 #[cfg(feature = "stop")]
 use embassy_stm32::rcc::{StopMode, WakeGuard};
@@ -18,6 +19,8 @@ use embassy_time::{Duration, with_timeout};
 /// live in the `.sram4` section that the generated `memory.x` maps to SRAM4.
 #[unsafe(link_section = ".sram4")]
 static mut DMA_BUF: [u32; 512] = [0; 512];
+#[unsafe(link_section = ".sram4")]
+static mut SLOT: RingBufferTableSlot = RingBufferTableSlot::new();
 
 bind_interrupts!(struct Irqs {
     ADF1 => adf::InterruptHandler<peripherals::ADF1>;
@@ -43,7 +46,8 @@ async fn main(_spawner: Spawner) {
     adf_config.sitf.mode = embassy_stm32::pac::adf::vals::Sitfmod::MasterSpi;
 
     let dma_buf = unsafe { &mut *core::ptr::addr_of_mut!(DMA_BUF) };
-    let mut mic = adf::Adf::new(p.ADF1, adf_config, p.PE9, p.PE10, p.LPDMA1_CH0, Irqs, dma_buf);
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(SLOT) };
+    let mut mic = adf::Adf::new(p.ADF1, adf_config, p.PE9, p.PE10, p.LPDMA1_CH0, Irqs, dma_buf, slot);
     mic.start();
 
     // The filter produces samples from whatever the (unconnected) data pin
