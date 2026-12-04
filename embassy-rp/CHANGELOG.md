@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `SpinlockRawMutex` implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, for the new embassy-sync mutex trait.
 - PAC types no longer implement `Debug` by default.
 - Add `pac-defmt` and `pac-debug` Cargo features, which implement `defmt::Format` and `Debug` for PAC types.
+- USB host: isochronous pipes transfer one packet per request, once per service interval, instead of several packets per request as fast as possible. `request_out` no longer sends a zero-length packet on them.
+- USB host: a multi-packet bulk OUT transfer fails with `Disconnected` when the device is removed, instead of retrying forever.
+- USB host: `bus_reset` fails the transfers in progress on pipes to addressed devices, which waited forever.
+- USB host: an IN transfer fails with `BufferOverflow` when a packet doesn't fit in the buffer, instead of returning it truncated.
+- USB host: a bulk IN transfer of more than one packet fails with `Stall` when the device stalls it, instead of returning the data received so far.
+- USB host: a bulk transfer of more than one packet could fail with `BadResponse` when the task was slow to look at its progress.
 - USB device: a control transfer stage now ends when the bus is suspended, so the suspend is not missed.
 - USB device: honour `EndpointConfig::buffers >= 2` on bulk endpoints of up to 64 bytes with hardware double buffering.
 - USB device: fix control transfers with a control endpoint max packet size below 64.

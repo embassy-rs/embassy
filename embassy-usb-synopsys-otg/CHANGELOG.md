@@ -9,8 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased - ReleaseDate
 
-- Fixed: host sends a ZLP after a full-packet OUT transfer
+- Fixed: host `request_out()` sends a ZLP after a full-packet OUT transfer when `ensure_transaction_end` is set. Isochronous pipes ignore it.
 - Fixed: USB host pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
+- Fixed: host control requests without a data stage have an IN status stage, whatever their direction. Before, a control IN request with `wLength` 0 hung.
+- Fixed: the host data toggle after an IN transfer that ends with a zero-length packet. The next transfer failed with `DataToggleError`.
+- Fixed: dropping a host transfer before it completes stops it. Before, the channel kept polling and took the data of the next transfer, the interrupt handler could write into the dropped buffer, and the data toggle could get out of sync with the device.
+- Fixed: host transfers on several pipes at once could hang when the controller's request queue was full.
+- Fixed: a host IN transfer fails with `BufferOverflow` when a packet doesn't fit in the buffer, instead of returning the truncated data.
+- Fixed: host transactions are retried up to three times on transaction errors, instead of failing the transfer with `BadResponse` on the first one.
+- Fixed: host isochronous pipes transfer once per service interval, instead of in every frame, and always use DATA0.
+- Added: host control pipes fail with `Timeout` after the time set with `set_timeout()`.
 
 
 - Fixed: the host waits for a connection to be stable for 100 ms before it resets the port (USB 2.0 §7.1.7.3). Before, it reset on the first connect event, so a device that bounced while plugged in could be reset mid-bounce. A device that goes away during that 100 ms is reported as disconnected, so transfers in flight are woken.
