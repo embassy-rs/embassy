@@ -26,8 +26,8 @@ async fn adc_task(mut p: Peripherals) {
     const ADC_BUF_SIZE: usize = 1024;
     let adc_data: &mut [u16; ADC_BUF_SIZE] = singleton!(ADCDAT : [u16; ADC_BUF_SIZE] = [0u16; ADC_BUF_SIZE]).unwrap();
     let adc_data2: &mut [u16; ADC_BUF_SIZE] = singleton!(ADCDAT2 : [u16; ADC_BUF_SIZE] = [0u16; ADC_BUF_SIZE]).unwrap();
-    let slot: &mut RingBufferTableSlot = singleton!(: RingBufferTableSlot = RingBufferTableSlot::new()).unwrap();
-    let slot2: &mut RingBufferTableSlot = singleton!(: RingBufferTableSlot = RingBufferTableSlot::new()).unwrap();
+    let slot: &mut RingBufferTableSlot = singleton!(SLOT : RingBufferTableSlot = RingBufferTableSlot::new()).unwrap();
+    let slot2: &mut RingBufferTableSlot = singleton!(SLOT2 : RingBufferTableSlot = RingBufferTableSlot::new()).unwrap();
 
     let adc = Adc::new_blocking(p.ADC1, Config::default());
     let adc2 = Adc::new_blocking(p.ADC2, Config::default());
