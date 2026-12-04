@@ -204,6 +204,7 @@ where
         self,
         dma: crate::Peri<'a, D>,
         dma_buf: &'a mut [u16],
+        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot::<1>,
         _irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'a
         + crate::interrupt::typelevel::Binding<T::Interrupt, IM::Handler<T>>
@@ -255,7 +256,7 @@ where
         core::mem::forget(self);
 
         (
-            RingBufferedAdc::new(dma, _irq, dma_buf, sequence_len),
+            RingBufferedAdc::new(dma, _irq, dma_buf, slot, sequence_len),
             InjectedAdc::new(injected_sequence, mode),
         )
     }

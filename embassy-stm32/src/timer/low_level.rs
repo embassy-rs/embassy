@@ -1135,6 +1135,7 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'a,
         channel: Channel,
         dma_buf: &'a mut [W],
+        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot::<1>
     ) -> WritableRingBuffer<'a, W> {
         #[allow(clippy::let_unit_value)] // eg. stm32f334
         let req = dma.request();
@@ -1158,6 +1159,7 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
                 req,
                 self.regs_gp16().ccr(channel.index()).as_ptr() as *mut T::Word,
                 dma_buf,
+                slot,
                 dma_transfer_option,
             )
         }

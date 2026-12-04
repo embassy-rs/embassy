@@ -6,11 +6,10 @@ use core::sync::atomic::{Ordering, fence};
 use core::task::Waker;
 
 use super::{Channel, STATE, TransferOptions};
-use crate::_generated::ringbuffer_table;
 use crate::dma::gpdma::linked_list::{LinearItem, RunMode, Table};
 use crate::dma::ringbuffer::{DmaCtrl, ReadableDmaRingBuffer, WritableDmaRingBuffer};
 use crate::dma::word::Word;
-use crate::dma::{Dir, Request, RingBufferError};
+use crate::dma::{Dir, LinearTableSlot, Request, RingBufferError};
 use crate::rcc::MaybeWakeGuard;
 
 /// DmaCtrl implementation for GPDMA linked-list ring buffers.
@@ -100,12 +99,13 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
         request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
+        slot: &mut LinearTableSlot<1>,
         mut options: TransferOptions,
     ) -> Self {
         options.half_transfer_ir = true;
         options.complete_transfer_ir = true;
 
-        let table = ringbuffer_table(channel.channel).write(Table::<LinearItem, 1>::new_circular::<W, PW>(
+        let table = slot.write(Table::<LinearItem, 1>::new_circular::<W, PW>(
             request,
             peri_addr,
             buffer,
@@ -275,12 +275,13 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
+        slot: &mut LinearTableSlot::<1>,
         mut options: TransferOptions,
     ) -> Self {
         options.half_transfer_ir = true;
         options.complete_transfer_ir = true;
 
-        let table = ringbuffer_table(channel.channel).write(Table::<LinearItem, 1>::new_circular::<W, PW>(
+        let table = slot.write(Table::<LinearItem, 1>::new_circular::<W, PW>(
             request,
             peri_addr,
             buffer,

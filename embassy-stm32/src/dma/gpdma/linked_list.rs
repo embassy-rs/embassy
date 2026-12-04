@@ -13,6 +13,10 @@ use stm32_metapac::lpdma::vals::Swreq;
 use crate::dma::word::{Word, WordSize};
 use crate::dma::{Dir, Request};
 
+use core::mem::MaybeUninit;
+
+pub type LinearTableSlot<const N: usize> = MaybeUninit<Table<LinearItem, N>>;
+
 /// The mode in which to run the linked list.
 #[derive(Debug)]
 pub enum RunMode {

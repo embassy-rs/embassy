@@ -1146,6 +1146,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         self,
         dma: Peri<'a, D>,
         dma_buf: &'a mut [u16],
+        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot::<1>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'a,
         sequence: impl ExactSizeIterator<Item = (BorrowedAdcChannel<'ch, T>, SampleTimeOf<T>)>,
         trigger: Option<RegularAdcTrigger<T>>,
@@ -1165,7 +1166,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
 
         core::mem::forget(self);
 
-        RingBufferedAdc::new(dma, irq, dma_buf, sequence_len)
+        RingBufferedAdc::new(dma, irq, dma_buf, slot, sequence_len)
     }
 
     fn enable_internal(&mut self, channel: InternalChannel) {

@@ -183,6 +183,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
         mut self,
         tx_dma: Peri<'d, D>,
         dma_buf: &'d mut [W],
+        #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot::<1>,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
     ) -> RingBufferedPwmChannel<'d, T, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);
@@ -193,7 +194,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
         RingBufferedPwmChannel::new(
             unsafe { self.timer.clone_unchecked() },
             self.channel,
-            self.timer.setup_ring_buffer(tx_dma, irq, self.channel, dma_buf),
+            self.timer.setup_ring_buffer(tx_dma, irq, self.channel, dma_buf, slot),
             self.pin,
         )
     }

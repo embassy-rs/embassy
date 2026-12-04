@@ -278,7 +278,7 @@ impl<'d> DacChannel<'d, Async> {
     ///
     /// Each element of `dma_buf` holds one 8-bit sample in bits [7:0].
     /// The DMA runs in circular mode so output is uninterrupted between writes.
-    pub fn into_ring_buffered<W: Word>(self, dma_buf: &'d mut [W]) -> RingBufferedDacChannel<'d, W> {
+    pub fn into_ring_buffered<W: Word>(self, dma_buf: &'d mut [W], #[cfg(any(gpdma, lpdma))] slot: &mut crate::dma::LinearTableSlot::<1>) -> RingBufferedDacChannel<'d, W> {
         let info = self.info;
         let state = self.state;
         let idx = self.idx;
@@ -298,6 +298,7 @@ impl<'d> DacChannel<'d, Async> {
                 request,
                 W::dma_ptr(info.regs, idx),
                 W::dma_buf_mut(dma_buf),
+                slot,
                 crate::dma::TransferOptions {
                     packing: Packing::ZeroExtendOrLeftTruncate,
                     ..Default::default()
