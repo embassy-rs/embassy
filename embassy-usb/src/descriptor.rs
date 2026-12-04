@@ -1,5 +1,5 @@
 //! Utilities for writing USB descriptors.
-use embassy_usb_driver::EndpointType;
+use embassy_usb_driver::{EndpointType, Speed};
 
 use crate::driver::{EndpointAddress, EndpointConfig, EndpointInfo, EndpointInterval};
 use crate::types::{InterfaceNumber, StringIndex};
@@ -356,6 +356,13 @@ impl<'a> DescriptorWriter<'a> {
         interval: EndpointInterval,
         options: EndpointOptions,
     ) -> EndpointConfig {
+        // The host polls an isochronous endpoint with the period of its `bInterval`, a power of two.
+        // Rounded in microframes, it is the same at full speed.
+        let interval = if ep_type == EndpointType::Isochronous {
+            EndpointInterval::from_b_interval(Speed::High, ep_type, interval.high_speed_b_interval(ep_type))
+        } else {
+            interval
+        };
         let mut config = EndpointConfig::new(addr, ep_type, max_packet_size, interval);
         config.buffers = options.buffers;
         if self.high_speed && matches!(ep_type, EndpointType::Interrupt | EndpointType::Isochronous) {

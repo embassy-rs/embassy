@@ -28,7 +28,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: Later events no longer override earlier ones.
 - Fixed: Correctly work with low-speed devices over high-speed hubs.
 - Fixed: A driver created after a previous one was dropped no longer panics at start.
-- Fixed: An isochronous IN packet that the host does not poll for in the frame it was armed for is sent in the next frames, up to one service interval, and then dropped. Before, it stayed in the FIFO with the frame parity flipped, which left the FIFO and the core out of step on some cores, and the writer could wait for room in the FIFO forever.
+- Fixed: An isochronous IN packet is sent at the host's next poll, also at high speed, and dropped if the host doesn't poll for it. Before, a packet the host did not poll for in its frame stayed in the FIFO with the frame parity flipped, which left the FIFO and the core out of step on some cores, and the writer could wait for room in the FIFO forever.
 - Changed: `write_transfer` on an isochronous IN endpoint returns once the host has collected the packet, or it was dropped.
 - Changed: on isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`.
 - Fixed: An isochronous OUT endpoint receives packets in any frame. Before, it only took them in frames of the parity it was armed for, so with a service interval of an even number of frames it stopped after the first packet, and with one frame the first packet was lost half of the time.
