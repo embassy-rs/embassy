@@ -14,6 +14,9 @@ rp235xb = ["embassy-rp/rp235xb"]
 flash-fw = []
 # The board's USB port is plugged into a host running `usb-server`.
 usb = ["dep:usb-client"]
+# The board's USB port is plugged into a board running `usb-host-peer`. Only one of `usb` and
+# `usb_host` can pass, depending on what it's plugged into.
+usb-host = ["dep:usb-host-client"]
 
 [dependencies]
 teleprobe-meta = "1.1"
@@ -30,6 +33,7 @@ cyw43 = { path = "../../cyw43", features = ["defmt", "firmware-logs"] }
 cyw43-pio = { path = "../../cyw43-pio", features = ["defmt"] }
 perf-client = { path = "../perf-client" }
 usb-client = { path = "../usb-client", optional = true }
+usb-host-client = { path = "../usb-host-client", optional = true }
 
 defmt = "1.0.1"
 defmt-rtt = "1.0.0"
@@ -73,6 +77,11 @@ required-features = [ "rp2040",]
 name = "usb"
 path = "src/bin/usb.rs"
 required-features = [ "usb",]
+
+[[bin]]
+name = "usb_host"
+path = "src/bin/usb_host.rs"
+required-features = [ "usb-host",]
 
 # AON Timer is only available on RP2350
 [[bin]]
