@@ -8,8 +8,7 @@ use common::*;
 use defmt::assert;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
-#[cfg(not(feature = "not-gpdma"))]
-use embassy_stm32::dma::LinearTableSlot;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::gpio::{Input, OutputType, Pull};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::Channel;
@@ -65,15 +64,11 @@ async fn main(_spawner: Spawner) {
     ch1.enable();
 
     static mut BUF: [u16; DMA_BUF_SIZE] = [0; _];
-    #[cfg(not(feature = "not-gpdma"))]
-    static mut SLOT: LinearTableSlot<1> = LinearTableSlot::uninit();
+    static mut SLOT: RingBufferTableSlot = RingBufferTableSlot::new();
     let mut ch1: RingBufferedPwmChannel<'_, _, _> = ch1.into_ring_buffered_channel(
         tim_dma,
         unsafe { &mut BUF[..] },
-        #[cfg(not(feature = "not-gpdma"))]
-        unsafe {
-            &mut *core::ptr::addr_of_mut!(SLOT)
-        },
+        unsafe { &mut *core::ptr::addr_of_mut!(SLOT) },
         irq,
     );
 
