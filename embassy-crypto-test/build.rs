@@ -802,7 +802,7 @@ struct BigUint(BoxedUint);
 
 impl BigUint {
     fn new(x: BoxedUint) -> Self {
-        let bits = x.bits_vartime().max(1);
+        let bits = x.bit_width_vartime().max(1);
         Self(x.resize(bits))
     }
 
@@ -815,7 +815,7 @@ impl BigUint {
     }
 
     fn bits(&self) -> usize {
-        self.0.bits_vartime() as usize
+        self.0.bit_width_vartime() as usize
     }
 
     fn bit(&self, i: usize) -> bool {
