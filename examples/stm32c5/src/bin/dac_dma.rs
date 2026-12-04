@@ -11,6 +11,7 @@ use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::dac::{DacChannel, u12r};
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::{MasterMode, RoundTo, Timer};
 use embassy_stm32::triggers::TIM6_TRGO;
@@ -50,7 +51,8 @@ async fn main(_spawner: Spawner) {
     }
 
     // Arm DMA before starting the timer so the first trigger can be serviced.
-    let mut dac = dac.into_ring_buffered(samples);
+    let mut slot = RingBufferTableSlot::new();
+    let mut dac = dac.into_ring_buffered(samples, &mut slot);
     dac.start();
     timer.start();
 
