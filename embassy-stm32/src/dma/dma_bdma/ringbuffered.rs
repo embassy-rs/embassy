@@ -11,15 +11,13 @@ use crate::rcc::MaybeWakeGuard;
 /// Storage for the ring buffer DMA linked-list table.
 /// In this implementation it is zero sized.
 pub struct RingBufferTableSlot {
-    _private: ()
+    _private: (),
 }
 
 impl RingBufferTableSlot {
     /// Create storage for the ring buffer DMA linked-list table.
     pub const fn new() -> Self {
-        Self {
-            _private: ()
-        }
+        Self { _private: () }
     }
 }
 

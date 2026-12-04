@@ -4,6 +4,7 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::gpio::OutputType;
 use embassy_stm32::time::mhz;
 use embassy_stm32::timer::simple_pwm::{PwmPin, SimplePwm};
@@ -77,6 +78,8 @@ async fn main(_spawner: Spawner) {
     const BUFFER_SIZE: usize = 128;
     static mut DMA_BUFFER: [u16; BUFFER_SIZE] = [0u16; BUFFER_SIZE];
     let dma_buffer = unsafe { &mut *core::ptr::addr_of_mut!(DMA_BUFFER) };
+    static mut SLOT: RingBufferTableSlot = RingBufferTableSlot::new();
+    let slot = unsafe { &mut *core::ptr::addr_of_mut!(SLOT) };
 
     // Pre-fill buffer with initial sine wave using lookup table approach
     for i in 0..BUFFER_SIZE {
@@ -91,7 +94,7 @@ async fn main(_spawner: Spawner) {
     }
 
     // Convert channel 2 to ring-buffered PWM
-    let mut ring_pwm = pwm.ch2().into_ring_buffered_channel(p.DMA2_CH5, dma_buffer, Irqs);
+    let mut ring_pwm = pwm.ch2().into_ring_buffered_channel(p.DMA2_CH5, dma_buffer, slot, Irqs);
 
     info!("Ring buffer capacity: {}", ring_pwm.capacity());
 

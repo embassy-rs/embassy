@@ -104,8 +104,16 @@ where
         // data register (RDATAR or JDATAR), which is a valid DMA source. The register
         // is memory-mapped and remains accessible for the lifetime of the filter.
         let request = dma.request();
-        let ring_buf =
-            unsafe { ReadableRingBuffer::new(Channel::new(dma, irq), request, filter.data_register(), dma_buf, slot, opts) };
+        let ring_buf = unsafe {
+            ReadableRingBuffer::new(
+                Channel::new(dma, irq),
+                request,
+                filter.data_register(),
+                dma_buf,
+                slot,
+                opts,
+            )
+        };
 
         RingBufferedFilter {
             _dma_marker: PhantomData,
