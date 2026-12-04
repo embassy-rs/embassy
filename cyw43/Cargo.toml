@@ -17,6 +17,15 @@ bluetooth = ["dep:bt-hci-transport", "dep:embedded-io-async"]
 # Fetch console logs from the WiFi firmware and forward them to `log` or `defmt`.
 firmware-logs = []
 
+# Run an access point's WPA2-PSK 4-way handshake on the host, for firmware
+# without an authenticator of its own (no `idauth`, as Raspberry Pi's builds
+# for Linux).
+#
+# Needs `embassy-crypto` drivers for HMAC-SHA1 and AES-128 (ECB), from the
+# HAL or from `embassy-crypto-rustcrypto` (features `embassy-crypto-hmac-sha1`
+# and `embassy-crypto-aes128-ecb`).
+host-auth = ["dep:embassy-crypto"]
+
 [dependencies]
 embassy-time = { version = "0.5.1", path = "../embassy-time"}
 embassy-sync = { version = "0.8.0", path = "../embassy-sync"}
@@ -31,11 +40,24 @@ embedded-hal-1 = { package = "embedded-hal", version = "1.0" }
 heapless = "0.9"
 aligned = "0.4.3"
 
+# Host-side WPA2 authenticator deps
+embassy-crypto = { version = "0.1.0", path = "../embassy-crypto", optional = true }
+
 # Bluetooth deps
 embedded-io-async = { version = "0.7.0", optional = true }
 bt-hci-transport = { version = "0.1.0", optional = true }
 
-[target.'cfg(target_os = "linux")'.dev-dependencies]
+[dev-dependencies]
+# Every driver embassy-crypto declares lives in one codegen unit with the
+# drivers cyw43's host-auth code actually uses, so the test binary must
+# resolve all of their symbols on linkers that keep that unit whole (MSVC).
+embassy-crypto-rustcrypto = { version = "0.1.0", path = "../embassy-crypto-rustcrypto", features = ["all"] }
+# The global RNG driver for those tests, backed by the OS through `getrandom`.
+embassy-crypto-rand = { version = "0.1.0", path = "../embassy-crypto-rand" }
+
+# Host-test implementations for the symbols embassy-sync and embassy-time
+# reference: a critical-section impl and a time driver. Unconditional so
+# `cargo test` links on every host OS, not just linux/macos.
 critical-section = { version = "1.1", features = ["std"] }
 embassy-time = { version = "0.5.1", path = "../embassy-time", features = ["std", "generic-queue-8"] }
 
@@ -48,13 +70,15 @@ build = [
     {target = "thumbv6m-none-eabi", features = ["defmt", "firmware-logs"]},
     {target = "thumbv6m-none-eabi", features = ["bluetooth", "firmware-logs", "log"]},
     {target = "thumbv6m-none-eabi", features = ["bluetooth", "defmt", "firmware-logs"]},
+    {target = "thumbv6m-none-eabi", features = ["host-auth", "log"]},
+    {target = "thumbv6m-none-eabi", features = ["defmt", "host-auth"]},
 ]
 
 [package.metadata.embassy_docs]
 src_base = "https://github.com/embassy-rs/embassy/blob/cyw43-v$VERSION/cyw43/src/"
 src_base_git = "https://github.com/embassy-rs/embassy/blob/$COMMIT/cyw43/src/"
 target = "thumbv6m-none-eabi"
-features = ["defmt", "firmware-logs"]
+features = ["defmt", "firmware-logs", "host-auth"]
 
 [package.metadata.docs.rs]
-features = ["defmt", "firmware-logs"]
+features = ["defmt", "firmware-logs", "host-auth"]

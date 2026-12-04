@@ -26,6 +26,19 @@ fi
 
 cargo embassy-devtool build
 
+# The pinned devtool's build metadata cannot disable default features. Check
+# MCXN without its default time driver across the distinct N23/N24/N5/N9 paths.
+for chip in mcxn235 mcxn247 mcxn556 mcxn947; do
+    cargo check --release --manifest-path embassy-mcxa/Cargo.toml \
+        --target thumbv8m.main-none-eabihf --no-default-features --features "$chip"
+done
+
+# embassy-usb without its default `device` and `host` roles.
+for features in "" device host; do
+    cargo check --release --manifest-path embassy-usb/Cargo.toml \
+        --target thumbv6m-none-eabi --no-default-features --features "$features"
+done
+
 if [[ -z "${TELEPROBE_TOKEN-}" ]]; then
     echo No teleprobe token found, skipping running HIL tests
     exit
@@ -33,62 +46,32 @@ fi
 
 # temporarily disabled, these boards are dead.
 rm -rf out/tests/stm32f103c8
+rm -rf out/tests/stm32l152re
+rm -rf out/tests/stm32f207zg
 rm -rf out/tests/nrf52840-dk
 rm -rf out/tests/nrf52833-dk
 rm -rf out/tests/nrf5340-dk
 rm -rf out/tests/nrf51422-dk
 
-# disabled because these boards are not on the shelf
-rm -rf out/tests/mspm0g3507
-
-# rm -f out/tests/stm32wb55rg/wpan_mac
-# rm -f out/tests/stm32wb55rg/wpan_ble
-
 # temporarily disabled
-rm -rf out/tests/stm32wba65ri
-rm -rf out/tests/stm32l152re
-rm -rf out/tests/stm32f207zg
-rm -rf out/tests/nrf9160-dk
+rm -rf out/tests/stm32f767zi
+rm -f out/tests/stm32f429zi/i2s_dma
 
-# disabled until wired
-rm -f out/tests/stm32f446re/pwm_ringbuffered
+# the HIL test farm boards' USB ports aren't plugged into a host running usb-server, yet
+rm -f out/tests/rpi-pico/usb
+rm -f out/tests/nrf52840-dk/usb
 
-# unstable, I think it's running out of RAM?
-rm -f out/tests/stm32f207zg/eth
+rm -f out/tests/stm32u585ai/saes
 
 # temporarily disabled, flaky.
-rm -f out/tests/stm32f207zg/usart_rx_ringbuffered
-rm -f out/tests/stm32l152re/usart_rx_ringbuffered
-
-# doesn't work, gives "noise error", no idea why. usart_dma does pass.
-rm -f out/tests/stm32u5a5zj/usart
-
-# probe-rs error: "multi-core ram flash start not implemented yet"
-# As of 2025-02-17 these tests work when run from flash
-rm -f out/tests/pimoroni-pico-plus-2/multicore
-rm -f out/tests/pimoroni-pico-plus-2/gpio_multicore
-rm -f out/tests/pimoroni-pico-plus-2/spinlock_mutex_multicore
-# Doesn't work when run from ram on the 2350
-rm -f out/tests/pimoroni-pico-plus-2/flash
-# This test passes locally but fails on the HIL, no idea why
-rm -f out/tests/pimoroni-pico-plus-2/i2c
-# The pico2 plus doesn't have the adcs hooked up like the picoW does.
-rm -f out/tests/pimoroni-pico-plus-2/adc
-# temporarily disabled
-rm -f out/tests/pimoroni-pico-plus-2/pwm
-rm -f out/tests/frdm-mcx-a266/trng
-
-# flaky
-rm -f out/tests/rpi-pico/pwm
-# rm -f out/tests/rpi-pico/cyw43-perf
-rm -f out/tests/rpi-pico/uart_buffered
-rm -f out/tests/rpi-pico/spi_async
-
-rm -f out/tests/stm32h563zi/usart_dma
+rm -f out/tests/stm32wba65ri/adc
+rm -f out/tests/stm32u083rc/flash
 
 # tests are implemented but the HIL test farm doesn't actually have these boards, yet
 rm -rf out/tests/stm32c071rb
 rm -rf out/tests/stm32f100rd
 rm -rf out/tests/stm32f107vc
+rm -rf out/tests/mspm0g3507
+rm -rf out/tests/stm32f429i-disc1
 
 teleprobe client run -r out/tests

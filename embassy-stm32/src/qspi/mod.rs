@@ -106,7 +106,7 @@ pub struct Qspi<'d, T: Instance, M: PeriMode> {
     bk2d3: Option<Flex<'d>>,
     bk1nss: Option<Flex<'d>>,
     bk2nss: Option<Flex<'d>>,
-    dma: Option<ChannelAndRequest<'d>>,
+    dma: M::IfAsync<ChannelAndRequest<'d>>,
     _marker: PhantomData<M>,
     config: Config,
 }
@@ -125,7 +125,7 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
         sck: Option<Flex<'d>>,
         bk1nss: Option<Flex<'d>>,
         bk2nss: Option<Flex<'d>>,
-        dma: Option<ChannelAndRequest<'d>>,
+        dma: M::IfAsync<ChannelAndRequest<'d>>,
         config: Config,
         fsel: FlashSelection,
     ) -> Self {
@@ -216,7 +216,7 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
         self.setup_command(transaction);
 
         while !T::REGS.sr().read().tcf() {}
-        T::REGS.fcr().modify(|v| v.set_ctcf(true));
+        T::REGS.fcr().write(|v| v.set_ctcf(true));
     }
 
     /// Blocking read data.
@@ -239,7 +239,7 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
         }
 
         while !T::REGS.sr().read().tcf() {}
-        T::REGS.fcr().modify(|v| v.set_ctcf(true));
+        T::REGS.fcr().write(|v| v.set_ctcf(true));
     }
 
     /// Blocking write data.
@@ -260,14 +260,14 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
         }
 
         while !T::REGS.sr().read().tcf() {}
-        T::REGS.fcr().modify(|v| v.set_ctcf(true));
+        T::REGS.fcr().write(|v| v.set_ctcf(true));
     }
 
     /// Enable memory map mode
     pub fn enable_memory_map(&mut self, transaction: &TransferConfig) {
         self.assert_transfer_widths(transaction);
 
-        T::REGS.fcr().modify(|v| {
+        T::REGS.fcr().write(|v| {
             v.set_csmf(true);
             v.set_ctcf(true);
             v.set_ctef(true);
@@ -288,7 +288,7 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
         });
     }
 
-    /// Automaticly poll until a desired status is received.
+    /// Automatically poll until a desired status is received.
     pub fn blocking_auto_poll(
         &mut self,
         // The transaction to send
@@ -335,7 +335,7 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
 
         while T::REGS.sr().read().busy() {}
 
-        T::REGS.fcr().modify(|v| {
+        T::REGS.fcr().write(|v| {
             v.set_csmf(true);
             v.set_ctcf(true);
             v.set_ctef(true);
@@ -387,7 +387,7 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
             (None, _) => panic!("QSPI data is empty, so the data width should be NONE"),
         }
 
-        T::REGS.fcr().modify(|v| {
+        T::REGS.fcr().write(|v| {
             v.set_csmf(true);
             v.set_ctcf(true);
             v.set_ctef(true);
@@ -447,7 +447,7 @@ impl<'d, T: Instance> Qspi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, config.gpio_speed, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             FlashSelection::Flash1,
         )
@@ -480,7 +480,7 @@ impl<'d, T: Instance> Qspi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, config.gpio_speed, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             FlashSelection::Flash1,
         )
@@ -513,7 +513,7 @@ impl<'d, T: Instance> Qspi<'d, T, Blocking> {
                 nss,
                 AfType::output_pull(OutputType::PushPull, config.gpio_speed, Pull::Up)
             ),
-            None,
+            (),
             config,
             FlashSelection::Flash2,
         )
@@ -546,14 +546,14 @@ impl<'d, T: Instance> Qspi<'d, T, Blocking> {
                 nss,
                 AfType::output_pull(OutputType::PushPull, config.gpio_speed, Pull::Up)
             ),
-            None,
+            (),
             config,
             FlashSelection::Flash2,
         )
     }
 
     /// Create a new QSPI driver for a dual bank, in blocking mode.
-    /// NOTE: Both nss pins are optional, there are 3 mods of operation: (1)boths flashes share nss 1, (2)boths flashes share nss 2,(3)each flash have its own nss pin.
+    /// NOTE: Both nss pins are optional, there are 3 modes of operation: (1) both flashes share nss 1, (2) both flashes share nss 2, (3) each flash has its own nss pin.
     pub fn new_blocking_dual_bank(
         peri: Peri<'d, T>,
         bk1d0: Peri<'d, impl BK1D0Pin<T>>,
@@ -582,7 +582,7 @@ impl<'d, T: Instance> Qspi<'d, T, Blocking> {
             new_pin!(sck, AfType::output(OutputType::PushPull, config.gpio_speed)),
             new_pin!(bk1nss, AfType::output(OutputType::PushPull, config.gpio_speed)),
             new_pin!(bk2nss, AfType::output(OutputType::PushPull, config.gpio_speed)),
-            None,
+            (),
             config,
             FlashSelection::Flash1, // Dual bank mode, so DFM is set and both banks are used
         )
@@ -626,7 +626,7 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, config.gpio_speed, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             FlashSelection::Flash1,
         )
@@ -668,7 +668,7 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, config.gpio_speed, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             FlashSelection::Flash1,
         )
@@ -710,7 +710,7 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
                 nss,
                 AfType::output_pull(OutputType::PushPull, config.gpio_speed, Pull::Up)
             ),
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             FlashSelection::Flash2,
         )
@@ -752,7 +752,7 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
                 nss,
                 AfType::output_pull(OutputType::PushPull, config.gpio_speed, Pull::Up)
             ),
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             FlashSelection::Flash2,
         )
@@ -786,12 +786,7 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
             v.set_address(current_ar);
         });
 
-        let transfer = unsafe {
-            self.dma
-                .as_mut()
-                .unwrap()
-                .read(T::REGS.dr().as_ptr() as *mut u8, buf, Default::default())
-        };
+        let transfer = unsafe { self.dma.read(T::REGS.dr().as_ptr() as *mut u8, buf, Default::default()) };
 
         // STM32H7 does not have dmaen
         #[cfg(not(stm32h7))]
@@ -821,8 +816,6 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
 
         let transfer = unsafe {
             self.dma
-                .as_mut()
-                .unwrap()
                 .write(buf, T::REGS.dr().as_ptr() as *mut u8, Default::default())
         };
 
@@ -832,7 +825,7 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
         transfer
     }
 
-    /// Automaticly poll until a desired status is received.
+    /// Automatically poll until a desired status is received.
     /// In case the desired status is never received, it is advised to always use `WithTimeout::with_timeout()`.
     pub async fn auto_poll(
         &mut self,
@@ -975,11 +968,11 @@ pub enum MatchMode {
     AND,
 }
 
-impl From<MatchMode> for bool {
+impl From<MatchMode> for crate::pac::quadspi::vals::MatchMode {
     fn from(mode: MatchMode) -> Self {
         match mode {
-            MatchMode::OR => true,
-            MatchMode::AND => false,
+            MatchMode::OR => Self::MatchOr,
+            MatchMode::AND => Self::MatchAnd,
         }
     }
 }
@@ -1024,13 +1017,13 @@ impl<T: Instance> crate::interrupt::typelevel::Handler<T::Interrupt> for Interru
     unsafe fn on_interrupt() {
         if T::REGS.sr().read().smf() {
             // clear status match flag
-            T::REGS.fcr().modify(|m| m.set_csmf(true));
+            T::REGS.fcr().write(|m| m.set_csmf(true));
             AUTOPOLL_WAKER.wake();
         }
 
         if T::REGS.sr().read().tcf() {
             // clear transfer complete flag
-            T::REGS.fcr().modify(|m| m.set_ctcf(true));
+            T::REGS.fcr().write(|m| m.set_ctcf(true));
             COMMAND_WAKER.wake();
         }
     }

@@ -8,11 +8,7 @@ use defmt::assert;
 use embassy_executor::Spawner;
 use embassy_stm32::gpio::{Flex, Input, Level, Output, OutputOpenDrain, Pull, Speed};
 
-#[cfg_attr(
-    feature = "stop",
-    embassy_executor::main(executor = "embassy_stm32::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "stop"), embassy_executor::main)]
+#[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p = init();
     info!("Hello World!");
@@ -275,6 +271,7 @@ fn delay() {
     #[cfg(any(
         feature = "stm32h755zi",
         feature = "stm32h753zi",
+        feature = "stm32h723zg",
         feature = "stm32h7a3zi",
         feature = "stm32h7s3l8"
     ))]

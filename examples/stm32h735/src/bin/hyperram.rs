@@ -188,7 +188,7 @@ fn walking_ones_test() -> u32 {
 }
 
 mod rcc_setup {
-    use embassy_stm32::rcc::mux::Fmcsel;
+    use embassy_stm32::rcc::mux::Octospisel;
     use embassy_stm32::rcc::{Hse, HseMode, *};
     use embassy_stm32::time::Hertz;
     use embassy_stm32::{Config, Peripherals};
@@ -208,6 +208,7 @@ mod rcc_setup {
             source: PllSource::Hse,
             prediv: PllPreDiv::Div5, // PLL_M
             mul: PllMul::Mul104,     // PLL_N
+            fracn: None,
             divp: Some(PllDiv::Div1),
             divq: Some(PllDiv::Div4),
             divr: Some(PllDiv::Div2),
@@ -218,6 +219,7 @@ mod rcc_setup {
             source: PllSource::Hse,
             prediv: PllPreDiv::Div5, // PLL_M
             mul: PllMul::Mul80,      // PLL_N
+            fracn: None,
             divp: Some(PllDiv::Div5),
             divq: Some(PllDiv::Div2),
             divr: Some(PllDiv::Div2), // pll2_r = 200 MHz
@@ -230,7 +232,7 @@ mod rcc_setup {
         config.rcc.apb2_pre = APBPrescaler::Div2;
         config.rcc.apb3_pre = APBPrescaler::Div2;
         config.rcc.apb4_pre = APBPrescaler::Div2;
-        config.rcc.mux.octospisel = Fmcsel::Pll2R;
+        config.rcc.mux.octospisel = Octospisel::Pll2R;
         embassy_stm32::init(config)
     }
 }

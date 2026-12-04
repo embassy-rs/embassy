@@ -1,9 +1,6 @@
 //! Serial Audio Interface (SAI)
 #![macro_use]
 
-mod regs;
-pub(crate) mod vals;
-
 use core::marker::PhantomData;
 use core::mem;
 use core::sync::atomic::{AtomicU8, Ordering};
@@ -12,8 +9,8 @@ use crate::atomic::AtomicDecrement;
 pub use crate::dma::word;
 use crate::dma::{self, Channel, ReadableRingBuffer, Request, RingBufferError, TransferOptions, WritableRingBuffer};
 use crate::gpio::{AfType, Flex, OutputType, Pull, Speed};
-use crate::pac::sai::Sai as Regs;
-pub use crate::sai::vals::Mckdiv as MasterClockDivider;
+pub use crate::pac::sai::vals::Mckdiv as MasterClockDivider;
+use crate::pac::sai::{Sai as Regs, vals};
 use crate::{Peri, interrupt, rcc};
 
 /// SAI error
@@ -181,7 +178,7 @@ pub enum SyncInput {
     /// Syncs with the other A/B sub-block within the SAI unit
     Internal,
     /// Syncs with a sub-block in the other SAI unit
-    #[cfg(any(sai_v3, sai_v4, sai_n6))]
+    #[cfg(sai_v4)]
     External(SyncInputInstance),
 }
 
@@ -190,14 +187,14 @@ impl SyncInput {
         match self {
             SyncInput::None => vals::Syncen::Asynchronous,
             SyncInput::Internal => vals::Syncen::Internal,
-            #[cfg(any(sai_v3, sai_v4, sai_n6))]
+            #[cfg(sai_v4)]
             SyncInput::External(_) => vals::Syncen::External,
         }
     }
 }
 
 /// SAI instance to sync from.
-#[cfg(any(sai_v3, sai_v4, sai_n6))]
+#[cfg(sai_v4)]
 #[derive(Copy, Clone, PartialEq)]
 #[allow(missing_docs)]
 pub enum SyncInputInstance {
@@ -496,12 +493,12 @@ fn update_synchronous_config(config: &mut Config) {
     config.mode = Mode::Slave;
     config.sync_output = false;
 
-    #[cfg(any(sai_v1, sai_v1_4pdm, sai_v2))]
+    #[cfg(sai_v2)]
     {
         config.sync_input = SyncInput::Internal;
     }
 
-    #[cfg(any(sai_v3, sai_v4, sai_n6))]
+    #[cfg(sai_v4)]
     {
         //this must either be Internal or External
         //The asynchronous sub-block on the same SAI needs to enable sync_output
@@ -578,7 +575,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         config: Config,
     ) -> Self {
         let (_sd_af_type, ck_af_type) = get_af_types(config.mode, config.tx_rx);
-        set_as_af!(mclk, ck_af_type);
+        set_as_af!(mclk, ck_af_type).persist();
 
         Self::new_asynchronous(peri, sck, sd, fs, dma, _irq, dma_buf, config)
     }
@@ -663,7 +660,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
 
         ch.cr2().modify(|w| w.set_fflush(true));
 
-        #[cfg(any(sai_v3, sai_v4, sai_n6))]
+        #[cfg(sai_v4)]
         {
             if let SyncInput::External(i) = config.sync_input {
                 T::info().regs.gcr().modify(|w| {
@@ -672,9 +669,9 @@ impl<'d, W: word::Word> Sai<'d, W> {
             }
 
             if config.sync_output {
-                let syncout: u8 = match sub_block {
-                    WhichSubBlock::A => 0b01,
-                    WhichSubBlock::B => 0b10,
+                let syncout = match sub_block {
+                    WhichSubBlock::A => vals::Syncout::BlockA,
+                    WhichSubBlock::B => vals::Syncout::BlockB,
                 };
                 T::info().regs.gcr().modify(|w| {
                     w.set_syncout(syncout);
@@ -687,10 +684,43 @@ impl<'d, W: word::Word> Sai<'d, W> {
         } else {
             TxRx::Receiver
         };
-        regs::configure_cr1(ch, &config, tx_rx);
-        regs::configure_cr2(ch, &config);
-        regs::configure_frcr(ch, &config);
-        regs::configure_slotr(ch, &config);
+        ch.cr1().modify(|w| {
+            w.set_mode(config.mode.mode(tx_rx));
+            w.set_prtcfg(config.protocol.prtcfg());
+            w.set_ds(config.data_size.ds());
+            w.set_lsbfirst(config.bit_order.lsbfirst());
+            w.set_ckstr(config.clock_strobe.ckstr());
+            w.set_syncen(config.sync_input.syncen());
+            w.set_mono(config.stereo_mono.mono());
+            w.set_outdriv(config.output_drive.outdriv());
+            w.set_mckdiv(config.master_clock_divider);
+            w.set_nodiv(config.nodiv);
+            w.set_dmaen(true);
+        });
+
+        ch.cr2().modify(|w| {
+            w.set_fth(config.fifo_threshold.fth());
+            w.set_comp(config.companding.comp());
+            w.set_cpl(config.complement_format.cpl());
+            w.set_muteval(config.mute_value.muteval());
+            w.set_mutecnt(config.mute_detection_counter.0);
+            w.set_tris(config.is_high_impedance_on_inactive_slot);
+        });
+
+        ch.frcr().modify(|w| {
+            w.set_fsoff(config.frame_sync_offset.fsoff());
+            w.set_fspol(config.frame_sync_polarity.fspol());
+            w.set_fsdef(config.frame_sync_definition.fsdef());
+            w.set_fsall(config.frame_sync_active_level_length.0 - 1);
+            w.set_frl((config.frame_length - 1).try_into().unwrap());
+        });
+
+        ch.slotr().modify(|w| {
+            w.set_nbslot(config.slot_count.0 - 1);
+            w.set_fboff(config.first_bit_offset.0);
+            w.set_slotsz(config.slot_size.slotsz());
+            w.set_sloten(config.slot_enable);
+        });
 
         ch.cr1().modify(|w| w.set_saien(true));
 

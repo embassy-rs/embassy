@@ -370,7 +370,7 @@ async fn main(_spawner: Spawner) {
 
     ltdc.init_layer(&layer_config, None);
     ltdc.init_buffer(LtdcLayer::Layer1, fb0.as_ptr() as *const ());
-    pac::LTDC.srcr().write(|w| w.set_imr(pac::ltdc::vals::Imr::Reload));
+    pac::LTDC.srcr().write(|w| w.set_imr(true));
 
     let fbs_ptr = [fb0.as_ptr() as *const (), fb1.as_ptr() as *const ()];
     let mut back_idx = 1;
@@ -1087,7 +1087,7 @@ async fn main(_spawner: Spawner) {
         let flip_start = Instant::now();
         let layer = pac::LTDC.layer(0);
         layer.cfbar().modify(|w| w.set_cfbadd(target_fb_ptr as u32));
-        pac::LTDC.srcr().write(|w| w.set_vbr(pac::ltdc::vals::Vbr::Reload));
+        pac::LTDC.srcr().write(|w| w.set_vbr(true));
         let last_flip_us = flip_start.elapsed().as_micros();
 
         back_idx = 1 - back_idx;

@@ -66,13 +66,13 @@
 
 use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::ops::Range;
 use core::sync::atomic::{Ordering, fence};
 use core::task::Poll;
 
 use embassy_futures::select::select;
 use embassy_hal_internal::Peri;
-use embassy_hal_internal::drop::OnDrop;
 
 use super::{Async, AsyncMode, Blocking, Dma, Info, Instance, Mode, SclPin, SdaPin};
 pub use crate::clocks::PoweredClock;
@@ -82,7 +82,7 @@ use crate::dma::{Channel, DMA_MAX_TRANSFER_SIZE, DmaChannel, TransferOptions};
 use crate::gpio::{AnyPin, SealedPin};
 use crate::interrupt;
 use crate::interrupt::typelevel::Interrupt;
-use crate::pac::lpi2c::{Addrcfg, Filtdz, ScrRrf, ScrRtf};
+use crate::pac::lpi2c::Addrcfg;
 
 /// Errors exclusive to hardware Initialization
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -365,7 +365,7 @@ impl<'d, M: Mode> I2c<'d, M> {
             self.info.regs().scr().modify(|w| w.set_rst(false));
 
             self.info.regs().scr().modify(|w| {
-                w.set_filtdz(Filtdz::FilterDisabled);
+                w.set_filtdz(true);
                 w.set_filten(false);
             });
 
@@ -454,8 +454,8 @@ impl<'d, M: Mode> I2c<'d, M> {
         // read-modify-write operation.
         critical_section::with(|_| {
             self.info.regs().scr().modify(|w| {
-                w.set_rtf(ScrRtf::NowEmpty);
-                w.set_rrf(ScrRrf::NowEmpty);
+                w.set_rtf(true);
+                w.set_rrf(true);
             });
         });
     }
@@ -811,6 +811,11 @@ impl<'d> I2c<'d, Dma<'d>> {
 
         self.clear_status();
 
+        let _on_drop = DropGuard::new((), |()| {
+            self.info.regs().sder().modify(|w| w.set_rdde(false));
+            let _ = self.info.regs().sder().read();
+            self.mode.rx_dma.stop();
+        });
         unsafe {
             // Clean up channel state
             self.mode.rx_dma.disable_request();
@@ -851,7 +856,7 @@ impl<'d> I2c<'d, Dma<'d>> {
             });
 
             let ssr = self.info.regs().ssr().read();
-            if ssr.fef() || ssr.bef() || ssr.sdf() || ssr.rsf() || self.mode.rx_dma.is_done() {
+            if ssr.fef() || ssr.bef() || ssr.sdf() || ssr.rsf() || self.mode.rx_dma.poll_complete(cx).is_ready() {
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -861,9 +866,10 @@ impl<'d> I2c<'d, Dma<'d>> {
 
         // Cleanup
         self.info.regs().sder().modify(|w| w.set_rdde(false));
-        unsafe {
-            self.mode.rx_dma.disable_request();
-            self.mode.rx_dma.clear_done();
+        let _ = self.info.regs().sder().read();
+        self.mode.rx_dma.stop();
+        if self.mode.rx_dma.errors().is_some() {
+            return Err(IOError::Other);
         }
 
         // Ensure all writes by DMA are visible to the CPU
@@ -906,6 +912,11 @@ impl<'d> I2c<'d, Dma<'d>> {
             }
         }
 
+        let _on_drop = DropGuard::new((), |()| {
+            self.info.regs().sder().modify(|w| w.set_tdde(false));
+            let _ = self.info.regs().sder().read();
+            self.mode.tx_dma.stop();
+        });
         unsafe {
             // Clean up channel state
             self.mode.tx_dma.disable_request();
@@ -945,16 +956,17 @@ impl<'d> I2c<'d, Dma<'d>> {
             ssr.fef() || ssr.bef() || ssr.sdf() || ssr.rsf()
         });
         // DMA to load the entire chunk into the peripheral.
-        let dma_is_done = self.mode.tx_dma.wait_cell().wait_for(|| self.mode.tx_dma.is_done());
+        let dma_is_done = poll_fn(|cx| self.mode.tx_dma.poll_complete(cx));
         let _ = select(i2c_interrupt, dma_is_done).await;
 
         let mut ssr = self.info.regs().ssr().read();
 
         // Cleanup
         self.info.regs().sder().modify(|w| w.set_tdde(false));
-        unsafe {
-            self.mode.tx_dma.disable_request();
-            self.mode.tx_dma.clear_done();
+        let _ = self.info.regs().sder().read();
+        self.mode.tx_dma.stop();
+        if self.mode.tx_dma.errors().is_some() {
+            return Err(IOError::Other);
         }
 
         // DMA completion only means the final byte reached the TX FIFO. TDF
@@ -1248,7 +1260,7 @@ impl<'d> AsyncEngine for I2c<'d, Dma<'d>> {
         let mut count = 0;
 
         // perform corrective action if the future is dropped
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             self.info.regs().sder().modify(|w| w.set_tdde(false));
         });
 
@@ -1259,7 +1271,7 @@ impl<'d> AsyncEngine for I2c<'d, Dma<'d>> {
             match self.write_dma_chunk(chunk).await? {
                 TxChunkOutcome::Stopped(n) => {
                     count += n;
-                    on_drop.defuse();
+                    DropGuard::dismiss(on_drop);
                     return Ok(if is_last && count == total {
                         ReadStatus::Complete(count)
                     } else {
@@ -1268,7 +1280,7 @@ impl<'d> AsyncEngine for I2c<'d, Dma<'d>> {
                 }
                 TxChunkOutcome::Restarted(n) => {
                     count += n;
-                    on_drop.defuse();
+                    DropGuard::dismiss(on_drop);
                     return Ok(if is_last && count == total {
                         ReadStatus::Complete(count)
                     } else {
@@ -1278,7 +1290,7 @@ impl<'d> AsyncEngine for I2c<'d, Dma<'d>> {
                 TxChunkOutcome::NeedMore(n) => {
                     count += n;
                     if is_last {
-                        on_drop.defuse();
+                        DropGuard::dismiss(on_drop);
                         return Ok(ReadStatus::NeedMore(count));
                     }
                     // Non-last chunk completed normally: proceed to next
@@ -1289,7 +1301,7 @@ impl<'d> AsyncEngine for I2c<'d, Dma<'d>> {
         }
 
         // Reached only when buf was empty.
-        on_drop.defuse();
+        DropGuard::dismiss(on_drop);
         Ok(ReadStatus::NeedMore(count))
     }
 
@@ -1299,7 +1311,7 @@ impl<'d> AsyncEngine for I2c<'d, Dma<'d>> {
         self.clear_status();
 
         // perform corrective action if the future is dropped
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             self.info.regs().sder().modify(|w| w.set_rdde(false));
         });
 
@@ -1310,18 +1322,18 @@ impl<'d> AsyncEngine for I2c<'d, Dma<'d>> {
             match self.read_dma_chunk(chunk).await? {
                 RxChunkOutcome::Stopped(n) => {
                     count += n;
-                    on_drop.defuse();
+                    DropGuard::dismiss(on_drop);
                     return Ok(WriteStatus::Stopped(count));
                 }
                 RxChunkOutcome::Restarted(n) => {
                     count += n;
-                    on_drop.defuse();
+                    DropGuard::dismiss(on_drop);
                     return Ok(WriteStatus::Restarted(count));
                 }
                 RxChunkOutcome::Filled(n) => {
                     count += n;
                     if is_last {
-                        on_drop.defuse();
+                        DropGuard::dismiss(on_drop);
                         return Ok(WriteStatus::BufferFull(count));
                     }
                     // Non-last chunk filled: proceed to next chunk.
@@ -1330,7 +1342,7 @@ impl<'d> AsyncEngine for I2c<'d, Dma<'d>> {
         }
 
         // Reached only when buf was empty.
-        on_drop.defuse();
+        DropGuard::dismiss(on_drop);
         let _ = total;
         Ok(WriteStatus::BufferFull(count))
     }
@@ -1470,8 +1482,8 @@ impl<'d, M: Mode> I2c<'d, M> {
 
             // Drop any in-flight FIFO bytes.
             self.info.regs().scr().modify(|w| {
-                w.set_rtf(ScrRtf::NowEmpty);
-                w.set_rrf(ScrRrf::NowEmpty);
+                w.set_rtf(true);
+                w.set_rrf(true);
             });
 
             // Disable any DMA request enables left set by a cancelled DMA

@@ -184,7 +184,8 @@ pub(crate) const BTFW_HEX_LINE_TYPE_ABSOLUTE_32BIT_ADDRESS: u8 = 5;
 
 // Bluetooth constants.
 pub(crate) const SPI_RESP_DELAY_F1: u32 = 0x001d;
-pub(crate) const WHD_BUS_SPI_BACKPLANE_READ_PADD_SIZE: u8 = 4;
+/// F1 (backplane) read response delay, as in cyw43-driver (`CYW43_BACKPLANE_READ_PAD_LEN_BYTES`).
+pub(crate) const F1_RESPONSE_DELAY_BYTES: usize = 16;
 
 pub(crate) const BT2WLAN_PWRUP_WAKE: u32 = 3;
 pub(crate) const BT2WLAN_PWRUP_ADDR: u32 = 0x640894;

@@ -11,7 +11,7 @@ teleprobe-meta = "1"
 embassy-futures = { version = "0.1.2", path = "../../embassy-futures" }
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "defmt"] }
 embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt",  "defmt-timestamp-uptime"] }
-embassy-nrf = { version = "0.11.0", path = "../../embassy-nrf", features = ["defmt", "gpiote", "unstable-pac"] }
+embassy-nrf = { version = "0.11.0", path = "../../embassy-nrf", features = ["defmt", "unstable-pac"] }
 embedded-io-async = { version = "0.7.0", features = ["defmt"] }
 embassy-net = { version = "0.9.1", path = "../../embassy-net", features = ["defmt", "tcp", "dhcpv4", "medium-ethernet", ] }
 embassy-net-esp-hosted = { version = "0.3.0", path = "../../embassy-net-esp-hosted", features = ["defmt", "esp-hosted-fg"] }
@@ -20,6 +20,7 @@ embassy-net-enc28j60 = { version = "0.3.0", path = "../../embassy-net-enc28j60",
 embedded-hal-bus = { version = "0.3", features = ["async"] }
 static_cell = "2"
 perf-client = { path = "../perf-client" }
+usb-client = { path = "../usb-client", optional = true }
 
 defmt = "1.0.1"
 defmt-rtt = "1.0.0"
@@ -30,6 +31,7 @@ panic-probe = { version = "1.0.0", features = ["print-defmt"] }
 portable-atomic = { version = "1.6.0" }
 embassy-crypto = { version = "0.1.0", path = "../../embassy-crypto", features = ["defmt"] }
 embassy-crypto-test = { version = "0.1.0", path = "../../embassy-crypto-test", features = ["defmt", "rng"] }
+embassy-crypto-rustcrypto = { version = "0.1.0", path = "../../embassy-crypto-rustcrypto", features = ["embassy-crypto-chacha8", "embassy-crypto-chacha12", "embassy-crypto-chacha20"], optional = true }
 
 [features]
 nrf51422 = ["embassy-nrf/nrf51",         "embassy-nrf/time-driver-rtc1", "portable-atomic/unsafe-assume-single-core"]
@@ -42,6 +44,8 @@ nrf54l15 = ["embassy-nrf/nrf54l15-app-s", "embassy-nrf/time-driver-grtc", "easyd
 
 easydma = []
 two-uarts = []
+# The board's USB port is plugged into a host running `usb-server`.
+usb = ["dep:usb-client"]
 
 # The crypto tests come in two groups that cannot be built together: the `embassy-crypto-*`
 # features of embassy-nrf remove the peripheral singletons the direct-API tests need. So the
@@ -51,6 +55,8 @@ two-uarts = []
 
 # The direct-API crypto tests.
 crypto = []
+# The `embassy-crypto-rustcrypto` software drivers.
+embassy-crypto-rustcrypto = ["dep:embassy-crypto-rustcrypto"]
 # The accelerator has AES-256 and AES-GCM, which the CryptoCell only has in its 312 version.
 aes256 = []
 # The accelerator has the SHA-512 family.
@@ -144,6 +150,11 @@ path = "src/bin/buffered_uart_halves.rs"
 required-features = [ "two-uarts",]
 
 [[bin]]
+name = "buffered_uart_irq_stall"
+path = "src/bin/buffered_uart_irq_stall.rs"
+required-features = [ "easydma",]
+
+[[bin]]
 name = "buffered_uart_spam"
 path = "src/bin/buffered_uart_spam.rs"
 required-features = [ "two-uarts",]
@@ -167,6 +178,11 @@ required-features = [ "embassy-crypto-aes256",]
 name = "crypto_chacha"
 path = "src/bin/crypto_chacha.rs"
 required-features = [ "embassy-crypto",]
+
+[[bin]]
+name = "crypto_chacha_rustcrypto"
+path = "src/bin/crypto_chacha_rustcrypto.rs"
+required-features = [ "embassy-crypto-rustcrypto",]
 
 [[bin]]
 name = "crypto_ec"
@@ -202,6 +218,16 @@ required-features = []
 name = "gpiote"
 path = "src/bin/gpiote.rs"
 required-features = []
+
+[[bin]]
+name = "gpiote_init"
+path = "src/bin/gpiote_init.rs"
+required-features = [ "nrf52840",]
+
+[[bin]]
+name = "gpiote_mixed"
+path = "src/bin/gpiote_mixed.rs"
+required-features = [ "easydma",]
 
 [[bin]]
 name = "hash"
@@ -289,6 +315,11 @@ path = "src/bin/uart_split.rs"
 required-features = [ "easydma",]
 
 [[bin]]
+name = "usb"
+path = "src/bin/usb.rs"
+required-features = [ "usb",]
+
+[[bin]]
 name = "wifi_esp_hosted_perf"
 path = "src/bin/wifi_esp_hosted_perf.rs"
 required-features = [ "nrf52840",]
@@ -300,12 +331,12 @@ build = [
   { target = "thumbv6m-none-eabi", features = ["nrf51422"], artifact-dir = "out/tests/nrf51422-dk" },
   { target = "thumbv7em-none-eabi", features = ["nrf52832"], artifact-dir = "out/tests/nrf52832-dk" },
   { target = "thumbv7em-none-eabi", features = ["nrf52833"], artifact-dir = "out/tests/nrf52833-dk" },
-  { target = "thumbv7em-none-eabi", features = ["nrf52840", "crypto"], artifact-dir = "out/tests/nrf52840-dk" },
+  { target = "thumbv7em-none-eabi", features = ["nrf52840", "crypto", "usb"], artifact-dir = "out/tests/nrf52840-dk" },
   { target = "thumbv7em-none-eabi", features = ["nrf52840", "embassy-crypto"], artifact-dir = "out/tests/nrf52840-dk" },
   { target = "thumbv8m.main-none-eabihf", features = ["nrf5340", "crypto"], artifact-dir = "out/tests/nrf5340-dk" },
   { target = "thumbv8m.main-none-eabihf", features = ["nrf5340", "embassy-crypto-aes256"], artifact-dir = "out/tests/nrf5340-dk" },
   { target = "thumbv8m.main-none-eabihf", features = ["nrf9160", "crypto"], artifact-dir = "out/tests/nrf9160-dk" },
   { target = "thumbv8m.main-none-eabihf", features = ["nrf9160", "embassy-crypto"], artifact-dir = "out/tests/nrf9160-dk" },
-  { target = "thumbv8m.main-none-eabihf", features = ["nrf54l15", "crypto"], artifact-dir = "out/tests/nrf54l15-dk" },
+  { target = "thumbv8m.main-none-eabihf", features = ["nrf54l15", "crypto", "embassy-crypto-rustcrypto"], artifact-dir = "out/tests/nrf54l15-dk" },
   { target = "thumbv8m.main-none-eabihf", features = ["nrf54l15", "embassy-crypto-aes256", "embassy-crypto-sha512"], artifact-dir = "out/tests/nrf54l15-dk" }
 ]

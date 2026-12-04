@@ -200,6 +200,11 @@ pub const FORCE_COPY_BUFFER_SIZE: usize = 1024;
 #[allow(unused)]
 pub const FLASH_SIZE: usize = 500 * 1024;
 
+#[allow(unused)]
+pub const GRTC_CC_COUNT: usize = 12;
+#[allow(unused)]
+pub const GRTC_IRQ_COUNT: usize = 4;
+
 embassy_hal_internal::peripherals! {
     // PPI
     PPI00_CH0,
@@ -412,19 +417,46 @@ embassy_hal_internal::peripherals! {
     P2_09,
     P2_10,
 
-    // GRTC
+    // GRTC. The time driver's channel is not handed out: the one a
+    // `time-driver-grtc-ccN` feature selects, else CC11.
+    #[cfg(not(feature = "time-driver-grtc-cc0"))]
     GRTC_CH0,
-    #[cfg(not(feature = "time-driver-grtc"))]
+    #[cfg(not(feature = "time-driver-grtc-cc1"))]
     GRTC_CH1,
+    #[cfg(not(feature = "time-driver-grtc-cc2"))]
     GRTC_CH2,
+    #[cfg(not(feature = "time-driver-grtc-cc3"))]
     GRTC_CH3,
+    #[cfg(not(feature = "time-driver-grtc-cc4"))]
     GRTC_CH4,
+    #[cfg(not(feature = "time-driver-grtc-cc5"))]
     GRTC_CH5,
+    #[cfg(not(feature = "time-driver-grtc-cc6"))]
     GRTC_CH6,
+    #[cfg(not(feature = "time-driver-grtc-cc7"))]
     GRTC_CH7,
+    #[cfg(not(feature = "time-driver-grtc-cc8"))]
     GRTC_CH8,
+    #[cfg(not(feature = "time-driver-grtc-cc9"))]
     GRTC_CH9,
+    #[cfg(not(feature = "time-driver-grtc-cc10"))]
     GRTC_CH10,
+    #[cfg(not(all(
+        feature = "time-driver-grtc",
+        not(any(
+            feature = "time-driver-grtc-cc0",
+            feature = "time-driver-grtc-cc1",
+            feature = "time-driver-grtc-cc2",
+            feature = "time-driver-grtc-cc3",
+            feature = "time-driver-grtc-cc4",
+            feature = "time-driver-grtc-cc5",
+            feature = "time-driver-grtc-cc6",
+            feature = "time-driver-grtc-cc7",
+            feature = "time-driver-grtc-cc8",
+            feature = "time-driver-grtc-cc9",
+            feature = "time-driver-grtc-cc10",
+        ))
+    )))]
     GRTC_CH11,
 
     // PWM
@@ -476,6 +508,9 @@ embassy_hal_internal::peripherals! {
     // RRAMC
     RRAMC,
 
+    // NFC
+    NFCT,
+
     // TEMP
     TEMP,
 
@@ -491,33 +526,33 @@ embassy_hal_internal::peripherals! {
     VPR
 }
 
-impl_pin!(P0_00, 0, 0);
-impl_pin!(P0_01, 0, 1);
-impl_pin!(P0_02, 0, 2);
-impl_pin!(P0_03, 0, 3);
-impl_pin!(P0_04, 0, 4);
-impl_pin!(P0_05, 0, 5);
-impl_pin!(P0_06, 0, 6);
+impl_pin!(P0_00, 0, 0, Domain3);
+impl_pin!(P0_01, 0, 1, Domain3);
+impl_pin!(P0_02, 0, 2, Domain3);
+impl_pin!(P0_03, 0, 3, Domain3);
+impl_pin!(P0_04, 0, 4, Domain3);
+impl_pin!(P0_05, 0, 5, Domain3);
+impl_pin!(P0_06, 0, 6, Domain3);
 
-impl_pin!(P1_00, 1, 0);
-impl_pin!(P1_01, 1, 1);
+impl_pin!(P1_00, 1, 0, Domain2);
+impl_pin!(P1_01, 1, 1, Domain2);
 #[cfg(feature = "nfc-pins-as-gpio")]
-impl_pin!(P1_02, 1, 2);
+impl_pin!(P1_02, 1, 2, Domain2);
 #[cfg(feature = "nfc-pins-as-gpio")]
-impl_pin!(P1_03, 1, 3);
-impl_pin!(P1_04, 1, 4);
-impl_pin!(P1_05, 1, 5);
-impl_pin!(P1_06, 1, 6);
-impl_pin!(P1_07, 1, 7);
-impl_pin!(P1_08, 1, 8);
-impl_pin!(P1_09, 1, 9);
-impl_pin!(P1_10, 1, 10);
-impl_pin!(P1_11, 1, 11);
-impl_pin!(P1_12, 1, 12);
-impl_pin!(P1_13, 1, 13);
-impl_pin!(P1_14, 1, 14);
-impl_pin!(P1_15, 1, 15);
-impl_pin!(P1_16, 1, 16);
+impl_pin!(P1_03, 1, 3, Domain2);
+impl_pin!(P1_04, 1, 4, Domain2);
+impl_pin!(P1_05, 1, 5, Domain2);
+impl_pin!(P1_06, 1, 6, Domain2);
+impl_pin!(P1_07, 1, 7, Domain2);
+impl_pin!(P1_08, 1, 8, Domain2);
+impl_pin!(P1_09, 1, 9, Domain2);
+impl_pin!(P1_10, 1, 10, Domain2);
+impl_pin!(P1_11, 1, 11, Domain2);
+impl_pin!(P1_12, 1, 12, Domain2);
+impl_pin!(P1_13, 1, 13, Domain2);
+impl_pin!(P1_14, 1, 14, Domain2);
+impl_pin!(P1_15, 1, 15, Domain2);
+impl_pin!(P1_16, 1, 16, Domain2);
 
 impl_pin!(P2_00, 2, 0);
 impl_pin!(P2_01, 2, 1);
@@ -531,38 +566,33 @@ impl_pin!(P2_08, 2, 8);
 impl_pin!(P2_09, 2, 9);
 impl_pin!(P2_10, 2, 10);
 
-cfg_select! {
-    feature = "gpiote" => {
-        impl_gpiote_pin!(P0_00, GPIOTE30);
-        impl_gpiote_pin!(P0_01, GPIOTE30);
-        impl_gpiote_pin!(P0_02, GPIOTE30);
-        impl_gpiote_pin!(P0_03, GPIOTE30);
-        impl_gpiote_pin!(P0_04, GPIOTE30);
-        impl_gpiote_pin!(P0_05, GPIOTE30);
-        impl_gpiote_pin!(P0_06, GPIOTE30);
+impl_gpiote_pin!(P0_00, 0, 0, GPIOTE30);
+impl_gpiote_pin!(P0_01, 0, 1, GPIOTE30);
+impl_gpiote_pin!(P0_02, 0, 2, GPIOTE30);
+impl_gpiote_pin!(P0_03, 0, 3, GPIOTE30);
+impl_gpiote_pin!(P0_04, 0, 4, GPIOTE30);
+impl_gpiote_pin!(P0_05, 0, 5, GPIOTE30);
+impl_gpiote_pin!(P0_06, 0, 6, GPIOTE30);
 
-        impl_gpiote_pin!(P1_00, GPIOTE20);
-        impl_gpiote_pin!(P1_01, GPIOTE20);
-        #[cfg(feature = "nfc-pins-as-gpio")]
-        impl_gpiote_pin!(P1_02, GPIOTE20);
-        #[cfg(feature = "nfc-pins-as-gpio")]
-        impl_gpiote_pin!(P1_03, GPIOTE20);
-        impl_gpiote_pin!(P1_04, GPIOTE20);
-        impl_gpiote_pin!(P1_05, GPIOTE20);
-        impl_gpiote_pin!(P1_06, GPIOTE20);
-        impl_gpiote_pin!(P1_07, GPIOTE20);
-        impl_gpiote_pin!(P1_08, GPIOTE20);
-        impl_gpiote_pin!(P1_09, GPIOTE20);
-        impl_gpiote_pin!(P1_10, GPIOTE20);
-        impl_gpiote_pin!(P1_11, GPIOTE20);
-        impl_gpiote_pin!(P1_12, GPIOTE20);
-        impl_gpiote_pin!(P1_13, GPIOTE20);
-        impl_gpiote_pin!(P1_14, GPIOTE20);
-        impl_gpiote_pin!(P1_15, GPIOTE20);
-        impl_gpiote_pin!(P1_16, GPIOTE20);
-    }
-    _ => {}
-}
+impl_gpiote_pin!(P1_00, 1, 0, GPIOTE20);
+impl_gpiote_pin!(P1_01, 1, 1, GPIOTE20);
+#[cfg(feature = "nfc-pins-as-gpio")]
+impl_gpiote_pin!(P1_02, 1, 2, GPIOTE20);
+#[cfg(feature = "nfc-pins-as-gpio")]
+impl_gpiote_pin!(P1_03, 1, 3, GPIOTE20);
+impl_gpiote_pin!(P1_04, 1, 4, GPIOTE20);
+impl_gpiote_pin!(P1_05, 1, 5, GPIOTE20);
+impl_gpiote_pin!(P1_06, 1, 6, GPIOTE20);
+impl_gpiote_pin!(P1_07, 1, 7, GPIOTE20);
+impl_gpiote_pin!(P1_08, 1, 8, GPIOTE20);
+impl_gpiote_pin!(P1_09, 1, 9, GPIOTE20);
+impl_gpiote_pin!(P1_10, 1, 10, GPIOTE20);
+impl_gpiote_pin!(P1_11, 1, 11, GPIOTE20);
+impl_gpiote_pin!(P1_12, 1, 12, GPIOTE20);
+impl_gpiote_pin!(P1_13, 1, 13, GPIOTE20);
+impl_gpiote_pin!(P1_14, 1, 14, GPIOTE20);
+impl_gpiote_pin!(P1_15, 1, 15, GPIOTE20);
+impl_gpiote_pin!(P1_16, 1, 16, GPIOTE20);
 
 #[cfg(feature = "_ns")]
 impl_wdt!(WDT, WDT31, WDT31, 0);
@@ -581,7 +611,30 @@ impl_ppi_channel!(PPI00_CH6, DPPIC00, 6 => configurable);
 impl_ppi_channel!(PPI00_CH7, DPPIC00, 7 => configurable);
 
 // DPPI10 channels
-impl_ppi_channel!(PPI10_CH0, DPPIC10, 0 => static);
+impl_ppi_channel!(PPI10_CH0, DPPIC10, 0 => configurable);
+impl_ppi_channel!(PPI10_CH1, DPPIC10, 1 => configurable);
+impl_ppi_channel!(PPI10_CH2, DPPIC10, 2 => configurable);
+impl_ppi_channel!(PPI10_CH3, DPPIC10, 3 => configurable);
+impl_ppi_channel!(PPI10_CH4, DPPIC10, 4 => configurable);
+impl_ppi_channel!(PPI10_CH5, DPPIC10, 5 => configurable);
+impl_ppi_channel!(PPI10_CH6, DPPIC10, 6 => configurable);
+impl_ppi_channel!(PPI10_CH7, DPPIC10, 7 => configurable);
+impl_ppi_channel!(PPI10_CH8, DPPIC10, 8 => configurable);
+impl_ppi_channel!(PPI10_CH9, DPPIC10, 9 => configurable);
+impl_ppi_channel!(PPI10_CH10, DPPIC10, 10 => configurable);
+impl_ppi_channel!(PPI10_CH11, DPPIC10, 11 => configurable);
+impl_ppi_channel!(PPI10_CH12, DPPIC10, 12 => configurable);
+impl_ppi_channel!(PPI10_CH13, DPPIC10, 13 => configurable);
+impl_ppi_channel!(PPI10_CH14, DPPIC10, 14 => configurable);
+impl_ppi_channel!(PPI10_CH15, DPPIC10, 15 => configurable);
+impl_ppi_channel!(PPI10_CH16, DPPIC10, 16 => configurable);
+impl_ppi_channel!(PPI10_CH17, DPPIC10, 17 => configurable);
+impl_ppi_channel!(PPI10_CH18, DPPIC10, 18 => configurable);
+impl_ppi_channel!(PPI10_CH19, DPPIC10, 19 => configurable);
+impl_ppi_channel!(PPI10_CH20, DPPIC10, 20 => configurable);
+impl_ppi_channel!(PPI10_CH21, DPPIC10, 21 => configurable);
+impl_ppi_channel!(PPI10_CH22, DPPIC10, 22 => configurable);
+impl_ppi_channel!(PPI10_CH23, DPPIC10, 23 => configurable);
 
 // DPPI20 channels
 impl_ppi_channel!(PPI20_CH0, DPPIC20, 0 => configurable);
@@ -613,6 +666,11 @@ impl_ppi_group!(PPI00_GROUP1, DPPIC00, 1);
 
 // DPPI10 groups
 impl_ppi_group!(PPI10_GROUP0, DPPIC10, 0);
+impl_ppi_group!(PPI10_GROUP1, DPPIC10, 1);
+impl_ppi_group!(PPI10_GROUP2, DPPIC10, 2);
+impl_ppi_group!(PPI10_GROUP3, DPPIC10, 3);
+impl_ppi_group!(PPI10_GROUP4, DPPIC10, 4);
+impl_ppi_group!(PPI10_GROUP5, DPPIC10, 5);
 
 // DPPI20 groups
 impl_ppi_group!(PPI20_GROUP0, DPPIC20, 0);
@@ -626,13 +684,13 @@ impl_ppi_group!(PPI20_GROUP5, DPPIC20, 5);
 impl_ppi_group!(PPI30_GROUP0, DPPIC30, 0);
 impl_ppi_group!(PPI30_GROUP1, DPPIC30, 1);
 
-impl_timer!(TIMER00, TIMER00, TIMER00, 6);
-impl_timer!(TIMER10, TIMER10, TIMER10, 8);
-impl_timer!(TIMER20, TIMER20, TIMER20, 6);
-impl_timer!(TIMER21, TIMER21, TIMER21, 6);
-impl_timer!(TIMER22, TIMER22, TIMER22, 6);
-impl_timer!(TIMER23, TIMER23, TIMER23, 6);
-impl_timer!(TIMER24, TIMER24, TIMER24, 6);
+impl_timer!(TIMER00, TIMER00, TIMER00, 6, F128MHz);
+impl_timer!(TIMER10, TIMER10, TIMER10, 8, F32MHz);
+impl_timer!(TIMER20, TIMER20, TIMER20, 6, F16MHz);
+impl_timer!(TIMER21, TIMER21, TIMER21, 6, F16MHz);
+impl_timer!(TIMER22, TIMER22, TIMER22, 6, F16MHz);
+impl_timer!(TIMER23, TIMER23, TIMER23, 6, F16MHz);
+impl_timer!(TIMER24, TIMER24, TIMER24, 6, F16MHz);
 
 impl_twim!(SERIAL20, TWIM20, SERIAL20);
 impl_twim!(SERIAL21, TWIM21, SERIAL21);
@@ -675,6 +733,7 @@ impl_spim!(SERIAL21, SPIM21, SERIAL21, 16_000_000);
 impl_spim!(SERIAL22, SPIM22, SERIAL22, 16_000_000);
 impl_spim!(SERIAL30, SPIM30, SERIAL30, 16_000_000);
 
+impl_spis!(SERIAL00, SPIS00, SERIAL00);
 impl_spis!(SERIAL20, SPIS20, SERIAL20);
 impl_spis!(SERIAL21, SPIS21, SERIAL21);
 impl_spis!(SERIAL22, SPIS22, SERIAL22);
@@ -695,6 +754,79 @@ impl_saadc_input!(P1_11, 1, 11);
 impl_saadc_input!(P1_12, 1, 12);
 impl_saadc_input!(P1_13, 1, 13);
 impl_saadc_input!(P1_14, 1, 14);
+
+// Power domains of peripherals that use pins. See `domain`.
+impl_domain!(Domain0: SERIAL00);
+#[cfg(feature = "_s")]
+impl_domain!(Domain0: VPR);
+impl_domain!(Domain2: SERIAL20, SERIAL21, SERIAL22, PWM20, PWM21, PWM22);
+impl_domain!(Domain3: SERIAL30);
+
+// SERIAL00 (MCU domain) can only use its dedicated pins on P2.
+impl_pin_trait!(P2_01, SERIAL00, spim::SckPin);
+impl_pin_trait!(P2_06, SERIAL00, spim::SckPin);
+impl_pin_trait!(P2_02, SERIAL00, spim::MosiPin);
+impl_pin_trait!(P2_08, SERIAL00, spim::MosiPin);
+impl_pin_trait!(P2_04, SERIAL00, spim::MisoPin);
+impl_pin_trait!(P2_09, SERIAL00, spim::MisoPin);
+impl_pin_trait!(P2_01, SERIAL00, spis::SckPin);
+impl_pin_trait!(P2_06, SERIAL00, spis::SckPin);
+impl_pin_trait!(P2_02, SERIAL00, spis::MisoPin);
+impl_pin_trait!(P2_08, SERIAL00, spis::MisoPin);
+impl_pin_trait!(P2_04, SERIAL00, spis::MosiPin);
+impl_pin_trait!(P2_09, SERIAL00, spis::MosiPin);
+impl_pin_trait!(P2_05, SERIAL00, spis::CsPin);
+impl_pin_trait!(P2_10, SERIAL00, spis::CsPin);
+impl_pin_trait!(P2_00, SERIAL00, uarte::RxPin);
+impl_pin_trait!(P2_07, SERIAL00, uarte::RxPin);
+impl_pin_trait!(P2_02, SERIAL00, uarte::TxPin);
+impl_pin_trait!(P2_08, SERIAL00, uarte::TxPin);
+impl_pin_trait!(P2_04, SERIAL00, uarte::CtsPin);
+impl_pin_trait!(P2_09, SERIAL00, uarte::CtsPin);
+impl_pin_trait!(P2_05, SERIAL00, uarte::RtsPin);
+impl_pin_trait!(P2_10, SERIAL00, uarte::RtsPin);
+
+// SERIAL20/21 (peripheral domain) can use dedicated pins on P2 in Constant Latency mode.
+cfg_select! {
+    feature = "cross-domain-pins" => {
+        impl_pin_trait!(P2_01, SERIAL20, spim::SckPin);
+        impl_pin_trait!(P2_02, SERIAL20, spim::MosiPin);
+        impl_pin_trait!(P2_04, SERIAL20, spim::MisoPin);
+        impl_pin_trait!(P2_01, SERIAL20, spis::SckPin);
+        impl_pin_trait!(P2_02, SERIAL20, spis::MisoPin);
+        impl_pin_trait!(P2_04, SERIAL20, spis::MosiPin);
+        impl_pin_trait!(P2_05, SERIAL20, spis::CsPin);
+        impl_pin_trait!(P2_00, SERIAL20, uarte::RxPin);
+        impl_pin_trait!(P2_02, SERIAL20, uarte::TxPin);
+        impl_pin_trait!(P2_04, SERIAL20, uarte::CtsPin);
+        impl_pin_trait!(P2_05, SERIAL20, uarte::RtsPin);
+        impl_pin_trait!(P2_06, SERIAL21, spim::SckPin);
+        impl_pin_trait!(P2_08, SERIAL21, spim::MosiPin);
+        impl_pin_trait!(P2_09, SERIAL21, spim::MisoPin);
+        impl_pin_trait!(P2_06, SERIAL21, spis::SckPin);
+        impl_pin_trait!(P2_08, SERIAL21, spis::MisoPin);
+        impl_pin_trait!(P2_09, SERIAL21, spis::MosiPin);
+        impl_pin_trait!(P2_10, SERIAL21, spis::CsPin);
+        impl_pin_trait!(P2_07, SERIAL21, uarte::RxPin);
+        impl_pin_trait!(P2_08, SERIAL21, uarte::TxPin);
+        impl_pin_trait!(P2_09, SERIAL21, uarte::CtsPin);
+        impl_pin_trait!(P2_10, SERIAL21, uarte::RtsPin);
+    }
+    _ => {}
+}
+
+// sQSPI (FLPR) dedicated pins.
+cfg_select! {
+    feature = "_s" => {
+        impl_pin_trait!(P2_01, VPR, sqspi::SckPin);
+        impl_pin_trait!(P2_05, VPR, sqspi::CsPin);
+        impl_pin_trait!(P2_02, VPR, sqspi::Io0Pin);
+        impl_pin_trait!(P2_04, VPR, sqspi::Io1Pin);
+        impl_pin_trait!(P2_03, VPR, sqspi::Io2Pin);
+        impl_pin_trait!(P2_00, VPR, sqspi::Io3Pin);
+    }
+    _ => {}
+}
 
 #[cfg(feature = "_s")]
 impl_vpr!(VPR, VPR00, VPR00);

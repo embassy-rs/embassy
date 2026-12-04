@@ -29,9 +29,9 @@
 #![macro_use]
 
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::sync::atomic::AtomicBool;
 
-use embassy_hal_internal::drop::OnDrop;
 use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::interrupt::typelevel::Interrupt;
@@ -352,8 +352,7 @@ pub enum Clock {
 }
 
 /// ADC configuration.
-#[derive(Copy, Clone, Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Copy, Clone)]
 #[non_exhaustive]
 pub struct Config {
     /// Conversion resolution. `None` keeps the hardware default, which is the highest resolution
@@ -579,9 +578,7 @@ pub(crate) trait AdcRegs: BasicAdcRegs {
     /// Set continuous conversion mode (used by the watchdog monitor).
     fn set_continuous(self, enable: bool);
     /// Set low-frequency trigger mode.
-    #[cfg(any(
-        adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5, adc_v3_u3, stm32h5, stm32h7rs
-    ))]
+    #[cfg(any(adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5))]
     fn set_low_frequency_trigger(self, enable: bool);
 }
 
@@ -721,7 +718,7 @@ pub(crate) trait AnalogPin {
 
 impl<T: crate::gpio::SealedPin> AnalogPin for T {
     fn set_as_analog(&self) {
-        T::set_as_analog(self);
+        self.pin_number().set_as_analog();
     }
 }
 
@@ -834,7 +831,7 @@ impl<'d, T: Instance> Adc<'d, T, Async> {
         r.set_eoc_interrupt(true);
         r.start();
 
-        let _stop = OnDrop::new(|| {
+        let _stop = DropGuard::new((), |()| {
             r.set_eoc_interrupt(false);
             r.stop();
         });
@@ -869,9 +866,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
 
     /// Enable or disable low-frequency trigger mode, required when hardware triggers arrive at
     /// less than about 1 kHz.
-    #[cfg(any(
-        adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5, adc_v3_u3, stm32h5, stm32h7rs
-    ))]
+    #[cfg(any(adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5))]
     pub fn set_low_frequency_trigger(&mut self, enable: bool) {
         T::regs().set_low_frequency_trigger(enable);
     }
@@ -1027,7 +1022,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         };
 
         // Stop conversions even if the future is dropped.
-        let _stop_adc = OnDrop::new(|| r.stop());
+        let _stop_adc = DropGuard::new((), |()| r.stop());
         r.start();
 
         transfer.await;

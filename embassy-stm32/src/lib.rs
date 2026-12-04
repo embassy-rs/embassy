@@ -13,12 +13,17 @@
 
 // This must go FIRST so that all the other modules see its macros.
 mod fmt;
+// workaround https://github.com/rust-lang/rust-analyzer/issues/23656
+#[macro_use]
+extern crate core;
 include!(concat!(env!("OUT_DIR"), "/_macros.rs"));
 
 // Utilities
 mod atomic;
 mod macros;
 pub mod time;
+#[cfg(feature = "trustzone-secure")]
+pub mod trustzone;
 mod wait;
 /// Operating modes for peripherals.
 pub mod mode {
@@ -41,6 +46,15 @@ pub mod mode {
     pub(crate) trait SealedMode {
         #[allow(dead_code)]
         const ASYNC: bool;
+        /// `T` in blocking mode, `()` in async mode.
+        #[allow(dead_code)]
+        type IfBlocking<T>;
+        /// `T` in async mode, `()` in blocking mode.
+        #[allow(dead_code)]
+        type IfAsync<T>;
+        /// `Some(v)` in async mode, `None` in blocking mode.
+        #[allow(dead_code)]
+        fn if_async_ref<T>(v: &Self::IfAsync<T>) -> Option<&T>;
     }
 
     /// Operating mode for a peripheral.
@@ -48,9 +62,14 @@ pub mod mode {
     pub trait Mode: SealedMode {}
 
     macro_rules! impl_mode {
-        ($name:ident, $async: expr) => {
+        ($name:ident, $async: expr, $if_blocking:ty, $if_async:ty, |$v:ident| $if_async_ref:expr) => {
             impl SealedMode for $name {
                 const ASYNC: bool = $async;
+                type IfBlocking<T> = $if_blocking;
+                type IfAsync<T> = $if_async;
+                fn if_async_ref<T>($v: &Self::IfAsync<T>) -> Option<&T> {
+                    $if_async_ref
+                }
             }
             impl Mode for $name {}
         };
@@ -63,8 +82,8 @@ pub mod mode {
     #[derive(Clone, Copy)]
     pub struct Async;
 
-    impl_mode!(Blocking, false);
-    impl_mode!(Async, true);
+    impl_mode!(Blocking, false, T, (), |_v| None);
+    impl_mode!(Async, true, (), T, |v| Some(v));
 }
 
 // Always-present hardware
@@ -167,7 +186,7 @@ pub mod crc;
 pub mod cryp;
 #[cfg(csi)]
 pub mod csi;
-#[cfg(all(dac, not(dac_v9)))]
+#[cfg(dac)]
 pub mod dac;
 #[cfg(dcmi)]
 pub mod dcmi;
@@ -181,11 +200,10 @@ pub mod dlyb;
 pub mod dma2d;
 #[cfg(dsihost)]
 pub mod dsihost;
-#[cfg(dts)]
+#[cfg(all(dts, not(stm32g5)))]
 pub mod dts;
 #[cfg(eth)]
 pub mod eth;
-#[cfg(feature = "exti")]
 pub mod exti;
 #[cfg(flash)]
 pub mod flash;
@@ -199,7 +217,7 @@ pub mod gfxmmu;
 pub mod gfxtim;
 #[cfg(gpu2d)]
 pub mod gpu2d;
-#[cfg(all(hash, not(stm32c5)))]
+#[cfg(hash)]
 pub mod hash;
 #[cfg(hrtim)]
 pub mod hrtim;
@@ -239,7 +257,7 @@ pub mod mdf;
 pub mod mdios;
 #[cfg(npu)]
 pub mod npu;
-#[cfg(all(opamp, not(stm32c5)))]
+#[cfg(opamp)]
 pub mod opamp;
 #[cfg(octospi)]
 pub mod ospi;
@@ -255,7 +273,8 @@ pub mod ramcfg;
 pub mod rif;
 #[cfg(rng)]
 pub mod rng;
-#[cfg(all(rtc, not(rtc_v1)))]
+#[cfg(rtc)]
+#[cfg_attr(rtc_v1, path = "rtc/v1.rs")]
 pub mod rtc;
 #[cfg(saes)]
 pub mod saes;
@@ -267,7 +286,11 @@ pub mod sdmmc;
 pub mod spdifrx;
 #[cfg(spi)]
 pub mod spi;
-#[cfg(any(tamp_g0, tamp_g4, tamp_h5, tamp_l5, tamp_u5, tamp_wba, tamp_wl, tamp_n6))]
+#[cfg(all(stm32wl, not(feature = "_core-cm0p")))]
+pub mod subghz;
+#[cfg(any(
+    tamp_g0, tamp_g4, tamp_g5, tamp_h5, tamp_l5, tamp_u3, tamp_u5, tamp_wba, tamp_wl, tamp_n6
+))]
 pub mod tamp;
 #[cfg(tsc)]
 pub mod tsc;
@@ -407,11 +430,23 @@ pub struct Config {
     pub rcc: rcc::Config,
 
     #[cfg(feature = "low-power")]
-    /// RTC config
+    /// RTC config.
+    ///
+    /// Unless a low-power timer is the time driver, the RTC measures the time spent in Stop mode,
+    /// and `init` configures it with this. Pass the same config to [`rtc::Rtc::new`].
     pub rtc: rtc::RtcConfig,
 
     #[cfg(feature = "low-power")]
-    /// Minimum time to stop
+    /// Minimum time to stop.
+    ///
+    /// Stop mode is only entered if the next timer alarm is further away than this duration
+    /// (plus the time-driver wakeup margin). Defaults to `0` (`Duration::from_micros(0)`),
+    /// meaning Stop mode is entered whenever peripherals permit it.
+    ///
+    /// This trades energy against latency; it is not an accuracy guarantee. Unless a low-power
+    /// timer is the time driver, time spent in Stop is measured at the RTC subsecond
+    /// resolution, so a Stop shorter than one tick is refused and spent in `WFI` instead. For a
+    /// region whose timing must be precise, hold a [`rcc::WakeGuard`] instead of tuning this.
     pub min_stop_pause: embassy_time::Duration,
 
     /// Enable debug during sleep and stop.
@@ -420,6 +455,10 @@ pub struct Config {
     #[cfg(dbgmcu)]
     pub enable_debug_during_sleep: bool,
 
+    /// Stop the IWDG while a debugger halts the core. Defaults to false.
+    #[cfg(dbgmcu)]
+    pub freeze_iwdg_when_halted: bool,
+
     /// On low-power boards (eg. `stm32l4`, `stm32l5`, `stm32wba` and `stm32u5`),
     /// some GPIO pins are powered by an auxiliary, independent power supply (`VDDIO2`),
     /// which needs to be enabled before these pins can be used.
@@ -427,6 +466,12 @@ pub struct Config {
     /// May increase power consumption. Defaults to true.
     #[cfg(any(stm32l4, stm32l5, stm32u5, stm32u3, stm32wba))]
     pub enable_independent_io_supply: bool,
+
+    /// Enable the I/O compensation cells for the VDD pins, and for the VDDIO2 pins with
+    /// [`enable_independent_io_supply`](Self::enable_independent_io_supply). For pins switching
+    /// at high speed. Defaults to false.
+    #[cfg(any(stm32u5, stm32u3, stm32wba))]
+    pub enable_io_compensation: bool,
 
     /// Enable ultra-low-power BOR0 mode (discontinuous BOR monitoring) in
     /// Stop 1 and Standby modes.
@@ -441,6 +486,14 @@ pub struct Config {
     /// Defaults to `false` (disabled).
     #[cfg(stm32wba)]
     pub enable_ulpmen: bool,
+
+    /// Supply Vcore from the SMPS instead of the LDO.
+    #[cfg(stm32wba)]
+    pub enable_smps: bool,
+
+    /// Supply the radio PA regulator from VDD11 and bypass it (requires `enable_smps`).
+    #[cfg(stm32wba)]
+    pub radio_pa_from_vdd11: bool,
 
     /// Enable flash fast wakeup from Stop 0/1 modes.
     ///
@@ -542,13 +595,21 @@ impl Default for Config {
             #[cfg(feature = "low-power")]
             rtc: Default::default(),
             #[cfg(feature = "low-power")]
-            min_stop_pause: embassy_time::Duration::from_millis(250),
+            min_stop_pause: embassy_time::Duration::from_micros(0),
             #[cfg(dbgmcu)]
             enable_debug_during_sleep: true,
+            #[cfg(dbgmcu)]
+            freeze_iwdg_when_halted: false,
             #[cfg(any(stm32l4, stm32l5, stm32u5, stm32u3, stm32wba))]
             enable_independent_io_supply: true,
+            #[cfg(any(stm32u5, stm32u3, stm32wba))]
+            enable_io_compensation: false,
             #[cfg(stm32wba)]
             enable_ulpmen: false,
+            #[cfg(stm32wba)]
+            enable_smps: false,
+            #[cfg(stm32wba)]
+            radio_pa_from_vdd11: false,
             #[cfg(stm32wba)]
             flash_fast_wakeup: false,
             #[cfg(stm32wba)]
@@ -629,7 +690,7 @@ mod dual_core {
         clocks: UnsafeCell<MaybeUninit<Clocks>>,
         config: UnsafeCell<MaybeUninit<SharedConfig>>,
         #[cfg(feature = "low-power")]
-        rcc_config: UnsafeCell<MaybeUninit<Option<rcc::Config>>>,
+        stop_restore: UnsafeCell<MaybeUninit<Option<rcc::StopRestore>>>,
     }
 
     unsafe impl Sync for SharedData {}
@@ -643,11 +704,20 @@ mod dual_core {
     /// This should only be called once at startup, otherwise it panics.
     ///
     /// A hardware semaphore is used to coordinate the init with the second core.
+    /// The notification sent at the end of this function is a level, not an event:
+    /// a secondary core that starts (or restarts) after this function has completed
+    /// observes it immediately. Any stale notification from a previous run of this
+    /// core is discarded before the hardware is initialized, so a secondary core
+    /// cannot mistake it for this run's notification.
     pub fn init_primary(config: Config, shared_data: &'static MaybeUninit<SharedData>) -> Peripherals {
         let shared_data = unsafe { shared_data.assume_init_ref() };
 
         // Enable hardware semaphore.
         critical_section::with(|cs| crate::hsem::init_hsem(cs, true));
+
+        // Discard any notification left over from a previous run of this core (e.g.
+        // when restarting only this core under a debugger).
+        hsem::get_hsem(1).clear_notification();
 
         #[cfg(stm32h7)]
         {
@@ -664,7 +734,7 @@ mod dual_core {
 
         rcc::set_freqs_ptr(shared_data.clocks.get());
         #[cfg(feature = "low-power")]
-        rcc::set_rcc_config_ptr(shared_data.rcc_config.get());
+        rcc::set_stop_restore_ptr(shared_data.stop_restore.get());
         let p = init_hw(config);
 
         hsem::get_hsem(1).blocking_notify();
@@ -675,18 +745,36 @@ mod dual_core {
     /// Try to initialize the `embassy-stm32` HAL based on the init done by the other core using [init_primary].
     ///
     /// This returns the peripheral singletons that can be used for creating drivers if the other core is done with its init.
-    /// If the other core is not done yet, this will return `None`.
+    /// If the other core is not done yet, this will return `None`. It never blocks:
+    /// call it repeatedly (as [init_secondary] does) until it returns `Some`.
     ///
-    /// This should only be called once at startup, otherwise it may panic.
+    /// The notification from the other core is consumed as a level rather than an
+    /// event, so this core can be restarted (e.g. under a debugger) while the other
+    /// core keeps running, and still proceed.
+    ///
+    /// This can only succeed once per boot, otherwise it may panic.
     ///
     /// A hardware semaphore is used to coordinate the init with the second core.
     pub fn try_init_secondary(shared_data: &'static MaybeUninit<SharedData>) -> Option<Peripherals> {
+        // The HSEM peripheral must be clocked before its registers can be used.
+        //
+        // The RCC enable registers are banked per core on these parts: each
+        // core gates its own peripheral clocks and cannot enable a peripheral
+        // for the other core, so this core enables HSEM in its own bank.
         critical_section::with(|cs| {
             rcc::enable_with_cs_no_refcount::<peripherals::HSEM>(cs);
         });
 
-        // Wait for the semaphore to be unlocked by the primary core
-        hsem::get_hsem(1).blocking_listen();
+        // Wait for the primary core to complete its init. The notification is not
+        // consumed here, so a notification sent before this call (or before this
+        // core was restarted) is not lost.
+        if !hsem::get_hsem(1).is_notified() {
+            return None;
+        }
+
+        // Ensure the notification is observed before the shared data written by
+        // the other core is read.
+        cortex_m::asm::dmb();
 
         let shared_data = unsafe { shared_data.assume_init_ref() };
 
@@ -697,6 +785,10 @@ mod dual_core {
     ///
     /// This returns the peripheral singletons that can be used for creating drivers when the other core is done with its init.
     /// If the other core is not done yet, this will spinloop wait on it.
+    ///
+    /// This can be called again if this core is restarted while the other core
+    /// keeps running; the notification from [init_primary] is not consumed, so a
+    /// restart does not miss it.
     ///
     /// This should only be called once at startup, otherwise it may panic.
     ///
@@ -713,7 +805,7 @@ mod dual_core {
     fn init_secondary_hw(shared_data: &'static SharedData) -> Peripherals {
         rcc::set_freqs_ptr(shared_data.clocks.get());
         #[cfg(feature = "low-power")]
-        rcc::set_rcc_config_ptr(shared_data.rcc_config.get());
+        rcc::set_stop_restore_ptr(shared_data.stop_restore.get());
 
         let config = unsafe { (*shared_data.config.get()).assume_init() };
 
@@ -731,9 +823,6 @@ mod dual_core {
                     #[cfg(mdma)]
                     config.mdma_interrupt_priority,
                 );
-
-                #[cfg(feature = "exti")]
-                exti::init(cs);
             }
 
             #[cfg(feature = "_time-driver")]
@@ -796,36 +885,30 @@ fn init_hw(config: Config) -> Peripherals {
         {
             crate::pac::RCC.miscensr().write(|w| w.set_dbgens(true));
             crate::pac::RCC.miscenr().read(); // volatile read
-            crate::pac::DBGMCU
-                .cr()
-                .modify(|w| w.set_dbgclken(stm32_metapac::dbgmcu::vals::Dbgclken::B0x1));
+            crate::pac::DBGMCU.cr().modify(|w| w.set_dbgclken(true));
             crate::pac::DBGMCU.cr().read();
         }
 
+        // The DBGMCU registers are on APB and need their bus clock (RM0091 6.4.7, RM0490 6.4.14,
+        // RM0444 5.4.15, RM0377 7.3.13).
+        #[cfg(any(dbgmcu_f0, dbgmcu_g0, dbgmcu_l0))]
+        rcc::enable_with_cs_no_refcount::<peripherals::DBGMCU>(cs);
+
         #[cfg(dbgmcu)]
         crate::pac::DBGMCU.cr().modify(|cr| {
-            #[cfg(any(dbgmcu_h5, dbgmcu_c5))]
+            #[cfg(not(any(dbgmcu_h7, dbgmcu_h7rm0399)))]
             {
-                cr.set_stop(config.enable_debug_during_sleep);
-                cr.set_standby(config.enable_debug_during_sleep);
-            }
-            #[cfg(any(
-                dbgmcu_f0, dbgmcu_c0, dbgmcu_g0, dbgmcu_u0, dbgmcu_u3, dbgmcu_u5, dbgmcu_wba, dbgmcu_l5
-            ))]
-            {
-                cr.set_dbg_stop(config.enable_debug_during_sleep);
-                cr.set_dbg_standby(config.enable_debug_during_sleep);
-            }
-            #[cfg(any(
-                dbgmcu_f1, dbgmcu_f2, dbgmcu_f3, dbgmcu_f4, dbgmcu_f7, dbgmcu_g4, dbgmcu_f7, dbgmcu_l0, dbgmcu_l1,
-                dbgmcu_l4, dbgmcu_wb, dbgmcu_wl, dbgmcu_n6
-            ))]
-            {
+                // These families can't stop the debug clock in Sleep, there is no DBG_SLEEP.
+                #[cfg(not(any(
+                    dbgmcu_f0, dbgmcu_g0, dbgmcu_g5, dbgmcu_h5, dbgmcu_l5, dbgmcu_u0, dbgmcu_u3, dbgmcu_u5, dbgmcu_wba
+                )))]
                 cr.set_dbg_sleep(config.enable_debug_during_sleep);
                 cr.set_dbg_stop(config.enable_debug_during_sleep);
                 cr.set_dbg_standby(config.enable_debug_during_sleep);
             }
-            #[cfg(dbgmcu_h7)]
+            #[cfg(dbgmcu_h7rs)]
+            cr.set_dbgcken(config.enable_debug_during_sleep);
+            #[cfg(any(dbgmcu_h7, dbgmcu_h7rm0399))]
             {
                 cr.set_d1dbgcken(config.enable_debug_during_sleep);
                 cr.set_d3dbgcken(config.enable_debug_during_sleep);
@@ -835,12 +918,31 @@ fn init_hw(config: Config) -> Peripherals {
             }
         });
 
+        // Only ever set, so a freeze set by a debugger is kept.
+        #[cfg(dbgmcu)]
+        if config.freeze_iwdg_when_halted {
+            #[cfg(any(
+                dbgmcu_f0, dbgmcu_f3, dbgmcu_f4, dbgmcu_f7, dbgmcu_g0, dbgmcu_g5, dbgmcu_l0, dbgmcu_l1, dbgmcu_u0
+            ))]
+            crate::pac::DBGMCU.apb1fzr().modify(|w| w.set_iwdg(true));
+            #[cfg(any(dbgmcu_c5, dbgmcu_g4, dbgmcu_h5, dbgmcu_u3, dbgmcu_u5, dbgmcu_wba, dbgmcu_wba2))]
+            crate::pac::DBGMCU.apb1lfzr().modify(|w| w.set_iwdg(true));
+            #[cfg(any(dbgmcu_l4, dbgmcu_l5, dbgmcu_wb))]
+            crate::pac::DBGMCU.apb1fzr1().modify(|w| w.set_iwdg(true));
+            #[cfg(dbgmcu_f1)]
+            crate::pac::DBGMCU.cr().modify(|w| w.set_iwdg(true));
+            #[cfg(any(dbgmcu_h7, dbgmcu_h7rm0399))]
+            crate::pac::DBGMCU.apb4fzr1().modify(|w| w.set_iwdg1(true));
+            #[cfg(any(dbgmcu_h7rs, dbgmcu_n6))]
+            crate::pac::DBGMCU.apb4fzr().modify(|w| w.set_iwdg(true));
+        }
+
         #[cfg(any(stm32h7rs))]
         // On the H7RS the SYSCFG should not be reset if it is already enabled. This is typically the case when running from external flash and the bootloader enables the SYSCFG.
         rcc::enable_with_cs_no_refcount::<peripherals::SYSCFG>(cs);
-        #[cfg(not(any(stm32f1, stm32wb, stm32wl, stm32h7rs, stm32c5)))]
+        #[cfg(not(any(stm32f1, stm32wb, stm32wl, stm32h7rs, stm32c5, stm32g5)))]
         rcc::enable_and_reset_with_cs_no_refcount::<peripherals::SYSCFG>(cs);
-        #[cfg(not(any(stm32h5, stm32h7, stm32h7rs, stm32wb, stm32wl, stm32c5)))]
+        #[cfg(not(any(stm32h5, stm32h7, stm32h7rs, stm32wb, stm32wl, stm32c5, stm32g5)))]
         rcc::enable_and_reset_with_cs_no_refcount::<peripherals::PWR>(cs);
         #[cfg(all(
             flash,
@@ -866,6 +968,29 @@ fn init_hw(config: Config) -> Peripherals {
                 w.set_io2sv(config.enable_independent_io_supply);
             });
 
+            if config.enable_smps {
+                crate::pac::PWR.cr3().modify(|w| w.set_regsel(vals::Regsel::Smps));
+                let mut timeout = 20_000u32;
+                while crate::pac::PWR.svmsr().read().regs() != vals::Regsel::Smps && timeout != 0 {
+                    timeout -= 1;
+                }
+                if crate::pac::PWR.svmsr().read().regs() != vals::Regsel::Smps {
+                    crate::pac::PWR.cr3().modify(|w| w.set_regsel(vals::Regsel::Ldo));
+                    warn!("SMPS did not become the Vcore supply in time, staying on the LDO");
+                }
+            }
+
+            if config.radio_pa_from_vdd11 {
+                if crate::pac::PWR.svmsr().read().regs() == vals::Regsel::Smps {
+                    crate::pac::PWR
+                        .radioscr()
+                        .modify(|w| w.set_regpasel(vals::Regpasel::Auto));
+                    crate::pac::PWR.radioscr().modify(|w| w.set_regpabypen(true));
+                } else {
+                    warn!("radio_pa_from_vdd11 ignored: the SMPS is not the Vcore supply");
+                }
+            }
+
             // Ultra-low-power BOR0 mode for lowest Stop 1 / Standby consumption.
             crate::pac::PWR.cr1().modify(|w| w.set_ulpmen(config.enable_ulpmen));
 
@@ -881,59 +1006,59 @@ fn init_hw(config: Config) -> Peripherals {
                 w.set_sram1pds(
                     0,
                     if sram.sram1_page0 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram1pds(
                     1,
                     if sram.sram1_page1 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram1pds(
                     2,
                     if sram.sram1_page2 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram1pds(
                     3,
                     if sram.sram1_page3 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram2pds1(if sram.sram2 {
-                    vals::Srampds::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Srampds::PoweredOn
+                    vals::Pds::Retained
                 });
                 w.set_sram1pds567(if sram.sram1_pages567 {
-                    vals::Sram1pds567::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Sram1pds567::PoweredOn
+                    vals::Pds::Retained
                 });
                 w.set_icrampds(if sram.icache_sram {
-                    vals::Icrampds::NotRetained
+                    vals::Pds::Lost
                 } else {
-                    vals::Icrampds::Retained
+                    vals::Pds::Retained
                 });
                 w.set_prampds(if sram.otg_sram {
-                    vals::Srampds::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Srampds::PoweredOn
+                    vals::Pds::Retained
                 });
                 w.set_pkarampds(if sram.pka_sram {
-                    vals::Srampds::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Srampds::PoweredOn
+                    vals::Pds::Retained
                 });
             });
         }
@@ -958,6 +1083,15 @@ fn init_hw(config: Config) -> Peripherals {
             }
         }
 
+        // RDY1/RDY2 not waited for, as in ST's HAL.
+        #[cfg(any(stm32u5, stm32u3, stm32wba))]
+        if config.enable_io_compensation {
+            crate::pac::SYSCFG.cccsr().modify(|w| {
+                w.set_en1(true);
+                w.set_en2(config.enable_independent_io_supply);
+            });
+        }
+
         // I/O analog switch voltage booster. The bit lives in a different peripheral on almost
         // every family: SYSCFG on most, SBS on the H7RS, PWR on the H5 (where it additionally
         // only takes effect once software declares the analog supply good, RM0481 §10.11).
@@ -977,14 +1111,16 @@ fn init_hw(config: Config) -> Peripherals {
         crate::pac::SYSCFG
             .cfgr1()
             .modify(|w| w.set_boosten(config.enable_analog_switch_booster));
-        #[cfg(stm32h7rs)]
+        #[cfg(any(stm32h7rs, all(stm32h7, not(pwr_h7rm0455))))]
         crate::pac::SYSCFG
             .pmcr()
             .modify(|w| w.set_boosten(config.enable_analog_switch_booster));
-        #[cfg(stm32h7)]
-        crate::pac::SYSCFG
-            .pmcr()
-            .modify(|w| w.set_booste(config.enable_analog_switch_booster));
+        // H7A3/B3/B0 have the booster in PWR, like H5 (RM0455 PWR_CR1).
+        #[cfg(pwr_h7rm0455)]
+        crate::pac::PWR.cr1().modify(|w| {
+            w.set_avd_ready(config.enable_analog_switch_booster);
+            w.set_booste(config.enable_analog_switch_booster);
+        });
         #[cfg(stm32h5)]
         crate::pac::PWR.pmcr().modify(|w| {
             w.set_avd_ready(config.enable_analog_switch_booster);
@@ -1039,9 +1175,6 @@ fn init_hw(config: Config) -> Peripherals {
                 #[cfg(mdma)]
                 config.mdma_interrupt_priority,
             );
-            #[cfg(feature = "exti")]
-            exti::init(cs);
-
             rcc::init_rcc(cs, config.rcc);
 
             // must be before time_driver init to allow refcount reset
@@ -1054,8 +1187,8 @@ fn init_hw(config: Config) -> Peripherals {
 
             // must be after time-driver init
             #[cfg(all(feature = "low-power", not(feature = "_lp-time-driver")))]
-            rtc::init_rtc(cs, config.rtc, config.min_stop_pause);
-            #[cfg(all(feature = "low-power", feature = "_lp-time-driver"))]
+            rtc::init_low_power(cs, config.rtc);
+            #[cfg(feature = "low-power")]
             crate::time_driver::LPTimeDriver::set_min_stop_pause(
                 crate::time_driver::get_driver(),
                 cs,

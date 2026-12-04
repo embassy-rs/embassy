@@ -2,10 +2,8 @@
 use core::cell::{Cell, RefCell};
 use core::sync::atomic::{AtomicU32, Ordering, compiler_fence};
 
-use critical_section::CriticalSection;
+use critical_section::{CriticalSection, Mutex};
 use embassy_hal_internal::interrupt::InterruptExt;
-use embassy_sync::blocking_mutex::CriticalSectionMutex as Mutex;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_time_driver::Driver;
 use embassy_time_queue_utils::Queue;
 
@@ -26,7 +24,7 @@ use crate::pac::{CCT, ECIA};
 /// period start has raced us between reading `period` and `counter`,
 /// so we assume the `counter` value corresponds to the next period.
 ///
-/// `period` is a 32-bit integer, it overlows on 2^32 * 2^31 /
+/// `period` is a 32-bit integer, it overflows on 2^32 * 2^31 /
 /// 48_000_000 seconds of uptime, which is about 6093 years.
 fn calc_now(period: u32, counter: u32) -> u64 {
     ((period as u64) << 31) + ((counter ^ ((period & 1) << 31)) as u64)
@@ -58,7 +56,7 @@ pub(crate) struct CctDriver {
 
 embassy_time_driver::time_driver_impl!(static DRIVER: CctDriver = CctDriver {
     period: AtomicU32::new(0),
-    alarm: Mutex::const_new(CriticalSectionRawMutex::new(), AlarmState::new()),
+    alarm: Mutex::new(AlarmState::new()),
     queue: Mutex::new(RefCell::new(Queue::new())),
 });
 

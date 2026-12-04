@@ -9,9 +9,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased - ReleaseDate
 
+- Fixed: host `request_out()` sends a ZLP after a full-packet OUT transfer when `ensure_transaction_end` is set. Isochronous pipes ignore it.
+- Fixed: USB host pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
+- Fixed: host control requests without a data stage have an IN status stage, whatever their direction. Before, a control IN request with `wLength` 0 hung.
+- Fixed: the host data toggle after an IN transfer that ends with a zero-length packet. The next transfer failed with `DataToggleError`.
+- Fixed: dropping a host transfer before it completes stops it. Before, the channel kept polling and took the data of the next transfer, the interrupt handler could write into the dropped buffer, and the data toggle could get out of sync with the device.
+- Fixed: host transfers on several pipes at once could hang when the controller's request queue was full.
+- Fixed: a host IN transfer fails with `BufferOverflow` when a packet doesn't fit in the buffer, instead of returning the truncated data.
+- Fixed: host transactions are retried up to three times on transaction errors, instead of failing the transfer with `BadResponse` on the first one.
+- Fixed: host isochronous pipes transfer once per service interval, instead of in every frame, and always use DATA0.
+- Added: host control pipes fail with `Timeout` after the time set with `set_timeout()`.
+
+
+- Fixed: the host waits for a connection to be stable for 100 ms before it resets the port (USB 2.0 §7.1.7.3). Before, it reset on the first connect event, so a device that bounced while plugged in could be reset mid-bounce. A device that goes away during that 100 ms is reported as disconnected, so transfers in flight are woken.
+- Fixed: control transfers longer than 127 bytes. The size registers of EP0 are only 7 bits wide, so a 128 byte IN data stage was sent as 0 bytes, and a longer OUT data stage did not complete. EP0 now does one packet per transfer.
+- **Breaking:** `ControlPipe` is no longer public, the control pipe is part of `Bus`, and `Driver::start()` returns just the `Bus`. A control transfer stage now also ends when the bus is suspended, or VBUS is removed with VBUS detection enabled.
 - **Breaking:** Add `tx_fifo_count` to `OtgInstance`. This is the number of TX FIFOs. If there is no free TX FIFO, allocation of an IN endpoint fails. The TX FIFO number is not the endpoint number.
 - Changed: `embassy-time` is now an optional feature for device mode. Remote wakeup is now supported via `embassy-time`.
-- Changed: The driver can be configured with any `embassy_sync` raw mutex implementation.
+- **Breaking:** The driver types are generic over a `SharedRawMutex`: `CriticalSectionRawMutex` by default, or a reference to any `embassy_sync` raw mutex. `State`, `HostState`, `OtgInstance`, `OtgHostInstance` and `OtgHostAllocator` implement `Clone` instead of `Copy`.
 - Fixed: Clearing an endpoint halt now resets the data toggle to DATA0, as does enabling an endpoint for a new configuration or alternate setting.
 - Fixed: Stalling an IN endpoint with a transfer in flight no longer leaves it permanently unusable.
 - Fixed: Disabling an endpoint now waits for the core to acknowledge, and OUT endpoints are disabled under global OUT NAK.
@@ -20,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: Periodic IN transfer future can no longer park forever.
 - Fixed: Later events no longer override earlier ones.
 - Fixed: Correctly work with low-speed devices over high-speed hubs.
+- Fixed: A driver created after a previous one was dropped no longer panics at start.
+- Fixed: An isochronous IN packet is sent at the host's next poll, also at high speed, and dropped if the host doesn't poll for it. Before, a packet the host did not poll for in its frame stayed in the FIFO with the frame parity flipped, which left the FIFO and the core out of step on some cores, and the writer could wait for room in the FIFO forever.
+- Changed: `write_transfer` on an isochronous IN endpoint returns once the host has collected the packet, or it was dropped.
+- Changed: on isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`.
+- Fixed: An isochronous OUT endpoint receives packets in any frame. Before, it only took them in frames of the parity it was armed for, so with a service interval of an even number of frames it stopped after the first packet, and with one frame the first packet was lost half of the time.
+- Fixed: A bus reset or a new SETUP during a control transfer no longer leaves the device unresponsive.
+- Fixed: The status stage of a control transfer no longer clears NAK on EP0 OUT while the next SETUP is in the RX FIFO, which made the interrupt handler panic.
 
 ## 0.4.0 - 2026-05-28
 

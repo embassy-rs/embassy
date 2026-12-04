@@ -8,7 +8,7 @@ use crate::time::Hertz;
 
 impl<'d, T: Instance> Drop for HrTimer<'d, T> {
     fn drop(&mut self) {
-        rcc::disable::<T>();
+        //rcc::disable::<T>();
     }
 }
 
@@ -31,6 +31,7 @@ impl<'d, T: Instance> HrTimer<'d, T> {
     }
 
     /// Calibrate the HRTIM DLL
+    #[cfg(not(stm32h7))]
     pub fn calibrate(&mut self) {
         let regs = self.regs();
 
@@ -48,6 +49,7 @@ impl<'d, T: Instance> HrTimer<'d, T> {
     }
 
     /// Enable and set periodic calibration
+    #[cfg(not(stm32h7))]
     pub fn set_periodic_calibration(&mut self) {
         let regs = self.regs();
 
@@ -58,7 +60,7 @@ impl<'d, T: Instance> HrTimer<'d, T> {
 
         regs.dllcr().modify(|w| {
             w.set_calen(true);
-            w.set_calrte(11);
+            w.set_calrte(crate::pac::hrtim::vals::Calrte::Cycles2048);
         });
     }
 

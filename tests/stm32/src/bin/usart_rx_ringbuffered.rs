@@ -12,6 +12,10 @@ use embassy_time::Timer;
 use rand_chacha::ChaCha8Rng;
 use rand_core::{Rng, SeedableRng};
 
+// The deadline includes flashing, which takes up to about 10 s on the L073.
+#[cfg(from_flash)]
+teleprobe_meta::timeout!(30);
+
 const DMA_BUF_SIZE: usize = 256;
 
 /// How many times to retry a single `rx.read()` call on noise/read errors
@@ -22,11 +26,7 @@ const MAX_READ_RETRIES: u32 = 5;
 /// declaring the test a failure.
 const MAX_NOISE_ERRORS: usize = 50;
 
-#[cfg_attr(
-    feature = "stop",
-    embassy_executor::main(executor = "embassy_stm32::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "stop"), embassy_executor::main)]
+#[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(spawner: Spawner) {
     let p = init();
     info!("Hello World!");

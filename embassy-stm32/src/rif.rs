@@ -217,7 +217,7 @@ pub enum RifPeripheral {
     Otg1hs,
     /// Universal Serial Bus On-the-Go High-Speed 2
     Otg2hs,
-    /// Univeral Serial Bus Type-C Power Delivery interface 1
+    /// Universal Serial Bus Type-C Power Delivery interface 1
     Ucpd1,
     /// Ethernet 1
     Eth1,
@@ -396,11 +396,11 @@ impl RifPeripheral {
         // Set the peripheral secure bit
         RIFSC
             .risc_seccfgr(risc_index)
-            .modify(|w| w.set_cfg(bit_pos, attr.secure));
+            .modify(|w| w.set_sec(bit_pos, attr.secure));
 
         // Set the peripheral privilege bit
         RIFSC
             .risc_privcfgr(risc_index)
-            .modify(|w| w.set_cfg(bit_pos, attr.privileged));
+            .modify(|w| w.set_priv_(bit_pos, attr.privileged));
     }
 }

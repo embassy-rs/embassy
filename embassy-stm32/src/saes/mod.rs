@@ -79,11 +79,11 @@
 //!
 //! # Hardware revisions
 //!
-//! - **`saes_v1a`** (STM32H5, WBA5x/WBA6x, C5): ECB, CBC, CTR, GCM, GMAC and CCM.
-//! - **`saes_v1b`** (STM32U3, U5): ECB and CBC only. CTR is accepted by the
+//! - **`saes_v1a`** (STM32H5, WBA5x/WBA6x, C5, G5, U3): ECB, CBC, CTR, GCM, GMAC and CCM.
+//! - **`saes_v1b`** (STM32U5): ECB and CBC only. CTR is accepted by the
 //!   hardware but behaves as ECB, and the authenticated modes do not exist, so
 //!   [`start`](Saes::start) panics if given anything else.
-//! - **`saes_n6`** (STM32N6).
+//! - **`saes_n6`** (STM32N6, H7R/S).
 //!
 //! # RNG dependency
 //!
@@ -128,59 +128,39 @@ static SAES_WAKER: AtomicWaker = AtomicWaker::new();
 #[inline]
 fn set_chmod(p: pac::saes::Saes, bits: u8) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_chmod(pac::saes::vals::Chmod::from_bits(bits));
-        #[cfg(saes_n6)]
-        {
-            w.set_chmod(bits & 0x3);
-            w.set_chmod_1((bits >> 2) & 1 != 0);
-        }
     });
 }
 
 #[inline]
 fn set_mode(p: pac::saes::Saes, mode: u8) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_mode(pac::saes::vals::Mode::from_bits(mode));
-        #[cfg(saes_n6)]
-        w.set_mode(mode);
     });
 }
 
 #[inline]
 fn set_datatype(p: pac::saes::Saes, datatype: u8) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_datatype(pac::saes::vals::Datatype::from_bits(datatype));
-        #[cfg(saes_n6)]
-        w.set_datatype(datatype);
     });
 }
 
 #[inline]
 fn set_keysize(p: pac::saes::Saes, keysize: KeySize) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
-        {
-            let val = match keysize {
-                KeySize::Bits128 => pac::saes::vals::Keysize::Bits128,
-                KeySize::Bits256 => pac::saes::vals::Keysize::Bits256,
-            };
-            w.set_keysize(val);
-        }
-        #[cfg(saes_n6)]
-        w.set_keysize(keysize == KeySize::Bits256);
+        let val = match keysize {
+            KeySize::Bits128 => pac::saes::vals::Keysize::Bits128,
+            KeySize::Bits256 => pac::saes::vals::Keysize::Bits256,
+        };
+        w.set_keysize(val);
     });
 }
 
 #[inline]
 fn set_kmod(p: pac::saes::Saes, key_mode: KeyMode) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_kmod(pac::saes::vals::Kmod::from_bits(key_mode as u8));
-        #[cfg(saes_n6)]
-        w.set_kmod(key_mode as u8);
     });
 }
 
@@ -189,30 +169,21 @@ fn set_kmod(p: pac::saes::Saes, key_mode: KeyMode) {
 #[inline]
 fn set_gcmph(p: pac::saes::Saes, phase: u8) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_gcmph(pac::saes::vals::Gcmph::from_bits(phase));
-        #[cfg(saes_n6)]
-        w.set_gcmph(phase);
     });
 }
 
 #[inline]
 fn set_keysel(p: pac::saes::Saes, hw_key_src: HardwareKeySource) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_keysel(pac::saes::vals::Keysel::from_bits(hw_key_src as u8));
-        #[cfg(saes_n6)]
-        w.set_keysel(hw_key_src as u8);
     });
 }
 
 #[inline]
 fn set_kshareid(p: pac::saes::Saes, target: KeyShareTarget) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_kshareid(pac::saes::vals::Kshareid::from_bits(target as u8));
-        #[cfg(saes_n6)]
-        w.set_kshareid(target as u8);
     });
 }
 
@@ -256,7 +227,7 @@ fn enable_and_reset<T: Instance>() {
         rcc.cr().modify(|w| w.set_shsion(true));
         while !rcc.cr().read().shsirdy() {}
     }
-    rcc::enable_and_reset::<T>();
+    critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
 }
 
 /// SAES interrupt handler.
@@ -318,9 +289,15 @@ pub struct Saes<'d, T: Instance, M: Mode> {
     _peripheral: Peri<'d, T>,
     _marker: PhantomData<M>,
     #[allow(dead_code)] // Reserved for future async/DMA implementation
-    dma_in: Option<ChannelAndRequest<'d>>,
+    dma_in: M::IfAsync<ChannelAndRequest<'d>>,
     #[allow(dead_code)] // Reserved for future async/DMA implementation
-    dma_out: Option<ChannelAndRequest<'d>>,
+    dma_out: M::IfAsync<ChannelAndRequest<'d>>,
+}
+
+impl<'d, T: Instance, M: Mode> Drop for Saes<'d, T, M> {
+    fn drop(&mut self) {
+        rcc::disable_no_refcount::<T>();
+    }
 }
 
 impl<'d, T: Instance> Saes<'d, T, Blocking> {
@@ -339,8 +316,8 @@ impl<'d, T: Instance> Saes<'d, T, Blocking> {
         let instance = Self {
             _peripheral: peripheral,
             _marker: PhantomData,
-            dma_in: None,
-            dma_out: None,
+            dma_in: (),
+            dma_out: (),
         };
 
         T::Interrupt::unpend();
@@ -360,18 +337,21 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Saes<'d, T
             rcc.cr().modify(|w| w.set_shsion(true));
             while !rcc.cr().read().shsirdy() {}
         }
-        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
+        // Re-enable the clock without resetting and without taking a Stop blocker:
+        // the operation context holds its own guard while work is in flight.
+        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
         wait_ready(T::regs());
 
         Self {
             _peripheral: state,
             _marker: PhantomData,
-            dma_in: None,
-            dma_out: None,
+            dma_in: (),
+            dma_out: (),
         }
     }
 
     fn suspend(self) -> Self::InternalState {
+        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
         unsafe { self._peripheral.clone_unchecked() }
     }
 }
@@ -402,8 +382,8 @@ impl<'d, T: Instance> Saes<'d, T, Async> {
         let instance = Self {
             _peripheral: peripheral,
             _marker: PhantomData,
-            dma_in: new_dma!(dma_in, _irq),
-            dma_out: new_dma!(dma_out, _irq),
+            dma_in: new_dma_nonopt!(dma_in, _irq),
+            dma_out: new_dma_nonopt!(dma_out, _irq),
         };
 
         T::Interrupt::unpend();
@@ -583,6 +563,7 @@ impl<'d, T: Instance, M: Mode> Saes<'d, T, M> {
             cr: p.cr().read().0,
             iv: [p.ivr(0).read(), p.ivr(1).read(), p.ivr(2).read(), p.ivr(3).read()],
             suspr: [0; 8],
+            _wake_guard: crate::rcc::WakeGuard::no_stop(),
         }
     }
 
@@ -856,12 +837,7 @@ impl<'d, T: Instance, M: Mode> Saes<'d, T, M> {
         let p = T::regs();
 
         // Check for write error before starting
-        #[cfg(not(saes_n6))]
         if p.sr().read().wrerr() {
-            return Err(Error::WriteError);
-        }
-        #[cfg(saes_n6)]
-        if p.sr().read().wrerrf() {
             return Err(Error::WriteError);
         }
 

@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Expose `raw::try_task_from_waker` to identify the task in a trace callback that accepts arbitrary wakers.
+- With the `metadata-name` feature, `#[task]` names the task after its function, or after the
+  new `name = "..."` argument. A name set on the token afterwards overrides it. The default is set
+  when the task is initialized and does not trigger the `task_name_set` trace callback. The main
+  task's name no longer has a trailing NUL.
 - The pender is now defined as a trait using the `unitrait` crate: implement
   `embassy_executor::pender::Pender` and register it with `embassy_executor::pender_impl!`.
   The `__pender` extern symbol and signature are unchanged, so existing manual
@@ -96,7 +101,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## 0.6.1 - 2024-10-21
 
 - Soundness fix: Deny using `impl Trait` in task arguments. This was previously accidentally allowed when not using the `nightly` feature,
-  and could cause out of bounds memory accesses if spawning the same task mulitple times with different underlying types
+  and could cause out of bounds memory accesses if spawning the same task multiple times with different underlying types
   for the `impl Trait`. Affected versions are 0.4.x, 0.5.0 and 0.6.0, which have been yanked.
 - Add an architecture-agnostic executor that spins waiting for tasks to run, enabled with the `arch-spin` feature.
 - Update for breaking change in the nightly waker_getters API. The `nightly` feature now requires `nightly-2024-09-06` or newer.
@@ -111,7 +116,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## 0.5.1 - 2024-10-21
 
 - Soundness fix: Deny using `impl Trait` in task arguments. This was previously accidentally allowed when not using the `nightly` feature,
-  and could cause out of bounds memory accesses if spawning the same task mulitple times with different underlying types
+  and could cause out of bounds memory accesses if spawning the same task multiple times with different underlying types
   for the `impl Trait`. Affected versions are 0.4.x, 0.5.0 and 0.6.0, which have been yanked.
 
 ## 0.5.0 - 2024-01-11

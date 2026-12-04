@@ -261,7 +261,7 @@ where
         T::regs()
             .ch(M::CHANNEL.index())
             .awscdr()
-            .modify(|w| w.set_awford(filter_order as u8));
+            .modify(|w| w.set_awford(crate::pac::dfsdm::vals::Awford::from_bits(filter_order as u8)));
         self
     }
 
@@ -740,14 +740,14 @@ where
         T::regs()
             .ch(M::CHANNEL.index())
             .cfgr1()
-            .modify(|w| w.set_datpack(mode as u8));
+            .modify(|w| w.set_datpack(crate::pac::dfsdm::vals::Datpack::from_bits(mode as u8)));
     }
 
     fn set_data_mux(&mut self, input: config::InputDataMux) {
         T::regs()
             .ch(M::CHANNEL.index())
             .cfgr1()
-            .modify(|w| w.set_datmpx(input as u8));
+            .modify(|w| w.set_datmpx(crate::pac::dfsdm::vals::Datmpx::from_bits(input as u8)));
     }
 
     fn set_channel_input(&mut self, source: config::ChannelInput) {
@@ -761,14 +761,14 @@ where
         T::regs()
             .ch(M::CHANNEL.index())
             .cfgr1()
-            .modify(|w| w.set_spicksel(source as u8));
+            .modify(|w| w.set_spicksel(crate::pac::dfsdm::vals::Spicksel::from_bits(source as u8)));
     }
 
     fn set_serial_interface(&mut self, if_type: config::SerialInterfaceType) {
         T::regs()
             .ch(M::CHANNEL.index())
             .cfgr1()
-            .modify(|w| w.set_sitp(if_type as u8));
+            .modify(|w| w.set_sitp(crate::pac::dfsdm::vals::Sitp::from_bits(if_type as u8)));
     }
 }
 

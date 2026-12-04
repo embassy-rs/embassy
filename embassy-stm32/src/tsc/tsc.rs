@@ -14,6 +14,7 @@ use super::types::*;
 use super::{Instance, InterruptHandler, TSC_NUM_GROUPS};
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode as PeriMode};
+use crate::pac::tsc::vals;
 use crate::{interrupt, rcc};
 
 /// Internal structure holding masks for different types of TSC IOs.
@@ -239,20 +240,20 @@ impl<'d, T: Instance, K: PeriMode> Tsc<'d, T, K> {
                 && (config.pulse_generator_prescaler == PGPrescalerDivider::_1
                     || config.pulse_generator_prescaler == PGPrescalerDivider::_2)
             {
-                w.set_pgpsc(PGPrescalerDivider::_4.into());
+                w.set_pgpsc(vals::Pgpsc::from_bits(PGPrescalerDivider::_4.into()));
             } else if config.ct_pulse_low_length == ChargeTransferPulseCycle::_2
                 && config.pulse_generator_prescaler == PGPrescalerDivider::_1
             {
-                w.set_pgpsc(PGPrescalerDivider::_2.into());
+                w.set_pgpsc(vals::Pgpsc::from_bits(PGPrescalerDivider::_2.into()));
             } else {
-                w.set_pgpsc(config.pulse_generator_prescaler.into());
+                w.set_pgpsc(vals::Pgpsc::from_bits(config.pulse_generator_prescaler.into()));
             }
             w.set_ssd(config.spread_spectrum_deviation.into());
-            w.set_sspsc(config.spread_spectrum_prescaler);
+            w.set_sspsc(vals::Sspsc::from_bits(config.spread_spectrum_prescaler as u8));
 
-            w.set_mcv(config.max_count_value.into());
-            w.set_syncpol(config.synchro_pin_polarity);
-            w.set_am(config.acquisition_mode);
+            w.set_mcv(vals::Mcv::from_bits(config.max_count_value.into()));
+            w.set_syncpol(vals::Syncpol::from_bits(config.synchro_pin_polarity as u8));
+            w.set_am(vals::Am::from_bits(config.acquisition_mode as u8));
         });
 
         // Set IO configuration
@@ -269,7 +270,7 @@ impl<'d, T: Instance, K: PeriMode> Tsc<'d, T, K> {
 
         // Set the groups to be acquired
         // Lower bits of `iogcsr` are for enabling groups, while the higher bits are for reading
-        // status of acquisiton for a group, see method `Tsc::group_get_status`.
+        // status of acquisition for a group, see method `Tsc::group_get_status`.
         T::regs()
             .iogcsr()
             .write(|w| w.0 = Self::extract_groups(masks.channel_ios));
@@ -318,7 +319,7 @@ impl<'d, T: Instance, K: PeriMode> Tsc<'d, T, K> {
 
         // Set the touch sensing IOs not acquired to the default mode
         T::regs().cr().modify(|w| {
-            w.set_iodef(self.config.io_default_mode);
+            w.set_iodef(vals::Iodef::from_bits(self.config.io_default_mode as u8));
         });
 
         // Start the acquisition
@@ -335,7 +336,7 @@ impl<'d, T: Instance, K: PeriMode> Tsc<'d, T, K> {
 
         // Set the touch sensing IOs in low power mode
         T::regs().cr().modify(|w| {
-            w.set_iodef(false);
+            w.set_iodef(vals::Iodef::OutputPushPullLow);
         });
 
         // Clear flags
@@ -364,16 +365,16 @@ impl<'d, T: Instance, K: PeriMode> Tsc<'d, T, K> {
         // Status bits are set by hardware when the acquisition on the corresponding
         // enabled analog IO group is complete, cleared when new acquisition is started
         let status = match index {
-            Group::One => T::regs().iogcsr().read().g1s(),
-            Group::Two => T::regs().iogcsr().read().g2s(),
-            Group::Three => T::regs().iogcsr().read().g3s(),
-            Group::Four => T::regs().iogcsr().read().g4s(),
-            Group::Five => T::regs().iogcsr().read().g5s(),
-            Group::Six => T::regs().iogcsr().read().g6s(),
+            Group::One => T::regs().iogcsr().read().gs(0),
+            Group::Two => T::regs().iogcsr().read().gs(1),
+            Group::Three => T::regs().iogcsr().read().gs(2),
+            Group::Four => T::regs().iogcsr().read().gs(3),
+            Group::Five => T::regs().iogcsr().read().gs(4),
+            Group::Six => T::regs().iogcsr().read().gs(5),
             #[cfg(any(tsc_v2, tsc_v3))]
-            Group::Seven => T::regs().iogcsr().read().g7s(),
+            Group::Seven => T::regs().iogcsr().read().gs(6),
             #[cfg(tsc_v3)]
-            Group::Eight => T::regs().iogcsr().read().g8s(),
+            Group::Eight => T::regs().iogcsr().read().gs(7),
         };
         match status {
             true => GroupStatus::Complete,
@@ -381,7 +382,7 @@ impl<'d, T: Instance, K: PeriMode> Tsc<'d, T, K> {
         }
     }
 
-    /// Get the count for the acquisiton, valid once group status is set
+    /// Get the count for the acquisition, valid once group status is set
     pub fn group_get_value(&self, index: Group) -> u16 {
         T::regs().iogcr(index.into()).read().cnt()
     }
@@ -390,7 +391,11 @@ impl<'d, T: Instance, K: PeriMode> Tsc<'d, T, K> {
     pub fn discharge_io(&mut self, status: bool) {
         // Set the touch sensing IOs in low power mode
         T::regs().cr().modify(|w| {
-            w.set_iodef(!status);
+            w.set_iodef(if status {
+                vals::Iodef::OutputPushPullLow
+            } else {
+                vals::Iodef::InputFloating
+            });
         });
     }
 }
@@ -412,7 +417,7 @@ impl<'d, T: Instance> Tsc<'d, T, Async> {
         Self::new_inner(peri, pin_groups, config)
     }
 
-    /// Asyncronously wait for the end of an acquisition
+    /// Asynchronously wait for the end of an acquisition
     pub async fn pend_for_acquisition(&mut self) {
         poll_fn(|cx| match self.get_state() {
             State::Busy => {

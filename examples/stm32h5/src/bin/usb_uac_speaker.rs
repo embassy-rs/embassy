@@ -1,8 +1,6 @@
 #![no_std]
 #![no_main]
 
-use core::cell::{Cell, RefCell};
-
 use defmt::{panic, *};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
@@ -14,7 +12,7 @@ use embassy_sync::signal::Signal;
 use embassy_sync::zerocopy_channel;
 use embassy_usb::class::uac::device as uac1;
 use embassy_usb::class::uac::device::speaker::{self, FeatureUnitControls, Speaker};
-use embassy_usb::driver::EndpointError;
+use embassy_usb::driver::{Endpoint as _, EndpointDisabledError, EndpointError, EndpointOut};
 use heapless::Vec;
 use micromath::F32Ext;
 use panic_probe as _;
@@ -24,8 +22,7 @@ bind_interrupts!(struct Irqs {
     USB_DRD_FS => usb::InterruptHandler<peripherals::USB>;
 });
 
-static TIMER: Mutex<CriticalSectionRawMutex, RefCell<Option<timer::low_level::Timer<peripherals::TIM2>>>> =
-    Mutex::new(RefCell::new(None));
+static TIMER: Mutex<CriticalSectionRawMutex, Option<timer::low_level::Timer<peripherals::TIM2>>> = Mutex::new(None);
 
 // A counter signal that is written by the feedback timer, once every `FEEDBACK_REFRESH_PERIOD`.
 // At that point, a feedback value is sent to the host.
@@ -57,9 +54,9 @@ pub const USB_MAX_SAMPLE_COUNT: usize = USB_MAX_PACKET_SIZE / SAMPLE_SIZE;
 // The data type that is exchanged via the zero-copy channel (a sample vector).
 pub type SampleBlock = Vec<u32, USB_MAX_SAMPLE_COUNT>;
 
-// Feedback is provided in 10.14 format for full-speed endpoints.
+// Feedback values are in 16.16 format (sent as 10.14 on full-speed endpoints).
 pub const FEEDBACK_REFRESH_PERIOD: uac1::FeedbackRefresh = uac1::FeedbackRefresh::Period8Frames;
-const FEEDBACK_SHIFT: usize = 14;
+const FEEDBACK_SHIFT: usize = 16;
 
 const TICKS_PER_SAMPLE: f32 = (FEEDBACK_COUNTER_TICK_RATE as f32) / (SAMPLE_RATE_HZ as f32);
 
@@ -69,8 +66,14 @@ impl From<EndpointError> for Disconnected {
     fn from(val: EndpointError) -> Self {
         match val {
             EndpointError::BufferOverflow => panic!("Buffer overflow"),
-            EndpointError::Disabled => Disconnected {},
+            _ => Disconnected {},
         }
+    }
+}
+
+impl From<EndpointDisabledError> for Disconnected {
+    fn from(_: EndpointDisabledError) -> Self {
+        Disconnected {}
     }
 }
 
@@ -79,15 +82,11 @@ async fn feedback_handler<'d, T: usb::Instance + 'd>(
     feedback: &mut speaker::Feedback<'d, usb::Driver<'d, T>>,
     feedback_factor: f32,
 ) -> Result<(), Disconnected> {
-    let mut packet: Vec<u8, 4> = Vec::new();
-
     // Collects the fractional component of the feedback value that is lost by rounding.
     let mut rest = 0.0_f32;
 
     loop {
         let counter = FEEDBACK_SIGNAL.wait().await;
-
-        packet.clear();
 
         let raw_value = counter as f32 * feedback_factor + rest;
         let value = raw_value.round();
@@ -97,22 +96,18 @@ async fn feedback_handler<'d, T: usb::Instance + 'd>(
 
         debug!("Feedback value: {}", value);
 
-        packet.push(value as u8).unwrap();
-        packet.push((value >> 8) as u8).unwrap();
-        packet.push((value >> 16) as u8).unwrap();
-
-        feedback.write_packet(&packet).await?;
+        feedback.write(value).await?;
     }
 }
 
 /// Handles streaming of audio data from the host.
-async fn stream_handler<'d, T: usb::Instance + 'd>(
-    stream: &mut speaker::Stream<'d, usb::Driver<'d, T>>,
+async fn stream_handler(
+    stream: &mut impl EndpointOut,
     sender: &mut zerocopy_channel::Sender<'static, NoopRawMutex, SampleBlock>,
 ) -> Result<(), Disconnected> {
     loop {
         let mut usb_data = [0u8; USB_MAX_PACKET_SIZE];
-        let data_size = stream.read_packet(&mut usb_data).await?;
+        let data_size = stream.read_transfer(&mut usb_data).await?;
 
         let word_count = data_size / SAMPLE_SIZE;
 
@@ -151,11 +146,11 @@ async fn audio_receiver_task(mut usb_audio_receiver: zerocopy_channel::Receiver<
 /// Receives audio samples from the host.
 #[embassy_executor::task]
 async fn usb_streaming_task(
-    mut stream: speaker::Stream<'static, usb::Driver<'static, peripherals::USB>>,
+    mut stream: usb::Endpoint<'static, peripherals::USB, usb::Out>,
     mut sender: zerocopy_channel::Sender<'static, NoopRawMutex, SampleBlock>,
 ) {
     loop {
-        stream.wait_connection().await;
+        stream.wait_enabled().await;
         info!("USB connected.");
         _ = stream_handler(&mut stream, &mut sender).await;
         info!("USB disconnected.");
@@ -165,7 +160,7 @@ async fn usb_streaming_task(
 /// Sends sample rate feedback to the host.
 ///
 /// The `feedback_factor` scales the feedback timer's counter value so that the result is the number of samples that
-/// this device played back or "consumed" during one SOF period (1 ms) - in 10.14 format.
+/// this device played back or "consumed" during one SOF period (1 ms) - in 16.16 format.
 ///
 /// Ideally, the `feedback_factor` that is calculated below would be an integer for avoiding numerical errors.
 /// This is achieved by having `TICKS_PER_SAMPLE` be a power of two. For audio applications at a sample rate of 48 kHz,
@@ -176,7 +171,7 @@ async fn usb_feedback_task(mut feedback: speaker::Feedback<'static, usb::Driver<
         ((1 << FEEDBACK_SHIFT) as f32 / TICKS_PER_SAMPLE) / FEEDBACK_REFRESH_PERIOD.frame_count() as f32;
 
     loop {
-        feedback.wait_connection().await;
+        feedback.wait_enabled().await;
         _ = feedback_handler(&mut feedback, feedback_factor).await;
     }
 }
@@ -213,35 +208,34 @@ async fn usb_control_task(control_monitor: speaker::ControlMonitor<'static>) {
 /// This gives an (ideal) counter value of 336.000 for every update of the `FEEDBACK_SIGNAL`.
 #[interrupt]
 fn TIM2() {
-    static LAST_TICKS: Mutex<CriticalSectionRawMutex, Cell<u32>> = Mutex::new(Cell::new(0));
-    static FRAME_COUNT: Mutex<CriticalSectionRawMutex, Cell<usize>> = Mutex::new(Cell::new(0));
+    static LAST_TICKS: Mutex<CriticalSectionRawMutex, u32> = Mutex::new(0);
+    static FRAME_COUNT: Mutex<CriticalSectionRawMutex, usize> = Mutex::new(0);
 
-    critical_section::with(|cs| {
-        // Read timer counter.
-        let timer = TIMER.borrow(cs).borrow().as_ref().unwrap().regs_gp32();
+    // Read timer counter.
+    let timer = TIMER.lock(|timer| timer.as_ref().unwrap().regs_gp32());
 
-        let status = timer.sr().read();
+    let status = timer.sr().read();
 
-        const CHANNEL_INDEX: usize = 0;
-        if status.ccif(CHANNEL_INDEX) {
-            let ticks = timer.ccr(CHANNEL_INDEX).read();
+    const CHANNEL_INDEX: usize = 0;
+    if status.ccif(CHANNEL_INDEX) {
+        let ticks = timer.ccr(CHANNEL_INDEX).read();
 
-            let frame_count = FRAME_COUNT.borrow(cs);
-            let last_ticks = LAST_TICKS.borrow(cs);
-
-            frame_count.set(frame_count.get() + 1);
-            if frame_count.get() >= FEEDBACK_REFRESH_PERIOD.frame_count() {
-                frame_count.set(0);
-                FEEDBACK_SIGNAL.signal(ticks.wrapping_sub(last_ticks.get()));
-                last_ticks.set(ticks);
+        FRAME_COUNT.lock(|frame_count| {
+            *frame_count += 1;
+            if *frame_count >= FEEDBACK_REFRESH_PERIOD.frame_count() {
+                *frame_count = 0;
+                LAST_TICKS.lock(|last_ticks| {
+                    FEEDBACK_SIGNAL.signal(ticks.wrapping_sub(*last_ticks));
+                    *last_ticks = ticks;
+                });
             }
-        };
-
-        // Clear trigger interrupt flag.
-        timer.sr().write(|r| {
-            r.0 = 0xFFFF_FFFF;
-            r.set_tif(false);
         });
+    };
+
+    // Clear trigger interrupt flag.
+    timer.sr().write(|r| {
+        r.0 = 0xFFFF_FFFF;
+        r.set_tif(false);
     });
 }
 
@@ -265,6 +259,7 @@ async fn main(spawner: Spawner) {
             source: PllSource::Hse,
             prediv: PllPreDiv::Div2,
             mul: PllMul::Mul125,
+            fracn: None,
             divp: Some(PllDiv::Div2), // 250 Mhz
             divq: None,
             divr: None,
@@ -273,6 +268,7 @@ async fn main(spawner: Spawner) {
             source: PllSource::Hse,
             prediv: PllPreDiv::Div4,
             mul: PllMul::Mul123,
+            fracn: None,
             divp: Some(PllDiv::Div20), // 12.3 Mhz, close to 12.288 MHz for 48 kHz audio
             divq: None,
             divr: None,
@@ -375,7 +371,7 @@ async fn main(spawner: Spawner) {
 
     tim.start();
 
-    TIMER.lock(|p| p.borrow_mut().replace(tim));
+    TIMER.lock(|p| p.replace(tim));
 
     // Unmask the TIM2 interrupt.
     unsafe {

@@ -10,7 +10,7 @@
 #[cfg_attr(not(feature = "perf"), allow(unused_imports))]
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use paste::paste;
+use pastey::paste;
 macro_rules! define_counters {
     ($( $(#[$attr:meta])* $name:ident),*) => {
         #[cfg_attr(not(feature = "perf"), allow(dead_code))]
@@ -33,6 +33,7 @@ macro_rules! define_counters {
             #[cfg(feature = "perf")]
             pub fn clear_all() {
                 $(
+                    $(#[$attr])*
                     [<clear_ $name>]();
                 )*
             }
@@ -42,6 +43,7 @@ macro_rules! define_counters {
             pub fn get_report() -> Report {
                 Report {
                     $(
+                        $(#[$attr])*
                         $name: ([<get_ $name>])(),
                     )*
                 }
@@ -52,6 +54,7 @@ macro_rules! define_counters {
             pub fn get_report_and_clear() -> Report {
                 Report {
                     $(
+                        $(#[$attr])*
                         $name: ([<get_and_clear_ $name>])(),
                     )*
                 }

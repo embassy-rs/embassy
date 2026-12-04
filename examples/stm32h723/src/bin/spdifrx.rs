@@ -46,6 +46,7 @@ async fn main(_spawner: Spawner) {
             source: PllSource::Hsi,
             prediv: PllPreDiv::Div16,
             mul: PllMul::Mul200,
+            fracn: None,
             divp: Some(PllDiv::Div2), // 400 MHz
             divq: Some(PllDiv::Div2),
             divr: Some(PllDiv::Div2),
@@ -65,7 +66,7 @@ async fn main(_spawner: Spawner) {
 
     // Use SPDIFRX clock for SAI.
     // This ensures equal rates of sample production and consumption.
-    let clk_source = embassy_stm32::pac::rcc::vals::Saiasel::_RESERVED_5;
+    let clk_source = embassy_stm32::pac::rcc::vals::Saiasel::SpdifrxSymb;
     embassy_stm32::pac::RCC.d3ccipr().modify(|w| {
         w.set_sai4asel(clk_source);
     });

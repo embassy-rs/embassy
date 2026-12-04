@@ -117,10 +117,7 @@ impl Registers {
 
     #[cfg(time_driver_tim3)]
     fn timestamp_source_is_tim3(&self) -> bool {
-        cfg_select! {
-            can_fdcan_v2 => self.regs.tscc().read().tss() == 2,
-            _ => self.regs.tscc().read().tss() == stm32_metapac::can::vals::Tss::External,
-        }
+        self.regs.tscc().read().tss() == stm32_metapac::can::vals::Tss::External
     }
 
     pub fn put_tx_frame(&self, bufidx: usize, header: &Header, buffer: &[u8], marker: Option<u8>) {
@@ -164,14 +161,7 @@ impl Registers {
 
     pub fn curr_error(&self) -> Option<BusError> {
         let err = { self.regs.psr().read() };
-        cfg_select! {
-            can_fdcan_v2 => {
-                let lec = err.lec();
-            }
-            _ => {
-                let lec = err.lec().to_bits();
-            }
-        }
+        let lec = err.lec().to_bits();
         if let Some(err) = Self::reg_to_error(lec) {
             return Some(err);
         }
@@ -204,7 +194,8 @@ impl Registers {
             let header_reg = mailbox.header.read();
             let old_id = make_id(header_reg.id().bits(), header_reg.xtd().bits());
 
-            *id > old_id
+            // If the new frame has a lower ID (higher priority) than the existing one, it can be sent
+            *id < old_id
         } else {
             true
         }
@@ -229,7 +220,7 @@ impl Registers {
             // Wait for the abort request to be finished.
             loop {
                 if can.txbcf().read().cf(bufidx) {
-                    // Return false when a transmission has occured
+                    // Return false when a transmission has occurred
                     break !can.txbto().read().to(bufidx);
                 }
             }
@@ -369,7 +360,7 @@ impl Registers {
         self.enter_init_mode();
         self.reset_msg_ram();
 
-        // check the FDCAN core matches our expections
+        // check the FDCAN core matches our expectations
         assert!(
             self.regs.crel().read().rel() == 3,
             "Expected FDCAN core major release 3"
@@ -483,10 +474,10 @@ impl Registers {
     #[inline]
     pub fn set_nominal_bit_timing(&self, btr: NominalBitTiming) {
         self.regs.nbtp().write(|w| {
-            w.set_nbrp(btr.nbrp() - 1);
-            w.set_ntseg1(btr.ntseg1() - 1);
-            w.set_ntseg2(btr.ntseg2() - 1);
-            w.set_nsjw(btr.nsjw() - 1);
+            w.set_nbrp(btr.nbrp());
+            w.set_ntseg1(btr.ntseg1());
+            w.set_ntseg2(btr.ntseg2());
+            w.set_nsjw(btr.nsjw());
         });
     }
 
@@ -495,10 +486,10 @@ impl Registers {
     #[inline]
     pub fn set_data_bit_timing(&self, btr: DataBitTiming) {
         self.regs.dbtp().write(|w| {
-            w.set_dbrp(btr.dbrp() - 1);
-            w.set_dtseg1(btr.dtseg1() - 1);
-            w.set_dtseg2(btr.dtseg2() - 1);
-            w.set_dsjw(btr.dsjw() - 1);
+            w.set_dbrp(btr.dbrp());
+            w.set_dtseg1(btr.dtseg1());
+            w.set_dtseg2(btr.dtseg2());
+            w.set_dsjw(btr.dsjw());
             w.set_tdc(btr.transceiver_delay_compensation);
         });
     }
@@ -559,9 +550,6 @@ impl Registers {
 
         self.regs.cccr().modify(|w| {
             w.set_fdoe(fdoe);
-            #[cfg(can_fdcan_v2)]
-            w.set_bse(brse);
-            #[cfg(not(can_fdcan_v2))]
             w.set_brse(brse);
         });
     }
@@ -575,14 +563,6 @@ impl Registers {
     /// Configures and resets the timestamp counter
     #[inline]
     pub fn set_timestamp_counter_source(&self, select: TimestampSource) {
-        #[cfg(can_fdcan_v2)]
-        let (tcp, tss) = match select {
-            TimestampSource::None => (0, 0),
-            TimestampSource::Prescaler(p) => (p as u8 - 1, 1),
-            TimestampSource::FromTIM3 => (0, 2),
-        };
-
-        #[cfg(not(can_fdcan_v2))]
         let (tcp, tss) = match select {
             TimestampSource::None => (0, stm32_metapac::can::vals::Tss::Zero),
             TimestampSource::Prescaler(p) => (p as u8 - 1, stm32_metapac::can::vals::Tss::Increment),
@@ -595,7 +575,6 @@ impl Registers {
         });
     }
 
-    #[cfg(not(can_fdcan_v2))]
     /// Configures the global filter settings
     #[inline]
     pub fn set_global_filter(&self, filter: GlobalFilter) {
@@ -610,31 +589,11 @@ impl Registers {
             crate::can::fd::config::NonMatchingFilter::Reject => stm32_metapac::can::vals::Anfe::Reject,
         };
 
-        self.regs.rxgfc().modify(|w| {
-            w.set_anfs(anfs);
-            w.set_anfe(anfe);
-            w.set_rrfs(filter.reject_remote_standard_frames);
-            w.set_rrfe(filter.reject_remote_extended_frames);
-        });
-    }
-
-    #[cfg(can_fdcan_v2)]
-    /// Configures the global filter settings
-    #[inline]
-    pub fn set_global_filter(&self, filter: GlobalFilter) {
-        let anfs = match filter.handle_standard_frames {
-            crate::can::fd::config::NonMatchingFilter::IntoRxFifo0 => 0,
-            crate::can::fd::config::NonMatchingFilter::IntoRxFifo1 => 1,
-            crate::can::fd::config::NonMatchingFilter::Reject => 2,
-        };
-
-        let anfe = match filter.handle_extended_frames {
-            crate::can::fd::config::NonMatchingFilter::IntoRxFifo0 => 0,
-            crate::can::fd::config::NonMatchingFilter::IntoRxFifo1 => 1,
-            crate::can::fd::config::NonMatchingFilter::Reject => 2,
-        };
-
-        self.regs.gfc().modify(|w| {
+        #[cfg(not(can_fdcan_v2))]
+        let gfc = self.regs.rxgfc();
+        #[cfg(can_fdcan_v2)]
+        let gfc = self.regs.gfc();
+        gfc.modify(|w| {
             w.set_anfs(anfs);
             w.set_anfe(anfe);
             w.set_rrfs(filter.reject_remote_standard_frames);
@@ -697,13 +656,13 @@ impl Registers {
 
         // Set the element sizes to 16 bytes
         r.rxesc().modify(|w| {
-            w.set_rbds(0b111);
+            w.set_rbds(stm32_metapac::can::vals::Dfs::Bytes64);
             for i in 0..=1 {
-                w.set_fds(i, 0b111);
+                w.set_fds(i, stm32_metapac::can::vals::Dfs::Bytes64);
             }
         });
         r.txesc().modify(|w| {
-            w.set_tbds(0b111);
+            w.set_tbds(stm32_metapac::can::vals::Dfs::Bytes64);
         })
     }
 }

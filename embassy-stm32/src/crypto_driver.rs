@@ -166,6 +166,12 @@ where
     hw.finish(context).map(|_| ()).map_err(map_error)
 }
 
+#[cfg(any(
+    feature = "embassy-crypto-aes128-gcm",
+    feature = "embassy-crypto-aes256-gcm",
+    feature = "embassy-crypto-aes128-ccm",
+    feature = "embassy-crypto-aes256-ccm"
+))]
 #[cfg(not(any(cryp_v1, aes_v1, all(feature = "embassy-crypto-saes", saes_v1b))))]
 fn run_authenticated<'c, H, C>(
     hw: &mut H,
@@ -247,6 +253,7 @@ define_gcm_runner!(run_gcm128, 16);
 define_gcm_runner!(run_gcm256, 32);
 
 /// Run one AES-CCM operation via a type-erased `CcmOp`.
+#[cfg(any(feature = "embassy-crypto-aes128-ccm", feature = "embassy-crypto-aes256-ccm"))]
 #[cfg(not(any(cryp_v1, aes_v1, all(feature = "embassy-crypto-saes", saes_v1b))))]
 fn run_ccm<H>(
     hw: &mut H,

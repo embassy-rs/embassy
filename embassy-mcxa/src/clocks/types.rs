@@ -59,6 +59,8 @@ impl Drop for WakeGuard {
 /// These values are configured by providing
 /// [ClocksConfig](crate::clocks::config::ClocksConfig) to the
 /// [`init()`](super::init) function at boot time.
+/// This is established configuration, not live clock-health monitoring. In particular,
+/// OSC32K readiness does not measure frequency accuracy or detect subsequent failure.
 #[derive(Default, Debug, Clone)]
 #[non_exhaustive]
 pub struct Clocks {
@@ -138,7 +140,7 @@ pub struct Clocks {
     #[cfg(feature = "_mcxa5xx")]
     pub clk_16k_vbat: Option<Clock>,
 
-    /// `clk_32k_vsys` is one of two/three outputs of the `FRO16K` internal oscillator.
+    /// `clk_32k_vsys` is an output of the LP `OSC32K` crystal oscillator.
     ///
     /// Also referred to as `clk_32k[0]` in the datasheet, it feeds peripherals in
     /// the system domain, such as the CMP. Note that it does NOT feed the RTC,
@@ -146,18 +148,24 @@ pub struct Clocks {
     #[cfg(all(feature = "_mcxa5xx", not(feature = "rosc-32k-as-gpio")))]
     pub clk_32k_vsys: Option<Clock>,
 
-    /// `clk_32k_vdd_core` is one of two/three outputs of the `FRO16K` internal oscillator.
+    /// `clk_32k_vdd_core` is an output of the LP `OSC32K` crystal oscillator.
     ///
     /// Also referred to as `clk_32k[1]` in the datasheet, it feeds peripherals in
     /// the VDD Core domain, such as the OSTimer or LPUarts.
     #[cfg(all(feature = "_mcxa5xx", not(feature = "rosc-32k-as-gpio")))]
     pub clk_32k_vdd_core: Option<Clock>,
 
-    /// `clk_32k_vbat` is one of three outputs of the `FRO16K` internal oscillator.
+    /// `clk_32k_vbat` is an output of the LP `OSC32K` crystal oscillator.
     ///
     /// Also referred to as `clk_32k[2]` in the datasheet.
+    /// LP operation retains the `AlwaysEnabled` contract for powered consumers;
+    /// this does not guarantee operation of unpowered system-domain consumers.
     #[cfg(all(feature = "_mcxa5xx", not(feature = "rosc-32k-as-gpio")))]
     pub clk_32k_vbat: Option<Clock>,
+
+    /// Outcome of `OSC32K` setup against the oscillator retained in the VBAT domain.
+    #[cfg(all(feature = "_mcxa5xx", not(feature = "rosc-32k-as-gpio")))]
+    pub osc32k_status: Osc32KStatus,
 
     /// `main_clk` is the main clock, upstream of the cpu/system clock.
     pub main_clk: Option<Clock>,
@@ -171,6 +179,39 @@ pub struct Clocks {
 
     /// `pll1_clk_div` is a configurable frequency clock, sourced from `pll1_clk`
     pub pll1_clk_div: Option<Clock>,
+}
+
+/// Outcome of `OSC32K` setup against the oscillator retained in the VBAT domain.
+///
+/// VBAT controls survive every reset except a VBAT POR. A locked oscillator (see
+/// `Osc32KConfig::lock`, or locked by other firmware) stays read-only until a VBAT POR.
+/// Setup reports what it did instead of failing.
+#[cfg(all(feature = "_mcxa5xx", not(feature = "rosc-32k-as-gpio")))]
+#[derive(Debug, Copy, Clone, Default, Eq, PartialEq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
+pub enum Osc32KStatus {
+    /// `OSC32K` was not requested.
+    #[default]
+    NotRequested,
+    /// Runs with the requested settings: started now, or already running with them.
+    Requested,
+    /// An unlocked oscillator ran with other settings and was restarted with the
+    /// requested settings. The RTC loses up to the start-up time once.
+    Restarted,
+    /// A locked oscillator runs with other settings. It keeps running and feeds the
+    /// 32 kHz outputs; the requested settings apply after a VBAT POR.
+    LockedMismatch,
+    /// A locked oscillator is disabled. No 32 kHz output until a VBAT POR.
+    LockedDisabled,
+}
+
+#[cfg(all(feature = "_mcxa5xx", not(feature = "rosc-32k-as-gpio")))]
+impl Osc32KStatus {
+    /// The requested settings apply only after a VBAT POR (power cycle).
+    pub fn needs_power_cycle(self) -> bool {
+        matches!(self, Self::LockedMismatch | Self::LockedDisabled)
+    }
 }
 
 /// `ClockError` is the main error returned when configuring or checking clock state

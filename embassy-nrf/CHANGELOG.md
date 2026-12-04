@@ -8,6 +8,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- fixed: clear inherited GPIO wake sources in `init()` so unhandled pins do not block async GPIO PORT interrupts.
+- added: support for nrf54lm20b (`nrf54lm20b-app-s` feature). It shares the nrf54lm20a drivers and additionally has the `AXONS` interrupt.
+
+- added: nRF54L (secure): `config.grtc_reset_interrupts` clears GRTC compare interrupt enables and events at init, so compare interrupts left by the previous firmware (the GRTC survives a soft reset) cannot fire forever.
+- fixed: `buffered_uarte`: RX no longer hangs if interrupts are delayed while both halves of the RX buffer fill up (nRF52, nRF53, nRF91).
+- fixed: USB: clearing the halt of a bulk or interrupt endpoint that wasn't halted now resets its data toggle, so the next packet isn't lost.
+- fixed: USB: isochronous OUT endpoints now receive data. Before, selecting an alternate setting with one panicked, and reads never returned.
+- fixed: USB: isochronous IN packets are no longer corrupted on nRF52840 (erratum 166).
+- fixed: USB: an isochronous IN endpoint with a service interval longer than a frame now sends one packet per interval, instead of one per frame that the host mostly didn't collect.
+- fixed: USB: stalling a bulk or interrupt IN endpoint drops the packet it holds, so after the halt is cleared the host gets what is written next.
+- changed: USB: on the isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`, and ignores `needs_zlp`.
+- changed: PAC types no longer implement `Debug` by default.
+- added: `pac-defmt` and `pac-debug` Cargo features, which implement `defmt::Format` and `Debug` for PAC types.
+- changed: usb: the control pipe is part of `Bus`, and a control transfer stage now ends when the bus is suspended, so the suspend is not missed.
+- added: on nRF54L, `ppi::Ppi` constructors panic if an event or task is not in the channel's power domain, and `PpiGroup::add_channel`/`remove_channel` panic if the group and channel are in different power domains.
+- removed: `gpio::AnyPin` is no longer public. Pass type-erased pins around as `gpio::Flex`, `gpio::Input` or `gpio::Output`.
+- changed: `gpio` `persist()` no longer requires a `'static` pin.
+- changed: drivers take per-signal pin traits instead of `gpio::Pin`: `spim::{SckPin, MosiPin, MisoPin}`, `spis::{SckPin, MosiPin, MisoPin, CsPin}`, `uarte::{TxPin, RxPin, CtsPin, RtsPin}` (also used by `buffered_uarte`), `twim::{SclPin, SdaPin}`, `twis::{SclPin, SdaPin}`, `pwm::OutPin`, `pdm::{ClkPin, DinPin}`, `i2s::{MckPin, SckPin, LrckPin}`, `qdec::{APin, BPin, LedPin}`, `qspi::{SckPin, CsPin, Io0Pin, Io1Pin, Io2Pin, Io3Pin}` and `sqspi::{SckPin, CsPin, Io0Pin, Io1Pin, Io2Pin, Io3Pin}`. They're implemented for all pins, except on nRF54L.
+- added: nRF54L power domains: `domain` module with `Domain`, `Domain0`..`Domain3`, `DomainPeripheral` and `DomainPin`. Peripherals only accept pins in their own power domain, or their dedicated pins on P2.
+- added: `cross-domain-pins` Cargo feature for nRF54L15, nRF54L10 and nRF54L05. It allows SERIAL20/SERIAL21 to use their dedicated pins on P2, and enables Constant Latency mode in `init()`.
+- added: `spis` support for SERIAL00 on nRF54L.
+- changed: `ppi::Ppi` and `ppi::PpiGroup` no longer have a channel or group type parameter.
+- removed: `ppi::AnyStaticChannel`, `ppi::AnyConfigurableChannel` and `ppi::AnyGroup`. `Ppi` and `PpiGroup` are already type-erased.
+- changed: `gpio::Input`, `gpio::Flex` and `gpio::OutputOpenDrain` have a `Mode` parameter, defaulting to `Blocking`. `new` creates a blocking driver; `new_async` creates an async driver and takes an interrupt binding to `gpio::InterruptHandler` for the pin. The `wait_for_*` methods only exist in async mode.
+- changed: `gpiote::InputChannel` has a `Mode` parameter, defaulting to `Blocking`. `new` creates a channel without the `wait*` methods; `new_async` takes an interrupt binding to `gpiote::InterruptHandler` for the channel.
+- added: `gpio::InterruptHandler` and `gpiote::InterruptHandler`. Each handler only services its own pin or channel, so several handlers, including your own, can be bound to the same GPIOTE interrupt.
+- changed: `init()` no longer configures GPIOTE or enables its interrupts. Async GPIO drivers and async `InputChannel`s enable them when created.
+- changed: `gpiote::GpiotePin` is implemented on all chips, and has an `Interrupt` associated type. `gpiote::Channel` has an `Interrupt` associated type.
+- removed: the `gpiote` Cargo feature. The `gpiote` module is always available.
+- removed: `config::Config::gpiote_interrupt_priority`. Set the priority on the GPIOTE interrupt instead.
+- bugfix: apply the nRF52832 anomaly 108 and nRF52805/nRF52810/nRF52811 anomaly 217 RAM workarounds in `init()`, as Nordic's `SystemInit` does.
+- added: `nfct` on the nRF54L family (nRF54L05, nRF54L10, nRF54L15, nRF54LM20).
+- added: `i2s` on the nRF91 family (nRF9120, nRF9151, nRF9160, nRF9161).
 - added: `gpio::Flex::is_input`, `Flex::is_output` and `Flex::is_disconnected`.
 - added: inherent `read_ready` method on `BufferedUarte` and `BufferedUarteRx`.
 - bugfix: buffered_uarte: `BufferedUarteRx::read_ready` no longer returns `true` when no data has been received, and returns overrun errors, like `BufferedUarte::read_ready`.

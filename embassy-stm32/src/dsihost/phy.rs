@@ -106,7 +106,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
         });
 
         T::regs().pconfr().modify(|w| {
-            w.set_nl(config.lanes as u8);
+            w.set_nl(crate::pac::dsihost::vals::NumberOfLanes::from_bits(config.lanes as u8));
             w.set_sw_time(config.stop_wait_time);
         });
 

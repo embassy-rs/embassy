@@ -575,4 +575,6 @@ pub struct Context<'c, C: Cipher<'c>> {
     pub iv: [u32; 4],
     /// Suspend registers for GCM/CCM
     pub suspr: [u32; 8],
+    /// Holds Stop off for the duration of the operation.
+    pub(crate) _wake_guard: crate::rcc::WakeGuard,
 }

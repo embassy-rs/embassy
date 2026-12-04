@@ -38,12 +38,12 @@ mod mailbox;
 mod timing;
 
 use core::cell::Cell;
+use core::mem::DropGuard;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
 pub use asynchronous::{Async, InterruptHandler, RxQueue};
 pub use blocking::{Blocking, WithTimeout};
 use embassy_hal_internal::Peri;
-use embassy_hal_internal::drop::OnDrop;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, SendDynamicSender};
@@ -131,7 +131,7 @@ pub struct FlexCanConfig<'a> {
     /// - `bitrate: 500_000` (500 kbps)
     /// - `bitrate: 250_000` (250 kbps)
     /// - `bitrate: 125_000` (125 kbps)
-    ///  
+    ///
     /// #### 48 MHz Source Clock:
     /// - `bitrate: 1_000_000` (1 Mbps)
     /// - `bitrate: 500_000` (500 kbps)
@@ -325,10 +325,7 @@ impl Info {
             w.set_erfwmiie(false);
             w.set_erfdaie(false);
         });
-        self.control
-            .regs()
-            .ctrl1()
-            .modify(|w| w.set_boffmsk(pac::Boffmsk::BusOffIntDisabled));
+        self.control.regs().ctrl1().modify(|w| w.set_boffmsk(false));
         self.control.regs().ctrl2().modify(|w| w.set_boffdonemsk(false));
 
         // Clear all sticky sources before the next construction enables this IRQ again.
@@ -336,12 +333,12 @@ impl Info {
         self.control.regs().erfsr().write(|w| {
             w.set_erfufw(true);
             w.set_erfovf(true);
-            w.set_erfwmi(pac::Erfwmi::WatermarkYes);
+            w.set_erfwmi(true);
             w.set_erfda(true);
         });
         self.control.regs().esr1().write(|w| {
             w.set_boffint(true);
-            w.set_boffdoneint(pac::Boffdoneint::BusOffDone);
+            w.set_boffdoneint(true);
         });
 
         self.rx_sender.lock(|sender| sender.set(None));
@@ -375,7 +372,7 @@ impl Info {
 /// Contains stuff related to tracking FlexCAN halves. Modelled after `TxRxRef` and `TxRxRefMask` from embassy-mcxa LPUART.
 ///
 /// A big part of this module is the tracking of the FlexCAN TX and RX pins (see `FlexCanPins`). Because CAN TX and RX are quite closely
-/// coupled, it isn't really possible to fully drop a TX or RX half independently by disabling its repsective pin as much of the rest of this HAL does,
+/// coupled, it isn't really possible to fully drop a TX or RX half independently by disabling its respective pin as much of the rest of this HAL does,
 /// since that would disrupt the remaining half's ability to ACK/detect bus errors. The solution to this is having `Info` store the `AnyPin` descriptors
 /// of the FlexCAN pins, while the actual TX/RX halves still hold the owned `Peri` instances. This is probably kind of janky, but it makes it possible to
 /// wait for the last TX/RX half to get dropped before actually disabling the pins.
@@ -717,7 +714,7 @@ fn init<'d, T: Instance>(
     tx.as_tx();
     let rx: Peri<'_, AnyPin> = rx.into();
     let tx: Peri<'_, AnyPin> = tx.into();
-    let pin_rollback = OnDrop::new(|| {
+    let pin_rollback = DropGuard::new((), |()| {
         use crate::gpio::SealedPin;
 
         rx.set_as_disabled();
@@ -737,7 +734,7 @@ fn init<'d, T: Instance>(
     let parts = unsafe { enable_and_reset::<T>(&clock_cfg).map_err(InitError::ClockSetup)? };
     let src_clk_hz = parts.freq;
     let _wake_guard = parts.wake_guard;
-    let peripheral_rollback = OnDrop::new(|| match info.disable_peripheral() {
+    let peripheral_rollback = DropGuard::new((), |()| match info.disable_peripheral() {
         Ok(()) => (),
         Err(_err) => {
             #[cfg(feature = "defmt")]
@@ -768,15 +765,12 @@ fn init<'d, T: Instance>(
     }
 
     // Disable FDCAN
-    info.control
-        .regs()
-        .mcr()
-        .modify(|m| m.set_fden(pac::Fden::CanFdDisabled));
+    info.control.regs().mcr().modify(|m| m.set_fden(false));
 
     // Route bus-off events to the ISR, and enable autorecovery.
     info.control.regs().ctrl1().modify(|w| {
-        w.set_boffmsk(pac::Boffmsk::BusOffIntEnabled);
-        w.set_boffrec(pac::Boffrec::AutoRecoverEnabled);
+        w.set_boffmsk(true);
+        w.set_boffrec(false);
     });
 
     // Enable BOFFDONE interrupt
@@ -804,8 +798,8 @@ fn init<'d, T: Instance>(
         .set(FlexCanPins::new(*tx, *rx))
         .map_err(|_| InitError::ReconstructionError)?;
 
-    peripheral_rollback.defuse();
-    pin_rollback.defuse();
+    DropGuard::dismiss(peripheral_rollback);
+    DropGuard::dismiss(pin_rollback);
     Ok((info, rx, tx, _wake_guard))
 }
 

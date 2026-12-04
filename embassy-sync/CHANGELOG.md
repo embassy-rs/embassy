@@ -8,8 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- **Breaking:** The `std` feature has been removed. The crate is always `no_std`.
+- **Breaking:** `ThreadModeMutex` and `ThreadModeRawMutex` have been removed. Use <https://docs.rs/mutex/1.0.2/mutex/raw_impls/single_core_thread_mode/struct.ThreadModeRawMutex.html> or a safer alternative instead.
 - `AtomicWaker`: `wake()` releases its state before waking the waker, so a task that registers again from within the wake (an interrupt executor preempting the waking interrupt) is not woken again in a loop.
-- `CriticalSectionRawMutex` now implements `Clone + Copy`.
+- **Breaking:** The blocking `Mutex` is not reentrant: `lock` gives `&mut T`, and locking the mutex again from inside `lock` panics with the raw mutexes of this crate. Raw mutexes implement `ScopedRawMutex` and `ConstInit` from the stable `mutex-traits` 1.x crate, instead of a trait that changes with each embassy-sync release. `lock_mut` and the `borrow` methods are removed: use `lock`, or `critical_section::Mutex` inside a critical section.
 - Add `write_all` as a method to `pipe::Writer`, trait import not strictly necessary anymore.
 - `AtomicWaker` is now lockless: `register()` and `wake()` no longer enter a critical section,
   using a small atomic state machine (ported from `futures::task::AtomicWaker`).
@@ -21,9 +23,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   most recent `Context` should be scheduled to receive a wakeup") and the pattern used by every
   in-tree waker site, so no in-tree caller is affected; out-of-tree callers that worked by
   accident on the previous lock-based implementation may need to adjust.
-- Added `CriticalSectionWaker`, a non-generic convenience wrapper around
-  `GenericAtomicWaker<CriticalSectionRawMutex>` for callers that want the previous
-  critical-section-based semantics without spelling out the mutex parameter.
+- Added `CriticalSectionWaker`, a waker slot protected by a critical section, for callers that want the previous
+  critical-section-based semantics of `AtomicWaker`.
+- **Breaking:** Removed `GenericAtomicWaker`. Use `AtomicWaker` or `CriticalSectionWaker`.
 - Added `Pipe::try_write_all` method which repeatedly calls `Pipe::try_write` until all
   bytes were written.
 - Implement `core::error::Error` for `channel::TryReceiveError` and `channel::TrySendError`.

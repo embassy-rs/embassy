@@ -1,0 +1,9 @@
+welcome: |
+  👋 Welcome, @{{.Author}}, and thanks for opening your first pull request here!
+
+  If you haven't already, please give the [contributor guide](https://github.com/embassy-rs/embassy/blob/main/CONTRIBUTING.md) a read.
+
+notices:
+  - id: ai-policy
+    message: |
+      👋 Hi @{{.Author}}, welcome back! Heads up: Embassy now has an [AI policy](https://github.com/embassy-rs/embassy/blob/main/CONTRIBUTING.md#ai-policy). Please give it a read!

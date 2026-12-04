@@ -5,9 +5,7 @@
 
 use core::mem::MaybeUninit;
 
-#[cfg(not(stm32c5))]
 mod bd;
-#[cfg(not(stm32c5))]
 pub use bd::*;
 
 #[cfg(any(stm32f0, stm32f1, stm32f3))]
@@ -15,18 +13,21 @@ pub const LSI_FREQ: crate::time::Hertz = crate::time::Hertz(40_000);
 #[cfg(not(any(stm32f0, stm32f1, stm32f3)))]
 pub const LSI_FREQ: crate::time::Hertz = crate::time::Hertz(32_000);
 
-#[cfg(any(mco, mco1, mco2))]
+mod reset;
+pub use reset::*;
+
+#[cfg(all(not(stm32g5), any(mco, mco1, mco2)))]
 mod mco;
 use critical_section::CriticalSection;
-#[cfg(any(mco, mco1, mco2))]
+#[cfg(all(not(stm32g5), any(mco, mco1, mco2)))]
 pub use mco::*;
 
 #[cfg(dsihost)]
 pub(crate) mod dsi;
 
-#[cfg(all(crs, not(stm32c5)))]
+#[cfg(all(crs, not(stm32c5), not(stm32g5)))]
 mod hsi48;
-#[cfg(all(crs, not(stm32c5)))]
+#[cfg(all(crs, not(stm32c5), not(stm32g5)))]
 pub use hsi48::*;
 
 #[cfg_attr(any(stm32f0, stm32f1, stm32f3), path = "f013.rs")]
@@ -35,6 +36,7 @@ pub use hsi48::*;
 #[cfg_attr(stm32c5, path = "c5.rs")]
 #[cfg_attr(stm32g0, path = "g0.rs")]
 #[cfg_attr(stm32g4, path = "g4.rs")]
+#[cfg_attr(stm32g5, path = "g5.rs")]
 #[cfg_attr(any(stm32h5, stm32h7, stm32h7rs), path = "h.rs")]
 #[cfg_attr(any(stm32l0, stm32l1, stm32l4, stm32l5, stm32wb, stm32wl, stm32u0), path = "l.rs")]
 #[cfg_attr(stm32u3, path = "u3.rs")]
@@ -62,11 +64,12 @@ pub(crate) static mut REFCOUNT_STOP1: u32 = 0;
 /// May be read without a critical section
 pub(crate) static mut REFCOUNT_STOP2: u32 = 0;
 
+/// The clocks to bring back after Stop, captured by `init_rcc`.
 #[cfg(all(feature = "low-power", not(feature = "_dual-core")))]
-pub(crate) static mut RCC_CONFIG: Option<Config> = None;
+static mut STOP_RESTORE: Option<StopRestore> = None;
 
 #[cfg(all(feature = "low-power", feature = "_dual-core"))]
-static RCC_CONFIG_PTR: core::sync::atomic::AtomicPtr<MaybeUninit<Option<Config>>> =
+static STOP_RESTORE_PTR: core::sync::atomic::AtomicPtr<MaybeUninit<Option<StopRestore>>> =
     core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
 
 #[cfg(backup_sram)]
@@ -88,8 +91,8 @@ pub(crate) fn set_freqs_ptr(freqs: *mut MaybeUninit<Clocks>) {
 }
 
 #[cfg(all(feature = "low-power", feature = "_dual-core"))]
-pub(crate) fn set_rcc_config_ptr(config: *mut MaybeUninit<Option<Config>>) {
-    RCC_CONFIG_PTR.store(config, core::sync::atomic::Ordering::SeqCst);
+pub(crate) fn set_stop_restore_ptr(ptr: *mut MaybeUninit<Option<StopRestore>>) {
+    STOP_RESTORE_PTR.store(ptr, core::sync::atomic::Ordering::SeqCst);
 }
 
 #[cfg(all(not(feature = "_dual-core")))]
@@ -126,28 +129,52 @@ pub(crate) unsafe fn get_freqs() -> &'static Clocks {
 
 #[cfg(all(feature = "low-power", not(feature = "_dual-core")))]
 /// Safety: Reads a mutable global.
-pub(crate) unsafe fn get_rcc_config() -> Option<Config> {
-    RCC_CONFIG
+unsafe fn get_stop_restore() -> Option<StopRestore> {
+    STOP_RESTORE
 }
 
 #[cfg(all(feature = "low-power", feature = "_dual-core"))]
 /// Safety: Reads a mutable global.
-pub(crate) unsafe fn get_rcc_config() -> Option<Config> {
-    unwrap!(RCC_CONFIG_PTR.load(core::sync::atomic::Ordering::SeqCst).as_ref()).assume_init()
+unsafe fn get_stop_restore() -> Option<StopRestore> {
+    unwrap!(STOP_RESTORE_PTR.load(core::sync::atomic::Ordering::SeqCst).as_ref()).assume_init()
 }
 
 #[cfg(all(feature = "low-power", not(feature = "_dual-core")))]
 /// Safety: Sets a mutable global.
-unsafe fn set_rcc_config(config: Option<Config>) {
-    RCC_CONFIG = config;
+unsafe fn set_stop_restore(restore: Option<StopRestore>) {
+    STOP_RESTORE = restore;
 }
 
 #[cfg(all(feature = "low-power", feature = "_dual-core"))]
 /// Safety: Sets a mutable global.
-unsafe fn set_rcc_config(config: Option<Config>) {
-    RCC_CONFIG_PTR
+unsafe fn set_stop_restore(restore: Option<StopRestore>) {
+    STOP_RESTORE_PTR
         .load(core::sync::atomic::Ordering::SeqCst)
-        .write(MaybeUninit::new(config));
+        .write(MaybeUninit::new(restore));
+}
+
+/// Prepare the clocks for Stop. Call right before entering Stop.
+///
+/// Stop turns off the PLLs and the high-speed oscillators except the wake-up one, and the chip
+/// resumes on the wake-up clock. This makes the flash latency valid for the wake-up clock at the
+/// voltage scale the chip wakes up in.
+#[cfg(feature = "low-power")]
+pub(crate) fn stop_enter(_cs: CriticalSection) {
+    if let Some(restore) = unsafe { get_stop_restore() } {
+        restore.enter();
+    }
+}
+
+/// Bring the clocks back to what `init` configured, after a Stop or a `WFI` that didn't stop.
+///
+/// Only turns on and switches what Stop turned off, so it is cheap when nothing changed. The
+/// configuration registers (PLL setup, bus prescalers, kernel clock muxes) survive Stop. After
+/// this the hardware matches what `clocks()` reports again.
+#[cfg(feature = "low-power")]
+pub(crate) fn stop_exit(_cs: CriticalSection) {
+    if let Some(restore) = unsafe { get_stop_restore() } {
+        restore.exit();
+    }
 }
 
 /// Get the current clock configuration of the chip.
@@ -162,8 +189,8 @@ pub fn clocks<'a>(_rcc: &'a crate::Peri<'a, crate::peripherals::RCC>) -> &'a Clo
 #[cfg(feature = "low-power")]
 /// Get the current stop mode
 pub fn get_stop_mode(_cs: CriticalSection) -> Option<StopMode> {
-    // If rcc config is not set, then we're not ready to stop
-    unsafe { get_rcc_config()? };
+    // If rcc is not initialized, then we're not ready to stop
+    unsafe { get_stop_restore()? };
 
     // We cannot enter standby because we will lose program state.
     if unsafe { REFCOUNT_STOP2 == 0 && REFCOUNT_STOP1 == 0 } {
@@ -179,7 +206,7 @@ pub fn get_stop_mode(_cs: CriticalSection) -> Option<StopMode> {
 }
 
 #[cfg(feature = "low-power")]
-fn increment_stop_refcount(_cs: CriticalSection, stop_mode: StopMode) {
+pub(crate) fn increment_stop_refcount(_cs: CriticalSection, stop_mode: StopMode) {
     match stop_mode {
         StopMode::Standby => {}
         StopMode::Stop2 => unsafe {
@@ -192,7 +219,7 @@ fn increment_stop_refcount(_cs: CriticalSection, stop_mode: StopMode) {
 }
 
 #[cfg(feature = "low-power")]
-fn decrement_stop_refcount(_cs: CriticalSection, stop_mode: StopMode) {
+pub(crate) fn decrement_stop_refcount(_cs: CriticalSection, stop_mode: StopMode) {
     match stop_mode {
         StopMode::Standby => {}
         StopMode::Stop2 => unsafe {
@@ -208,6 +235,11 @@ pub(crate) trait SealedRccPeripheral {
     fn frequency() -> Hertz;
     #[allow(dead_code)]
     fn bus_frequency() -> Hertz;
+    #[cfg(feature = "low-power")]
+    #[allow(dead_code)]
+    fn kernel_clock_survives_stop() -> bool {
+        false
+    }
     const RCC_INFO: RccInfo;
 }
 
@@ -228,6 +260,12 @@ pub(crate) struct RccInfo {
     /// If this peripheral shares the same xxxRSTR bit and xxxEN bit with other peripherals, we
     /// maintain a refcount in `crate::_generated::REFCOUNTS` at this index.
     refcount_idx: Option<RefcountIndex>,
+    /// Offset in 32-bit words of the xxxSMENR/LPENR/STPENR register into RCC, or 0xff if absent.
+    #[cfg(feature = "low-power")]
+    stop_enable_offset_or_0xff: u8,
+    /// Position of the Stop-mode clock enable bit within that register (0..=31).
+    #[cfg(feature = "low-power")]
+    stop_enable_bit: u8,
     /// Stop mode of the peripheral, used to maintain `REFCOUNT_STOP1` and `REFCOUNT_STOP2`.
     #[cfg(feature = "low-power")]
     stop_mode: StopMode,
@@ -271,11 +309,13 @@ impl RccInfo {
     /// Safety:
     /// - `reset_offset_and_bit`, if set, must correspond to valid xxxRST bit
     /// - `enable_offset_and_bit` must correspond to valid xxxEN bit
+    /// - `stop_enable_offset_and_bit`, if set, must correspond to a valid xxxSMEN bit
     /// - `stop_mode` must be valid
     pub(crate) const unsafe fn new(
         reset_offset_and_bit: Option<(u8, u8)>,
         enable_offset_and_bit: (u8, u8),
         refcount_idx: Option<RefcountIndex>,
+        #[cfg(feature = "low-power")] stop_enable_offset_and_bit: Option<(u8, u8)>,
         #[cfg(feature = "low-power")] stop_mode: StopMode,
     ) -> Self {
         let (reset_offset_or_0xff, reset_bit) = match reset_offset_and_bit {
@@ -283,12 +323,21 @@ impl RccInfo {
             None => (0xff, 0xff),
         };
         let (enable_offset, enable_bit) = enable_offset_and_bit;
+        #[cfg(feature = "low-power")]
+        let (stop_enable_offset_or_0xff, stop_enable_bit) = match stop_enable_offset_and_bit {
+            Some((offset, bit)) => (offset, bit),
+            None => (0xff, 0xff),
+        };
         Self {
             reset_offset_or_0xff,
             reset_bit,
             enable_offset,
             enable_bit,
             refcount_idx,
+            #[cfg(feature = "low-power")]
+            stop_enable_offset_or_0xff,
+            #[cfg(feature = "low-power")]
+            stop_enable_bit,
             #[cfg(feature = "low-power")]
             stop_mode,
         }
@@ -382,6 +431,16 @@ impl RccInfo {
 
     // TODO: should this be `unsafe`?
     pub(crate) fn disable_with_cs(&self, cs: CriticalSection) {
+        self.disable_with_cs_inner(cs, false);
+    }
+
+    /// Clear the enable bit without releasing the Stop blocker.
+    #[allow(dead_code)]
+    pub(crate) fn disable_with_cs_no_refcount(&self, cs: CriticalSection) {
+        self.disable_with_cs_inner(cs, true);
+    }
+
+    fn disable_with_cs_inner(&self, cs: CriticalSection, no_refcount: bool) {
         if let Some(refcount_idx) = self.refcount_idx {
             let refcount_idx = refcount_idx as usize;
             let refcount = unsafe { &mut (*&raw mut crate::_generated::REFCOUNTS)[refcount_idx] };
@@ -400,7 +459,7 @@ impl RccInfo {
             (val & 1u32 << self.enable_bit) == 0
         };
 
-        if !already_disabled {
+        if !already_disabled && !no_refcount {
             self.decrement_minimum_stop_refcount_with_cs(cs);
         }
     }
@@ -434,6 +493,59 @@ impl RccInfo {
     }
 
     #[allow(dead_code)]
+    pub(crate) fn disable_no_refcount(&self) {
+        critical_section::with(|cs| self.disable_with_cs_no_refcount(cs))
+    }
+
+    /// Whether this peripheral has a Stop-mode clock enable bit.
+    #[cfg(feature = "low-power")]
+    #[allow(dead_code)]
+    pub(crate) const fn has_stop_clock(&self) -> bool {
+        self.stop_enable_offset_or_0xff != 0xff
+    }
+
+    /// Enable the peripheral's Stop-mode clock (`*SMENR`/`*LPENR`/`*STPENR`).
+    ///
+    /// Keeps the bus/kernel clock available in Stop so the peripheral can
+    /// operate and wake the CPU. No-op when the peripheral has no such bit.
+    /// This is a raw bit set/clear, not a refcount; callers must pair it
+    /// with [`Self::disable_stop_clock`] when they are done.
+    #[cfg(feature = "low-power")]
+    #[allow(dead_code)]
+    pub(crate) fn enable_stop_clock(&self) {
+        if !self.has_stop_clock() {
+            return;
+        }
+        critical_section::with(|_| unsafe {
+            let ptr = self.stop_enable_ptr();
+            let val = ptr.read_volatile();
+            ptr.write_volatile(val | (1u32 << self.stop_enable_bit));
+            trace!(
+                "rcc: stop clock enabled 0x{:x}:{}",
+                self.stop_enable_offset_or_0xff, self.stop_enable_bit
+            );
+        });
+    }
+
+    /// Disable the peripheral's Stop-mode clock.
+    #[cfg(feature = "low-power")]
+    #[allow(dead_code)]
+    pub(crate) fn disable_stop_clock(&self) {
+        if !self.has_stop_clock() {
+            return;
+        }
+        critical_section::with(|_| unsafe {
+            let ptr = self.stop_enable_ptr();
+            let val = ptr.read_volatile();
+            ptr.write_volatile(val & !(1u32 << self.stop_enable_bit));
+            trace!(
+                "rcc: stop clock disabled 0x{:x}:{}",
+                self.stop_enable_offset_or_0xff, self.stop_enable_bit
+            );
+        });
+    }
+
+    #[allow(dead_code)]
     pub(crate) fn wake_guard(&self) -> WakeGuard {
         WakeGuard::new(
             #[cfg(feature = "low-power")]
@@ -460,11 +572,37 @@ impl RccInfo {
             (RCC.as_ptr() as *mut u32).add(self.enable_offset as _)
         }
     }
+
+    #[cfg(feature = "low-power")]
+    const fn stop_enable_ptr(&self) -> *mut u32 {
+        #[cfg(all(stm32wl5x, feature = "_core-cm0p"))]
+        unsafe {
+            (RCC.as_ptr() as *mut u32)
+                .add(self.stop_enable_offset_or_0xff as _)
+                .add(0x100 / 4)
+        }
+
+        #[cfg(not(all(stm32wl5x, feature = "_core-cm0p")))]
+        unsafe {
+            (RCC.as_ptr() as *mut u32).add(self.stop_enable_offset_or_0xff as _)
+        }
+    }
 }
 
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct WakeGuard {
     #[cfg(feature = "low-power")]
     stop_mode: StopMode,
+}
+
+impl Clone for WakeGuard {
+    fn clone(&self) -> Self {
+        Self::new(
+            #[cfg(feature = "low-power")]
+            self.stop_mode,
+        )
+    }
 }
 
 impl WakeGuard {
@@ -476,6 +614,14 @@ impl WakeGuard {
             #[cfg(feature = "low-power")]
             stop_mode,
         }
+    }
+
+    /// Keeps the chip out of every Stop mode.
+    pub(crate) fn no_stop() -> Self {
+        Self::new(
+            #[cfg(feature = "low-power")]
+            StopMode::Stop1,
+        )
     }
 }
 
@@ -508,6 +654,16 @@ pub struct MaybeWakeGuard {
 }
 
 impl MaybeWakeGuard {
+    #[doc(hidden)]
+    pub const fn const_no_stop() -> Self {
+        Self {
+            #[cfg(feature = "low-power")]
+            stop_mode: StopMode::Stop1,
+            #[cfg(feature = "low-power")]
+            enabled: false,
+        }
+    }
+
     pub fn enable(&mut self) {
         #[cfg(feature = "low-power")]
         if !core::mem::replace(&mut self.enabled, true) {
@@ -556,6 +712,19 @@ mod util {
             return Err(());
         }
         Ok(Some(x))
+    }
+
+    #[allow(dead_code)]
+    /// Computes VCO frequency for PLLs with a 13-bit fractional multiplier (`fracn < 8192`).
+    pub fn calc_pll_vco(ref_clk: Hertz, mul: u16, fracn: Option<u16>) -> Hertz {
+        match fracn {
+            Some(fracn) => {
+                assert!(fracn < 8192);
+                let vco_hz = ((u64::from(ref_clk.0) * ((u64::from(mul) << 13) + u64::from(fracn))) >> 13) as u32;
+                Hertz::hz(vco_hz)
+            }
+            None => ref_clk * u32::from(mul),
+        }
     }
 }
 
@@ -638,6 +807,12 @@ pub fn disable<T: RccPeripheral>() {
     T::RCC_INFO.disable();
 }
 
+/// Disables peripheral `T` without releasing its Stop blocker.
+#[allow(dead_code)]
+pub(crate) fn disable_no_refcount<T: RccPeripheral>() {
+    T::RCC_INFO.disable_no_refcount();
+}
+
 /// Re-initialize the `embassy-stm32` clock configuration with the provided configuration.
 ///
 /// This is useful when you need to alter the CPU clock after configuring peripherals.
@@ -657,100 +832,12 @@ pub fn reinit(config: Config, _rcc: &'_ mut crate::Peri<'_, crate::peripherals::
     })
 }
 
-#[cfg(feature = "low-power")]
-#[allow(dead_code)]
-/// Re-initialize the `embassy-stm32` clock configuration with the saved configuration.
-pub(crate) fn reinit_saved(_cs: CriticalSection) {
-    unsafe { init(get_rcc_config().unwrap()) };
-}
-
 pub(crate) fn init_rcc(_cs: CriticalSection, config: Config) {
     unsafe {
-        // if we are using a lp timer as the time driver, we need to make sure that the clock selection is sane
-        // TODO: how to share this config from the secondary core thats using a lp timer? (right now its not detected as missing!)
-        #[cfg(feature = "_lp-time-driver")]
-        let config = {
-            let mut config = config;
-
-            // Ensure the LPTIM clock source is suitable for use as a time
-            // driver during STOP mode.  If the default APB clock is selected,
-            // switch to LSI; otherwise verify that the chosen source is enabled.
-            //
-            // STM32WBA and STM32L4 use per-timer mux enums (Lptim1sel / Lptim2sel)
-            // while other families share a single Lptimsel enum.
-            macro_rules! ensure_lptim_clk {
-                ($field:ident, $Sel:path, $pclk:pat) => {
-                    match config.mux.$field {
-                        $pclk => {
-                            config.mux.$field = <$Sel>::Lsi;
-                            config.ls.lsi = true;
-                        }
-                        <$Sel>::Lsi => {
-                            config.ls.lsi = true;
-                        }
-                        <$Sel>::Hsi => {
-                            config.hsi = true;
-                        }
-                        <$Sel>::Lse => {
-                            if config.ls.lse.is_none() {
-                                panic!("LSE is not configured, but selected for time_driver!!!");
-                            }
-                            #[cfg(any(rcc_l5, rcc_u5, rcc_u3, rcc_wle, rcc_wl5, rcc_wba, rcc_u0))]
-                            if let Some(mut lse_config) = config.ls.lse {
-                                lse_config.peripherals_clocked = true;
-                                config.ls.lse = Some(lse_config);
-                            }
-                        }
-                        #[allow(unreachable_patterns)]
-                        _ => {}
-                    }
-                };
-            }
-
-            #[cfg(time_driver_lptim1)]
-            {
-                #[cfg(not(any(stm32wba, rcc_l4, rcc_l4plus)))]
-                {
-                    use crate::pac::rcc::vals::Lptimsel;
-                    #[cfg(any(stm32u5, stm32u3))]
-                    ensure_lptim_clk!(lptim1sel, Lptimsel, Lptimsel::Msik);
-                    #[cfg(not(any(stm32u5, stm32u3)))]
-                    ensure_lptim_clk!(lptim1sel, Lptimsel, Lptimsel::Pclk1);
-                }
-                #[cfg(any(stm32wba, rcc_l4, rcc_l4plus))]
-                {
-                    use crate::pac::rcc::vals::Lptim1sel;
-                    #[cfg(stm32wba)]
-                    ensure_lptim_clk!(lptim1sel, Lptim1sel, Lptim1sel::Pclk7);
-                    #[cfg(not(stm32wba))]
-                    ensure_lptim_clk!(lptim1sel, Lptim1sel, Lptim1sel::Pclk1);
-                }
-            }
-            #[cfg(time_driver_lptim2)]
-            {
-                #[cfg(not(any(stm32wba, rcc_l4, rcc_l4plus)))]
-                {
-                    use crate::pac::rcc::vals::Lptimsel;
-                    ensure_lptim_clk!(lptim2sel, Lptimsel, Lptimsel::Pclk1);
-                }
-                #[cfg(any(stm32wba, rcc_l4, rcc_l4plus))]
-                {
-                    use crate::pac::rcc::vals::Lptim2sel;
-                    ensure_lptim_clk!(lptim2sel, Lptim2sel, Lptim2sel::Pclk1);
-                }
-            }
-            #[cfg(time_driver_lptim3)]
-            {
-                use crate::pac::rcc::vals::Lptimsel;
-                ensure_lptim_clk!(lptim3sel, Lptimsel, Lptimsel::Pclk1);
-            }
-            config
-        };
-
         init(config);
 
         #[cfg(feature = "low-power")]
-        set_rcc_config(Some(config));
+        set_stop_restore(Some(StopRestore::capture()));
     }
 }
 

@@ -43,7 +43,9 @@ macro_rules! impl_stream {
                 fn keystream(&mut self, mut buf: cipher::inout::InOutBuf<'_, '_, u8>) {
                     while !buf.is_empty() {
                         let blocks = buf.len() / BLOCK;
-                        let until_wrap = (u32::MAX - self.counter) as usize + 1;
+                        // 2^32 blocks (counter 0) does not fit a 32-bit usize. Saturating is exact
+                        // here: `blocks` is at most usize::MAX / 64.
+                        let until_wrap = ((u32::MAX - self.counter) as usize).saturating_add(1);
                         let n = blocks.min(until_wrap);
                         let (head, tail) = buf.split_at(n * BLOCK);
                         buf = tail;
@@ -60,6 +62,102 @@ macro_rules! impl_stream {
                 type Context = Context;
 
                 fn init(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> Context {
+                    Context {
+                        key: *key,
+                        nonce: *nonce,
+                        counter,
+                        ks: [0; BLOCK],
+                        ks_len: 0,
+                    }
+                }
+
+                fn apply_keystream(ctx: &mut Context, buf: InOutBuf<'_, '_, u8>) {
+                    let mut buf = inout(buf);
+
+                    // Leftover keystream from the previous call.
+                    let n = (ctx.ks_len as usize).min(buf.len());
+                    let (mut head, tail) = buf.split_at(n);
+                    head.xor_in2out(&ctx.ks[BLOCK - ctx.ks_len as usize..][..n]);
+                    ctx.ks_len -= n as u8;
+                    buf = tail;
+
+                    // Whole blocks.
+                    let full = buf.len() / BLOCK * BLOCK;
+                    let (head, tail) = buf.split_at(full);
+                    ctx.keystream(head);
+                    buf = tail;
+
+                    // A partial block: generate one and keep the rest.
+                    if !buf.is_empty() {
+                        let mut ks = [0u8; BLOCK];
+                        let mut zero = [0u8; BLOCK];
+                        ctx.keystream(cipher::inout::InOutBuf::new(&zero, &mut ks).unwrap());
+                        let rem = buf.len();
+                        buf.xor_in2out(&ks[..rem]);
+                        zero[rem..].copy_from_slice(&ks[rem..]);
+                        ctx.ks = zero;
+                        ctx.ks_len = (BLOCK - rem) as u8;
+                    }
+                }
+            }
+
+            embassy_crypto::$register!(Driver);
+        }
+    };
+}
+
+macro_rules! impl_stream_djb {
+    ($feature:literal, $module:ident, $trait:ident, $rounds:ty, $register:ident) => {
+        #[cfg(feature = $feature)]
+        mod $module {
+            use chacha20::ChaChaCore;
+            use chacha20::variants::Legacy;
+            use cipher::{KeyIvInit, StreamCipherCore};
+            use embassy_crypto::driver::InOutBuf;
+
+            inout_fn!(cipher::inout::InOutBuf<'i, 'o, u8>);
+
+            struct Driver;
+
+            const BLOCK: usize = 64;
+
+            /// Key, nonce, next block counter and unused keystream.
+            #[derive(Clone)]
+            pub struct Context {
+                key: [u8; 32],
+                nonce: [u8; 8],
+                counter: u64,
+                /// Unused keystream bytes are stored at the end of this buffer.
+                ks: [u8; BLOCK],
+                ks_len: u8,
+            }
+
+            impl Context {
+                /// Writes `blocks` keystream blocks from `counter` on. The counter wraps modulo
+                /// 2^64, which the `chacha20` stream wrapper refuses to do, so the core is driven
+                /// directly, in runs that never cross the wrap.
+                fn keystream(&mut self, mut buf: cipher::inout::InOutBuf<'_, '_, u8>) {
+                    while !buf.is_empty() {
+                        let blocks = buf.len() / BLOCK;
+                        // 2^64 blocks (counter 0) does not fit a 64-bit usize. Saturating is exact
+                        // here: `blocks` is at most usize::MAX / 64.
+                        let until_wrap = ((u64::MAX - self.counter) as usize).saturating_add(1);
+                        let n = blocks.min(until_wrap);
+                        let (head, tail) = buf.split_at(n * BLOCK);
+                        buf = tail;
+                        let mut core = ChaChaCore::<$rounds, Legacy>::new((&self.key).into(), (&self.nonce).into());
+                        core.set_block_pos(self.counter);
+                        let (blocks, _) = head.into_chunks();
+                        core.apply_keystream_blocks_inout(blocks);
+                        self.counter = self.counter.wrapping_add(n as u64);
+                    }
+                }
+            }
+
+            impl embassy_crypto::driver::$trait for Driver {
+                type Context = Context;
+
+                fn init(key: &[u8; 32], nonce: &[u8; 8], counter: u64) -> Context {
                     Context {
                         key: *key,
                         nonce: *nonce,
@@ -191,4 +289,11 @@ impl_aead!(
     ChaCha20Poly1305,
     chacha20poly1305::ChaCha20Poly1305,
     chacha20_poly1305_impl
+);
+impl_stream_djb!(
+    "embassy-crypto-chacha20-djb",
+    chacha20_djb,
+    ChaCha20Djb,
+    chacha20::R20,
+    chacha20_djb_impl
 );

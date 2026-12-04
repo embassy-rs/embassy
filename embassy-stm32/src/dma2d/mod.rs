@@ -240,22 +240,12 @@ pub enum AlphaMode {
     Multiply(u8),
 }
 
-impl Into<vals::FgpfccrAm> for AlphaMode {
-    fn into(self) -> vals::FgpfccrAm {
+impl Into<vals::Am> for AlphaMode {
+    fn into(self) -> vals::Am {
         match self {
-            AlphaMode::NoModify => vals::FgpfccrAm::NoModify,
-            AlphaMode::Replace(_) => vals::FgpfccrAm::Replace,
-            AlphaMode::Multiply(_) => vals::FgpfccrAm::Multiply,
-        }
-    }
-}
-
-impl Into<vals::BgpfccrAm> for AlphaMode {
-    fn into(self) -> vals::BgpfccrAm {
-        match self {
-            AlphaMode::NoModify => vals::BgpfccrAm::NoModify,
-            AlphaMode::Replace(_) => vals::BgpfccrAm::Replace,
-            AlphaMode::Multiply(_) => vals::BgpfccrAm::Multiply,
+            AlphaMode::NoModify => vals::Am::NoModify,
+            AlphaMode::Replace(_) => vals::Am::Replace,
+            AlphaMode::Multiply(_) => vals::Am::Multiply,
         }
     }
 }
@@ -360,13 +350,13 @@ impl<'d, T: Instance> Dma2d<'d, T> {
                     w.set_cm(config.pixel_format.into());
                     #[cfg(dma2d_v2)]
                     w.set_ai(match config.alpha_invert {
-                        true => vals::FgpfccrAi::InvertedAlpha,
-                        false => vals::FgpfccrAi::RegularAlpha,
+                        true => vals::Ai::InvertedAlpha,
+                        false => vals::Ai::RegularAlpha,
                     });
                     #[cfg(dma2d_v2)]
                     w.set_rbs(match config.swap_red_blue {
-                        true => vals::FgpfccrRbs::Swap,
-                        false => vals::FgpfccrRbs::Regular,
+                        true => vals::Rbs::Swap,
+                        false => vals::Rbs::Regular,
                     });
                     w.set_am(config.alpha_mode.into());
 
@@ -381,13 +371,13 @@ impl<'d, T: Instance> Dma2d<'d, T> {
                     w.set_cm(config.pixel_format.into());
                     #[cfg(dma2d_v2)]
                     w.set_ai(match config.alpha_invert {
-                        true => vals::BgpfccrAi::InvertedAlpha,
-                        false => vals::BgpfccrAi::RegularAlpha,
+                        true => vals::Ai::InvertedAlpha,
+                        false => vals::Ai::RegularAlpha,
                     });
                     #[cfg(dma2d_v2)]
                     w.set_rbs(match config.swap_red_blue {
-                        true => vals::BgpfccrRbs::Swap,
-                        false => vals::BgpfccrRbs::Regular,
+                        true => vals::Rbs::Swap,
+                        false => vals::Rbs::Regular,
                     });
                     w.set_am(config.alpha_mode.into());
 
@@ -402,13 +392,13 @@ impl<'d, T: Instance> Dma2d<'d, T> {
                     w.set_cm(config.pixel_format.into());
                     #[cfg(dma2d_v2)]
                     w.set_ai(match config.alpha_invert {
-                        true => vals::OpfccrAi::InvertedAlpha,
-                        false => vals::OpfccrAi::RegularAlpha,
+                        true => vals::Ai::InvertedAlpha,
+                        false => vals::Ai::RegularAlpha,
                     });
                     #[cfg(dma2d_v2)]
                     w.set_rbs(match config.swap_red_blue {
-                        true => vals::OpfccrRbs::Swap,
-                        false => vals::OpfccrRbs::Regular,
+                        true => vals::Rbs::Swap,
+                        false => vals::Rbs::Regular,
                     });
                     #[cfg(dma2d_v2)]
                     w.set_sb(match config.swap_bytes {
@@ -523,12 +513,12 @@ impl<'d, T: Instance> Dma2d<'d, T> {
             let isr = T::regs().isr().read();
 
             if isr.teif() {
-                T::regs().ifcr().modify(|w| w.set_cteif(vals::Cteif::Clear));
+                T::regs().ifcr().write(|w| w.set_cteif(true));
                 return Poll::Ready(Err(Error::TransferError));
             }
 
             if isr.ceif() {
-                T::regs().ifcr().modify(|w| w.set_cceif(vals::Cceif::Clear));
+                T::regs().ifcr().write(|w| w.set_cceif(true));
                 return Poll::Ready(Err(Error::ConfigError));
             }
 
@@ -539,7 +529,7 @@ impl<'d, T: Instance> Dma2d<'d, T> {
                     w.set_ceie(false);
                 });
 
-                T::regs().ifcr().modify(|w| w.set_ctcif(vals::Ctcif::Clear));
+                T::regs().ifcr().write(|w| w.set_ctcif(true));
 
                 Poll::Ready(Ok(()))
             } else {
@@ -551,7 +541,7 @@ impl<'d, T: Instance> Dma2d<'d, T> {
                     // Enable transfer error interrupt
                     w.set_teie(true);
                     w.set_ceie(true);
-                    w.set_start(stm32_metapac::dma2d::vals::CrStart::Start);
+                    w.set_start(true);
                 });
                 Poll::Pending
             }

@@ -1,5 +1,7 @@
 //! Driver interface
 
+use core::fmt::{self, Display, Formatter};
+
 /// Error type for crypto operations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -18,6 +20,21 @@ pub enum Error {
     /// The hardware reported an error.
     HardwareError,
 }
+
+impl Display for Error {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Unsupported => "Unsupported",
+            Self::InvalidKey => "Invalid Key",
+            Self::InvalidInput => "Invalid Input",
+            Self::InvalidSignature => "Invalid Signature",
+            Self::BufferTooSmall => "Buffer too small",
+            Self::HardwareError => "Hardware Error",
+        })
+    }
+}
+
+impl core::error::Error for Error {}
 
 /// Error returned when a pair of input/output slices have unequal lengths.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,7 +193,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_md5"]
     pub trait Md5 {
         /// Opaque storage for the implementation's hash state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-md5"), opaque(size = 256, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-md5"), opaque(size = 256, align = 16))]
         #[opaque(size = 128, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -202,7 +219,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_sha1"]
     pub trait Sha1 {
         /// Opaque storage for the implementation's hash state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-sha1"), opaque(size = 256, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha1"), opaque(size = 256, align = 16))]
         #[opaque(size = 128, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -228,7 +245,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_sha224"]
     pub trait Sha224 {
         /// Opaque storage for the implementation's hash state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-sha224"), opaque(size = 256, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha224"), opaque(size = 256, align = 16))]
         #[opaque(size = 128, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -254,7 +271,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_sha256"]
     pub trait Sha256 {
         /// Opaque storage for the implementation's hash state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-sha256"), opaque(size = 256, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha256"), opaque(size = 256, align = 16))]
         #[opaque(size = 128, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -280,7 +297,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_sha384"]
     pub trait Sha384 {
         /// Opaque storage for the implementation's hash state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-sha384"), opaque(size = 640, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha384"), opaque(size = 640, align = 16))]
         #[opaque(size = 256, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -306,7 +323,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_sha512_224"]
     pub trait Sha512_224 {
         /// Opaque storage for the implementation's hash state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-sha512-224"), opaque(size = 640, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha512-224"), opaque(size = 640, align = 16))]
         #[opaque(size = 256, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -332,7 +349,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_sha512_256"]
     pub trait Sha512_256 {
         /// Opaque storage for the implementation's hash state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-sha512-256"), opaque(size = 640, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha512-256"), opaque(size = 640, align = 16))]
         #[opaque(size = 256, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -358,7 +375,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_sha512"]
     pub trait Sha512 {
         /// Opaque storage for the implementation's hash state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-sha512"), opaque(size = 640, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha512"), opaque(size = 640, align = 16))]
         #[opaque(size = 256, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -388,7 +405,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_hmac_sha1"]
     pub trait HmacSha1 {
         /// Opaque storage for the implementation's MAC state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-hmac-sha1"), opaque(size = 512, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha1"), opaque(size = 512, align = 16))]
         #[opaque(size = 350, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -414,7 +431,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_hmac_sha224"]
     pub trait HmacSha224 {
         /// Opaque storage for the implementation's MAC state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-hmac-sha224"), opaque(size = 512, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha224"), opaque(size = 512, align = 16))]
         #[opaque(size = 350, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -440,7 +457,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_hmac_sha256"]
     pub trait HmacSha256 {
         /// Opaque storage for the implementation's MAC state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-hmac-sha256"), opaque(size = 512, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha256"), opaque(size = 512, align = 16))]
         #[opaque(size = 350, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -466,7 +483,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_hmac_sha384"]
     pub trait HmacSha384 {
         /// Opaque storage for the implementation's MAC state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-hmac-sha384"), opaque(size = 1024, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha384"), opaque(size = 1024, align = 16))]
         #[opaque(size = 600, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -492,7 +509,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_hmac_sha512_224"]
     pub trait HmacSha512_224 {
         /// Opaque storage for the implementation's MAC state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-hmac-sha512-224"), opaque(size = 1024, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha512-224"), opaque(size = 1024, align = 16))]
         #[opaque(size = 600, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -518,7 +535,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_hmac_sha512_256"]
     pub trait HmacSha512_256 {
         /// Opaque storage for the implementation's MAC state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-hmac-sha512-256"), opaque(size = 1024, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha512-256"), opaque(size = 1024, align = 16))]
         #[opaque(size = 600, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -544,7 +561,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_hmac_sha512"]
     pub trait HmacSha512 {
         /// Opaque storage for the implementation's MAC state.
-        #[cfg_attr(all(target_pointer_width = "32", feature = "large-hmac-sha512"), opaque(size = 1024, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha512"), opaque(size = 1024, align = 16))]
         #[opaque(size = 600, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -563,6 +580,46 @@ unitrait::unitrait! {
 
     /// Register the global [`HmacSha512`] implementation.
     macro hmac_sha512_impl(path = $crate::driver);
+}
+
+// ===========================================================================
+// Poly1305
+// ===========================================================================
+
+unitrait::unitrait! {
+    /// Poly1305 one-time authenticator driver.
+    ///
+    /// The key is single-use: authenticating two messages under the same key
+    /// breaks the algorithm. The implementation must not retain the key past
+    /// `finalize`.
+    #[symbol_prefix = "_embassy_crypto_poly1305"]
+    pub trait Poly1305 {
+        /// Opaque storage for the implementation's MAC state.
+        #[cfg_attr(
+            any(target_pointer_width = "64", feature = "large-poly1305"),
+            opaque(size = 640, align = 32)
+        )]
+        #[opaque(size = 96, align = 16)]
+        pub type Context: Send + Sync + Drop;
+
+        /// Start a new MAC computation with the 256-bit one-time `key`.
+        fn init(key: &[u8; 32]) -> Self::Context;
+
+        /// Absorb `data`.
+        ///
+        /// `data` may be of any length and need not be aligned to any block
+        /// boundary.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish the computation, writing the tag to `out`.
+        fn finalize(ctx: Self::Context, out: &mut [u8; 16]);
+    }
+
+    /// The global [`Poly1305`] implementation.
+    pub(crate) struct Poly1305Impl;
+
+    /// Register the global [`Poly1305`] implementation.
+    macro poly1305_impl(path = $crate::driver);
 }
 
 // ===========================================================================
@@ -1066,6 +1123,34 @@ unitrait::unitrait! {
 
     /// Register the global [`ChaCha20`] implementation.
     macro chacha20_impl(path = $crate::driver);
+}
+
+unitrait::unitrait! {
+    /// ChaCha20 (20 rounds, original DJB layout) stream cipher driver.
+    ///
+    /// Unlike the RFC 8439 variant ([`ChaCha20`]), this uses a 64-bit nonce and
+    /// a 64-bit block counter, as in the original ChaCha20 paper.
+    #[symbol_prefix = "_embassy_crypto_chacha20_djb"]
+    pub trait ChaCha20Djb {
+        /// Opaque storage for the key, nonce, block counter and partial keystream.
+        #[opaque(size = 128, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Initialize with a 256-bit key, a 64-bit nonce and the initial 64-bit block counter.
+        fn init(key: &[u8; 32], nonce: &[u8; 8], counter: u64) -> Self::Context;
+
+        /// XOR the keystream into `buf`.
+        ///
+        /// The counter and any unused keystream are carried in the context, so
+        /// `buf` need not be block-aligned.
+        fn apply_keystream(ctx: &mut Self::Context, buf: InOutBuf<'_, '_, u8>);
+    }
+
+    /// The global [`ChaCha20Djb`] implementation.
+    pub(crate) struct ChaCha20DjbImpl;
+
+    /// Register the global [`ChaCha20Djb`] implementation.
+    macro chacha20_djb_impl(path = $crate::driver);
 }
 
 unitrait::unitrait! {

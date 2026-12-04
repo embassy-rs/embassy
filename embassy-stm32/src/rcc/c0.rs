@@ -38,7 +38,7 @@ pub struct Hsi {
     pub ker_div: HsiKerDiv,
 }
 
-/// Clocks configutation
+/// Clocks configuration
 #[non_exhaustive]
 #[derive(Clone, Copy)]
 pub struct Config {
@@ -236,7 +236,7 @@ pub(crate) unsafe fn init(config: Config) {
     );
 
     RCC.ccipr()
-        .modify(|w| w.set_adc1sel(stm32_metapac::rcc::vals::Adcsel::Sys));
+        .modify(|w| w.set_adcsel(stm32_metapac::rcc::vals::Adcsel::Sys));
 }
 
 mod max {

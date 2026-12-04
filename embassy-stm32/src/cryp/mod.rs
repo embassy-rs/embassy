@@ -10,8 +10,12 @@ use embassy_sync::waitqueue::AtomicWaker;
 use crate::dma::{ChannelAndRequest, TransferOptions};
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
+#[cfg(not(cryp_v1))]
+use crate::pac::cryp::vals::GcmCcmph;
+use crate::pac::cryp::vals::{Algodir, Algomode, Datatype, Keysize};
 use crate::{interrupt, pac, peripherals, rcc};
 
+#[cfg(not(cryp_v4))]
 const DES_BLOCK_SIZE: usize = 8; // 64 bits
 const AES_BLOCK_SIZE: usize = 16; // 128 bits
 
@@ -107,7 +111,7 @@ pub trait Cipher<'c> {
 /// This trait enables restriction of ciphers to specific key sizes.
 pub trait CipherSized {}
 
-/// This trait enables restriction of initialization vectors to sizes compatibile with a cipher mode.
+/// This trait enables restriction of initialization vectors to sizes compatible with a cipher mode.
 pub trait IVSized {}
 
 /// This trait enables restriction of a header phase to authenticated ciphers only.
@@ -117,11 +121,13 @@ pub trait CipherAuthenticated<const TAG_SIZE: usize> {
 }
 
 /// TDES-ECB Cipher Mode
+#[cfg(not(cryp_v4))]
 pub struct TdesEcb<'c, const KEY_SIZE: usize> {
     iv: &'c [u8; 0],
     key: &'c [u8; KEY_SIZE],
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> TdesEcb<'c, KEY_SIZE> {
     /// Constructs a new AES-ECB cipher for a cryptographic operation.
     pub fn new(key: &'c [u8; KEY_SIZE]) -> Self {
@@ -129,6 +135,7 @@ impl<'c, const KEY_SIZE: usize> TdesEcb<'c, KEY_SIZE> {
     }
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> Cipher<'c> for TdesEcb<'c, KEY_SIZE> {
     const BLOCK_SIZE: usize = DES_BLOCK_SIZE;
     const REQUIRES_PADDING: bool = true;
@@ -142,28 +149,25 @@ impl<'c, const KEY_SIZE: usize> Cipher<'c> for TdesEcb<'c, KEY_SIZE> {
     }
 
     fn set_algomode(&self, p: pac::cryp::Cryp) {
-        #[cfg(cryp_v1)]
-        {
-            p.cr().modify(|w| w.set_algomode(0));
-        }
-        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
-        {
-            p.cr().modify(|w| w.set_algomode0(0));
-            p.cr().modify(|w| w.set_algomode3(false));
-        }
+        p.cr().modify(|w| w.set_algomode(Algomode::TdesEcb));
     }
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c> CipherSized for TdesEcb<'c, { 112 / 8 }> {}
+#[cfg(not(cryp_v4))]
 impl<'c> CipherSized for TdesEcb<'c, { 168 / 8 }> {}
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> IVSized for TdesEcb<'c, KEY_SIZE> {}
 
 /// TDES-CBC Cipher Mode
+#[cfg(not(cryp_v4))]
 pub struct TdesCbc<'c, const KEY_SIZE: usize> {
     iv: &'c [u8; 8],
     key: &'c [u8; KEY_SIZE],
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> TdesCbc<'c, KEY_SIZE> {
     /// Constructs a new TDES-CBC cipher for a cryptographic operation.
     pub fn new(key: &'c [u8; KEY_SIZE], iv: &'c [u8; 8]) -> Self {
@@ -171,6 +175,7 @@ impl<'c, const KEY_SIZE: usize> TdesCbc<'c, KEY_SIZE> {
     }
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> Cipher<'c> for TdesCbc<'c, KEY_SIZE> {
     const BLOCK_SIZE: usize = DES_BLOCK_SIZE;
     const REQUIRES_PADDING: bool = true;
@@ -184,28 +189,25 @@ impl<'c, const KEY_SIZE: usize> Cipher<'c> for TdesCbc<'c, KEY_SIZE> {
     }
 
     fn set_algomode(&self, p: pac::cryp::Cryp) {
-        #[cfg(cryp_v1)]
-        {
-            p.cr().modify(|w| w.set_algomode(1));
-        }
-        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
-        {
-            p.cr().modify(|w| w.set_algomode0(1));
-            p.cr().modify(|w| w.set_algomode3(false));
-        }
+        p.cr().modify(|w| w.set_algomode(Algomode::TdesCbc));
     }
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c> CipherSized for TdesCbc<'c, { 112 / 8 }> {}
+#[cfg(not(cryp_v4))]
 impl<'c> CipherSized for TdesCbc<'c, { 168 / 8 }> {}
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> IVSized for TdesCbc<'c, KEY_SIZE> {}
 
 /// DES-ECB Cipher Mode
+#[cfg(not(cryp_v4))]
 pub struct DesEcb<'c, const KEY_SIZE: usize> {
     iv: &'c [u8; 0],
     key: &'c [u8; KEY_SIZE],
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> DesEcb<'c, KEY_SIZE> {
     /// Constructs a new AES-ECB cipher for a cryptographic operation.
     pub fn new(key: &'c [u8; KEY_SIZE]) -> Self {
@@ -213,6 +215,7 @@ impl<'c, const KEY_SIZE: usize> DesEcb<'c, KEY_SIZE> {
     }
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> Cipher<'c> for DesEcb<'c, KEY_SIZE> {
     const BLOCK_SIZE: usize = DES_BLOCK_SIZE;
     const REQUIRES_PADDING: bool = true;
@@ -226,27 +229,23 @@ impl<'c, const KEY_SIZE: usize> Cipher<'c> for DesEcb<'c, KEY_SIZE> {
     }
 
     fn set_algomode(&self, p: pac::cryp::Cryp) {
-        #[cfg(cryp_v1)]
-        {
-            p.cr().modify(|w| w.set_algomode(2));
-        }
-        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
-        {
-            p.cr().modify(|w| w.set_algomode0(2));
-            p.cr().modify(|w| w.set_algomode3(false));
-        }
+        p.cr().modify(|w| w.set_algomode(Algomode::DesEcb));
     }
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c> CipherSized for DesEcb<'c, { 56 / 8 }> {}
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> IVSized for DesEcb<'c, KEY_SIZE> {}
 
 /// DES-CBC Cipher Mode
+#[cfg(not(cryp_v4))]
 pub struct DesCbc<'c, const KEY_SIZE: usize> {
     iv: &'c [u8; 8],
     key: &'c [u8; KEY_SIZE],
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> DesCbc<'c, KEY_SIZE> {
     /// Constructs a new AES-CBC cipher for a cryptographic operation.
     pub fn new(key: &'c [u8; KEY_SIZE], iv: &'c [u8; 8]) -> Self {
@@ -254,6 +253,7 @@ impl<'c, const KEY_SIZE: usize> DesCbc<'c, KEY_SIZE> {
     }
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> Cipher<'c> for DesCbc<'c, KEY_SIZE> {
     const BLOCK_SIZE: usize = DES_BLOCK_SIZE;
     const REQUIRES_PADDING: bool = true;
@@ -267,19 +267,13 @@ impl<'c, const KEY_SIZE: usize> Cipher<'c> for DesCbc<'c, KEY_SIZE> {
     }
 
     fn set_algomode(&self, p: pac::cryp::Cryp) {
-        #[cfg(cryp_v1)]
-        {
-            p.cr().modify(|w| w.set_algomode(3));
-        }
-        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
-        {
-            p.cr().modify(|w| w.set_algomode0(3));
-            p.cr().modify(|w| w.set_algomode3(false));
-        }
+        p.cr().modify(|w| w.set_algomode(Algomode::DesCbc));
     }
 }
 
+#[cfg(not(cryp_v4))]
 impl<'c> CipherSized for DesCbc<'c, { 56 / 8 }> {}
+#[cfg(not(cryp_v4))]
 impl<'c, const KEY_SIZE: usize> IVSized for DesCbc<'c, KEY_SIZE> {}
 
 // The AES cipher types are shared with `aes`/`saes` and live in `crate::crypto`.
@@ -324,27 +318,18 @@ impl<'c, C: crate::crypto::Cipher<'c>> Cipher<'c> for C {
         // The CRYP ALGOMODE numbering differs from the shared `chmod` one:
         // ECB 4, CBC 5, CTR 6, GCM/GMAC (0 + ALGOMODE3), CCM (1 + ALGOMODE3).
         let chmod = <C as crate::crypto::Cipher<'c>>::chmod_bits(self);
-        #[cfg(cryp_v1)]
-        match chmod {
-            0 => p.cr().modify(|w| w.set_algomode(4)),
-            1 => p.cr().modify(|w| w.set_algomode(5)),
-            2 => p.cr().modify(|w| w.set_algomode(6)),
+        let algomode = match chmod {
+            0 => Algomode::AesEcb,
+            1 => Algomode::AesCbc,
+            2 => Algomode::AesCtr,
+            #[cfg(not(cryp_v1))]
+            3 => Algomode::AesGcm,
+            #[cfg(not(cryp_v1))]
+            _ => Algomode::AesCcm,
+            #[cfg(cryp_v1)]
             _ => unreachable!("no authenticated modes on cryp_v1"),
-        }
-        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
-        match chmod {
-            0 => p.cr().modify(|w| w.set_algomode0(4)),
-            1 => p.cr().modify(|w| w.set_algomode0(5)),
-            2 => p.cr().modify(|w| w.set_algomode0(6)),
-            3 => {
-                p.cr().modify(|w| w.set_algomode0(0));
-                p.cr().modify(|w| w.set_algomode3(true));
-            }
-            _ => {
-                p.cr().modify(|w| w.set_algomode0(1));
-                p.cr().modify(|w| w.set_algomode3(true));
-            }
-        }
+        };
+        p.cr().modify(|w| w.set_algomode(algomode));
     }
 
     fn prepare_key(&self, p: pac::cryp::Cryp, dir: Direction) {
@@ -352,15 +337,7 @@ impl<'c, C: crate::crypto::Cipher<'c>> Cipher<'c> for C {
         if dir == Direction::Encrypt || <C as crate::crypto::Cipher<'c>>::chmod_bits(self) > 1 {
             return;
         }
-        #[cfg(cryp_v1)]
-        {
-            p.cr().modify(|w| w.set_algomode(7));
-        }
-        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
-        {
-            p.cr().modify(|w| w.set_algomode0(7));
-            p.cr().modify(|w| w.set_algomode3(false));
-        }
+        p.cr().modify(|w| w.set_algomode(Algomode::AesKey));
         p.cr().modify(|w| w.set_crypen(true));
         while p.sr().read().busy() {}
     }
@@ -368,7 +345,7 @@ impl<'c, C: crate::crypto::Cipher<'c>> Cipher<'c> for C {
     fn init_phase_blocking<T: Instance, M: Mode>(&self, p: pac::cryp::Cryp, _cryp: &Cryp<T, M>) {
         #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
         if <C as crate::crypto::Cipher<'c>>::uses_gcm_phases(self) {
-            p.cr().modify(|w| w.set_gcm_ccmph(0));
+            p.cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::InitPhase));
             p.cr().modify(|w| w.set_crypen(true));
             if <C as crate::crypto::Cipher<'c>>::is_ccm_mode(self) {
                 // The core consumes B0 and clears CRYPEN itself once done, so it is
@@ -388,12 +365,12 @@ impl<'c, C: crate::crypto::Cipher<'c>> Cipher<'c> for C {
     async fn init_phase<T: Instance>(&self, p: pac::cryp::Cryp, cryp: &mut Cryp<'_, T, Async>) {
         #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
         if <C as crate::crypto::Cipher<'c>>::uses_gcm_phases(self) {
-            p.cr().modify(|w| w.set_gcm_ccmph(0));
+            p.cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::InitPhase));
             p.cr().modify(|w| w.set_crypen(true));
             if <C as crate::crypto::Cipher<'c>>::is_ccm_mode(self) {
                 let b0: [u8; 16] = self.iv().try_into().unwrap();
                 let words = Cryp::<T, Async>::phase_block_words(&b0);
-                Cryp::<T, Async>::write_words(cryp.indma.as_mut().unwrap(), Self::BLOCK_SIZE, &words).await;
+                Cryp::<T, Async>::write_words(&mut cryp.indma, Self::BLOCK_SIZE, &words).await;
             }
             while p.cr().read().crypen() {}
         }
@@ -421,16 +398,14 @@ impl<'c, C: crate::crypto::Cipher<'c>> Cipher<'c> for C {
                         p.csgcmccmr(3).read().swap_bytes(),
                     ];
                     p.init(1).ivrr().write_value(iv1temp);
-                    p.cr().modify(|w| w.set_algomode3(false));
-                    p.cr().modify(|w| w.set_algomode0(6));
+                    p.cr().modify(|w| w.set_algomode(Algomode::AesCtr));
                     p.cr().modify(|w| w.set_crypen(true));
                     return temp1;
                 }
             } else if <C as crate::crypto::Cipher<'c>>::uses_gcm_phases(self) && dir == Direction::Encrypt {
                 // Handle special GCM partial block process.
                 p.cr().modify(|w| w.set_crypen(false));
-                p.cr().modify(|w| w.set_algomode3(false));
-                p.cr().modify(|w| w.set_algomode0(6));
+                p.cr().modify(|w| w.set_algomode(Algomode::AesCtr));
                 let iv1r = p.csgcmccmr(7).read() - 1;
                 p.init(1).ivrr().write_value(iv1r);
                 p.cr().modify(|w| w.set_crypen(true));
@@ -467,11 +442,10 @@ impl<'c, C: crate::crypto::Cipher<'c>> Cipher<'c> for C {
                     temp2[1] = p.csgcmccmr(1).read().swap_bytes();
                     temp2[2] = p.csgcmccmr(2).read().swap_bytes();
                     temp2[3] = p.csgcmccmr(3).read().swap_bytes();
-                    p.cr().modify(|w| w.set_algomode3(true));
-                    p.cr().modify(|w| w.set_algomode0(1));
-                    p.cr().modify(|w| w.set_gcm_ccmph(3));
+                    p.cr().modify(|w| w.set_algomode(Algomode::AesCcm));
+                    p.cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::FinalPhase));
                     // Header phase
-                    p.cr().modify(|w| w.set_gcm_ccmph(1));
+                    p.cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::HeaderPhase));
                     for i in 0..AES_BLOCK_SIZE {
                         int_data[i] = int_data[i] & padding_mask[i];
                     }
@@ -488,13 +462,12 @@ impl<'c, C: crate::crypto::Cipher<'c>> Cipher<'c> for C {
             } else if <C as crate::crypto::Cipher<'c>>::uses_gcm_phases(self) && dir == Direction::Encrypt {
                 // Handle special GCM partial block process.
                 p.cr().modify(|w| w.set_crypen(false));
-                p.cr().modify(|w| w.set_algomode3(true));
-                p.cr().modify(|w| w.set_algomode0(0));
+                p.cr().modify(|w| w.set_algomode(Algomode::AesGcm));
                 for i in 0..AES_BLOCK_SIZE {
                     int_data[i] = int_data[i] & padding_mask[i];
                 }
                 p.cr().modify(|w| w.set_crypen(true));
-                p.cr().modify(|w| w.set_gcm_ccmph(3));
+                p.cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::FinalPhase));
 
                 cryp.write_bytes_blocking(Self::BLOCK_SIZE, int_data);
                 cryp.read_bytes_blocking(Self::BLOCK_SIZE, int_data);
@@ -523,11 +496,10 @@ impl<'c, C: crate::crypto::Cipher<'c>> Cipher<'c> for C {
                     temp2[1] = p.csgcmccmr(1).read().swap_bytes();
                     temp2[2] = p.csgcmccmr(2).read().swap_bytes();
                     temp2[3] = p.csgcmccmr(3).read().swap_bytes();
-                    p.cr().modify(|w| w.set_algomode3(true));
-                    p.cr().modify(|w| w.set_algomode0(1));
-                    p.cr().modify(|w| w.set_gcm_ccmph(3));
+                    p.cr().modify(|w| w.set_algomode(Algomode::AesCcm));
+                    p.cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::FinalPhase));
                     // Header phase
-                    p.cr().modify(|w| w.set_gcm_ccmph(1));
+                    p.cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::HeaderPhase));
                     for i in 0..AES_BLOCK_SIZE {
                         int_data[i] = int_data[i] & padding_mask[i];
                     }
@@ -539,23 +511,22 @@ impl<'c, C: crate::crypto::Cipher<'c>> Cipher<'c> for C {
                         in_data[i] = int_word;
                         in_data[i] = in_data[i] ^ temp1[i] ^ temp2[i];
                     }
-                    Cryp::<T, Async>::write_words(cryp.indma.as_mut().unwrap(), Self::BLOCK_SIZE, &in_data).await;
+                    Cryp::<T, Async>::write_words(&mut cryp.indma, Self::BLOCK_SIZE, &in_data).await;
                 }
             } else if <C as crate::crypto::Cipher<'c>>::uses_gcm_phases(self) && dir == Direction::Encrypt {
                 // Handle special GCM partial block process.
                 p.cr().modify(|w| w.set_crypen(false));
-                p.cr().modify(|w| w.set_algomode3(true));
-                p.cr().modify(|w| w.set_algomode0(0));
+                p.cr().modify(|w| w.set_algomode(Algomode::AesGcm));
                 for i in 0..AES_BLOCK_SIZE {
                     int_data[i] = int_data[i] & padding_mask[i];
                 }
                 p.cr().modify(|w| w.set_crypen(true));
-                p.cr().modify(|w| w.set_gcm_ccmph(3));
+                p.cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::FinalPhase));
 
                 let mut out_data: [u8; AES_BLOCK_SIZE] = [0; AES_BLOCK_SIZE];
 
-                let read = Cryp::<T, Async>::read_bytes(cryp.outdma.as_mut().unwrap(), Self::BLOCK_SIZE, &mut out_data);
-                let write = Cryp::<T, Async>::write_bytes(cryp.indma.as_mut().unwrap(), Self::BLOCK_SIZE, int_data);
+                let read = Cryp::<T, Async>::read_bytes(&mut cryp.outdma, Self::BLOCK_SIZE, &mut out_data);
+                let write = Cryp::<T, Async>::write_bytes(&mut cryp.indma, Self::BLOCK_SIZE, int_data);
 
                 embassy_futures::join::join(read, write).await;
 
@@ -609,31 +580,42 @@ pub struct Context<'c, C: Cipher<'c> + CipherSized> {
     // 4-byte aligned because the async DMA path transfers from this buffer as u32 words.
     aad_buffer: Aligned<A4, [u8; 16]>,
     aad_buffer_len: usize,
+    /// Holds Stop off for the duration of the operation.
+    _wake_guard: crate::rcc::WakeGuard,
 }
 
 /// Crypto Accelerator Driver
 pub struct Cryp<'d, T: Instance, M: Mode> {
     _peripheral: Peri<'d, T>,
     _marker: PhantomData<M>,
-    indma: Option<ChannelAndRequest<'d>>,
-    outdma: Option<ChannelAndRequest<'d>>,
+    indma: M::IfAsync<ChannelAndRequest<'d>>,
+    outdma: M::IfAsync<ChannelAndRequest<'d>>,
+}
+
+impl<'d, T: Instance, M: Mode> Drop for Cryp<'d, T, M> {
+    fn drop(&mut self) {
+        rcc::disable_no_refcount::<T>();
+    }
 }
 
 impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Cryp<'d, T, Blocking> {
     type InternalState = Peri<'d, T>;
 
     fn resume(state: Self::InternalState) -> Self {
-        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<peripherals::CRYP>(cs));
+        // Re-enable the clock without resetting and without taking a Stop blocker:
+        // the operation context holds its own guard while work is in flight.
+        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
 
         Self {
             _peripheral: state,
             _marker: PhantomData,
-            indma: None,
-            outdma: None,
+            indma: (),
+            outdma: (),
         }
     }
 
     fn suspend(self) -> Self::InternalState {
+        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
         unsafe { self._peripheral.clone_unchecked() }
     }
 }
@@ -644,12 +626,12 @@ impl<'d, T: Instance> Cryp<'d, T, Blocking> {
         peri: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<T>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
         let instance = Self {
             _peripheral: peri,
             _marker: PhantomData,
-            indma: None,
-            outdma: None,
+            indma: (),
+            outdma: (),
         };
 
         T::Interrupt::unpend();
@@ -681,6 +663,7 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
             header_processed: false,
             aad_buffer: Aligned([0; 16]),
             aad_buffer_len: 0,
+            _wake_guard: crate::rcc::WakeGuard::no_stop(),
         };
 
         T::regs().cr().modify(|w| w.set_crypen(false));
@@ -688,17 +671,17 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
         let key = ctx.cipher.key();
 
         if key.len() == (128 / 8) {
-            T::regs().cr().modify(|w| w.set_keysize(0));
+            T::regs().cr().modify(|w| w.set_keysize(Keysize::Bits128));
         } else if key.len() == (192 / 8) {
-            T::regs().cr().modify(|w| w.set_keysize(1));
+            T::regs().cr().modify(|w| w.set_keysize(Keysize::Bits192));
         } else if key.len() == (256 / 8) {
-            T::regs().cr().modify(|w| w.set_keysize(2));
+            T::regs().cr().modify(|w| w.set_keysize(Keysize::Bits256));
         }
 
         self.load_key(key);
 
         // Set data type to 8-bit. This will match software implementations.
-        T::regs().cr().modify(|w| w.set_datatype(2));
+        T::regs().cr().modify(|w| w.set_datatype(Datatype::Byte));
 
         ctx.cipher.prepare_key(T::regs(), dir);
 
@@ -706,9 +689,9 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
 
         // Set encrypt/decrypt
         if dir == Direction::Encrypt {
-            T::regs().cr().modify(|w| w.set_algodir(false));
+            T::regs().cr().modify(|w| w.set_algodir(Algodir::Encryption));
         } else {
-            T::regs().cr().modify(|w| w.set_algodir(true));
+            T::regs().cr().modify(|w| w.set_algodir(Algodir::Decryption));
         }
 
         // Load the IV into the registers.
@@ -775,7 +758,7 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
 
         // Header phase
         T::regs().cr().modify(|w| w.set_crypen(false));
-        T::regs().cr().modify(|w| w.set_gcm_ccmph(1));
+        T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::HeaderPhase));
         T::regs().cr().modify(|w| w.set_crypen(true));
 
         // First write the header B1 block if not yet written.
@@ -803,7 +786,7 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
                 // Switch to payload phase.
                 ctx.aad_complete = true;
                 T::regs().cr().modify(|w| w.set_crypen(false));
-                T::regs().cr().modify(|w| w.set_gcm_ccmph(2));
+                T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::PayloadPhase));
                 T::regs().cr().modify(|w| w.set_fflush(true));
             } else {
                 // Just return because we don't yet have a full block to process.
@@ -838,7 +821,7 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
             // Switch to payload phase.
             ctx.aad_complete = true;
             T::regs().cr().modify(|w| w.set_crypen(false));
-            T::regs().cr().modify(|w| w.set_gcm_ccmph(2));
+            T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::PayloadPhase));
             T::regs().cr().modify(|w| w.set_fflush(true));
         }
 
@@ -872,7 +855,7 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
             {
                 ctx.aad_complete = true;
                 T::regs().cr().modify(|w| w.set_crypen(false));
-                T::regs().cr().modify(|w| w.set_gcm_ccmph(2));
+                T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::PayloadPhase));
                 T::regs().cr().modify(|w| w.set_fflush(true));
                 T::regs().cr().modify(|w| w.set_crypen(true));
             }
@@ -947,7 +930,7 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
         self.load_context(&mut ctx);
 
         T::regs().cr().modify(|w| w.set_crypen(false));
-        T::regs().cr().modify(|w| w.set_gcm_ccmph(3));
+        T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::FinalPhase));
         T::regs().cr().modify(|w| w.set_crypen(true));
 
         let headerlen1: u32 = ((ctx.header_len * 8) >> 32) as u32;
@@ -1213,12 +1196,12 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         + interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<T>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
         let instance = Self {
             _peripheral: peri,
             _marker: PhantomData,
-            indma: new_dma!(indma, _irq),
-            outdma: new_dma!(outdma, _irq),
+            indma: new_dma_nonopt!(indma, _irq),
+            outdma: new_dma_nonopt!(outdma, _irq),
         };
 
         T::Interrupt::unpend();
@@ -1248,6 +1231,7 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
             header_processed: false,
             aad_buffer: Aligned([0; 16]),
             aad_buffer_len: 0,
+            _wake_guard: crate::rcc::WakeGuard::no_stop(),
         };
 
         T::regs().cr().modify(|w| w.set_crypen(false));
@@ -1255,17 +1239,17 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         let key = ctx.cipher.key();
 
         if key.len() == (128 / 8) {
-            T::regs().cr().modify(|w| w.set_keysize(0));
+            T::regs().cr().modify(|w| w.set_keysize(Keysize::Bits128));
         } else if key.len() == (192 / 8) {
-            T::regs().cr().modify(|w| w.set_keysize(1));
+            T::regs().cr().modify(|w| w.set_keysize(Keysize::Bits192));
         } else if key.len() == (256 / 8) {
-            T::regs().cr().modify(|w| w.set_keysize(2));
+            T::regs().cr().modify(|w| w.set_keysize(Keysize::Bits256));
         }
 
         self.load_key(key);
 
         // Set data type to 8-bit. This will match software implementations.
-        T::regs().cr().modify(|w| w.set_datatype(2));
+        T::regs().cr().modify(|w| w.set_datatype(Datatype::Byte));
 
         ctx.cipher.prepare_key(T::regs(), dir);
 
@@ -1273,9 +1257,9 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
 
         // Set encrypt/decrypt
         if dir == Direction::Encrypt {
-            T::regs().cr().modify(|w| w.set_algodir(false));
+            T::regs().cr().modify(|w| w.set_algodir(Algodir::Encryption));
         } else {
-            T::regs().cr().modify(|w| w.set_algodir(true));
+            T::regs().cr().modify(|w| w.set_algodir(Algodir::Decryption));
         }
 
         // Load the IV into the registers.
@@ -1341,7 +1325,7 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
 
         // Header phase
         T::regs().cr().modify(|w| w.set_crypen(false));
-        T::regs().cr().modify(|w| w.set_gcm_ccmph(1));
+        T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::HeaderPhase));
         T::regs().cr().modify(|w| w.set_crypen(true));
 
         // First write the header B1 block if not yet written.
@@ -1362,13 +1346,13 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         if ctx.aad_buffer_len < C::BLOCK_SIZE {
             // The buffer isn't full and this is the last buffer, so process it as is (already padded).
             if last_aad_block {
-                Self::write_bytes(self.indma.as_mut().unwrap(), C::BLOCK_SIZE, &ctx.aad_buffer[..]).await;
+                Self::write_bytes(&mut self.indma, C::BLOCK_SIZE, &ctx.aad_buffer[..]).await;
                 assert_eq!(T::regs().sr().read().ifem(), true);
 
                 // Switch to payload phase.
                 ctx.aad_complete = true;
                 T::regs().cr().modify(|w| w.set_crypen(false));
-                T::regs().cr().modify(|w| w.set_gcm_ccmph(2));
+                T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::PayloadPhase));
                 T::regs().cr().modify(|w| w.set_fflush(true));
             } else {
                 // Just return because we don't yet have a full block to process.
@@ -1376,7 +1360,7 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
             }
         } else {
             // Load the full block from the buffer.
-            Self::write_bytes(self.indma.as_mut().unwrap(), C::BLOCK_SIZE, &ctx.aad_buffer[..]).await;
+            Self::write_bytes(&mut self.indma, C::BLOCK_SIZE, &ctx.aad_buffer[..]).await;
             assert_eq!(T::regs().sr().read().ifem(), true);
         }
 
@@ -1393,22 +1377,17 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         let num_full_blocks = aad_len_remaining / C::BLOCK_SIZE;
         let start_index = len_to_copy;
         let end_index = start_index + (C::BLOCK_SIZE * num_full_blocks);
-        Self::write_bytes(
-            self.indma.as_mut().unwrap(),
-            C::BLOCK_SIZE,
-            &aad[start_index..end_index],
-        )
-        .await;
+        Self::write_bytes(&mut self.indma, C::BLOCK_SIZE, &aad[start_index..end_index]).await;
 
         if last_aad_block {
             if leftovers > 0 {
-                Self::write_bytes(self.indma.as_mut().unwrap(), C::BLOCK_SIZE, &ctx.aad_buffer[..]).await;
+                Self::write_bytes(&mut self.indma, C::BLOCK_SIZE, &ctx.aad_buffer[..]).await;
                 assert_eq!(T::regs().sr().read().ifem(), true);
             }
             // Switch to payload phase.
             ctx.aad_complete = true;
             T::regs().cr().modify(|w| w.set_crypen(false));
-            T::regs().cr().modify(|w| w.set_gcm_ccmph(2));
+            T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::PayloadPhase));
             T::regs().cr().modify(|w| w.set_fflush(true));
         }
 
@@ -1450,7 +1429,7 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
             {
                 ctx.aad_complete = true;
                 T::regs().cr().modify(|w| w.set_crypen(false));
-                T::regs().cr().modify(|w| w.set_gcm_ccmph(2));
+                T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::PayloadPhase));
                 T::regs().cr().modify(|w| w.set_fflush(true));
                 T::regs().cr().modify(|w| w.set_crypen(true));
             }
@@ -1489,16 +1468,8 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         let mut offset = 0;
         while offset < bulk_len {
             let chunk = (bulk_len - offset).min(max_chunk);
-            let read = Self::read_bytes(
-                self.outdma.as_mut().unwrap(),
-                C::BLOCK_SIZE,
-                &mut output[offset..offset + chunk],
-            );
-            let write = Self::write_bytes(
-                self.indma.as_mut().unwrap(),
-                C::BLOCK_SIZE,
-                &input[offset..offset + chunk],
-            );
+            let read = Self::read_bytes(&mut self.outdma, C::BLOCK_SIZE, &mut output[offset..offset + chunk]);
+            let write = Self::write_bytes(&mut self.indma, C::BLOCK_SIZE, &input[offset..offset + chunk]);
             embassy_futures::join::join(read, write).await;
             offset += chunk;
         }
@@ -1512,8 +1483,8 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
             let mut intermediate_data: Aligned<A4, [u8; AES_BLOCK_SIZE]> = Aligned([0; AES_BLOCK_SIZE]);
             let mut last_block: Aligned<A4, [u8; AES_BLOCK_SIZE]> = Aligned([0; AES_BLOCK_SIZE]);
             last_block[..last_block_remainder].copy_from_slice(&input[input.len() - last_block_remainder..input.len()]);
-            let read = Self::read_bytes(self.outdma.as_mut().unwrap(), C::BLOCK_SIZE, &mut *intermediate_data);
-            let write = Self::write_bytes(self.indma.as_mut().unwrap(), C::BLOCK_SIZE, &*last_block);
+            let read = Self::read_bytes(&mut self.outdma, C::BLOCK_SIZE, &mut *intermediate_data);
+            let write = Self::write_bytes(&mut self.indma, C::BLOCK_SIZE, &*last_block);
             embassy_futures::join::join(read, write).await;
 
             // Handle the last block depending on mode.
@@ -1547,7 +1518,7 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         self.load_context(&mut ctx);
 
         T::regs().cr().modify(|w| w.set_crypen(false));
-        T::regs().cr().modify(|w| w.set_gcm_ccmph(3));
+        T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::FinalPhase));
         T::regs().cr().modify(|w| w.set_crypen(true));
 
         let headerlen1: u32 = ((ctx.header_len * 8) >> 32) as u32;
@@ -1567,10 +1538,10 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
 
         let ccm_ctr0 = ctx.cipher.ccm_ctr0().map(|ctr0| Self::phase_block_words(&ctr0));
         let block = ccm_ctr0.as_ref().unwrap_or(&footer);
-        let write = Self::write_words(self.indma.as_mut().unwrap(), C::BLOCK_SIZE, block);
+        let write = Self::write_words(&mut self.indma, C::BLOCK_SIZE, block);
 
         let mut full_tag: Aligned<A4, [u8; 16]> = Aligned([0; 16]);
-        let read = Self::read_bytes(self.outdma.as_mut().unwrap(), C::BLOCK_SIZE, &mut *full_tag);
+        let read = Self::read_bytes(&mut self.outdma, C::BLOCK_SIZE, &mut *full_tag);
 
         embassy_futures::join::join(read, write).await;
 

@@ -53,7 +53,7 @@ fn with_pka<R>(f: impl FnOnce(&mut BlockingPka) -> R) -> R {
     crate::rng::driver::ensure_running();
     let mut driver = DRIVER.try_lock().expect("the PKA is in use");
     let mut pka = driver.borrow();
-    #[cfg(any(pka_v1a, pka_n6))]
+    #[cfg(any(pka_v1a, pka_c5))]
     assert!(
         !pka.is_limited(),
         "the PKA of this chip only verifies ECDSA signatures (limited mode)"

@@ -23,6 +23,31 @@ macro_rules! impl_stream {
     };
 }
 
+macro_rules! impl_stream_djb {
+    ($feature:literal, $module:ident, $trait:ident, $register:ident) => {
+        #[cfg(feature = $feature)]
+        mod $module {
+            use embassy_crypto::driver::InOutBuf;
+
+            struct Driver;
+
+            impl embassy_crypto::driver::$trait for Driver {
+                type Context = ();
+
+                fn init(_: &[u8; 32], _: &[u8; 8], _: u64) -> Self::Context {
+                    unreachable!()
+                }
+
+                fn apply_keystream(_: &mut Self::Context, _: InOutBuf<'_, '_, u8>) {
+                    unreachable!()
+                }
+            }
+
+            embassy_crypto::$register!(Driver);
+        }
+    };
+}
+
 macro_rules! impl_aead {
     ($feature:literal, $module:ident, $trait:ident, $register:ident) => {
         #[cfg(feature = $feature)]
@@ -68,6 +93,13 @@ macro_rules! impl_aead {
 impl_stream!("embassy-crypto-chacha8", chacha8, ChaCha8, chacha8_impl);
 impl_stream!("embassy-crypto-chacha12", chacha12, ChaCha12, chacha12_impl);
 impl_stream!("embassy-crypto-chacha20", chacha20, ChaCha20, chacha20_impl);
+
+impl_stream_djb!(
+    "embassy-crypto-chacha20-djb",
+    chacha20_djb,
+    ChaCha20Djb,
+    chacha20_djb_impl
+);
 
 impl_aead!(
     "embassy-crypto-chacha8-poly1305",

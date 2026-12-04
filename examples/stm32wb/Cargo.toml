@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 # Change stm32wb55rg to your chip name in both dependencies, if necessary.
-embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = [ "defmt", "stm32wb55rg", "time-driver-any", "memory-x", "exti", "low-power", "executor-thread"]  }
+embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = [ "defmt", "stm32wb55rg", "time-driver-any", "memory-x", "low-power", "executor-thread"]  }
 embassy-stm32-wpan = { version = "0.1.0", path = "../../embassy-stm32-wpan", features = ["defmt", "stm32wb55rg", "wb-fw-1-24-0", "wb-stack-full"] }
 embassy-sync = { version = "0.8.0", path = "../../embassy-sync", features = ["defmt"] }
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["defmt"] }
@@ -24,7 +24,7 @@ heapless = { version = "0.9", default-features = false }
 static_cell = "2"
 # The wireless binary is selected by embassy-stm32-wpan's `wb-fw-*` and `wb-stack-*` features: the
 # BLE + MAC 802.15.4 binary (see firmware/README.md) carries the full BLE stack.
-stm32wb-hci = { version = "0.20.1", default-features = false, features = ["defmt"], optional = true }
+stm32wb-hci = { version = "0.22.0", default-features = false, features = ["defmt"], optional = true }
 bt-hci = { version = "0.11.0", features = ["defmt"], optional = true }
 embassy-futures = { version = "0.1.2", path = "../../embassy-futures" }
 

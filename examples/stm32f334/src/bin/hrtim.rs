@@ -36,7 +36,7 @@ async fn main(_spawner: Spawner) {
         config.rcc.apb1_pre = APBPrescaler::Div2;
         config.rcc.apb2_pre = APBPrescaler::Div1;
 
-        config.rcc.mux.hrtim1sw = embassy_stm32::rcc::mux::Timsw::Pll1P;
+        config.rcc.mux.hrtim1sw = embassy_stm32::rcc::mux::Timsw::Pll1PMul2;
     }
     let p = embassy_stm32::init(config);
 

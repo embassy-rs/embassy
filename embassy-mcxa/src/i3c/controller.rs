@@ -1,9 +1,9 @@
 //! I3C Controller driver.
 
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 
 use embassy_hal_internal::Peri;
-use embassy_hal_internal::drop::OnDrop;
 use nxp_pac::i3c::{MdmactrlDmafb, MdmactrlDmatb};
 
 use super::{Async, AsyncMode, Blocking, Dma, Info, Instance, Mode, SclPin, SdaPin};
@@ -14,9 +14,7 @@ use crate::gpio::{AnyPin, SealedPin};
 pub use crate::i2c::controller::Speed;
 use crate::interrupt::typelevel;
 use crate::interrupt::typelevel::Interrupt;
-use crate::pac::i3c::{
-    Disto, Hkeep, Ibiresp, Ibitype, MctrlDir as I3cDir, MdatactrlRxtrig, MdatactrlTxtrig, Mstena, Request, State, Type,
-};
+use crate::pac::i3c::{Hkeep, Ibiresp, Ibitype, MdatactrlRxtrig, MdatactrlTxtrig, Mstena, Request, State, Type};
 
 const MAX_CHUNK_SIZE: usize = 256;
 
@@ -163,11 +161,11 @@ pub enum Payload {
     Yes,
 }
 
-impl From<Payload> for crate::pac::i3c::Nobyte {
-    fn from(value: Payload) -> Self {
+impl From<Payload> for bool {
+    fn from(value: Payload) -> bool {
         match value {
-            Payload::Yes => Self::Ibibyte,
-            Payload::No => Self::NoIbibyte,
+            Payload::Yes => false,
+            Payload::No => true,
         }
     }
 }
@@ -203,11 +201,11 @@ enum Dir {
     Read,
 }
 
-impl From<Dir> for I3cDir {
-    fn from(value: Dir) -> Self {
+impl From<Dir> for bool {
+    fn from(value: Dir) -> bool {
         match value {
-            Dir::Write => Self::Dirwrite,
-            Dir::Read => Self::Dirread,
+            Dir::Write => false,
+            Dir::Read => true,
         }
     }
 }
@@ -393,7 +391,7 @@ impl<'d, M: Mode> I3c<'d, M> {
             w.set_odbaud(odbaud as u8);
             w.set_i2cbaud(i2cbaud as u8);
             w.set_mstena(Mstena::MasterOn);
-            w.set_disto(Disto::Enable);
+            w.set_disto(false);
             w.set_hkeep(Hkeep::None);
             w.set_odstop(false);
             w.set_odhpp(odhpp_enabled);
@@ -930,7 +928,7 @@ impl<'d> AsyncEngine for I3c<'d, Async> {
         }
 
         // perform corrective action if the future is dropped
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             self.blocking_remediation(bus_type);
         });
 
@@ -989,8 +987,8 @@ impl<'d> AsyncEngine for I3c<'d, Async> {
             let _ = self.async_stop(bus_type).await;
         }
 
-        // defuse it if the future is not dropped
-        on_drop.defuse();
+        // dismiss it if the future is not dropped
+        DropGuard::dismiss(on_drop);
 
         result
     }
@@ -1003,7 +1001,7 @@ impl<'d> AsyncEngine for I3c<'d, Async> {
         send_stop: SendStop,
     ) -> Result<(), IOError> {
         // perform corrective action if the future is dropped
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             self.blocking_remediation(bus_type);
         });
 
@@ -1048,8 +1046,8 @@ impl<'d> AsyncEngine for I3c<'d, Async> {
             self.async_stop(bus_type).await?;
         }
 
-        // defuse it if the future is not dropped
-        on_drop.defuse();
+        // dismiss it if the future is not dropped
+        DropGuard::dismiss(on_drop);
 
         Ok(())
     }
@@ -1110,12 +1108,14 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
         }
 
         // perform corrective action if the future is dropped
-        let on_drop = OnDrop::new(|| {
-            self.blocking_remediation(bus_type);
+        let on_drop = DropGuard::new((), |()| {
             self.info
                 .regs()
                 .mdmactrl()
                 .modify(|w| w.set_dmafb(MdmactrlDmafb::NotUsed));
+            let _ = self.info.regs().mdmactrl().read();
+            self.mode.rx_dma.stop();
+            self.blocking_remediation(bus_type);
         });
 
         let mut bytes_received: usize = 0;
@@ -1180,7 +1180,7 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
                 });
 
                 let st = self.info.regs().mstatus().read();
-                if self.mode.rx_dma.is_done() || st.complete() || st.errwarn() {
+                if self.mode.rx_dma.poll_complete(cx).is_ready() || st.complete() || st.errwarn() {
                     core::task::Poll::Ready(())
                 } else {
                     core::task::Poll::Pending
@@ -1191,25 +1191,22 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
             // Ensure DMA writes are visible to CPU
             cortex_m::asm::dsb();
 
-            // How many bytes did DMA actually move into this chunk?
-            let chunk_done = if self.mode.rx_dma.is_done() {
-                chunk.len()
-            } else {
-                // DMA didn't finish, but I3C COMPLETE or errwarn fired.
-                // The target may have T-bit'd early. Check how many bytes
-                // actually made it into the buffer.
-                self.mode.rx_dma.transferred_bytes().min(chunk.len())
-            };
-
             // Cleanup
             self.info
                 .regs()
                 .mdmactrl()
                 .modify(|w| w.set_dmafb(MdmactrlDmafb::NotUsed));
-            unsafe {
-                self.mode.rx_dma.disable_request();
-                self.mode.rx_dma.clear_done();
+            let _ = self.info.regs().mdmactrl().read();
+            self.mode.rx_dma.stop();
+            if self.mode.rx_dma.errors().is_some() {
+                result = Err(IOError::Other);
+                break 'outer;
             }
+            // DADDR is stable after retirement and, unlike CITER, does not
+            // reload to BITER when a full chunk completes during shutdown.
+            let chunk_done = (self.mode.rx_dma.daddr() as usize)
+                .wrapping_sub(chunk.as_ptr() as usize)
+                .min(chunk.len());
 
             let st_after = self.info.regs().mstatus().read();
             bytes_received += chunk_done;
@@ -1259,8 +1256,8 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
             let _ = self.async_stop(bus_type).await;
         }
 
-        // defuse it if the future is not dropped
-        on_drop.defuse();
+        // dismiss it if the future is not dropped
+        DropGuard::dismiss(on_drop);
 
         result
     }
@@ -1273,12 +1270,14 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
         send_stop: SendStop,
     ) -> Result<(), IOError> {
         // perform corrective action if the future is dropped
-        let on_drop = OnDrop::new(|| {
-            self.blocking_remediation(bus_type);
+        let on_drop = DropGuard::new((), |()| {
             self.info
                 .regs()
                 .mdmactrl()
                 .modify(|w| w.set_dmatb(MdmactrlDmatb::NotUsed));
+            let _ = self.info.regs().mdmactrl().read();
+            self.mode.tx_dma.stop();
+            self.blocking_remediation(bus_type);
         });
 
         self.async_start(address, bus_type, Dir::Write, 0).await?;
@@ -1337,15 +1336,9 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
             }
 
             // Wait for completion asynchronously
-            core::future::poll_fn(|cx| {
-                let _ = self.mode.tx_dma.wait_cell().poll_wait(cx);
-                if self.mode.tx_dma.is_done() {
-                    core::task::Poll::Ready(())
-                } else {
-                    core::task::Poll::Pending
-                }
-            })
-            .await;
+            core::future::poll_fn(|cx| self.mode.tx_dma.poll_complete(cx))
+                .await
+                .map_err(|_| IOError::Other)?;
 
             // Ensure DMA writes are visible to CPU
             cortex_m::asm::dsb();
@@ -1354,10 +1347,8 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
                 .regs()
                 .mdmactrl()
                 .modify(|w| w.set_dmatb(MdmactrlDmatb::NotUsed));
-            unsafe {
-                self.mode.tx_dma.disable_request();
-                self.mode.tx_dma.clear_done();
-            }
+            let _ = self.info.regs().mdmactrl().read();
+            self.mode.tx_dma.stop();
         }
 
         // Wait until we have space in the TX FIFO.
@@ -1371,8 +1362,8 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
             self.async_stop(bus_type).await?;
         }
 
-        // defuse it if the future is not dropped
-        on_drop.defuse();
+        // dismiss it if the future is not dropped
+        DropGuard::dismiss(on_drop);
 
         Ok(())
     }

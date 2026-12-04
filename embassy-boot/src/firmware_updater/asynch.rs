@@ -120,6 +120,28 @@ impl<'d, DFU: NorFlash, STATE: NorFlash> FirmwareUpdater<'d, DFU, STATE> {
         Ok(())
     }
 
+    /// Erase data from the DFU storage peripheral, starting the erase
+    /// operation at the given address from, and erasing until to.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the arguments are not aligned or out of bounds.
+    pub async fn erase_dfu(&mut self, from: u32, to: u32) -> Result<(), FirmwareUpdaterError> {
+        self.dfu.erase(from, to).await?;
+        Ok(())
+    }
+
+    /// Write a slice of data to the DFU storage peripheral, starting the write
+    /// operation at the given address offset, and writting `buf.len()` bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the arguments are not aligned or out of bounds.
+    pub async fn write_dfu(&mut self, offset: u32, buf: &[u8]) -> Result<(), FirmwareUpdaterError> {
+        self.dfu.write(offset, buf).await?;
+        Ok(())
+    }
+
     /// Mark to trigger firmware swap on next boot.
     ///
     /// With signature support enabled, verify first or use a verifying bootloader.
@@ -296,6 +318,8 @@ impl<'d, STATE: NorFlash> FirmwareState<'d, STATE> {
         self.state.read(0, &mut self.aligned).await?;
 
         if self.aligned[..STATE::WRITE_SIZE].iter().any(|&b| b != magic) {
+            let swap = !self.aligned[..STATE::WRITE_SIZE].iter().any(|&b| b != SWAP_MAGIC);
+
             // Read progress validity
             if STATE::READ_SIZE <= 2 * STATE::WRITE_SIZE {
                 self.state.read(STATE::WRITE_SIZE as u32, &mut self.aligned).await?;
@@ -314,6 +338,12 @@ impl<'d, STATE: NorFlash> FirmwareState<'d, STATE> {
                 self.state
                     .write(STATE::WRITE_SIZE as u32, &self.aligned[..STATE::WRITE_SIZE])
                     .await?;
+            }
+
+            if swap {
+                // Invalidate magic, so a torn erase cannot leave SWAP with partially erased progress
+                self.aligned.fill(!STATE_ERASE_VALUE);
+                self.state.write(0, &self.aligned[..STATE::WRITE_SIZE]).await?;
             }
 
             // Clear magic and progress

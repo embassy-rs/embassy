@@ -9,7 +9,6 @@
 use core::mem::ManuallyDrop;
 
 use embassy_hal_internal::Peri;
-#[cfg(not(stm32l0))]
 pub use stm32_metapac::timer::vals::{Bkinp as BreakComparatorPolarity, Bkp as BreakInputPolarity};
 // Re-export useful enums
 pub use stm32_metapac::timer::vals::{FilterValue, Mms as MasterMode, Sms as SlaveMode, Ts as TriggerSource};
@@ -198,22 +197,6 @@ pub enum OcrefClearSource {
     Internal,
     /// Use filtered external trigger (ETRF) as OCREF clear source.
     Etrf,
-}
-
-#[cfg(timer_v3)]
-impl From<OutputCompareMode> for crate::pac::timer::vals::OcmGp {
-    fn from(mode: OutputCompareMode) -> Self {
-        match mode {
-            OutputCompareMode::Frozen => crate::pac::timer::vals::OcmGp::Frozen,
-            OutputCompareMode::ActiveOnMatch => crate::pac::timer::vals::OcmGp::ActiveOnMatch,
-            OutputCompareMode::InactiveOnMatch => crate::pac::timer::vals::OcmGp::InactiveOnMatch,
-            OutputCompareMode::Toggle => crate::pac::timer::vals::OcmGp::Toggle,
-            OutputCompareMode::ForceInactive => crate::pac::timer::vals::OcmGp::ForceInactive,
-            OutputCompareMode::ForceActive => crate::pac::timer::vals::OcmGp::ForceActive,
-            OutputCompareMode::PwmMode1 => crate::pac::timer::vals::OcmGp::PwmMode1,
-            OutputCompareMode::PwmMode2 => crate::pac::timer::vals::OcmGp::PwmMode2,
-        }
-    }
 }
 
 impl From<OutputCompareMode> for crate::pac::timer::vals::Ocm {
@@ -472,7 +455,7 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
         ManuallyDrop::new(Self { tim })
     }
 
-    /// Get access to the virutal core 16bit timer registers.
+    /// Get access to the virtual core 16bit timer registers.
     ///
     /// Note: This works even if the timer is more capable, because registers
     /// for the less capable timers are a subset. This allows writing a driver
@@ -482,14 +465,8 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
         unsafe { crate::pac::timer::TimCore::from_ptr(T::regs()) }
     }
 
-    #[cfg(not(stm32l0))]
     fn regs_gp32_unchecked(&self) -> crate::pac::timer::TimGp32 {
         unsafe { crate::pac::timer::TimGp32::from_ptr(T::regs()) }
-    }
-
-    #[cfg(stm32l0)]
-    fn regs_gp32_unchecked(&self) -> crate::pac::timer::TimGp16 {
-        unsafe { crate::pac::timer::TimGp16::from_ptr(T::regs()) }
     }
 
     /// Start the timer.
@@ -520,17 +497,13 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
 
     /// Get the current counter value.
     pub fn get_counter(&self) -> T::Word {
-        #[cfg(not(stm32l0))]
-        return unwrap!(self.regs_gp32_unchecked().cnt().read().try_into());
-        #[cfg(stm32l0)]
-        return unwrap!(self.regs_gp32_unchecked().cnt().read().cnt().try_into());
+        unwrap!(self.regs_gp32_unchecked().cnt().read().try_into())
     }
 
     /// get the capability of the timer
     pub fn bits(&self) -> TimerBits {
         match T::Word::bits() {
             16 => TimerBits::Bits16,
-            #[cfg(not(stm32l0))]
             32 => TimerBits::Bits32,
             _ => unreachable!(),
         }
@@ -577,9 +550,6 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
 
         let regs = self.regs_gp32_unchecked();
         regs.psc().write_value(config.psc);
-        #[cfg(stm32l0)]
-        regs.arr().write(|r| r.set_arr(unwrap!(arr.try_into())));
-        #[cfg(not(stm32l0))]
         regs.arr().write_value(arr.into());
         Ok(())
     }
@@ -759,6 +729,11 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
         }
     }
 
+    /// Get update interrupt.
+    pub fn get_update_interrupt(&self) -> bool {
+        self.regs_core().sr().read().uif()
+    }
+
     /// Enable/disable the update interrupt.
     pub fn enable_update_interrupt(&self, enable: bool) {
         self.regs_core().dier().modify(|r| r.set_uie(enable));
@@ -767,6 +742,14 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
     /// Enable/disable autoreload preload.
     pub fn set_autoreload_preload(&self, enable: bool) {
         self.regs_core().cr1().modify(|r| r.set_arpe(enable));
+    }
+
+    /// Set which events set the update interrupt flag and request DMA.
+    ///
+    /// Note: [`Self::generate_update_event`] and `set_max_compare_value` set this back to
+    /// [`vals::Urs::AnyEvent`].
+    pub fn set_update_request_source(&self, source: vals::Urs) {
+        self.regs_core().cr1().modify(|r| r.set_urs(source));
     }
 
     /// Enable/disable UIF status remapping.
@@ -788,10 +771,7 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
         let timer_f = T::frequency();
 
         let regs = self.regs_gp32_unchecked();
-        #[cfg(not(stm32l0))]
         let arr = regs.arr().read();
-        #[cfg(stm32l0)]
-        let arr = regs.arr().read().arr();
         let psc = regs.psc().read();
 
         if T::is_center_aligned() {
@@ -808,7 +788,7 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
 }
 
 impl<'d, T: BasicNoCr2Instance> Timer<'d, T> {
-    /// Get access to the Baisc 16bit timer registers.
+    /// Get access to the Basic 16bit timer registers.
     ///
     /// Note: This works even if the timer is more capable, because registers
     /// for the less capable timers are a subset. This allows writing a driver
@@ -830,7 +810,7 @@ impl<'d, T: BasicNoCr2Instance> Timer<'d, T> {
 }
 
 impl<'d, T: BasicInstance> Timer<'d, T> {
-    /// Get access to the Baisc 16bit timer registers.
+    /// Get access to the Basic 16bit timer registers.
     ///
     /// Note: This works even if the timer is more capable, because registers
     /// for the less capable timers are a subset. This allows writing a driver
@@ -864,10 +844,7 @@ impl<'d, T: GeneralInstance1Channel> Timer<'d, T> {
 
     /// Get max compare value. This depends on the timer frequency and the clock frequency from RCC.
     pub fn get_max_compare_value(&self) -> T::Word {
-        #[cfg(not(stm32l0))]
-        return unwrap!(self.regs_gp32_unchecked().arr().read().try_into());
-        #[cfg(stm32l0)]
-        return unwrap!(self.regs_gp32_unchecked().arr().read().arr().try_into());
+        unwrap!(self.regs_gp32_unchecked().arr().read().try_into())
     }
 
     /// Set the max compare value.
@@ -878,10 +855,7 @@ impl<'d, T: GeneralInstance1Channel> Timer<'d, T> {
         let arr = ticks;
 
         let regs = self.regs_gp32_unchecked();
-        #[cfg(not(stm32l0))]
         regs.arr().write_value(arr.into());
-        #[cfg(stm32l0)]
-        regs.arr().write(|r| r.set_arr(unwrap!(arr.try_into())));
 
         regs.cr1().modify(|r| r.set_urs(vals::Urs::CounterOnly));
         regs.egr().write(|r| r.set_ug(true));
@@ -967,6 +941,23 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
         self.regs_gp16().sr().read().ccif(channel.index())
     }
 
+    /// Clear trigger interrupt.
+    ///
+    /// Returns whether the trigger interrupt flag was set.
+    pub fn clear_trigger_interrupt(&self) -> bool {
+        let regs = self.regs_gp16();
+        let sr = regs.sr().read();
+        if sr.tif() {
+            regs.sr().write(|r| {
+                r.0 = 0xFFFF_FFFF;
+                r.set_tif(false);
+            });
+            true
+        } else {
+            false
+        }
+    }
+
     /// Enable input interrupt.
     pub fn enable_input_interrupt(&self, channel: Channel, enable: bool) {
         self.regs_gp16().dier().modify(|r| r.set_ccie(channel.index(), enable));
@@ -977,10 +968,10 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
         let raw_channel = channel.index();
         self.regs_gp16()
             .ccmr_input(raw_channel / 2)
-            .modify(|r| r.set_icpsc(raw_channel % 2, factor));
+            .modify(|r| r.set_icpsc(raw_channel % 2, vals::Icpsc::from_bits(factor)));
     }
 
-    #[cfg(not(stm32l0))]
+    #[cfg(not(timer_v1))]
     /// Set input TI selection.
     pub fn set_input_ti_seletion(&self, channel: Channel, tisel: u8) {
         let raw_channel = channel.index();
@@ -1098,14 +1089,9 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
 
     /// Set compare value for a channel.
     pub fn set_compare_value(&self, channel: Channel, value: T::Word) {
-        #[cfg(not(stm32l0))]
         self.regs_gp32_unchecked()
             .ccr(channel.index())
             .write_value(value.into());
-        #[cfg(stm32l0)]
-        self.regs_gp16()
-            .ccr(channel.index())
-            .modify(|w| w.set_ccr(unwrap!(value.try_into())));
     }
 
     #[cfg(timer_v2)]
@@ -1127,10 +1113,7 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
 
     /// Get compare value for a channel.
     pub fn get_compare_value(&self, channel: Channel) -> T::Word {
-        #[cfg(not(stm32l0))]
-        return unwrap!(self.regs_gp32_unchecked().ccr(channel.index()).read().try_into());
-        #[cfg(stm32l0)]
-        return unwrap!(self.regs_gp32_unchecked().ccr(channel.index()).read().ccr().try_into());
+        unwrap!(self.regs_gp32_unchecked().ccr(channel.index()).read().try_into())
     }
 
     pub(crate) fn clamp_compare_value<W: Word>(&mut self, channel: Channel) {
@@ -1365,7 +1348,6 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
     }
 
     /// Set Timer Etr_in Source
-    #[cfg(not(stm32l0))]
     pub fn set_etr_in_source(&self, val: u8) {
         self.regs_gp16().af1().modify(|w| w.set_etrsel(val));
     }
@@ -1391,7 +1373,6 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
     }
 }
 
-#[cfg(not(stm32l0))]
 impl<'d, T: GeneralInstance32bit4Channel> Timer<'d, T> {
     /// Get access to the general purpose 32bit timer registers.
     ///
@@ -1404,7 +1385,6 @@ impl<'d, T: GeneralInstance32bit4Channel> Timer<'d, T> {
     }
 }
 
-#[cfg(not(stm32l0))]
 impl<'d, T: AdvancedInstance1Channel> Timer<'d, T> {
     /// Get access to the general purpose 1 channel with one complementary 16bit timer registers.
     ///
@@ -1570,7 +1550,6 @@ impl<'d, T: AdvancedInstance1Channel> Timer<'d, T> {
     }
 }
 
-#[cfg(not(stm32l0))]
 impl<'d, T: AdvancedInstance2Channel> Timer<'d, T> {
     /// Get access to the general purpose 2 channel with one complementary 16bit timer registers.
     ///
@@ -1583,7 +1562,6 @@ impl<'d, T: AdvancedInstance2Channel> Timer<'d, T> {
     }
 }
 
-#[cfg(not(stm32l0))]
 impl<'d, T: AdvancedInstance4Channel> Timer<'d, T> {
     /// Get access to the advanced timer registers.
     pub fn regs_advanced(&self) -> crate::pac::timer::TimAdv {

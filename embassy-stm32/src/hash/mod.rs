@@ -11,6 +11,7 @@ use core::task::Poll;
 use embassy_hal_internal::PeripheralType;
 use embassy_sync::waitqueue::AtomicWaker;
 use stm32_metapac::hash::regs::*;
+use stm32_metapac::hash::vals;
 
 #[cfg(any(hash_v2, hash_v3, hash_v4))]
 use crate::dma::ChannelAndRequest;
@@ -274,6 +275,8 @@ where
     cr: u32,
     csr: H::Csr,
     key: H::Key,
+    /// Holds Stop off for the duration of the operation.
+    _wake_guard: crate::rcc::WakeGuard,
 }
 
 #[allow(missing_docs)]
@@ -310,8 +313,14 @@ pub struct Hash<'d, T: Instance, M: Mode> {
     _marker: PhantomData<M>,
     current_id: Option<u32>,
     #[cfg(any(hash_v2, hash_v3, hash_v4))]
-    dma: Option<ChannelAndRequest<'d>>,
+    dma: M::IfAsync<ChannelAndRequest<'d>>,
     next_id: u32,
+}
+
+impl<'d, T: Instance, M: Mode> Drop for Hash<'d, T, M> {
+    fn drop(&mut self) {
+        rcc::disable_no_refcount::<T>();
+    }
 }
 
 /// Returns the number of CSR registers that must be saved/restored
@@ -354,14 +363,14 @@ impl<'d, T: Instance> Hash<'d, T, Blocking> {
         peripheral: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<HASH>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<HASH>(cs));
 
         Self {
             _peripheral: peripheral,
             _marker: PhantomData,
             current_id: None,
             #[cfg(any(hash_v2, hash_v3, hash_v4))]
-            dma: None,
+            dma: (),
             next_id: 1,
         }
     }
@@ -375,30 +384,15 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
     {
         // Batch configure the control register.
         let mut cr = Cr(0);
-        cr.set_datatype(format as u8);
+        cr.set_datatype(vals::Datatype::from_bits(format as u8));
 
         // Select the algorithm.
         #[cfg(hash_v1)]
         if A::ALGORITHM == Algorithm::MD5 {
-            cr.set_algo(true);
+            cr.set_algo(vals::Algo::Md5);
         }
-
-        #[cfg(hash_v2)]
-        {
-            let mut algo0 = false;
-            let mut algo1 = false;
-            if A::ALGORITHM == Algorithm::MD5 || A::ALGORITHM == Algorithm::SHA256 {
-                algo0 = true;
-            }
-            if A::ALGORITHM == Algorithm::SHA224 || A::ALGORITHM == Algorithm::SHA256 {
-                algo1 = true;
-            }
-            cr.set_algo0(algo0);
-            cr.set_algo1(algo1);
-        }
-
-        #[cfg(any(hash_v3, hash_v4))]
-        cr.set_algo(A::ALGORITHM as u8);
+        #[cfg(not(hash_v1))]
+        cr.set_algo(vals::Algo::from_bits(A::ALGORITHM as u8));
 
         let mut hmac_key = <A::KeyBuffer>::new();
         let mut long_hmac_key = false;
@@ -434,11 +428,12 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
             cr: 0,
             csr: H::Csr::new(),
             key: H::key(hmac_key),
+            _wake_guard: crate::rcc::WakeGuard::no_stop(),
         };
 
         // Configure HMAC mode with the normalized key.
         if H::HMAC {
-            cr.set_mode(true);
+            cr.set_mode(vals::Mode::Hmac);
         }
 
         cr.set_init(true);
@@ -553,7 +548,7 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
     }
 
     /// Computes a digest for the given context.
-    /// The digest buffer must be large enough to accomodate a digest for the selected algorithm.
+    /// The digest buffer must be large enough to accommodate a digest for the selected algorithm.
     /// The largest returned digest size is 128 bytes for SHA-512.
     /// Panics if the supplied digest buffer is too short.
     pub fn finish_blocking<A: AlgorithmSpec, H: HmacMode<A>>(
@@ -647,7 +642,7 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
 
         // Same algorithm and data type as the context, but a plain hash.
         let mut cr = Cr(ctx.cr);
-        cr.set_mode(false);
+        cr.set_mode(vals::Mode::Hash);
         cr.set_init(true);
 
         // One block of padded key, followed by the inner digest.
@@ -827,12 +822,12 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
         + interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<HASH>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<HASH>(cs));
         let instance = Self {
             _peripheral: peripheral,
             _marker: PhantomData,
             current_id: None,
-            dma: new_dma!(dma, _irq),
+            dma: new_dma_nonopt!(dma, _irq),
             next_id: 1,
         };
 
@@ -939,7 +934,7 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
     }
 
     /// Computes a digest for the given context.
-    /// The digest buffer must be large enough to accomodate a digest for the selected algorithm.
+    /// The digest buffer must be large enough to accommodate a digest for the selected algorithm.
     /// The largest returned digest size is 128 bytes for SHA-512.
     /// Panics if the supplied digest buffer is too short.
     pub async fn finish<A: AlgorithmSpec, H: HmacMode<A>>(
@@ -1043,8 +1038,7 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
         }
         let src_ptr: *const [u8] = ptr::slice_from_raw_parts(input.as_ptr().cast(), num_words * 4);
 
-        let dma = self.dma.as_mut().unwrap();
-        let dma_transfer = unsafe { dma.write_raw(src_ptr, dst_ptr as *mut u32, Default::default()) };
+        let dma_transfer = unsafe { self.dma.write_raw(src_ptr, dst_ptr as *mut u32, Default::default()) };
         T::regs().cr().modify(|w| w.set_dmae(true));
 
         // Wait for the transfer to complete.
@@ -1056,11 +1050,8 @@ impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
     type InternalState = (Option<u32>, u32);
 
     fn resume(state: Self::InternalState) -> Self {
-        // Re-enable the clock without resetting: the peripheral context is
-        // saved/restored through CSR registers by the driver, and the clock
-        // is never gated on suspend, so a reset here only clobbers live state
-        // (forcing a full CSR restore) and stalls the bus matrix if the core
-        // is mid-digest. Measured: ~90-230k cycles per call on H7.
+        // Re-enable the clock without resetting and without taking a Stop blocker:
+        // the operation context holds its own guard while work is in flight.
         critical_section::with(rcc::enable_with_cs_no_refcount::<HASH>);
 
         Self {
@@ -1068,12 +1059,14 @@ impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
             _marker: PhantomData,
             current_id: state.0,
             #[cfg(any(hash_v2, hash_v3, hash_v4))]
-            dma: None,
+            dma: (),
             next_id: state.1,
         }
     }
 
     fn suspend(self) -> Self::InternalState {
+        // `self` is dropped at the end of this function; its `Drop` impl gates the
+        // peripheral clock and releases the low-power Stop blocker.
         (self.current_id, self.next_id)
     }
 }
