@@ -1167,13 +1167,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
 
         core::mem::forget(self);
 
-        RingBufferedAdc::new(
-            dma,
-            irq,
-            dma_buf,
-            slot,
-            sequence_len,
-        )
+        RingBufferedAdc::new(dma, irq, dma_buf, slot, sequence_len)
     }
 
     fn enable_internal(&mut self, channel: InternalChannel) {

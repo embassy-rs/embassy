@@ -195,13 +195,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
         RingBufferedPwmChannel::new(
             unsafe { self.timer.clone_unchecked() },
             self.channel,
-            self.timer.setup_ring_buffer(
-                tx_dma,
-                irq,
-                self.channel,
-                dma_buf,
-                slot,
-            ),
+            self.timer.setup_ring_buffer(tx_dma, irq, self.channel, dma_buf, slot),
             self.pin,
         )
     }

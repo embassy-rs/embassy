@@ -38,16 +38,8 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         // Safety: we forget the struct before this function returns.
         let request = dma.request();
 
-        let mut ring_buf = unsafe {
-            ReadableRingBuffer::new(
-                Channel::new(dma, irq),
-                request,
-                T::regs().data(),
-                dma_buf,
-                slot,
-                opts,
-            )
-        };
+        let mut ring_buf =
+            unsafe { ReadableRingBuffer::new(Channel::new(dma, irq), request, T::regs().data(), dma_buf, slot, opts) };
 
         // Align reads to the scan sequence boundary so that channel assignments
         // never shift after an overrun recovery.

@@ -6,7 +6,9 @@ use embassy_futures::join::join;
 use stm32_metapac::spi::vals;
 
 use crate::Peri;
-use crate::dma::{ChannelAndRequest, ReadableRingBuffer, RingBufferError, RingBufferTableSlot, TransferOptions, WritableRingBuffer};
+use crate::dma::{
+    ChannelAndRequest, ReadableRingBuffer, RingBufferError, RingBufferTableSlot, TransferOptions, WritableRingBuffer,
+};
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::mode::Async;
 use crate::pac::spi::Spi as Regs;
@@ -266,13 +268,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(txdma, _irq).map(|d| {
-                (
-                    d,
-                    txdma_buf,
-                    txdma_slot,
-                )
-            }),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
             None,
             config,
             Function::Transmit,
@@ -300,13 +296,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             None,
-            new_dma!(txdma, _irq).map(|d| {
-                (
-                    d,
-                    txdma_buf,
-                    txdma_slot,
-                )
-            }),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
             None,
             config,
             Function::Transmit,
@@ -336,13 +326,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
             None,
-            new_dma!(rxdma, _irq).map(|d| {
-                (
-                    d,
-                    rxdma_buf,
-                    rxdma_slot,
-                )
-            }),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
             config,
             Function::Receive,
         )
@@ -370,13 +354,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ck,
             None,
             None,
-            new_dma!(rxdma, _irq).map(|d| {
-                (
-                    d,
-                    rxdma_buf,
-                    rxdma_slot,
-                )
-            }),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
             config,
             Function::Receive,
         )
@@ -410,20 +388,8 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(txdma, _irq).map(|d| {
-                (
-                    d,
-                    txdma_buf,
-                    txdma_slot,
-                )
-            }),
-            new_dma!(rxdma, _irq).map(|d| {
-                (
-                    d,
-                    rxdma_buf,
-                    rxdma_slot,
-                )
-            }),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
             config,
             Function::Transmit,
         )
@@ -456,20 +422,8 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(txdma, _irq).map(|d| {
-                (
-                    d,
-                    txdma_buf,
-                    txdma_slot,
-                )
-            }),
-            new_dma!(rxdma, _irq).map(|d| {
-                (
-                    d,
-                    rxdma_buf,
-                    rxdma_slot,
-                )
-            }),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
             config,
             Function::FullDuplex,
         )
@@ -501,20 +455,8 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             None,
-            new_dma!(txdma, _irq).map(|d| {
-                (
-                    d,
-                    txdma_buf,
-                    txdma_slot,
-                )
-            }),
-            new_dma!(rxdma, _irq).map(|d| {
-                (
-                    d,
-                    rxdma_buf,
-                    rxdma_slot,
-                )
-            }),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
             config,
             Function::FullDuplex,
         )

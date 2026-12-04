@@ -7,7 +7,10 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use crate::atomic::AtomicDecrement;
 pub use crate::dma::word;
-use crate::dma::{self, Channel, ReadableRingBuffer, Request, RingBufferError, RingBufferTableSlot, TransferOptions, WritableRingBuffer};
+use crate::dma::{
+    self, Channel, ReadableRingBuffer, Request, RingBufferError, RingBufferTableSlot, TransferOptions,
+    WritableRingBuffer,
+};
 use crate::gpio::{AfType, Flex, OutputType, Pull, Speed};
 pub use crate::pac::sai::vals::Mckdiv as MasterClockDivider;
 use crate::pac::sai::{Sai as Regs, vals};
@@ -593,17 +596,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         let (_sd_af_type, ck_af_type) = get_af_types(config.mode, config.tx_rx);
         set_as_af!(mclk, ck_af_type).persist();
 
-        Self::new_asynchronous(
-            peri,
-            sck,
-            sd,
-            fs,
-            dma,
-            _irq,
-            dma_buf,
-            slot,
-            config,
-        )
+        Self::new_asynchronous(peri, sck, sd, fs, dma, _irq, dma_buf, slot, config)
     }
 
     /// Create a new SAI driver in asynchronous mode without MCLK.
@@ -634,14 +627,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
             None,
             new_pin!(sd, sd_af_type),
             new_pin!(fs, ck_af_type),
-            get_ring_buffer::<T, W>(
-                Channel::new(dma, irq),
-                dma_buf,
-                request,
-                sub_block,
-                slot,
-                config.tx_rx,
-            ),
+            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, slot, config.tx_rx),
             config,
         )
     }
@@ -674,14 +660,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
             None,
             new_pin!(sd, sd_af_type),
             None,
-            get_ring_buffer::<T, W>(
-                Channel::new(dma, irq),
-                dma_buf,
-                request,
-                sub_block,
-                slot,
-                config.tx_rx,
-            ),
+            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, slot, config.tx_rx),
             config,
         )
     }
