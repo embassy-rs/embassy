@@ -1,8 +1,6 @@
 //! Variable-frequency resonant converter driver.
 
-use core::marker::PhantomData;
-
-use super::{AdvancedChannel, Instance};
+use super::{Instance, TimingUnit};
 use crate::time::Hertz;
 
 /// Variable-frequency resonant converter driver.
@@ -10,20 +8,19 @@ use crate::time::Hertz;
 /// This implementation of a resonsant converter is appropriate for a half or full bridge,
 /// but does not include secondary rectification, which is appropriate for applications
 /// with a low-voltage on the secondary side.
-pub struct ResonantConverter<T: Instance, C: AdvancedChannel<T>> {
-    timer: PhantomData<T>,
-    channel: PhantomData<C>,
+pub struct ResonantConverter<'d, T: Instance> {
+    ch: TimingUnit<'d, T>,
     min_period: u16,
     max_period: u16,
 }
 
-impl<T: Instance, C: AdvancedChannel<T>> ResonantConverter<T, C> {
+impl<'d, T: Instance> ResonantConverter<'d, T> {
     /// Create a new variable-frequency resonant converter driver.
-    pub fn new(_channel: C, min_frequency: Hertz, max_frequency: Hertz) -> Self {
-        C::set_channel_frequency(min_frequency);
+    pub fn new(mut ch: TimingUnit<'d, T>, min_frequency: Hertz, max_frequency: Hertz) -> Self {
+        ch.set_frequency(min_frequency);
 
         // Always enable preload
-        T::regs().tim(C::index()).cr().modify(|w| {
+        T::regs().tim(ch.index()).cr().modify(|w| {
             w.set_preen(true);
             w.set_repu(true);
 
@@ -33,20 +30,19 @@ impl<T: Instance, C: AdvancedChannel<T>> ResonantConverter<T, C> {
 
         // Enable timer outputs
         T::regs().oenr().modify(|w| {
-            w.set_t1oen(C::index(), true);
-            w.set_t2oen(C::index(), true);
+            w.set_t1oen(ch.index(), true);
+            w.set_t2oen(ch.index(), true);
         });
 
         // Dead-time generator can be used in this case because the primary fets
         // of a resonant converter are always complementary
-        T::regs().tim(C::index()).outr().modify(|w| w.set_dten(true));
+        T::regs().tim(ch.index()).outr().modify(|w| w.set_dten(true));
 
-        let max_period = T::regs().tim(C::index()).per().read().per();
+        let max_period = T::regs().tim(ch.index()).per().read().per();
         let min_period = max_period * (min_frequency.0 / max_frequency.0) as u16;
 
         Self {
-            timer: PhantomData,
-            channel: PhantomData,
+            ch,
             min_period: min_period,
             max_period: max_period,
         }
@@ -54,7 +50,7 @@ impl<T: Instance, C: AdvancedChannel<T>> ResonantConverter<T, C> {
 
     /// Set the dead time as a proportion of the maximum compare value
     pub fn set_dead_time(&mut self, value: u16) {
-        C::set_channel_dead_time(value);
+        self.ch.set_dead_time(value);
     }
 
     /// Set the timer period.
@@ -62,7 +58,7 @@ impl<T: Instance, C: AdvancedChannel<T>> ResonantConverter<T, C> {
         assert!(period < self.max_period);
         assert!(period > self.min_period);
 
-        T::regs().tim(C::index()).per().modify(|w| w.set_per(period));
+        T::regs().tim(self.ch.index()).per().modify(|w| w.set_per(period));
     }
 
     /// Get the minimum compare value of a duty cycle

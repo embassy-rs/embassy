@@ -8,7 +8,7 @@ use crate::time::Hertz;
 
 impl<'d, T: Instance> Drop for HrTimer<'d, T> {
     fn drop(&mut self) {
-        rcc::disable::<T>();
+        //rcc::disable::<T>();
     }
 }
 
