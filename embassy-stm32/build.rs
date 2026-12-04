@@ -684,6 +684,7 @@ fn main() {
             let erase_value = settings.erase_value;
 
             flash_regions.extend(quote! {
+                #[cfg(not(stm32h5ef))]
                 pub const #region_name: crate::flash::FlashRegion = crate::flash::FlashRegion {
                     bank: crate::flash::FlashBank::#bank_variant,
                     offset: #offset,
@@ -697,6 +698,7 @@ fn main() {
 
             let region_type = format_ident!("{}", get_flash_region_type_name(region.name));
             flash_regions.extend(quote! {
+                #[cfg(not(stm32h5ef))]
                 #[cfg(flash)]
                 pub struct #region_type<'d, M: crate::mode::Mode>(
                     pub &'static crate::flash::FlashRegion,
@@ -758,6 +760,7 @@ fn main() {
 
         let regions_len = flash_memory_regions.len();
         flash_regions.extend(quote! {
+            #[cfg(not(stm32h5ef))]
             #[cfg(flash)]
             pub struct FlashLayout<'d, M: crate::mode::Mode> {
                 #(#fields),*,
@@ -765,6 +768,7 @@ fn main() {
                 _mode: core::marker::PhantomData<M>,
             }
 
+            #[cfg(not(stm32h5ef))]
             #[cfg(flash)]
             impl<'d, M: crate::mode::Mode> FlashLayout<'d, M> {
                 pub(crate) fn new(
@@ -779,6 +783,7 @@ fn main() {
                 }
             }
 
+            #[cfg(not(stm32h5ef))]
             pub const FLASH_REGIONS: [&crate::flash::FlashRegion; #regions_len] = [
                 #(&#region_names),*
             ];
@@ -2263,6 +2268,11 @@ fn main() {
         let mut adc_pairs: BTreeMap<u8, (Option<Ident>, Option<Ident>)> = BTreeMap::new();
         let mut seen_lcd_seg_pins = HashSet::new();
 
+        let stm32h5ef = chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5ef");
+        if stm32h5ef && (regs.kind == "adf" || regs.kind == "eth" || regs.kind == "usb" || regs.kind == "otg") {
+            continue;
+        }
+
         if let Some(peri) = p.name.strip_prefix("SPI")
             && peripheral_map.contains_key(format!("I2S{}", peri).as_str())
         {
@@ -2320,7 +2330,7 @@ fn main() {
                 }
 
                 // OCTOSPIM is special
-                if p.name == "OCTOSPIM" {
+                if p.name == "OCTOSPIM" && !(chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5f")) {
                     // Some chips have OCTOSPIM but not OCTOSPI2.
                     if METADATA.peripherals.iter().any(|p| p.name == "OCTOSPI2") {
                         peri = format_ident!("{}", "OCTOSPI2");
@@ -2678,6 +2688,11 @@ fn main() {
 
     let mut has_dfsdm_adc = false;
     for (p, regs) in &peripheral_list {
+        let stm32h5ef = chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5ef");
+        if stm32h5ef && regs.kind == "adf" {
+            continue;
+        }
+
         if regs.kind == "dfsdm" {
             g.extend(dfsdm_codegen::gen_instance(p.name, regs.block));
             if dfsdm_codegen::parse(regs.block).map_or(false, |s| s.adc) {
@@ -3691,6 +3706,10 @@ fn main() {
             } else {
                 cfgs.push("stm32l4_nonplus".to_owned());
             }
+        }
+
+        if chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5f") {
+            cfgs.push("stm32h5ef".to_owned());
         }
 
         cfgs
