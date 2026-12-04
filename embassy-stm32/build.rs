@@ -684,7 +684,6 @@ fn main() {
             let erase_value = settings.erase_value;
 
             flash_regions.extend(quote! {
-                #[cfg(not(stm32h5ef))]
                 pub const #region_name: crate::flash::FlashRegion = crate::flash::FlashRegion {
                     bank: crate::flash::FlashBank::#bank_variant,
                     offset: #offset,
@@ -698,7 +697,6 @@ fn main() {
 
             let region_type = format_ident!("{}", get_flash_region_type_name(region.name));
             flash_regions.extend(quote! {
-                #[cfg(not(stm32h5ef))]
                 #[cfg(flash)]
                 pub struct #region_type<'d, M: crate::mode::Mode>(
                     pub &'static crate::flash::FlashRegion,
@@ -760,7 +758,6 @@ fn main() {
 
         let regions_len = flash_memory_regions.len();
         flash_regions.extend(quote! {
-            #[cfg(not(stm32h5ef))]
             #[cfg(flash)]
             pub struct FlashLayout<'d, M: crate::mode::Mode> {
                 #(#fields),*,
@@ -768,7 +765,6 @@ fn main() {
                 _mode: core::marker::PhantomData<M>,
             }
 
-            #[cfg(not(stm32h5ef))]
             #[cfg(flash)]
             impl<'d, M: crate::mode::Mode> FlashLayout<'d, M> {
                 pub(crate) fn new(
@@ -783,7 +779,6 @@ fn main() {
                 }
             }
 
-            #[cfg(not(stm32h5ef))]
             pub const FLASH_REGIONS: [&crate::flash::FlashRegion; #regions_len] = [
                 #(&#region_names),*
             ];
