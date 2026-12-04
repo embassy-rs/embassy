@@ -14,12 +14,9 @@ use stm32_metapac::syscfg::vals::EthSelPhy;
 
 use super::ring::{RDesRing, TDesRing};
 use super::*;
+use crate::eth::ETH;
 use crate::gpio::{AfType, Flex, OutputType, Speed};
-use crate::interrupt::InterruptExt;
-#[cfg(eth_v2)]
-use crate::pac::ETH;
-#[cfg(any(eth_v2a, eth_v2b))]
-use crate::pac::ETH1 as ETH;
+use crate::interrupt::typelevel::Interrupt;
 use crate::peripherals::SYSCFG;
 use crate::rcc::MaybeWakeGuard;
 use crate::{interrupt, rcc};
@@ -389,9 +386,19 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
         #[cfg(eth_v2b)]
         critical_section::with(|_| {
             crate::pac::RCC.ahb1enr().modify(|w| {
+                #[cfg(not(stm32h5ef))]
                 w.set_eth1en(true);
+                #[cfg(not(stm32h5ef))]
                 w.set_eth1txen(true);
+                #[cfg(not(stm32h5ef))]
                 w.set_eth1rxen(true);
+
+                #[cfg(stm32h5ef)]
+                w.set_ethen(true);
+                #[cfg(stm32h5ef)]
+                w.set_ethtxen(true);
+                #[cfg(stm32h5ef)]
+                w.set_ethrxen(true);
             });
 
             crate::pac::SYSCFG.pmcr().modify(|w| w.set_eth_sel_phy(eth_sel_phy));
@@ -583,17 +590,10 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
             w.set_tie(true);
         });
 
-        #[cfg(eth_v2)]
-        {
-            interrupt::ETH.unpend();
-            unsafe { interrupt::ETH.enable() };
+        T::Interrupt::unpend();
+        unsafe {
+            T::Interrupt::enable();
         }
-        #[cfg(any(eth_v2a, eth_v2b))]
-        {
-            interrupt::ETH1.unpend();
-            unsafe { interrupt::ETH1.enable() };
-        }
-
         Ok(this)
     }
 
