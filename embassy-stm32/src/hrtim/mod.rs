@@ -2,9 +2,9 @@
 
 use embassy_hal_internal::PeripheralType;
 
-mod advanced_pwm;
 mod bridge_converter;
 mod fullbridge;
+mod hrtim;
 pub mod low_level;
 mod resonant_converter;
 #[cfg(feature = "stm32-hrtim")]
@@ -14,10 +14,10 @@ mod timer_unit;
 
 use core::marker::PhantomData;
 
-pub use advanced_pwm::AdvancedPwm;
 pub use bridge_converter::BridgeConverter;
 use embassy_hal_internal::Peri;
 pub use fullbridge::FullBridgeConverter;
+pub use hrtim::Hrtim;
 pub use resonant_converter::ResonantConverter;
 pub use timer_unit::TimingUnit;
 
@@ -117,6 +117,19 @@ pub enum TimE {}
 #[cfg(any(hrtim_v2, hrtim_g5))]
 /// Timing unit F marker type.
 pub enum TimF {}
+
+/// Sub timer token
+///
+/// You get this from [Hrtim]
+pub struct SubTimer<'d, T, C> {
+    _p: PhantomData<&'d (T, C)>,
+}
+
+/// Common token
+///
+/// Needed when starting/stopping timers etc
+#[non_exhaustive]
+pub struct Common;
 
 /// Timer unit trait.
 #[allow(private_bounds)]

@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 
 use super::{Instance, Prescaler};
-use crate::hrtim::{CompareRegister, Output, TimerId, TriggerSource};
+use crate::hrtim::{Common, CompareRegister, Output, TimerId, TriggerSource};
 use crate::time::Hertz;
 
 /// Advanced timing unit
@@ -117,6 +117,13 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
     /// Get the maximum compare value of a duty cycle
     pub fn get_max_compare_value(&mut self) -> u16 {
         T::regs().tim(self.index()).per().read().per()
+    }
+
+    /// Start timer
+    ///
+    /// NOTE: prescaler can not be changes once the timer has been started
+    pub fn start(&self, _common: &mut Common) {
+        T::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
     }
 
     /// Enable output
