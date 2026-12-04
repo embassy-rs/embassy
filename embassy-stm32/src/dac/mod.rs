@@ -298,7 +298,7 @@ impl<'d> DacChannel<'d, Async> {
                 request,
                 W::dma_ptr(info.regs, idx),
                 W::dma_buf_mut(dma_buf),
-                slot,
+                #[cfg(any(gpdma, lpdma))] slot,
                 crate::dma::TransferOptions {
                     packing: Packing::ZeroExtendOrLeftTruncate,
                     ..Default::default()

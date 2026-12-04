@@ -482,10 +482,10 @@ fn get_ring_buffer<'d, T: Instance, W: word::Word>(
     };
     match tx_rx {
         TxRx::Transmitter => RingBuffer::Writable(unsafe {
-            WritableRingBuffer::new(dma, request, dr(T::info().regs, sub_block) as *mut W, dma_buf, slot, opts)
+            WritableRingBuffer::new(dma, request, dr(T::info().regs, sub_block) as *mut W, dma_buf, #[cfg(any(gpdma, lpdma))] slot, opts)
         }),
         TxRx::Receiver => RingBuffer::Readable(unsafe {
-            ReadableRingBuffer::new(dma, request, dr(T::info().regs, sub_block) as *mut W, dma_buf, slot, opts)
+            ReadableRingBuffer::new(dma, request, dr(T::info().regs, sub_block) as *mut W, dma_buf, #[cfg(any(gpdma, lpdma))] slot, opts)
         }),
     }
 }
@@ -579,7 +579,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
         let (_sd_af_type, ck_af_type) = get_af_types(config.mode, config.tx_rx);
         set_as_af!(mclk, ck_af_type).persist();
 
-        Self::new_asynchronous(peri, sck, sd, fs, dma, _irq, dma_buf, slot, config)
+        Self::new_asynchronous(peri, sck, sd, fs, dma, _irq, dma_buf, #[cfg(any(gpdma, lpdma))] slot, config)
     }
 
     /// Create a new SAI driver in asynchronous mode without MCLK.
@@ -610,7 +610,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
             None,
             new_pin!(sd, sd_af_type),
             new_pin!(fs, ck_af_type),
-            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, slot, config.tx_rx),
+            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, #[cfg(any(gpdma, lpdma))] slot, config.tx_rx),
             config,
         )
     }
@@ -643,7 +643,7 @@ impl<'d, W: word::Word> Sai<'d, W> {
             None,
             new_pin!(sd, sd_af_type),
             None,
-            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, slot, config.tx_rx),
+            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, #[cfg(any(gpdma, lpdma))] slot, config.tx_rx),
             config,
         )
     }

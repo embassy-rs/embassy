@@ -123,7 +123,7 @@ impl<'d> UartRx<'d, Async> {
         let info = self.info;
         let state = self.state;
         let kernel_clock = self.kernel_clock;
-        let ring_buf = unsafe { ReadableRingBuffer::new(rx_dma, request, W::rdr_ptr(info.regs), dma_buf, slot, opts) };
+        let ring_buf = unsafe { ReadableRingBuffer::new(rx_dma, request, W::rdr_ptr(info.regs), dma_buf, #[cfg(any(gpdma, lpdma))] slot, opts) };
         let rx = unsafe { self.rx.as_ref().map(|x| x.clone_unchecked()) };
         let rts = unsafe { self.rts.as_ref().map(|x| x.clone_unchecked()) };
 

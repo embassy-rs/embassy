@@ -1159,7 +1159,7 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
                 req,
                 self.regs_gp16().ccr(channel.index()).as_ptr() as *mut T::Word,
                 dma_buf,
-                slot,
+                #[cfg(any(gpdma, lpdma))] slot,
                 dma_transfer_option,
             )
         }

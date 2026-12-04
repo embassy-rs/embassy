@@ -39,7 +39,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         let request = dma.request();
 
         let mut ring_buf =
-            unsafe { ReadableRingBuffer::new(Channel::new(dma, irq), request, T::regs().data(), dma_buf, slot, opts) };
+            unsafe { ReadableRingBuffer::new(Channel::new(dma, irq), request, T::regs().data(), dma_buf, #[cfg(any(gpdma, lpdma))] slot, opts) };
 
         // Align reads to the scan sequence boundary so that channel assignments
         // never shift after an overrun recovery.

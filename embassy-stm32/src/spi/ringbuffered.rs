@@ -99,7 +99,7 @@ impl<'d> Spi<'d, Async, Slave> {
         let kernel_clock = self.kernel_clock;
         #[cfg(feature = "low-power")]
         let kernel_clock_survives_stop = self.kernel_clock_survives_stop;
-        let ring_buf = unsafe { ReadableRingBuffer::new(rx_dma, request, info.regs.rx_ptr::<W>(), dma_buf, slot, opts) };
+        let ring_buf = unsafe { ReadableRingBuffer::new(rx_dma, request, info.regs.rx_ptr::<W>(), dma_buf, #[cfg(any(gpdma, lpdma))] slot, opts) };
         let sck = unsafe { self._sck.as_ref().map(|x| x.clone_unchecked()) };
         let mosi = unsafe { self._mosi.as_ref().map(|x| x.clone_unchecked()) };
         let miso = unsafe { self._miso.as_ref().map(|x| x.clone_unchecked()) };

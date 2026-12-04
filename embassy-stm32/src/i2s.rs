@@ -266,7 +266,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, #[cfg(any(gpdma, lpdma))] txdma_slot)),
             None,
             config,
             Function::Transmit,
@@ -294,7 +294,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             None,
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, #[cfg(any(gpdma, lpdma))] txdma_slot)),
             None,
             config,
             Function::Transmit,
@@ -324,7 +324,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
             None,
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, #[cfg(any(gpdma, lpdma))] rxdma_slot)),
             config,
             Function::Receive,
         )
@@ -352,7 +352,7 @@ impl<'d, W: Word> I2S<'d, W> {
             ck,
             None,
             None,
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, #[cfg(any(gpdma, lpdma))] rxdma_slot)),
             config,
             Function::Receive,
         )
@@ -386,8 +386,8 @@ impl<'d, W: Word> I2S<'d, W> {
             ws,
             ck,
             new_pin!(mck, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, txdma_slot)),
-            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, rxdma_slot)),
+            new_dma!(txdma, _irq).map(|d| (d, txdma_buf, #[cfg(any(gpdma, lpdma))] txdma_slot)),
+            new_dma!(rxdma, _irq).map(|d| (d, rxdma_buf, #[cfg(any(gpdma, lpdma))] rxdma_slot)),
             config,
             Function::Transmit,
         )
@@ -814,11 +814,11 @@ impl<'d, W: Word> I2S<'d, W> {
             _ws: new_pin!(ws, AfType::output(OutputType::PushPull, config.gpio_speed)),
             _ck: new_pin!(ck, AfType::output(OutputType::PushPull, config.gpio_speed)),
             _mck: mck.map(|w| w),
-            tx_ring_buffer: txdma.map(|(ch, buf, slot)| unsafe {
-                WritableRingBuffer::new(ch.channel, ch.request, regs.tx_ptr() as *mut W, buf, slot, opts)
+            tx_ring_buffer: txdma.map(|#[cfg(any(gpdma, lpdma))] (ch, buf, slot), #[cfg(not(any(gpdma, lpdma)))] (ch, buf)| unsafe {
+                WritableRingBuffer::new(ch.channel, ch.request, regs.tx_ptr() as *mut W, buf, #[cfg(any(gpdma, lpdma))] slot, opts)
             }),
-            rx_ring_buffer: rxdma.map(|(ch, buf, slot)| unsafe {
-                let mut rb = ReadableRingBuffer::new(ch.channel, ch.request, regs_rx.rx_ptr() as *mut W, buf, slot, opts);
+            rx_ring_buffer: rxdma.map(|#[cfg(any(gpdma, lpdma))] (ch, buf, slot), #[cfg(not(any(gpdma, lpdma)))] (ch, buf)| unsafe {
+                let mut rb = ReadableRingBuffer::new(ch.channel, ch.request, regs_rx.rx_ptr() as *mut W, buf, #[cfg(any(gpdma, lpdma))] slot, opts);
                 rb.set_alignment(frame_words);
                 rb
             }),

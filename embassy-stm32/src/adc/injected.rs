@@ -256,7 +256,7 @@ where
         core::mem::forget(self);
 
         (
-            RingBufferedAdc::new(dma, _irq, dma_buf, slot, sequence_len),
+            RingBufferedAdc::new(dma, _irq, dma_buf, #[cfg(any(gpdma, lpdma))] slot, sequence_len),
             InjectedAdc::new(injected_sequence, mode),
         )
     }
