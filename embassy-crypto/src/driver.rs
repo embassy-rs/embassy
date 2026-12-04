@@ -396,6 +396,110 @@ unitrait::unitrait! {
     macro sha512_impl(path = $crate::driver);
 }
 
+unitrait::unitrait! {
+    /// SHA3-224 driver (FIPS 202).
+    #[symbol_prefix = "_embassy_crypto_sha3_224"]
+    pub trait Sha3_224 {
+        /// Opaque storage for the implementation's hash state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha3-224"), opaque(size = 640, align = 16))]
+        #[opaque(size = 384, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Start a new hash computation.
+        fn init() -> Self::Context;
+
+        /// Absorb `data`.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish the computation, writing the digest to `out`.
+        fn finalize(ctx: Self::Context, out: &mut [u8; 28]);
+    }
+
+    /// The global [`Sha3_224`] implementation.
+    pub(crate) struct Sha3_224Impl;
+
+    /// Register the global [`Sha3_224`] implementation.
+    macro sha3_224_impl(path = $crate::driver);
+}
+
+unitrait::unitrait! {
+    /// SHA3-256 driver (FIPS 202).
+    #[symbol_prefix = "_embassy_crypto_sha3_256"]
+    pub trait Sha3_256 {
+        /// Opaque storage for the implementation's hash state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha3-256"), opaque(size = 640, align = 16))]
+        #[opaque(size = 384, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Start a new hash computation.
+        fn init() -> Self::Context;
+
+        /// Absorb `data`.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish the computation, writing the digest to `out`.
+        fn finalize(ctx: Self::Context, out: &mut [u8; 32]);
+    }
+
+    /// The global [`Sha3_256`] implementation.
+    pub(crate) struct Sha3_256Impl;
+
+    /// Register the global [`Sha3_256`] implementation.
+    macro sha3_256_impl(path = $crate::driver);
+}
+
+unitrait::unitrait! {
+    /// SHA3-384 driver (FIPS 202).
+    #[symbol_prefix = "_embassy_crypto_sha3_384"]
+    pub trait Sha3_384 {
+        /// Opaque storage for the implementation's hash state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha3-384"), opaque(size = 640, align = 16))]
+        #[opaque(size = 384, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Start a new hash computation.
+        fn init() -> Self::Context;
+
+        /// Absorb `data`.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish the computation, writing the digest to `out`.
+        fn finalize(ctx: Self::Context, out: &mut [u8; 48]);
+    }
+
+    /// The global [`Sha3_384`] implementation.
+    pub(crate) struct Sha3_384Impl;
+
+    /// Register the global [`Sha3_384`] implementation.
+    macro sha3_384_impl(path = $crate::driver);
+}
+
+unitrait::unitrait! {
+    /// SHA3-512 driver (FIPS 202).
+    #[symbol_prefix = "_embassy_crypto_sha3_512"]
+    pub trait Sha3_512 {
+        /// Opaque storage for the implementation's hash state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-sha3-512"), opaque(size = 640, align = 16))]
+        #[opaque(size = 384, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Start a new hash computation.
+        fn init() -> Self::Context;
+
+        /// Absorb `data`.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish the computation, writing the digest to `out`.
+        fn finalize(ctx: Self::Context, out: &mut [u8; 64]);
+    }
+
+    /// The global [`Sha3_512`] implementation.
+    pub(crate) struct Sha3_512Impl;
+
+    /// Register the global [`Sha3_512`] implementation.
+    macro sha3_512_impl(path = $crate::driver);
+}
+
 // ===========================================================================
 // HMAC
 // ===========================================================================
@@ -580,6 +684,190 @@ unitrait::unitrait! {
 
     /// Register the global [`HmacSha512`] implementation.
     macro hmac_sha512_impl(path = $crate::driver);
+}
+
+unitrait::unitrait! {
+    /// HMAC-SHA3-224 driver (FIPS 202).
+    #[symbol_prefix = "_embassy_crypto_hmac_sha3_224"]
+    pub trait HmacSha3_224 {
+        /// Opaque storage for the implementation's MAC state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha3-224"), opaque(size = 1024, align = 16))]
+        #[opaque(size = 576, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Start a new MAC computation with `key`.
+        fn init(key: &[u8]) -> Self::Context;
+
+        /// Absorb `data`.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish the computation, writing the tag to `out`.
+        fn finalize(ctx: Self::Context, out: &mut [u8; 28]);
+    }
+
+    /// The global [`HmacSha3_224`] implementation.
+    pub(crate) struct HmacSha3_224Impl;
+
+    /// Register the global [`HmacSha3_224`] implementation.
+    macro hmac_sha3_224_impl(path = $crate::driver);
+}
+
+unitrait::unitrait! {
+    /// HMAC-SHA3-256 driver (FIPS 202).
+    #[symbol_prefix = "_embassy_crypto_hmac_sha3_256"]
+    pub trait HmacSha3_256 {
+        /// Opaque storage for the implementation's MAC state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha3-256"), opaque(size = 1024, align = 16))]
+        #[opaque(size = 576, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Start a new MAC computation with `key`.
+        fn init(key: &[u8]) -> Self::Context;
+
+        /// Absorb `data`.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish the computation, writing the tag to `out`.
+        fn finalize(ctx: Self::Context, out: &mut [u8; 32]);
+    }
+
+    /// The global [`HmacSha3_256`] implementation.
+    pub(crate) struct HmacSha3_256Impl;
+
+    /// Register the global [`HmacSha3_256`] implementation.
+    macro hmac_sha3_256_impl(path = $crate::driver);
+}
+
+unitrait::unitrait! {
+    /// HMAC-SHA3-384 driver (FIPS 202).
+    #[symbol_prefix = "_embassy_crypto_hmac_sha3_384"]
+    pub trait HmacSha3_384 {
+        /// Opaque storage for the implementation's MAC state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha3-384"), opaque(size = 1024, align = 16))]
+        #[opaque(size = 576, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Start a new MAC computation with `key`.
+        fn init(key: &[u8]) -> Self::Context;
+
+        /// Absorb `data`.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish the computation, writing the tag to `out`.
+        fn finalize(ctx: Self::Context, out: &mut [u8; 48]);
+    }
+
+    /// The global [`HmacSha3_384`] implementation.
+    pub(crate) struct HmacSha3_384Impl;
+
+    /// Register the global [`HmacSha3_384`] implementation.
+    macro hmac_sha3_384_impl(path = $crate::driver);
+}
+
+unitrait::unitrait! {
+    /// HMAC-SHA3-512 driver (FIPS 202).
+    #[symbol_prefix = "_embassy_crypto_hmac_sha3_512"]
+    pub trait HmacSha3_512 {
+        /// Opaque storage for the implementation's MAC state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-hmac-sha3-512"), opaque(size = 1024, align = 16))]
+        #[opaque(size = 576, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Start a new MAC computation with `key`.
+        fn init(key: &[u8]) -> Self::Context;
+
+        /// Absorb `data`.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish the computation, writing the tag to `out`.
+        fn finalize(ctx: Self::Context, out: &mut [u8; 64]);
+    }
+
+    /// The global [`HmacSha3_512`] implementation.
+    pub(crate) struct HmacSha3_512Impl;
+
+    /// Register the global [`HmacSha3_512`] implementation.
+    macro hmac_sha3_512_impl(path = $crate::driver);
+}
+
+// ===========================================================================
+// Extendable output (SHAKE)
+// ===========================================================================
+
+unitrait::unitrait! {
+    /// SHAKE128 extendable-output driver (FIPS 202).
+    ///
+    /// `finalize` ends the absorbing phase and returns the reader; `squeeze`
+    /// then extracts output of any length, so a driver may pull it a block at
+    /// a time from hardware or from a Keccak permutation.
+    #[symbol_prefix = "_embassy_crypto_shake128"]
+    pub trait Shake128 {
+        /// Opaque storage for the implementation's absorbing state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake128"), opaque(size = 640, align = 16))]
+        #[opaque(size = 448, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Opaque storage for the implementation's squeezing state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake128"), opaque(size = 640, align = 16))]
+        #[opaque(size = 448, align = 16)]
+        pub type Reader: Send + Sync + Clone + Drop;
+
+        /// Start a new hash computation.
+        fn init() -> Self::Context;
+
+        /// Absorb `data`.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish absorbing, applying the padding, and return the reader.
+        fn finalize(ctx: Self::Context) -> Self::Reader;
+
+        /// Squeeze the next `out.len()` bytes of output.
+        fn squeeze(reader: &mut Self::Reader, out: &mut [u8]);
+    }
+
+    /// The global [`Shake128`] implementation.
+    pub(crate) struct Shake128Impl;
+
+    /// Register the global [`Shake128`] implementation.
+    macro shake128_impl(path = $crate::driver);
+}
+
+unitrait::unitrait! {
+    /// SHAKE256 extendable-output driver (FIPS 202).
+    ///
+    /// `finalize` ends the absorbing phase and returns the reader; `squeeze`
+    /// then extracts output of any length, so a driver may pull it a block at
+    /// a time from hardware or from a Keccak permutation.
+    #[symbol_prefix = "_embassy_crypto_shake256"]
+    pub trait Shake256 {
+        /// Opaque storage for the implementation's absorbing state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake256"), opaque(size = 640, align = 16))]
+        #[opaque(size = 448, align = 16)]
+        pub type Context: Send + Sync + Clone + Drop;
+
+        /// Opaque storage for the implementation's squeezing state.
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake256"), opaque(size = 640, align = 16))]
+        #[opaque(size = 448, align = 16)]
+        pub type Reader: Send + Sync + Clone + Drop;
+
+        /// Start a new hash computation.
+        fn init() -> Self::Context;
+
+        /// Absorb `data`.
+        fn update(ctx: &mut Self::Context, data: &[u8]);
+
+        /// Finish absorbing, applying the padding, and return the reader.
+        fn finalize(ctx: Self::Context) -> Self::Reader;
+
+        /// Squeeze the next `out.len()` bytes of output.
+        fn squeeze(reader: &mut Self::Reader, out: &mut [u8]);
+    }
+
+    /// The global [`Shake256`] implementation.
+    pub(crate) struct Shake256Impl;
+
+    /// Register the global [`Shake256`] implementation.
+    macro shake256_impl(path = $crate::driver);
 }
 
 // ===========================================================================
