@@ -202,7 +202,7 @@ pub mod dma2d;
 pub mod dsihost;
 #[cfg(all(dts, not(stm32g5)))]
 pub mod dts;
-#[cfg(all(eth, not(stm32h5ef)))]
+#[cfg(eth)]
 pub mod eth;
 pub mod exti;
 #[cfg(flash)]

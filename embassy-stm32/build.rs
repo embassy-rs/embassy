@@ -2264,7 +2264,7 @@ fn main() {
         let mut seen_lcd_seg_pins = HashSet::new();
 
         let stm32h5ef = chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5ef");
-        if stm32h5ef && (regs.kind == "adf" || regs.kind == "eth" || regs.kind == "usb" || regs.kind == "otg") {
+        if stm32h5ef && (regs.kind == "adf" || regs.kind == "usb" || regs.kind == "otg") {
             continue;
         }
 

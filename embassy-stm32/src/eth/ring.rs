@@ -19,11 +19,7 @@ use xarxa_driver::Timestamp;
 use xarxa_driver::TxTimestamp;
 use xarxa_driver::{DriverBuf, RxWanted};
 
-use crate::eth::{RDes, RDesInfo, TDes};
-#[cfg(any(eth_v1a, eth_v1b, eth_v1c, eth_v2))]
-use crate::pac::ETH;
-#[cfg(any(eth_v2a, eth_v2b))]
-use crate::pac::ETH1 as ETH;
+use crate::eth::{ETH, RDes, RDesInfo, TDes};
 
 /// Access a per-channel DMA register at channel 0.
 ///
