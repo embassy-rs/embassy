@@ -2,7 +2,6 @@
 
 use embassy_hal_internal::PeripheralType;
 
-mod advanced_channel;
 mod advanced_pwm;
 mod bridge_converter;
 mod fullbridge;
@@ -11,15 +10,16 @@ mod resonant_converter;
 #[cfg(feature = "stm32-hrtim")]
 /// provides an adapter for the stm32-hrtim crate
 pub mod stm32_hrtim;
+mod timer_unit;
 
 use core::marker::PhantomData;
 
-pub use advanced_channel::AdvancedChannel;
 pub use advanced_pwm::AdvancedPwm;
 pub use bridge_converter::BridgeConverter;
 use embassy_hal_internal::Peri;
 pub use fullbridge::FullBridgeConverter;
 pub use resonant_converter::ResonantConverter;
+pub use timer_unit::TimingUnit;
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::rcc::RccPeripheral;
@@ -41,6 +41,20 @@ pub enum TimerId {
     #[cfg(any(hrtim_v2, hrtim_g5))]
     /// Timing unit F.
     TimF,
+}
+
+impl TimerId {
+    fn index(self) -> usize {
+        match self {
+            TimerId::TimA => 0,
+            TimerId::TimB => 1,
+            TimerId::TimC => 2,
+            TimerId::TimD => 3,
+            TimerId::TimE => 4,
+            #[cfg(any(hrtim_v2, hrtim_g5))]
+            TimerId::TimF => 5,
+        }
+    }
 }
 
 /// Compare register.

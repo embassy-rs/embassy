@@ -1,33 +1,45 @@
-//! AdvancedChannel
+//! TimingUnit
+
+use core::marker::PhantomData;
 
 use super::{Instance, Prescaler};
-use crate::hrtim::{CompareRegister, Output, TriggerSource};
+use crate::hrtim::{CompareRegister, Output, TimerId, TriggerSource};
 use crate::time::Hertz;
 
-trait SealedAdvancedChannel<T: Instance> {
-    fn raw() -> usize;
+/// Advanced timing unit
+pub struct TimingUnit<'d, T: Instance> {
+    _inner: PhantomData<&'d T>,
+    tim: TimerId,
 }
 
-/// Advanced channel instance trait.
 #[allow(private_bounds)]
-pub trait AdvancedChannel<T: Instance>: SealedAdvancedChannel<T> {
-    /// Channel index
-    fn index() -> usize {
-        Self::raw()
+impl<'d, T: Instance> TimingUnit<'d, T> {
+    /// Timing unit index
+    pub fn index(&self) -> usize {
+        self.tim.index()
     }
 
-    /// Set channel prescaler
-    fn set_channel_prescaler(ckpsc: Prescaler) {
-        T::regs().tim(Self::index()).cr().modify(|w| w.set_ckpsc(ckpsc.into()))
+    /// Set timing unit prescaler
+    pub fn set_prescaler(&mut self, ckpsc: Prescaler) {
+        // Prescaler can only be changed before timer is enabled
+        assert!(!T::regs().mcr().read().tcen(self.index()));
+
+        // Prescaler faster than Div32 are require the DLL to be enabled on f334
+        #[cfg(stm32f334)]
+        assert!(T::regs().isr().read().dllrdy() || ckpsc as u8 >= Prescaler::Div32 as u8);
+
+        T::regs().tim(self.index()).cr().modify(|w| w.set_ckpsc(ckpsc.into()))
     }
 
-    /// Set channel period
-    fn set_channel_period(per: u16) {
-        T::regs().tim(Self::index()).per().modify(|w| w.set_per(per));
+    /// Set timing unit period
+    pub fn set_period(&mut self, per: u16) {
+        T::regs().tim(self.index()).per().modify(|w| w.set_per(per));
     }
 
-    /// Set channel frequency
-    fn set_channel_frequency(frequency: Hertz) {
+    /// Set frequency
+    ///
+    /// Dont use after timer has been started
+    pub fn set_frequency(&mut self, frequency: Hertz) {
         let f = frequency.0;
 
         // TODO: wire up HRTIM to the RCC mux infra.
@@ -42,24 +54,24 @@ pub trait AdvancedChannel<T: Instance>: SealedAdvancedChannel<T> {
         let timer_f = 32 * (timer_f as u64 / psc as u64);
         let per: u16 = (timer_f / f as u64) as u16;
 
-        Self::set_channel_prescaler(psc);
-        Self::set_channel_period(per);
+        self.set_prescaler(psc);
+        self.set_period(per);
     }
 
     /// Set the dead time as a proportion of max_duty
-    fn set_channel_dead_time(dead_time: u16) {
+    pub fn set_dead_time(&mut self, dead_time: u16) {
         let regs = T::regs();
 
-        let channel_psc: Prescaler = regs.tim(Self::index()).cr().read().ckpsc().into();
+        let tim_psc: Prescaler = regs.tim(self.index()).cr().read().ckpsc().into();
 
         // The dead-time base clock runs 4 times slower than the hrtim base clock
         // u9::MAX = 511
-        let psc_min = (channel_psc as u32 * dead_time as u32) / (4 * 511);
+        let psc_min = (tim_psc as u32 * dead_time as u32) / (4 * 511);
         let psc = compute_min_prescaler::<T>(psc_min);
 
-        let dt_val = (psc as u32 * dead_time as u32) / (4 * channel_psc as u32);
+        let dt_val = (psc as u32 * dead_time as u32) / (4 * tim_psc as u32);
 
-        regs.tim(Self::index()).dt().modify(|w| {
+        regs.tim(self.index()).dt().modify(|w| {
             w.set_dtprsc(psc.into());
             w.set_dtf(dt_val as u16);
             w.set_dtr(dt_val as u16);
@@ -69,48 +81,50 @@ pub trait AdvancedChannel<T: Instance>: SealedAdvancedChannel<T> {
     /// Enable set source for output
     ///
     /// The output will be set to active level if the source triggers
-    fn enable_set_src(output: Output, src: TriggerSource) {
-        T::regs()
-            .tim(Self::index())
-            .setr(output as usize)
-            .modify(|w| match src {
-                TriggerSource::Period => w.set_per(true),
-                TriggerSource::Cmp1 => w.set_cmp(0, true),
-                TriggerSource::Cmp2 => w.set_cmp(1, true),
-                TriggerSource::Cmp3 => w.set_cmp(2, true),
-                TriggerSource::Cmp4 => w.set_cmp(3, true),
-            });
+    pub fn enable_set_src(&mut self, output: Output, src: TriggerSource) {
+        T::regs().tim(self.index()).setr(output as usize).modify(|w| match src {
+            TriggerSource::Period => w.set_per(true),
+            TriggerSource::Cmp1 => w.set_cmp(0, true),
+            TriggerSource::Cmp2 => w.set_cmp(1, true),
+            TriggerSource::Cmp3 => w.set_cmp(2, true),
+            TriggerSource::Cmp4 => w.set_cmp(3, true),
+        });
     }
 
     /// Enable reset source for output
     ///
     /// The output will be set to inactive level if the source triggers
-    fn enable_rst_src(output: Output, src: TriggerSource) {
-        T::regs()
-            .tim(Self::index())
-            .rstr(output as usize)
-            .modify(|w| match src {
-                TriggerSource::Period => w.set_per(true),
-                TriggerSource::Cmp1 => w.set_cmp(0, true),
-                TriggerSource::Cmp2 => w.set_cmp(1, true),
-                TriggerSource::Cmp3 => w.set_cmp(2, true),
-                TriggerSource::Cmp4 => w.set_cmp(3, true),
-            });
+    pub fn enable_rst_src(&mut self, output: Output, src: TriggerSource) {
+        T::regs().tim(self.index()).rstr(output as usize).modify(|w| match src {
+            TriggerSource::Period => w.set_per(true),
+            TriggerSource::Cmp1 => w.set_cmp(0, true),
+            TriggerSource::Cmp2 => w.set_cmp(1, true),
+            TriggerSource::Cmp3 => w.set_cmp(2, true),
+            TriggerSource::Cmp4 => w.set_cmp(3, true),
+        });
     }
 
     /// Set compare register value
-    fn set_cmp(cmp_idx: CompareRegister, value: u16) {
+    pub fn set_compare(&mut self, cmp_idx: CompareRegister, value: u16) {
         // TODO: Add debug check to check for value too close to 0 or period.
         // See "Table 420. Period and compare registers min and max values" in RM0514 Rev 1
         T::regs()
-            .tim(Self::index())
+            .tim(self.index())
             .cmp(cmp_idx as usize)
             .write(|w| w.set_cmp(value));
     }
 
     /// Get the maximum compare value of a duty cycle
-    fn get_max_compare_value(&mut self) -> u16 {
-        T::regs().tim(Self::index()).per().read().per()
+    pub fn get_max_compare_value(&mut self) -> u16 {
+        T::regs().tim(self.index()).per().read().per()
+    }
+
+    /// Enable output
+    pub fn enable_output(&self, output: Output) {
+        T::regs().oenr().write(|w| match output {
+            Output::One => w.set_t1oen(self.index(), true),
+            Output::Two => w.set_t2oen(self.index(), true),
+        });
     }
 }
 
