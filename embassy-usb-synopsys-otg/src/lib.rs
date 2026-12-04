@@ -505,11 +505,47 @@ where
             .sum()
     }
 
-    pub(crate) fn ep_fifo_size_out(&self) -> u16 {
-        (0..self.endpoint_count())
+    /// Shared RX FIFO words for the OUT endpoints, with `new` (type, packet words) about to be allocated.
+    ///
+    /// Each packet takes a status word. The FIFO holds the largest packet, two back-to-back bulk or
+    /// periodic packets, and, at high speed, one packet of every periodic endpoint. Each OUT
+    /// endpoint also needs two words for its transfer complete and endpoint disabled entries.
+    pub(crate) fn rx_fifo_packet_words(&self, high_speed: bool, new: Option<(EndpointType, u16)>) -> u16 {
+        let mut count = 0;
+        let mut largest = 0;
+        let mut bulk = 0;
+        let mut periodic = [0u16; 2];
+        let mut periodic_sum = 0;
+        let eps = (0..self.endpoint_count())
             .filter_map(|i| self.ep_alloc_get(Direction::Out, i))
-            .map(|ep| ep.fifo_size_words)
-            .sum()
+            .map(|ep| (ep.ep_type, ep.fifo_size_words))
+            .chain(new);
+        for (ep_type, words) in eps {
+            count += 1;
+            largest = largest.max(words);
+            match ep_type {
+                EndpointType::Bulk => bulk = bulk.max(words),
+                EndpointType::Isochronous | EndpointType::Interrupt => {
+                    periodic_sum += words + 1;
+                    if words > periodic[0] {
+                        periodic = [words, periodic[0]];
+                    } else {
+                        periodic[1] = periodic[1].max(words);
+                    }
+                }
+                EndpointType::Control => {}
+            }
+        }
+
+        let (p1, p2) = if periodic[0] > bulk {
+            (periodic[0], bulk.max(periodic[1]))
+        } else {
+            (bulk, bulk)
+        };
+        let with_status = |words: u16| if words == 0 { 0 } else { words + 1 };
+        let words = with_status(largest).max(with_status(p1) + with_status(p2));
+        let words = if high_speed { words.max(periodic_sum) } else { words };
+        words + 2 * count
     }
 
     pub(crate) fn ep_irq_mask_in(&self) -> u16 {
@@ -700,10 +736,15 @@ where
         }
     }
 
-    /// Returns the total amount of words (u32) allocated in dedicated FIFO.
-    fn allocated_fifo_words(&self) -> u16 {
+    /// FIFO words for the allocated endpoints, and `new` (direction, type, FIFO words) about to be allocated.
+    fn needed_fifo_words(&self, new: Option<(Direction, EndpointType, u16)>) -> u16 {
         let st = &self.instance.state;
-        self.instance.extra_rx_fifo_words + st.ep_fifo_size_out() + st.ep_fifo_size_in()
+        let new_out = new.and_then(|(dir, ep_type, words)| (dir == Direction::Out).then_some((ep_type, words)));
+        let new_in = new.map_or(0, |(dir, _, words)| if dir == Direction::In { words } else { 0 });
+        self.instance.extra_rx_fifo_words
+            + st.rx_fifo_packet_words(self.instance.phy_type.high_speed(), new_out)
+            + st.ep_fifo_size_in()
+            + new_in
     }
 
     /// Creates an [`Endpoint`] with the given parameters.
@@ -735,7 +776,7 @@ where
             Direction::In => u16::max((max_packet_size + 3) / 4, 16),
         };
 
-        if fifo_size_words + self.allocated_fifo_words() > self.instance.fifo_depth_words {
+        if self.needed_fifo_words(Some((D::dir(), ep_type, fifo_size_words))) > self.instance.fifo_depth_words {
             error!("Not enough FIFO capacity");
             return Err(EndpointAllocError);
         }
@@ -1458,7 +1499,8 @@ where
         // handler COULD interrupt us here and do FIFO operations, so ensure
         // the interrupt does not occur.
         st.mutex.lock(|| {
-            let rx_fifo_size_words = self.instance.extra_rx_fifo_words + st.ep_fifo_size_out();
+            let rx_fifo_size_words =
+                self.instance.extra_rx_fifo_words + st.rx_fifo_packet_words(self.instance.phy_type.high_speed(), None);
             trace!("configuring rx fifo size={}", rx_fifo_size_words);
 
             regs.grxfsiz().modify(|w| w.set_rxfd(rx_fifo_size_words));
@@ -2871,6 +2913,68 @@ mod tests {
             assert_eq!(ep_in.max_transfer_len(), usize::from(max_packet_size));
             assert_eq!(ep_out.max_transfer_len(), usize::from(max_packet_size));
         }
+    }
+
+    #[test]
+    fn rx_fifo_is_shared_by_the_out_endpoints() {
+        let alloc_all = |phy_type| {
+            let storage = StateStorage::<4>::new(CriticalSectionRawMutex::new());
+            let state = storage.as_state();
+            let mut buf = [0; 512];
+            let mut driver = Driver::new(
+                &mut buf,
+                OtgInstance {
+                    fifo_depth_words: 200,
+                    phy_type,
+                    ..instance(state.clone())
+                },
+                Config::default(),
+            );
+            for (ep_type, mps) in [
+                (EndpointType::Bulk, 64),
+                (EndpointType::Interrupt, 64),
+                (EndpointType::Isochronous, 192),
+            ] {
+                let config = EndpointConfig::new(None, ep_type, mps, EndpointInterval::from_ms(1));
+                driver.alloc_endpoint_out(&config).unwrap();
+                driver.alloc_endpoint_in(&config).unwrap();
+            }
+            driver
+                .alloc_endpoint::<Out>(EndpointType::Control, None, 64, EndpointInterval::NONE)
+                .unwrap();
+            driver
+                .alloc_endpoint::<In>(EndpointType::Control, None, 64, EndpointInterval::NONE)
+                .unwrap();
+            state.rx_fifo_packet_words(phy_type.high_speed(), None)
+        };
+
+        // The isochronous packet and the interrupt packet, back to back, with their status words,
+        // and two words for each of the four OUT endpoints.
+        assert_eq!(alloc_all(PhyType::InternalFullSpeed), (48 + 1) + (16 + 1) + 2 * 4);
+        assert_eq!(alloc_all(PhyType::InternalHighSpeed), (48 + 1) + (16 + 1) + 2 * 4);
+
+        let storage = StateStorage::<4>::new(CriticalSectionRawMutex::new());
+        let state = storage.as_state();
+        // A bulk packet counts twice.
+        assert_eq!(
+            state.rx_fifo_packet_words(false, Some((EndpointType::Bulk, 16))),
+            2 * (16 + 1) + 2
+        );
+        // Only the largest control packet.
+        assert_eq!(
+            state.rx_fifo_packet_words(false, Some((EndpointType::Control, 16))),
+            16 + 1 + 2
+        );
+
+        let mut buf = [0; 512];
+        let mut driver = Driver::new(&mut buf, instance(state.clone()), Config::default());
+        for _ in 0..3 {
+            let config = EndpointConfig::new(None, EndpointType::Isochronous, 64, EndpointInterval::from_ms(1));
+            driver.alloc_endpoint_out(&config).unwrap();
+        }
+        // At high speed, a packet of every periodic endpoint.
+        assert_eq!(state.rx_fifo_packet_words(false, None), 2 * (16 + 1) + 2 * 3);
+        assert_eq!(state.rx_fifo_packet_words(true, None), 3 * (16 + 1) + 2 * 3);
     }
 
     #[test]
