@@ -51,6 +51,11 @@ large-contexts = [
 ## drivers whose state does not fit the default size (typically hardware drivers
 ## that save a snapshot of the peripheral's registers). They change the size of
 ## the corresponding `embassy_crypto` type. Enabled by the driver crate that needs them.
+##
+## The large size is used unconditionally on 64-bit targets (memory is not a
+## constraint there, and drivers may carry large SIMD state); these features
+## select it on smaller targets, where memory matters and only some drivers
+## need it.
 large-md5 = []
 large-sha1 = []
 large-sha224 = []
