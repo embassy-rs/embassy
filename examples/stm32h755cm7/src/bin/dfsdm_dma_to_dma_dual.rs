@@ -14,6 +14,7 @@ use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::dfsdm::config::{DataRightShift, FilterOrder, FilterParameters};
 use embassy_stm32::dfsdm::{FilterConfig, Flt0, Flt1, RegularResult};
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::dma::{self, Channel, TransferOptions};
 use embassy_stm32::peripherals::{self, DFSDM1};
 use embassy_stm32::{SharedData, bind_interrupts, dfsdm};
@@ -125,8 +126,14 @@ async fn main(_spawner: Spawner) {
 
     let mut buffer_even = [0u32; 2 * N_OUT];
     let mut buffer_odd = [0u32; 2 * N_OUT];
-    let mut ring_even = flt0.regular.ring_buffered(p.DMA1_CH0, Irqs, &mut buffer_even);
-    let mut ring_odd = flt1.regular.ring_buffered(p.DMA1_CH1, Irqs, &mut buffer_odd);
+    let mut slot_even = RingBufferTableSlot::new();
+    let mut slot_odd = RingBufferTableSlot::new();
+    let mut ring_even = flt0
+        .regular
+        .ring_buffered(p.DMA1_CH0, Irqs, &mut buffer_even, &mut slot_even);
+    let mut ring_odd = flt1
+        .regular
+        .ring_buffered(p.DMA1_CH1, Irqs, &mut buffer_odd, &mut slot_odd);
     ring_even.start();
     ring_odd.start();
     ring_even.start_conversion();
