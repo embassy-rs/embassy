@@ -34,7 +34,7 @@ async fn async_main(_spawner: Spawner) {
         config.enable_debug_during_sleep = false;
         // if we are using defmt-serial on LPUART1, we need to use HSI for the clock
         // so that its registers are preserved during STOP modes.
-        config.rcc.mux.lpuart1sel = embassy_stm32::pac::rcc::vals::Lpuart1sel::Hsi;
+        config.rcc.mux.lpuart1sel = embassy_stm32::pac::rcc::vals::Lpuartsel::Hsi;
     }
     // Initialize STM32WL peripherals (use default config like wio-e5-async example)
     let p = embassy_stm32::init(config);

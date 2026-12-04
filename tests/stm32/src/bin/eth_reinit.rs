@@ -171,22 +171,15 @@ async fn run_round<const TX: usize, const RX: usize>(
 /// Check that dropping the driver left both DMA channels stopped, so it was safe to
 /// release the descriptors and buffers.
 fn assert_dma_stopped() {
+    use embassy_stm32::pac::eth::vals::{Rps, Tps};
+
     let dma = embassy_stm32::pac::ETH.ethernet_dma();
-
     #[cfg(any(feature = "stm32f429zi", feature = "stm32f767zi", feature = "stm32f207zg"))]
-    {
-        use embassy_stm32::pac::eth::vals::{Rps, Tps};
-        let sr = dma.dmasr().read();
-        defmt::assert!(sr.tps() == Tps::Stopped, "TX DMA not stopped after drop");
-        defmt::assert!(sr.rps() == Rps::Stopped, "RX DMA not stopped after drop");
-    }
-
+    let sr = dma.dmasr().read();
     #[cfg(not(any(feature = "stm32f429zi", feature = "stm32f767zi", feature = "stm32f207zg")))]
-    {
-        let dsr = dma.dmadsr().read();
-        defmt::assert!(dsr.tps0() == 0, "TX DMA not stopped after drop");
-        defmt::assert!(dsr.rps0() == 0, "RX DMA not stopped after drop");
-    }
+    let sr = dma.dmadsr().read();
+    defmt::assert!(sr.tps() == Tps::Stopped, "TX DMA not stopped after drop");
+    defmt::assert!(sr.rps() == Rps::Stopped, "RX DMA not stopped after drop");
 }
 
 /// Get an address over DHCP, then download some data from the perf server.

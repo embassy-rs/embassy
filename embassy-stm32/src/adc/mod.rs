@@ -578,9 +578,7 @@ pub(crate) trait AdcRegs: BasicAdcRegs {
     /// Set continuous conversion mode (used by the watchdog monitor).
     fn set_continuous(self, enable: bool);
     /// Set low-frequency trigger mode.
-    #[cfg(any(
-        adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5, adc_v3_u3, stm32h5, stm32h7rs
-    ))]
+    #[cfg(any(adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5))]
     fn set_low_frequency_trigger(self, enable: bool);
 }
 
@@ -868,9 +866,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
 
     /// Enable or disable low-frequency trigger mode, required when hardware triggers arrive at
     /// less than about 1 kHz.
-    #[cfg(any(
-        adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5, adc_v3_u3, stm32h5, stm32h7rs
-    ))]
+    #[cfg(any(adc_v2_wb1, adc_v2_g0, adc_v2_u5, adc_v2_wba, adc_v3_u5))]
     pub fn set_low_frequency_trigger(&mut self, enable: bool) {
         T::regs().set_low_frequency_trigger(enable);
     }

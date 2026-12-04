@@ -1776,12 +1776,9 @@ impl<'d, T: Instance, M: Mode> Pka<'d, T, M> {
     ///
     /// Some parts have such a PKA, meant for secure boot: the STM32H56x, as
     /// opposed to the STM32H57x.
-    #[cfg(any(pka_v1a, pka_n6))]
+    #[cfg(any(pka_v1a, pka_c5))]
     pub fn is_limited(&self) -> bool {
-        let lmf = T::regs().sr().read().lmf();
-        #[cfg(pka_v1a)]
-        let lmf = lmf == pac::pka::vals::Lmf::Limited;
-        lmf
+        T::regs().sr().read().lmf()
     }
 
     /// Zero out the PKA RAM (basic hygiene scrub).
@@ -1790,14 +1787,10 @@ impl<'d, T: Instance, M: Mode> Pka<'d, T, M> {
     /// operations that touch sensitive material (e.g. private keys) to avoid
     /// leaking intermediates from prior ops through PKA RAM.
     pub fn scrub(&mut self) {
-        #[cfg(any(pka_v1a, pka_v1b))]
+        #[cfg(any(pka_v1a, pka_v1b, pka_c5))]
         const PKA_RAM_WORDS: usize = 1334;
         #[cfg(pka_v1c)]
         const PKA_RAM_WORDS: usize = 894;
-        #[cfg(pka_n6)]
-        const PKA_RAM_WORDS: usize = 1334;
-        #[cfg(pka_c5)]
-        const PKA_RAM_WORDS: usize = 1334;
 
         let p = T::regs();
         for i in 0..PKA_RAM_WORDS {
@@ -1811,7 +1804,7 @@ impl<'d, T: Instance, M: Mode> Pka<'d, T, M> {
     fn set_mode(&mut self, mode: PkaMode) {
         let p = T::regs();
         p.cr().modify(|w| {
-            w.set_mode(mode as u8);
+            w.set_mode(pac::pka::vals::Mode::from_bits(mode as u8));
             w.set_procendie(false);
             w.set_ramerrie(false);
             w.set_addrerrie(false);

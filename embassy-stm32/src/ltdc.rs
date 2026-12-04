@@ -10,7 +10,7 @@ use core::task::Poll;
 use embassy_hal_internal::PeripheralType;
 use embassy_sync::waitqueue::AtomicWaker;
 use stm32_metapac::ltdc::regs::{Dccr, Isr};
-use stm32_metapac::ltdc::vals::{Bf1, Bf2, Cfuif, Clif, Crrif, Cterrif, Pf, Vbr};
+use stm32_metapac::ltdc::vals::{Bf1, Bf2, Pf};
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::interrupt::typelevel::Interrupt;
@@ -646,12 +646,12 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
     #[inline(always)]
     fn check_error_interrupt(&self, isr: Isr) -> Result<(), Error> {
         if isr.fuif() {
-            T::regs().icr().write(|w| w.set_cfuif(Cfuif::Clear));
+            T::regs().icr().write(|w| w.set_cfuif(true));
             return Err(Error::FifoUnderrun);
         }
 
         if isr.terrif() {
-            T::regs().icr().write(|w| w.set_cterrif(Cterrif::Clear));
+            T::regs().icr().write(|w| w.set_cterrif(true));
             return Err(Error::TransferError);
         }
 
@@ -668,7 +668,7 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
             }
 
             if isr.rrif() {
-                T::regs().icr().write(|w| w.set_crrif(Crrif::Clear));
+                T::regs().icr().write(|w| w.set_crrif(true));
                 return Poll::Ready(Ok(()));
             }
 
@@ -677,7 +677,7 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
 
             // configure a shadow reload for the next blanking period
             T::regs().srcr().write(|w| {
-                w.set_vbr(Vbr::Reload);
+                w.set_vbr(true);
             });
 
             Poll::Pending
@@ -710,7 +710,7 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
 
                 // configure a shadow reload for the next blanking period
                 T::regs().srcr().write(|w| {
-                    w.set_vbr(Vbr::Reload);
+                    w.set_vbr(true);
                 });
 
                 // need to check condition after register to avoid a race
@@ -754,13 +754,13 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
 
         poll_fn(|cx| {
             if T::regs().isr().read().lif() {
-                T::regs().icr().write(|w| w.set_clif(Clif::Clear));
+                T::regs().icr().write(|w| w.set_clif(true));
                 return Poll::Ready(());
             }
 
             LTDC_WAKER.register(cx.waker());
 
-            T::regs().icr().write(|w| w.set_clif(Clif::Clear));
+            T::regs().icr().write(|w| w.set_clif(true));
             T::regs().ier().modify(|w| w.set_lie(true));
 
             T::Interrupt::unpend();
@@ -777,9 +777,9 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
 
     fn clear_interrupt_flags() {
         T::regs().icr().write(|w| {
-            w.set_cfuif(Cfuif::Clear);
-            w.set_crrif(Crrif::Clear);
-            w.set_cterrif(Cterrif::Clear);
+            w.set_cfuif(true);
+            w.set_crrif(true);
+            w.set_cterrif(true);
         });
     }
 

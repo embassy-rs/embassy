@@ -79,11 +79,11 @@
 //!
 //! # Hardware revisions
 //!
-//! - **`saes_v1a`** (STM32H5, WBA5x/WBA6x, C5): ECB, CBC, CTR, GCM, GMAC and CCM.
-//! - **`saes_v1b`** (STM32U3, U5): ECB and CBC only. CTR is accepted by the
+//! - **`saes_v1a`** (STM32H5, WBA5x/WBA6x, C5, G5, U3): ECB, CBC, CTR, GCM, GMAC and CCM.
+//! - **`saes_v1b`** (STM32U5): ECB and CBC only. CTR is accepted by the
 //!   hardware but behaves as ECB, and the authenticated modes do not exist, so
 //!   [`start`](Saes::start) panics if given anything else.
-//! - **`saes_n6`** (STM32N6).
+//! - **`saes_n6`** (STM32N6, H7R/S).
 //!
 //! # RNG dependency
 //!
@@ -128,59 +128,39 @@ static SAES_WAKER: AtomicWaker = AtomicWaker::new();
 #[inline]
 fn set_chmod(p: pac::saes::Saes, bits: u8) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_chmod(pac::saes::vals::Chmod::from_bits(bits));
-        #[cfg(saes_n6)]
-        {
-            w.set_chmod(bits & 0x3);
-            w.set_chmod_1((bits >> 2) & 1 != 0);
-        }
     });
 }
 
 #[inline]
 fn set_mode(p: pac::saes::Saes, mode: u8) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_mode(pac::saes::vals::Mode::from_bits(mode));
-        #[cfg(saes_n6)]
-        w.set_mode(mode);
     });
 }
 
 #[inline]
 fn set_datatype(p: pac::saes::Saes, datatype: u8) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_datatype(pac::saes::vals::Datatype::from_bits(datatype));
-        #[cfg(saes_n6)]
-        w.set_datatype(datatype);
     });
 }
 
 #[inline]
 fn set_keysize(p: pac::saes::Saes, keysize: KeySize) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
-        {
-            let val = match keysize {
-                KeySize::Bits128 => pac::saes::vals::Keysize::Bits128,
-                KeySize::Bits256 => pac::saes::vals::Keysize::Bits256,
-            };
-            w.set_keysize(val);
-        }
-        #[cfg(saes_n6)]
-        w.set_keysize(keysize == KeySize::Bits256);
+        let val = match keysize {
+            KeySize::Bits128 => pac::saes::vals::Keysize::Bits128,
+            KeySize::Bits256 => pac::saes::vals::Keysize::Bits256,
+        };
+        w.set_keysize(val);
     });
 }
 
 #[inline]
 fn set_kmod(p: pac::saes::Saes, key_mode: KeyMode) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_kmod(pac::saes::vals::Kmod::from_bits(key_mode as u8));
-        #[cfg(saes_n6)]
-        w.set_kmod(key_mode as u8);
     });
 }
 
@@ -189,30 +169,21 @@ fn set_kmod(p: pac::saes::Saes, key_mode: KeyMode) {
 #[inline]
 fn set_gcmph(p: pac::saes::Saes, phase: u8) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_gcmph(pac::saes::vals::Gcmph::from_bits(phase));
-        #[cfg(saes_n6)]
-        w.set_gcmph(phase);
     });
 }
 
 #[inline]
 fn set_keysel(p: pac::saes::Saes, hw_key_src: HardwareKeySource) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_keysel(pac::saes::vals::Keysel::from_bits(hw_key_src as u8));
-        #[cfg(saes_n6)]
-        w.set_keysel(hw_key_src as u8);
     });
 }
 
 #[inline]
 fn set_kshareid(p: pac::saes::Saes, target: KeyShareTarget) {
     p.cr().modify(|w| {
-        #[cfg(not(saes_n6))]
         w.set_kshareid(pac::saes::vals::Kshareid::from_bits(target as u8));
-        #[cfg(saes_n6)]
-        w.set_kshareid(target as u8);
     });
 }
 
@@ -866,12 +837,7 @@ impl<'d, T: Instance, M: Mode> Saes<'d, T, M> {
         let p = T::regs();
 
         // Check for write error before starting
-        #[cfg(not(saes_n6))]
         if p.sr().read().wrerr() {
-            return Err(Error::WriteError);
-        }
-        #[cfg(saes_n6)]
-        if p.sr().read().wrerrf() {
             return Err(Error::WriteError);
         }
 

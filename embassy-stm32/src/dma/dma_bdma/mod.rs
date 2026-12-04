@@ -404,7 +404,7 @@ mod mdma_only {
                 Burst::Incr32 => vals::Burst::Incr32,
                 Burst::Incr64 => vals::Burst::Incr64,
                 Burst::Incr128 => vals::Burst::Incr128,
-                Burst::Incr256 => vals::Burst::Incr256,
+                Burst::Incr256 => panic!("MDMA bursts are at most 128 beats"),
             }
         }
     }
@@ -645,7 +645,7 @@ impl<'d> Channel<'d> {
 
                 ch.par().write_value(peri_addr as u32);
                 ch.mar().write_value(mem_addr as u32);
-                ch.ndtr().write(|w| w.set_ndt(mem_len as u16));
+                ch.ndtr().write(|w| w.set_ndt(mem_len as _));
                 ch.cr().write(|w| {
                     w.set_psize(peri_size.into());
                     w.set_msize(mem_size.into());

@@ -40,10 +40,11 @@ fn common_init<T: Instance>() {
         )
     }
 
-    #[cfg(any(stm32l4, stm32l5, stm32wb, stm32u0))]
+    // G0B1/G0C1 enable the USB supply at reset, G0B0 doesn't (RM0454 PWR_CR2).
+    #[cfg(any(stm32l4, stm32l5, stm32wb, stm32u0, stm32g0b0))]
     critical_section::with(|_| crate::pac::PWR.cr2().modify(|w| w.set_usv(true)));
 
-    #[cfg(pwr_h5)]
+    #[cfg(all(stm32h5, not(pwr_h50)))]
     critical_section::with(|_| crate::pac::PWR.usbscr().modify(|w| w.set_usb33sv(true)));
 
     #[cfg(stm32h7)]
@@ -142,8 +143,6 @@ fn common_init<T: Instance>() {
 
     #[cfg(stm32n6)]
     {
-        use crate::pac::pwr::vals::{Usb33rdy, Usb33sv};
-
         // "The following sequence must be done before using the USB HS PHYs: 1. If VDD33USB
         // is independent from VDD: a) Enable the USB33VM by setting USB33VMEN in PWR_SVMCR3.
         // b) Wait until USB33RDY is set [...] 2. Set USB33SV in PWR_SVMCR3 to remove the
@@ -152,9 +151,9 @@ fn common_init<T: Instance>() {
         critical_section::with(|_| crate::pac::PWR.svmcr3().modify(|w| w.set_usb33vmen(true)));
 
         // Wait for USB power to stabilize
-        while crate::pac::PWR.svmcr3().read().usb33rdy() != Usb33rdy::Ready {}
+        while !crate::pac::PWR.svmcr3().read().usb33rdy() {}
 
-        critical_section::with(|_| crate::pac::PWR.svmcr3().modify(|w| w.set_usb33sv(Usb33sv::Valid)));
+        critical_section::with(|_| crate::pac::PWR.svmcr3().modify(|w| w.set_usb33sv(true)));
     }
 
     // Bring the PHY up before the core. On the N6 this selects the reference clock
@@ -189,8 +188,7 @@ fn crs_sync_from<T: Instance>() {
     use crate::pac::CRS;
     use crate::pac::crs::vals::Syncsrc;
 
-    // 0b11 is not in the SVD, so the PAC calls it `_RESERVED_3`.
-    let other_port = Syncsrc::_RESERVED_3;
+    let other_port = Syncsrc::SyncIn3;
     // On H7 0b10 is the OTG_HS port, on H7RS it is the OTG_FS one.
     let hs_is_default = !cfg!(stm32h7rs);
     let src = if T::HIGH_SPEED == hs_is_default {

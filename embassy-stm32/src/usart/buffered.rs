@@ -19,6 +19,8 @@ use super::{
 use crate::atomic::AtomicModify;
 use crate::gpio::{AfType, Flex, Pull};
 use crate::interrupt::{self, InterruptExt};
+#[cfg(usart_v4)]
+use crate::pac::usart::vals;
 use crate::time::Hertz;
 
 /// Interrupt handler.
@@ -693,15 +695,15 @@ impl<'d> BufferedUart<'d> {
             #[cfg(usart_v4)]
             w.set_rxftie(true);
             #[cfg(usart_v4)]
-            w.set_txftcfg(config.tx_fifo_threshold);
+            w.set_txftcfg(vals::Txftcfg::from_bits(fifo_threshold(config.tx_fifo_threshold)));
             #[cfg(usart_v4)]
-            w.set_rxftcfg(
+            w.set_rxftcfg(vals::Rxftcfg::from_bits(fifo_threshold(
                 match config.eager_reads {
                     None | Some(0) => u8::MAX,
-                    Some(x) => x as u8,
+                    Some(x) => x.min(u8::MAX as usize) as u8,
                 }
                 .min(config.rx_fifo_threshold),
-            );
+            )));
         });
 
         // TODO support synchronous USART
@@ -1323,5 +1325,19 @@ impl<'d> embedded_hal_02::blocking::serial::Write<u8> for BufferedUart<'d> {
 
     fn bflush(&mut self) -> Result<(), Self::Error> {
         self.tx.blocking_flush()
+    }
+}
+
+/// Encode a FIFO threshold given in bytes as a `TXFTCFG`/`RXFTCFG` value: the largest of the
+/// 1/8, 1/4, 1/2, 3/4, 7/8 and 8/8 thresholds of the 8-byte FIFO that is at most `bytes`.
+#[cfg(usart_v4)]
+fn fifo_threshold(bytes: u8) -> u8 {
+    match bytes {
+        0..=1 => 0,
+        2..=3 => 1,
+        4..=5 => 2,
+        6 => 3,
+        7 => 4,
+        _ => 5,
     }
 }

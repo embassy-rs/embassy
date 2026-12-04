@@ -1166,7 +1166,7 @@ impl<'d, M: PeriMode, IM: MasterMode> I2c<'d, M, IM> {
     fn configure_secondary_address(&mut self, addr: u8) {
         self.info.regs.oar2().write(|reg| {
             reg.set_add2(addr);
-            reg.set_endual(i2c::vals::Endual::Dual);
+            reg.set_endual(true);
         });
     }
 
@@ -1182,7 +1182,7 @@ impl<'d, M: PeriMode, IM: MasterMode> I2c<'d, M, IM> {
     /// Disable secondary address when not needed
     fn disable_secondary_address(&mut self) {
         self.info.regs.oar2().write(|reg| {
-            reg.set_endual(i2c::vals::Endual::Single);
+            reg.set_endual(false);
         });
     }
 }
@@ -1507,7 +1507,7 @@ impl<'d, M: PeriMode> I2c<'d, M, MultiMaster> {
         } else if sr2.dualf() {
             // OA2 (secondary address) was matched
             let oar2 = info.regs.oar2().read();
-            if oar2.endual() != i2c::vals::Endual::Dual {
+            if !oar2.endual() {
                 return Err(Error::Bus); // Hardware inconsistency
             }
             Ok(Address::SevenBit(oar2.add2()))

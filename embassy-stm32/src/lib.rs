@@ -217,7 +217,7 @@ pub mod gfxmmu;
 pub mod gfxtim;
 #[cfg(gpu2d)]
 pub mod gpu2d;
-#[cfg(all(hash, not(stm32c5)))]
+#[cfg(hash)]
 pub mod hash;
 #[cfg(hrtim)]
 pub mod hrtim;
@@ -288,7 +288,9 @@ pub mod spdifrx;
 pub mod spi;
 #[cfg(all(stm32wl, not(feature = "_core-cm0p")))]
 pub mod subghz;
-#[cfg(any(tamp_g0, tamp_g4, tamp_h5, tamp_l5, tamp_u5, tamp_wba, tamp_wl, tamp_n6))]
+#[cfg(any(
+    tamp_g0, tamp_g4, tamp_g5, tamp_h5, tamp_l5, tamp_u3, tamp_u5, tamp_wba, tamp_wl, tamp_n6
+))]
 pub mod tamp;
 #[cfg(tsc)]
 pub mod tsc;
@@ -889,32 +891,23 @@ fn init_hw(config: Config) -> Peripherals {
 
         // The DBGMCU registers are on APB and need their bus clock (RM0091 6.4.7, RM0490 6.4.14,
         // RM0444 5.4.15, RM0377 7.3.13).
-        #[cfg(any(dbgmcu_f0, dbgmcu_c0, dbgmcu_g0, dbgmcu_l0))]
+        #[cfg(any(dbgmcu_f0, dbgmcu_g0, dbgmcu_l0))]
         rcc::enable_with_cs_no_refcount::<peripherals::DBGMCU>(cs);
 
         #[cfg(dbgmcu)]
         crate::pac::DBGMCU.cr().modify(|cr| {
-            #[cfg(any(dbgmcu_h5, dbgmcu_c5, dbgmcu_g5))]
+            #[cfg(not(any(dbgmcu_h7, dbgmcu_h7rm0399)))]
             {
-                cr.set_stop(config.enable_debug_during_sleep);
-                cr.set_standby(config.enable_debug_during_sleep);
-            }
-            #[cfg(any(
-                dbgmcu_f0, dbgmcu_c0, dbgmcu_g0, dbgmcu_u0, dbgmcu_u3, dbgmcu_u5, dbgmcu_wba, dbgmcu_l5
-            ))]
-            {
-                cr.set_dbg_stop(config.enable_debug_during_sleep);
-                cr.set_dbg_standby(config.enable_debug_during_sleep);
-            }
-            #[cfg(any(
-                dbgmcu_f1, dbgmcu_f2, dbgmcu_f3, dbgmcu_f4, dbgmcu_f7, dbgmcu_g4, dbgmcu_f7, dbgmcu_l0, dbgmcu_l1,
-                dbgmcu_l4, dbgmcu_wb, dbgmcu_wl, dbgmcu_n6
-            ))]
-            {
+                // These families can't stop the debug clock in Sleep, there is no DBG_SLEEP.
+                #[cfg(not(any(
+                    dbgmcu_f0, dbgmcu_g0, dbgmcu_g5, dbgmcu_h5, dbgmcu_l5, dbgmcu_u0, dbgmcu_u3, dbgmcu_u5, dbgmcu_wba
+                )))]
                 cr.set_dbg_sleep(config.enable_debug_during_sleep);
                 cr.set_dbg_stop(config.enable_debug_during_sleep);
                 cr.set_dbg_standby(config.enable_debug_during_sleep);
             }
+            #[cfg(dbgmcu_h7rs)]
+            cr.set_dbgcken(config.enable_debug_during_sleep);
             #[cfg(any(dbgmcu_h7, dbgmcu_h7rm0399))]
             {
                 cr.set_d1dbgcken(config.enable_debug_during_sleep);
@@ -928,30 +921,20 @@ fn init_hw(config: Config) -> Peripherals {
         // Only ever set, so a freeze set by a debugger is kept.
         #[cfg(dbgmcu)]
         if config.freeze_iwdg_when_halted {
-            #[cfg(any(dbgmcu_c0, dbgmcu_f3, dbgmcu_f4, dbgmcu_f7, dbgmcu_g0, dbgmcu_l0))]
+            #[cfg(any(
+                dbgmcu_f0, dbgmcu_f3, dbgmcu_f4, dbgmcu_f7, dbgmcu_g0, dbgmcu_g5, dbgmcu_l0, dbgmcu_l1, dbgmcu_u0
+            ))]
             crate::pac::DBGMCU.apb1fzr().modify(|w| w.set_iwdg(true));
-            #[cfg(any(dbgmcu_f0, dbgmcu_f2))]
-            crate::pac::DBGMCU.apb1_fz().modify(|w| w.set_iwdg(true));
+            #[cfg(any(dbgmcu_c5, dbgmcu_g4, dbgmcu_h5, dbgmcu_u3, dbgmcu_u5, dbgmcu_wba, dbgmcu_wba2))]
+            crate::pac::DBGMCU.apb1lfzr().modify(|w| w.set_iwdg(true));
+            #[cfg(any(dbgmcu_l4, dbgmcu_l5, dbgmcu_wb))]
+            crate::pac::DBGMCU.apb1fzr1().modify(|w| w.set_iwdg(true));
             #[cfg(dbgmcu_f1)]
             crate::pac::DBGMCU.cr().modify(|w| w.set_iwdg(true));
-            #[cfg(dbgmcu_g4)]
-            crate::pac::DBGMCU.apb1lfzr().modify(|w| w.set_iwdg(true));
-            #[cfg(dbgmcu_h5)]
-            crate::pac::DBGMCU.apb1lfzr().modify(|w| w.set_iwdg_stop(true));
-            #[cfg(dbgmcu_c5)]
-            crate::pac::DBGMCU.dbgmcu_apb1lfzr().modify(|w| w.set_iwdg_stop(true));
             #[cfg(any(dbgmcu_h7, dbgmcu_h7rm0399))]
             crate::pac::DBGMCU.apb4fzr1().modify(|w| w.set_iwdg1(true));
-            #[cfg(dbgmcu_l1)]
-            crate::pac::DBGMCU.apb1_fz().modify(|w| w.set_dbg_iwdg_stop(true));
-            #[cfg(any(dbgmcu_l4, dbgmcu_l5, dbgmcu_wb, dbgmcu_wl))]
-            crate::pac::DBGMCU.apb1fzr1().modify(|w| w.set_iwdg(true));
-            #[cfg(dbgmcu_n6)]
-            crate::pac::DBGMCU.apb4fz1().modify(|w| w.set_dbg_iwdg_stop(true));
-            #[cfg(dbgmcu_u0)]
-            crate::pac::DBGMCU.apb1fzr().modify(|w| w.set_dbg_iwdg_stop(true));
-            #[cfg(any(dbgmcu_u3, dbgmcu_u5, dbgmcu_wba))]
-            crate::pac::DBGMCU.apb1lfzr().modify(|w| w.set_dbg_iwdg_stop(true));
+            #[cfg(any(dbgmcu_h7rs, dbgmcu_n6))]
+            crate::pac::DBGMCU.apb4fzr().modify(|w| w.set_iwdg(true));
         }
 
         #[cfg(any(stm32h7rs))]
@@ -1023,59 +1006,59 @@ fn init_hw(config: Config) -> Peripherals {
                 w.set_sram1pds(
                     0,
                     if sram.sram1_page0 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram1pds(
                     1,
                     if sram.sram1_page1 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram1pds(
                     2,
                     if sram.sram1_page2 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram1pds(
                     3,
                     if sram.sram1_page3 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram2pds1(if sram.sram2 {
-                    vals::Srampds::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Srampds::PoweredOn
+                    vals::Pds::Retained
                 });
                 w.set_sram1pds567(if sram.sram1_pages567 {
-                    vals::Sram1pds567::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Sram1pds567::PoweredOn
+                    vals::Pds::Retained
                 });
                 w.set_icrampds(if sram.icache_sram {
-                    vals::Icrampds::NotRetained
+                    vals::Pds::Lost
                 } else {
-                    vals::Icrampds::Retained
+                    vals::Pds::Retained
                 });
                 w.set_prampds(if sram.otg_sram {
-                    vals::Srampds::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Srampds::PoweredOn
+                    vals::Pds::Retained
                 });
                 w.set_pkarampds(if sram.pka_sram {
-                    vals::Srampds::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Srampds::PoweredOn
+                    vals::Pds::Retained
                 });
             });
         }
@@ -1128,14 +1111,16 @@ fn init_hw(config: Config) -> Peripherals {
         crate::pac::SYSCFG
             .cfgr1()
             .modify(|w| w.set_boosten(config.enable_analog_switch_booster));
-        #[cfg(stm32h7rs)]
+        #[cfg(any(stm32h7rs, all(stm32h7, not(pwr_h7rm0455))))]
         crate::pac::SYSCFG
             .pmcr()
             .modify(|w| w.set_boosten(config.enable_analog_switch_booster));
-        #[cfg(stm32h7)]
-        crate::pac::SYSCFG
-            .pmcr()
-            .modify(|w| w.set_booste(config.enable_analog_switch_booster));
+        // H7A3/B3/B0 have the booster in PWR, like H5 (RM0455 PWR_CR1).
+        #[cfg(pwr_h7rm0455)]
+        crate::pac::PWR.cr1().modify(|w| {
+            w.set_avd_ready(config.enable_analog_switch_booster);
+            w.set_booste(config.enable_analog_switch_booster);
+        });
         #[cfg(stm32h5)]
         crate::pac::PWR.pmcr().modify(|w| {
             w.set_avd_ready(config.enable_analog_switch_booster);

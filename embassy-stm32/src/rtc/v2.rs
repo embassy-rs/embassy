@@ -1,4 +1,4 @@
-use stm32_metapac::rtc::vals::{Osel, Pol};
+use stm32_metapac::rtc::vals::{Key, Osel, Pol};
 
 use super::SealedInstance;
 use crate::pac::rtc::Rtc;
@@ -23,9 +23,6 @@ impl super::Rtc<'_> {
             });
         });
 
-        #[cfg(rtc_v2_f2)]
-        let fmt_24h = false;
-        #[cfg(not(rtc_v2_f2))]
         let fmt_24h = stm32_metapac::rtc::vals::Fmt::TwentyFourHour;
 
         // The hour format and the prescalers can only be written in init mode. Leaving init mode
@@ -73,10 +70,10 @@ impl super::Rtc<'_> {
             rtc.calr().write(|w| {
                 match period {
                     super::RtcCalibrationCyclePeriod::Seconds8 => {
-                        w.set_calw8(stm32_metapac::rtc::vals::Calw8::EightSecond);
+                        w.set_calw8(true);
                     }
                     super::RtcCalibrationCyclePeriod::Seconds16 => {
-                        w.set_calw16(stm32_metapac::rtc::vals::Calw16::SixteenSecond);
+                        w.set_calw16(true);
                     }
                     super::RtcCalibrationCyclePeriod::Seconds32 => {
                         // Set neither `calw8` nor `calw16` to use 32 seconds
@@ -96,7 +93,7 @@ impl super::Rtc<'_> {
                     // When the offset is positive (0 to 512), the opposite of
                     // the offset (512 - offset) is masked, i.e. for the
                     // maximum offset (512), 0 pulses are masked.
-                    w.set_calp(stm32_metapac::rtc::vals::Calp::IncreaseFreq);
+                    w.set_calp(true);
                     w.set_calm(512 - clock_drift as u16);
                 } else {
                     // Minimum (about -510.7) rounds to -511.
@@ -105,7 +102,7 @@ impl super::Rtc<'_> {
                     // When the offset is negative or zero (-511 to 0),
                     // the absolute offset is masked, i.e. for the minimum
                     // offset (-511), 511 pulses are masked.
-                    w.set_calp(stm32_metapac::rtc::vals::Calp::NoChange);
+                    w.set_calp(false);
                     w.set_calm((clock_drift * -1.0) as u16);
                 }
             });
@@ -119,8 +116,8 @@ impl super::Rtc<'_> {
         let r = RTC::regs();
         // Disable write protection.
         // This is safe, as we're only writin the correct and expected values.
-        r.wpr().write(|w| w.set_key(0xca));
-        r.wpr().write(|w| w.set_key(0x53));
+        r.wpr().write(|w| w.set_key(Key::Deactivate1));
+        r.wpr().write(|w| w.set_key(Key::Deactivate2));
 
         // true if initf bit indicates RTC peripheral is in init mode
         if init_mode && !r.isr().read().initf() {
@@ -138,8 +135,7 @@ impl super::Rtc<'_> {
         }
 
         // Re-enable write protection.
-        // This is safe, as the field accepts the full range of 8-bit values.
-        r.wpr().write(|w| w.set_key(0xff));
+        r.wpr().write(|w| w.set_key(Key::Activate));
         result
     }
 }

@@ -73,19 +73,19 @@ impl Default for RngConfig {
         let rng_config3;
         let clkdiv;
 
+        // Configuration C of the reference manuals.
+        rng_config1 = pac::rng::vals::RngConfig1::ConfigC;
+        rng_config2 = pac::rng::vals::RngConfig2::ConfigBC;
+
         #[cfg(rng_v4)]
         {
-            rng_config1 = pac::rng::vals::RngConfig1::ConfigAC;
-            rng_config2 = pac::rng::vals::RngConfig2::Recommended;
-            rng_config3 = pac::rng::vals::RngConfig3::Recommended;
+            rng_config3 = pac::rng::vals::RngConfig3::ConfigBC;
             clkdiv = pac::rng::vals::Clkdiv::Div32;
         }
 
         #[cfg(not(rng_v4))]
         {
-            rng_config1 = pac::rng::vals::RngConfig1::ConfigA;
-            rng_config2 = pac::rng::vals::RngConfig2::ConfigAB;
-            rng_config3 = pac::rng::vals::RngConfig3::ConfigA;
+            rng_config3 = pac::rng::vals::RngConfig3::ConfigC;
             clkdiv = pac::rng::vals::Clkdiv::NoDiv;
         }
 
@@ -101,23 +101,6 @@ impl Default for RngConfig {
             config_lock: false,
             health_test_config: HealthTestConfig::Recommended,
         }
-    }
-}
-
-/// WBA-specific health test configuration values for RNG
-#[derive(Clone, Copy)]
-#[allow(dead_code)]
-enum Htcfg {
-    /// WBA-specific health test configuration (0x0000AAC7)
-    /// Corresponds to configuration A, B, and C thresholds as recommended in the reference manual
-    WbaRecommended = 0x0000_AAC7,
-}
-
-impl Htcfg {
-    /// Convert to the raw u32 value for register access
-    #[allow(dead_code)]
-    fn value(self) -> u32 {
-        self as u32
     }
 }
 
@@ -374,28 +357,30 @@ impl<'d, M: Mode> Rng<'d, M> {
         // Set health test configuration values
         match config.health_test_config {
             HealthTestConfig::Recommended => {
-                #[cfg(not(any(rng_wba6, rng_v4)))]
+                #[cfg(rng_v2)]
                 {
+                    // The recommended value differs per chip line (RM0438, RM0455, RM0453, RM0432, RM0468).
+                    #[cfg(stm32l5)]
+                    const HTCFG: u32 = 0xA2B3;
+                    #[cfg(rcc_h7ab)]
+                    const HTCFG: u32 = 0x72AC;
+                    #[cfg(not(any(stm32l5, rcc_h7ab)))]
+                    const HTCFG: u32 = 0xAA74;
                     // magic number must be written immediately before every read or write access to HTCR
                     self.regs().htcr().write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Magic));
-                    // write recommended value according to reference manual
                     // note: HTCR can only be written during conditioning
                     self.regs()
                         .htcr()
-                        .write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Recommended));
+                        .write(|w| w.set_htcfg(pac::rng::vals::Htcfg::from_bits(HTCFG)));
                 }
-                #[cfg(rng_wba6)]
-                {
-                    // For WBA6, set RNG_HTCR0 to the recommended value for configurations A, B, and C
-                    // This value corresponds to the health test thresholds specified in the reference manual
-                    self.regs().htcr(0).write(|w| w.0 = Htcfg::WbaRecommended.value());
-                }
-                #[cfg(rng_v4)]
-                {
-                    self.regs()
-                        .htcr(0)
-                        .write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Recommended));
-                }
+                #[cfg(rng_v3)]
+                self.regs()
+                    .htcr()
+                    .write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Recommended));
+                #[cfg(any(rng_wba6, rng_v4))]
+                self.regs()
+                    .htcr(0)
+                    .write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Recommended));
             }
             HealthTestConfig::KeepCurrent => {}
         }

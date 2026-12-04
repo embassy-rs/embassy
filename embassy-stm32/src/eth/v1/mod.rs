@@ -25,9 +25,7 @@ use crate::interrupt::InterruptExt;
 use crate::pac::AFIO;
 #[cfg(any(eth_v1b, eth_v1c))]
 use crate::pac::SYSCFG;
-#[cfg(any(eth_v1b, eth_v1c))]
-use crate::pac::eth::vals::Ipco;
-use crate::pac::eth::vals::{Apcs, Dm, DmaomrSr, Fes, Ftf, Ifg, Pbl, Rpd, Rps, Rsf, St, Tps, Tsf};
+use crate::pac::eth::vals::{Dm, Fes, Ifg, Pbl, Rps, Rsf, Tps, Tsf};
 use crate::pac::{ETH, RCC};
 use crate::rcc::MaybeWakeGuard;
 
@@ -284,18 +282,18 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
             // Strip padding and FCS from received frames.
             #[cfg(any(eth_v1b, eth_v1c))]
             {
-                w.set_apcs(Apcs::Strip);
+                w.set_apcs(true);
                 w.set_cstf(true);
             }
             // This MAC has no CSTF. Rather than have the FCS stripped off some frames and
             // not others, leave stripping off entirely and take the FCS off the length in
             // software, in `RDesRing::pop_packet`.
             #[cfg(eth_v1a)]
-            w.set_apcs(Apcs::Disabled);
+            w.set_apcs(false);
             w.set_fes(Fes::Fes100); // fast ethernet speed
             w.set_dm(Dm::FullDuplex); // full duplex
             #[cfg(any(eth_v1b, eth_v1c))]
-            w.set_ipco(Ipco::Offload); // === Enable IPv4/TCP/UDP checksum offload ===
+            w.set_ipco(true); // === Enable IPv4/TCP/UDP checksum offload ===
             // TODO: Carrier sense ? ECRSFD
         });
 
@@ -364,12 +362,12 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
             w.set_te(true);
         });
         dma.dmaomr().modify(|w| {
-            w.set_ftf(Ftf::Flush); // flush transmit fifo (queue)
-            w.set_st(St::Started); // start transmitting channel
-            w.set_sr(DmaomrSr::Started); // start receiving channel
+            w.set_ftf(true); // flush transmit fifo (queue)
+            w.set_st(true); // start transmitting channel
+            w.set_sr(true); // start receiving channel
         });
 
-        ETH.ethernet_dma().dmarpdr().write(|w| w.set_rpd(Rpd::Poll));
+        ETH.ethernet_dma().dmarpdr().write(|w| w.set_rpd(0));
 
         // Enable interrupts
         dma.dmaier().modify(|w| {
@@ -444,7 +442,7 @@ impl<'d, T: Instance, P: Phy> Drop for Ethernet<'d, T, P> {
 
         // Disable the TX DMA and wait for any previous transmissions to be completed.
         // The DMA stops only after the frame in progress has been sent.
-        dma.dmaomr().modify(|w| w.set_st(St::Stopped));
+        dma.dmaomr().modify(|w| w.set_st(false));
         if !crate::eth::wait_for(
             || dma.dmasr().read().tps() == Tps::Stopped,
             crate::eth::DMA_STOP_TIMEOUT_US,
@@ -461,7 +459,7 @@ impl<'d, T: Instance, P: Phy> Drop for Ethernet<'d, T, P> {
 
         // Stop the RX DMA. Frames still queued are discarded, and waiting for them to drain
         // would never finish when the RX ring is full and the DMA is suspended.
-        dma.dmaomr().modify(|w| w.set_sr(DmaomrSr::Stopped));
+        dma.dmaomr().modify(|w| w.set_sr(false));
         if !crate::eth::wait_for(
             || dma.dmasr().read().rps() == Rps::Stopped,
             crate::eth::DMA_STOP_TIMEOUT_US,

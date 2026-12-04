@@ -125,7 +125,7 @@ pub(crate) fn start_wakeup_alarm(cs: CriticalSection, requested_duration: Durati
 
         #[cfg(rtc_v3)]
         {
-            regs.scr().write(|w| w.set_cwutf(crate::pac::rtc::vals::Calrf::Clear));
+            regs.scr().write(|w| w.set_cwutf(true));
             while !regs.icsr().read().wutwf() {}
         }
 
@@ -156,7 +156,7 @@ pub(crate) fn stop_wakeup_alarm(cs: CriticalSection) -> Option<Instant> {
             #[cfg(rtc_v2)]
             regs.isr().modify(|w| w.set_wutf(false));
             #[cfg(rtc_v3)]
-            regs.scr().write(|w| w.set_cwutf(crate::pac::rtc::vals::Calrf::Clear));
+            regs.scr().write(|w| w.set_cwutf(true));
 
             // Check RM for EXTI and/or NVIC section, "Event event input mapping" or "EXTI interrupt/event mapping" or something similar,
             // there is a table for every "Event input" / "EXTI Line".

@@ -1,7 +1,7 @@
 use embassy_hal_internal::Peri;
 pub(crate) use regs::{Macmiiar as AddressRegister, Macmiidr as DataRegister};
 use stm32_metapac::eth::regs;
-use stm32_metapac::eth::vals::{Cr, MbProgress, Mw};
+use stm32_metapac::eth::vals::{Cr, Mw};
 
 use super::{Instance, StationManagement};
 use crate::eth::{Error, MDCPin, MDIOPin, wait_for};
@@ -67,7 +67,7 @@ impl<'d, T: Instance> Sma<'d, T> {
 
 fn wait_for_idle<T: Instance>() -> Result<(), Error> {
     let (address, _) = T::regs();
-    if wait_for(|| address.read().mb() != MbProgress::Busy, 1_000) {
+    if wait_for(|| !address.read().mb(), 1_000) {
         Ok(())
     } else {
         Err(Error::MdioTimeout)
@@ -84,7 +84,7 @@ impl<T: Instance> StationManagement for Sma<'_, T> {
             w.set_mr(reg);
             w.set_mw(Mw::Read); // read operation
             w.set_cr(self.clock_range);
-            w.set_mb(MbProgress::Busy); // indicate that operation is in progress
+            w.set_mb(true); // indicate that operation is in progress
         });
         wait_for_idle::<T>()?;
         Ok(macmiidr.read().md())
@@ -100,7 +100,7 @@ impl<T: Instance> StationManagement for Sma<'_, T> {
             w.set_mr(reg);
             w.set_mw(Mw::Write); // write
             w.set_cr(self.clock_range);
-            w.set_mb(MbProgress::Busy);
+            w.set_mb(true);
         });
         wait_for_idle::<T>()
     }

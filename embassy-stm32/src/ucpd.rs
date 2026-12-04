@@ -31,7 +31,7 @@ use embassy_sync::waitqueue::AtomicWaker;
 use crate::atomic::{AtomicClear, AtomicModify};
 use crate::dma::{ChannelAndRequest, Transfer, TransferOptions};
 use crate::interrupt::typelevel::Interrupt;
-use crate::pac::ucpd::vals::{Anamode, Ccenable, PscUsbpdclk, Txmode};
+use crate::pac::ucpd::vals::{Anamode, Anasubmode, Ccenable, PscUsbpdclk, Txmode};
 pub use crate::pac::ucpd::vals::{Phyccsel as CcSel, Rxordset, TypecVstateCc as CcVState};
 use crate::rcc::{self, RccPeripheral};
 use crate::{Peri, interrupt};
@@ -330,10 +330,10 @@ impl<'d, T: Instance> CcPhy<'d, T> {
                 Anamode::Source
             });
             w.set_anasubmode(match cc_pull {
-                CcPull::SourceDefaultUsb => 1,
-                CcPull::Source1_5A => 2,
-                CcPull::Source3_0A => 3,
-                _ => 0,
+                CcPull::SourceDefaultUsb => Anasubmode::RpDefaultUsb,
+                CcPull::Source1_5A => Anasubmode::Rp1_5a,
+                CcPull::Source3_0A => Anasubmode::Rp3_0a,
+                _ => Anasubmode::Disable,
             });
             w.set_ccenable(if cc_pull == CcPull::Disabled {
                 Ccenable::Disabled

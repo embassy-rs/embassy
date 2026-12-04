@@ -5,8 +5,6 @@ use stm32_metapac::rcc::vals::Xspisel;
 
 use crate::pac;
 #[cfg(stm32h7rs)]
-use crate::pac::flash::regs::Optkeyr;
-#[cfg(stm32h7rs)]
 pub use crate::pac::rcc::vals::Plldivst as PllDivSt;
 pub use crate::pac::rcc::vals::{
     Hsidiv as HSIPrescaler, Plldiv as PllDiv, Pllm as PllPreDiv, Plln as PllMul, Pllsrc as PllSource, Sw as Sysclk,
@@ -414,7 +412,7 @@ pub(crate) unsafe fn init(config: Config) {
     while !PWR.sr1().read().actvosrdy() {}
 
     // Configure voltage scale.
-    #[cfg(any(pwr_h5, pwr_h50))]
+    #[cfg(stm32h5)]
     {
         PWR.voscr().modify(|w| {
             w.set_vos(match config.voltage_scale {
@@ -454,7 +452,7 @@ pub(crate) unsafe fn init(config: Config) {
                 while !PWR.d3cr().read().vosrdy() {}
 
                 // Then enable overdrive.
-                critical_section::with(|_| pac::SYSCFG.pwrcr().modify(|w| w.set_oden(1)));
+                critical_section::with(|_| pac::SYSCFG.pwrcr().modify(|w| w.set_oden(true)));
                 while !PWR.d3cr().read().vosrdy() {}
             }
             _ => {
@@ -562,6 +560,7 @@ pub(crate) unsafe fn init(config: Config) {
         Sysclk::Hse => unwrap!(hse),
         Sysclk::Csi => unwrap!(csi),
         Sysclk::Pll1P => unwrap!(pll1.p),
+        #[allow(unreachable_patterns)]
         _ => unreachable!(),
     };
 
@@ -744,11 +743,10 @@ pub(crate) unsafe fn init(config: Config) {
         critical_section::with(|_| {
             pac::SYSCFG.cccsr().modify(|w| {
                 w.set_en(true);
-                w.set_cs(false);
-                w.set_hslv(false);
+                w.set_cs(pac::syscfg::vals::Cs::Cell);
             })
         });
-        while !pac::SYSCFG.cccsr().read().rdy() {}
+        while !pac::SYSCFG.cccsr().read().ready() {}
     }
     #[cfg(any(stm32h7rs))]
     if csi.is_some() {
@@ -766,13 +764,13 @@ pub(crate) unsafe fn init(config: Config) {
         let original_lock_state = FLASH.optcr().read().optlock();
         let original_opt_pg_state = FLASH.optcr().read().pg_opt();
         if original_lock_state {
-            FLASH.optkeyr().write_value(Optkeyr(0x08192A3B));
-            FLASH.optkeyr().write_value(Optkeyr(0x4C5D6E7F));
+            FLASH.optkeyr().write_value(0x08192A3B);
+            FLASH.optkeyr().write_value(0x4C5D6E7F);
         }
         if !original_opt_pg_state {
             // Enable write access to the option bits.
             FLASH.optcr().modify(|w| w.set_pg_opt(true));
-            while FLASH.sr().read().busy() {}
+            while FLASH.sr().read().bsy() {}
         }
 
         // Set the HSLV option bits to enable HSLV mode configuration for all
@@ -783,7 +781,7 @@ pub(crate) unsafe fn init(config: Config) {
             w.set_octo2_hslv(true);
             w.set_vddio_hslv(true);
         });
-        while FLASH.sr().read().busy() {}
+        while FLASH.sr().read().bsy() {}
 
         // Restore the original state of the optlock and pg_opt bits. This is
         // effectively a no-op if no state change was originally required.
@@ -791,7 +789,7 @@ pub(crate) unsafe fn init(config: Config) {
             w.set_pg_opt(original_opt_pg_state);
             w.set_optlock(original_lock_state);
         });
-        while FLASH.sr().read().busy() {}
+        while FLASH.sr().read().bsy() {}
 
         // Configure the HSLV mode domains and I/O compensation cells.
         pac::SYSCFG.cccsr().modify(|w| {
@@ -801,9 +799,9 @@ pub(crate) unsafe fn init(config: Config) {
 
             // Enable the compensation cells, using automatic compensation at
             // first. Note that an errata applies, which is handled below.
-            w.set_octo1_comp_codesel(false);
-            w.set_octo2_comp_codesel(false);
-            w.set_comp_codesel(false);
+            w.set_octo1_comp_codesel(pac::syscfg::vals::Cs::Cell);
+            w.set_octo2_comp_codesel(pac::syscfg::vals::Cs::Cell);
+            w.set_comp_codesel(pac::syscfg::vals::Cs::Cell);
 
             w.set_octo1_comp_en(config.comp_xspi1);
             w.set_octo2_comp_en(config.comp_xspi2);
@@ -920,7 +918,6 @@ pub(crate) unsafe fn init(config: Config) {
         clk48mohci: None, // TODO
         #[cfg(stm32h7rs)]
         usb: Some(Hertz(48_000_000)),
-        #[cfg(stm32h5)]
         hse_div_rtcpre: None, // TODO
     );
 }
@@ -955,7 +952,7 @@ fn disable_pll(num: usize) {
     #[cfg(any(stm32h7, stm32h7rs))]
     RCC.pllckselr().write(|w| w.set_divm(num, PllPreDiv::from_bits(0)));
     #[cfg(stm32h5)]
-    RCC.pllcfgr(num).write(|w| w.set_divm(PllPreDiv::from_bits(0)));
+    RCC.pllcfgr(num).write(|w| w.set_pllm(PllPreDiv::from_bits(0)));
 }
 
 fn init_pll(num: usize, config: Pll, input: &PllInput) -> PllOutput {
@@ -1018,7 +1015,7 @@ fn init_pll(num: usize, config: Pll, input: &PllInput) -> PllOutput {
         RCC.pllfracr(num).modify(|w| w.set_pllfracn(config.fracn.unwrap_or(0)));
         RCC.pllcfgr(num).write(|w| {
             w.set_pllsrc(config.source);
-            w.set_divm(config.prediv);
+            w.set_pllm(config.prediv);
             w.set_pllvcosel(vco_range);
             w.set_pllrge(ref_range);
             w.set_pllfracen(config.fracn.is_some());
@@ -1433,8 +1430,8 @@ pub fn set_and_enable_comp_vals(cv: &CompVals) {
     });
     pac::SYSCFG.cccsr().modify(|w| {
         // Switch to use the constant, manual compensation values.
-        w.set_octo1_comp_codesel(true);
-        w.set_octo2_comp_codesel(true);
-        w.set_comp_codesel(true);
+        w.set_octo1_comp_codesel(pac::syscfg::vals::Cs::Software);
+        w.set_octo2_comp_codesel(pac::syscfg::vals::Cs::Software);
+        w.set_comp_codesel(pac::syscfg::vals::Cs::Software);
     });
 }

@@ -264,9 +264,9 @@ pub(super) fn ecc_double_error() -> bool {
     {
         let eccr = pac::FLASH.eccr().read();
         // ECCD2: double error in the upper double-word of a 128-bit read (single-bank mode).
-        #[cfg(any(flash_v4_l4p, flash_v4_l5, flash_v4_g4c2, flash_v4_g4c3, flash_v4_g4c4))]
+        #[cfg(any(flash_v4_l4p, flash_v4_l5, flash_v4_g4c3))]
         let eccd2 = eccr.eccd2();
-        #[cfg(not(any(flash_v4_l4p, flash_v4_l5, flash_v4_g4c2, flash_v4_g4c3, flash_v4_g4c4)))]
+        #[cfg(not(any(flash_v4_l4p, flash_v4_l5, flash_v4_g4c3)))]
         let eccd2 = false;
         // G0 reports bank 2 errors in ECCR2.
         #[cfg(all(any(flash_v4_g0x0, flash_v4_g0x1), flash_dual_bank))]

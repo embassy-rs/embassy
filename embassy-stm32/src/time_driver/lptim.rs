@@ -11,17 +11,15 @@ use critical_section::{CriticalSection, Mutex};
 use embassy_time_driver::{Driver, TICK_HZ};
 use embassy_time_queue_utils::Queue;
 use stm32_metapac::lptim::Lptim;
-#[cfg(lptim_v2b)]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 use stm32_metapac::lptim::regs::Dier;
-#[cfg(not(lptim_v2a))]
 use stm32_metapac::lptim::regs::Icr;
-#[cfg(lptim_v2a)]
-use stm32_metapac::lptim::regs::{DierAdv as Dier, IcrAdv as Icr};
 
 use super::AlarmState;
 use crate::_generated::time_driver_clock;
 use crate::interrupt::typelevel::Interrupt;
-use crate::lptim::{SealedInstance, vals};
+use crate::lptim::SealedInstance;
+use crate::pac::lptim::vals;
 use crate::rcc;
 use crate::rcc::SealedRccPeripheral;
 
@@ -35,10 +33,8 @@ fn regs_lptim() -> Lptim {
     T::regs()
 }
 
-// LPTIM v2a/v2b (STM32WBA, STM32U5, STM32U3, STM32H5, STM32U0, STM32C5) renames the interrupt
-// enable register from IER to DIER and uses IcrAdv/DierAdv register types
-// instead of Icr/Ier. The compare register also changes from a single `cmp()`
-// to an indexed `ccr(n)`.
+// LPTIM v2a/v2b renames the interrupt enable register from IER to DIER. The compare
+// register also changes from a single `cmp()` to an indexed `ccr(n)`.
 
 /// Check if the compare-capture interrupt is enabled for channel `n`.
 fn ier_ccie(r: Lptim, n: usize) -> bool {

@@ -971,7 +971,7 @@ fn configure_encode<T: Instance>(cfg: &EncodeConfig) {
         w.set_hdr(false);
         w.set_nf(nf);
         w.set_ns(ns);
-        w.set_colorspace(colspace);
+        w.set_colorspace(pac::jpeg::vals::Colorspace::from_bits(colspace));
         w.set_ysize(cfg.height);
     });
     regs.jpeg_confr2().write(|w| w.set_nmcu(nmcu));
@@ -983,7 +983,7 @@ fn configure_encode<T: Instance>(cfg: &EncodeConfig) {
         (ColorSpace::YCbCr, ChromaSubsampling::S422) => (2, 1, 1),
         (ColorSpace::YCbCr, ChromaSubsampling::S420) => (2, 2, 3),
     };
-    regs.jpeg_confr4().write(|w| {
+    regs.jpeg_confrx(0).write(|w| {
         w.set_hsf(hsf_y);
         w.set_vsf(vsf_y);
         w.set_nb(nb_y);
@@ -994,7 +994,7 @@ fn configure_encode<T: Instance>(cfg: &EncodeConfig) {
 
     if matches!(cfg.color_space, ColorSpace::YCbCr) {
         // CONFR5/6 = chroma components, share quant table 1, Huffman tables 1.
-        for confr_set in [|w: &mut pac::jpeg::regs::JpegConfr5| {
+        for confr_set in [|w: &mut pac::jpeg::regs::JpegConfrx| {
             w.set_hsf(1);
             w.set_vsf(1);
             w.set_nb(0);
@@ -1002,9 +1002,9 @@ fn configure_encode<T: Instance>(cfg: &EncodeConfig) {
             w.set_ha(true);
             w.set_hd(true);
         }] {
-            regs.jpeg_confr5().write(confr_set);
+            regs.jpeg_confrx(1).write(confr_set);
         }
-        regs.jpeg_confr6().write(|w| {
+        regs.jpeg_confrx(2).write(|w| {
             w.set_hsf(1);
             w.set_vsf(1);
             w.set_nb(0);
@@ -1034,7 +1034,7 @@ fn read_decode_info<T: Instance>() -> Result<DecodeInfo, Error> {
     let width = regs.jpeg_confr3().read().xsize();
 
     // Determine subsampling from CONFR4 sampling factors.
-    let confr4 = regs.jpeg_confr4().read();
+    let confr4 = regs.jpeg_confrx(0).read();
     let subsampling = match (confr4.hsf(), confr4.vsf()) {
         (1, 1) => ChromaSubsampling::S444,
         (2, 1) => ChromaSubsampling::S422,

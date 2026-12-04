@@ -48,7 +48,7 @@ async fn main(_spawner: Spawner) {
     let mut config = config();
     config.rcc.ls = LsConfig::default_lse();
     config.rcc.hsi_keron = true;
-    config.rcc.mux.lptim1sel = mux::Lptim1sel::Hsi;
+    config.rcc.mux.lptim1sel = mux::Lptimsel::Hsi;
     config.rcc.mux.lptim2sel = mux::Lptim2sel::Hsi;
     config.rcc.mux.spi3sel = mux::Spi3sel::Hsi;
 

@@ -417,10 +417,11 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
 
     #[cfg(octospim_v1)]
     fn configure_octospim_data_group(physical_group: u8, data_src: u8) {
+        let data_src = crate::pac::octospim::vals::Iosrc::from_bits(data_src);
         let use_high_group = Self::octospim_uses_high_group(physical_group);
 
         if Self::octospim_uses_p2(physical_group) {
-            T::OCTOSPIM_REGS.p2cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(1).modify(|w| {
                 if use_high_group {
                     w.set_iohen(true);
                     w.set_iohsrc(data_src);
@@ -436,7 +437,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
                 }
             });
             //Make sure that no other pins share the same configuration
-            T::OCTOSPIM_REGS.p1cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(0).modify(|w| {
                 if w.iohsrc() == data_src {
                     w.set_iohen(false);
                 }
@@ -445,7 +446,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
                 }
             });
         } else {
-            T::OCTOSPIM_REGS.p1cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(0).modify(|w| {
                 if use_high_group {
                     w.set_iohen(true);
                     w.set_iohsrc(data_src);
@@ -461,7 +462,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
                 }
             });
             //Make sure that no other pins share the same configuration
-            T::OCTOSPIM_REGS.p2cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(1).modify(|w| {
                 if w.iohsrc() == data_src {
                     w.set_iohen(false);
                 }
@@ -477,7 +478,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
         let signal_src = Self::octospim_signal_src();
 
         if Self::octospim_uses_p2(physical_group) {
-            T::OCTOSPIM_REGS.p2cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(1).modify(|w| {
                 w.set_clken(true);
                 w.set_clksrc(signal_src);
                 w.set_ncsen(true);
@@ -491,7 +492,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
                 }
             });
             //Make sure that no other pins share the same configuration
-            T::OCTOSPIM_REGS.p1cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(0).modify(|w| {
                 if w.clksrc() == signal_src {
                     w.set_clken(false);
                 }
@@ -503,7 +504,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
                 }
             });
         } else {
-            T::OCTOSPIM_REGS.p1cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(0).modify(|w| {
                 w.set_clken(true);
                 w.set_clksrc(signal_src);
                 w.set_ncsen(true);
@@ -517,7 +518,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
                 }
             });
             //Make sure that no other pins share the same configuration
-            T::OCTOSPIM_REGS.p2cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(1).modify(|w| {
                 if w.clksrc() == signal_src {
                     w.set_clken(false);
                 }
@@ -571,7 +572,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
             #[cfg(stm32u5)]
             crate::pac::RCC.ahb2enr1().modify(|w| w.set_octospimen(true));
             #[cfg(not(any(stm32l4, stm32u5)))]
-            crate::pac::RCC.ahb3enr().modify(|w| w.set_iomngren(true));
+            crate::pac::RCC.ahb3enr().modify(|w| w.set_octospimen(true));
 
             let previously_enabled_instances = Self::disable_octospis_for_octospim_config();
             trace!(
@@ -633,7 +634,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
         });
 
         T::REGS.cr().modify(|w| {
-            w.set_fthres(vals::Threshold::from_bits(config.fifo_threshold.into()));
+            w.set_fthres(config.fifo_threshold.into());
         });
 
         // Wait for busy flag to clear
@@ -926,7 +927,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
         });
 
         T::REGS.cr().modify(|w| {
-            w.set_fthres(vals::Threshold::from_bits(config.fifo_threshold.into()));
+            w.set_fthres(config.fifo_threshold.into());
         });
 
         // Wait for busy flag to clear

@@ -396,11 +396,11 @@ impl RifPeripheral {
         // Set the peripheral secure bit
         RIFSC
             .risc_seccfgr(risc_index)
-            .modify(|w| w.set_cfg(bit_pos, attr.secure));
+            .modify(|w| w.set_sec(bit_pos, attr.secure));
 
         // Set the peripheral privilege bit
         RIFSC
             .risc_privcfgr(risc_index)
-            .modify(|w| w.set_cfg(bit_pos, attr.privileged));
+            .modify(|w| w.set_priv_(bit_pos, attr.privileged));
     }
 }

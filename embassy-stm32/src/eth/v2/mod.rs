@@ -438,7 +438,7 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
         }
 
         mac.maccr().modify(|w| {
-            w.set_ipg(0b000); // 96 bit times
+            w.set_ipg(crate::pac::eth::vals::Ipg::Ipg96);
             // Strip padding and FCS from received frames.
             w.set_acs(true);
             w.set_cst(true);
@@ -461,7 +461,8 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
 
         // Enable RX queue 0 for generic (non-AV) traffic.
         #[cfg(eth_v2a)]
-        mac.macrxqc0r().modify(|w| w.set_rxq0en(0b10));
+        mac.macrxqc0r()
+            .modify(|w| w.set_rxqen(0, crate::pac::eth::vals::Rxqen::EnableGeneric));
 
         // Disable multicast filter
         mac.macpfr().modify(|w| w.set_pm(true));
@@ -509,9 +510,9 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
         ch0!(mtl, mtl_tx_qomr).modify(|w| {
             w.set_tsf(true);
             // Like the RX queues, TX queues reset disabled on the multi-queue
-            // eth_v2a MAC. 0b10 = enabled for generic (non-AV) traffic.
+            // eth_v2a MAC.
             #[cfg(eth_v2a)]
-            w.set_txqen(0b10);
+            w.set_txqen(crate::pac::eth::vals::Txqen::Enable);
             // 2048-byte TX queue
             #[cfg(eth_v2a)]
             w.set_tqs(7);
@@ -519,7 +520,7 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
 
         // Map RX queue 0 to DMA channel 0 (the reset default, set explicitly).
         #[cfg(eth_v2a)]
-        mtl.mtlrxqdmamr().modify(|w| w.set_q0mdmach(false));
+        mtl.mtlrxqdmamr().modify(|w| w.set_qmdmach(0, false));
 
         #[cfg(eth_v2a)]
         dma.dmasbmr().modify(|w| {
@@ -610,25 +611,21 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
 }
 
 impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
-    // DMADSR channel 0 process state, 0b000 is Stopped.
+    // DMADSR channel 0 process state.
     fn dma_tx_stopped() -> bool {
         let dsr = T::regs().ethernet_dma().dmadsr().read();
-        #[cfg(eth_v2)]
-        return dsr.tps0() == 0;
+        #[cfg(not(eth_v2a))]
+        return dsr.tps() == crate::pac::eth::vals::Tps::Stopped;
         #[cfg(eth_v2a)]
-        return dsr.tps(0) == 0;
-        #[cfg(eth_v2b)]
-        return dsr.tps().to_bits() == 0;
+        return dsr.tps(0) == crate::pac::eth::vals::Tps::Stopped;
     }
 
     fn dma_rx_stopped() -> bool {
         let dsr = T::regs().ethernet_dma().dmadsr().read();
-        #[cfg(eth_v2)]
-        return dsr.rps0() == 0;
+        #[cfg(not(eth_v2a))]
+        return dsr.rps() == crate::pac::eth::vals::Rps::Stopped;
         #[cfg(eth_v2a)]
-        return dsr.rps(0) == 0;
-        #[cfg(eth_v2b)]
-        return dsr.rps().to_bits() == 0;
+        return dsr.rps(0) == crate::pac::eth::vals::Rps::Stopped;
     }
 }
 
@@ -643,7 +640,7 @@ impl<'d, T: Instance, P: Phy> Drop for Ethernet<'d, T, P> {
         if !crate::eth::wait_for(
             || {
                 let txqueue = ch0!(mtl, mtl_tx_qdr).read();
-                txqueue.trcsts() != 0b01 && !txqueue.txqsts() && Self::dma_tx_stopped()
+                txqueue.trcsts() != crate::pac::eth::vals::Trcsts::Read && !txqueue.txqsts() && Self::dma_tx_stopped()
             },
             crate::eth::DMA_STOP_TIMEOUT_US,
         ) {

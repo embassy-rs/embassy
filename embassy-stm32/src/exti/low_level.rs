@@ -90,7 +90,7 @@ pub(super) fn configure_and_enable_exti(pin: &Input, trigger_edge: TriggerEdge) 
 /// These variants use separate Rising/Falling Pending Registers instead of the unified PR register.
 macro_rules! cfg_has_rpr_fpr {
     ($($tokens:tt)*) => {
-        #[cfg(any(exti_c0, exti_g0, exti_u0, exti_l5, exti_u5, exti_u3, exti_h5, exti_h50, exti_n6))]
+        #[cfg(any(exti_c0, exti_g0, exti_u0, exti_u5, exti_u3, exti_h5, exti_h50))]
         $($tokens)*
     };
 }
@@ -100,7 +100,7 @@ macro_rules! cfg_has_rpr_fpr {
 /// Represents variants that use a single Pending Register for both rising and falling edges.
 macro_rules! cfg_no_rpr_fpr {
     ($($tokens:tt)*) => {
-        #[cfg(not(any(exti_c0, exti_g0, exti_u0, exti_l5, exti_u5, exti_u3, exti_h5, exti_h50, exti_n6)))]
+        #[cfg(not(any(exti_c0, exti_g0, exti_u0, exti_u5, exti_u3, exti_h5, exti_h50)))]
         $($tokens)*
     };
 }

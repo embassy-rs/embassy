@@ -135,6 +135,11 @@ use crate::{Peri, interrupt, pac};
 
 const BUSIF_COUNT: usize = 2;
 const STRENG_COUNT: usize = 10;
+
+/// Collect a per-engine `INTSTATUS` flag array into a bit mask.
+fn flags(n: usize, f: impl Fn(usize) -> bool) -> u32 {
+    (0..n).filter(|&i| f(i)).fold(0, |m, i| m | 1 << i)
+}
 const INT_STRENG_EVT_MASK: u32 = 0x0000_03FF;
 const INT_ECTRL_EVT: u32 = 1 << 28;
 
@@ -177,7 +182,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
             ectrl_irq = Some(v);
             pac::NPU.epochctrl().irq().write_value(v);
         }
-        let streng = irqs.streng_evt() | irqs.streng_err();
+        let streng = flags(STRENG_COUNT, |i| irqs.streng_evt(i) || irqs.streng_err(i));
         let mut streng_irq = [0u32; STRENG_COUNT];
         for i in 0..STRENG_COUNT {
             if streng & (1 << i) != 0 {
@@ -187,9 +192,9 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
             }
         }
         let mut busif_err = [0u32; BUSIF_COUNT];
-        if irqs.busif_err() != 0 {
+        if flags(BUSIF_COUNT, |i| irqs.busif_err(i)) != 0 {
             for (i, slot) in busif_err.iter_mut().enumerate() {
-                if irqs.busif_err() & (1 << i) != 0 {
+                if irqs.busif_err(i) {
                     *slot = pac::NPU.busif(i).err().read().0;
                 }
             }
@@ -220,7 +225,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         if irqs.ectrl_evt() {
             EVENTS.fetch_or(EVT_EC_DONE, Ordering::Relaxed);
         }
-        let streng_done = u32::from(irqs.streng_evt());
+        let streng_done = flags(STRENG_COUNT, |i| irqs.streng_evt(i));
         if streng_done != 0 {
             STRENG_DONE.fetch_or(streng_done, Ordering::Relaxed);
         }
@@ -263,14 +268,16 @@ pub enum Error {
 
 fn decode_errors(bits: u32) -> Error {
     let s = pac::npu::regs::Intstatus(bits);
+    let streng_err = flags(STRENG_COUNT, |i| s.streng_err(i));
+    let busif_err = flags(BUSIF_COUNT, |i| s.busif_err(i));
     if s.ectrl_err() {
         Error::EpochController
     } else if s.ectrl_noack() {
         Error::EpochControllerNoAck
-    } else if s.streng_err() != 0 {
-        Error::StreamingEngine(s.streng_err())
-    } else if s.busif_err() != 0 {
-        Error::BusInterface(s.busif_err())
+    } else if streng_err != 0 {
+        Error::StreamingEngine(streng_err as u16)
+    } else if busif_err != 0 {
+        Error::BusInterface(busif_err as u8)
     } else {
         Error::Fault(bits)
     }
@@ -390,7 +397,9 @@ fn ack_streaming_engines(wait_mask: u16) {
         }
     }
     let mut clr = pac::npu::regs::Intstatus(0);
-    clr.set_streng_evt(wait_mask);
+    for i in 0..STRENG_COUNT {
+        clr.set_streng_evt(i, wait_mask & (1 << i) != 0);
+    }
     pac::NPU.intctrl().intclr().write_value(clr);
     cortex_m::asm::dsb();
 }
@@ -434,18 +443,16 @@ impl<'d, T: Instance> Npu<'d, T> {
         // dynamic clock gating (BGATES) is not used — all gates stay open.
         pac::NPU.clkctrl().ctrl().modify(|w| w.set_clr(true));
         pac::NPU.clkctrl().ctrl().write(|w| w.set_en(true));
-        pac::NPU
-            .clkctrl()
-            .agates0()
-            .write_value(pac::npu::regs::Agates(0xFFFF_FFFF));
-        pac::NPU
-            .clkctrl()
-            .agates1()
-            .write_value(pac::npu::regs::Agates(0xFFFF_FFFF));
+        for i in 0..2 {
+            pac::NPU
+                .clkctrl()
+                .agates(i)
+                .write_value(pac::npu::regs::Gates(0xFFFF_FFFF));
+        }
         pac::NPU
             .clkctrl()
             .bgates()
-            .write_value(pac::npu::regs::Bgates(0xFFFF_FFFF));
+            .write_value(pac::npu::regs::Gates(0xFFFF_FFFF));
 
         // Enable the bus interfaces.
         for i in 0..BUSIF_COUNT {
@@ -688,9 +695,10 @@ impl<'d, T: Instance> Drop for Npu<'d, T> {
         for i in 0..BUSIF_COUNT {
             pac::NPU.busif(i).ctrl().write_value(pac::npu::regs::BusifCtrl(0));
         }
-        pac::NPU.clkctrl().agates0().write_value(pac::npu::regs::Agates(0));
-        pac::NPU.clkctrl().agates1().write_value(pac::npu::regs::Agates(0));
-        pac::NPU.clkctrl().bgates().write_value(pac::npu::regs::Bgates(0));
+        for i in 0..2 {
+            pac::NPU.clkctrl().agates(i).write_value(pac::npu::regs::Gates(0));
+        }
+        pac::NPU.clkctrl().bgates().write_value(pac::npu::regs::Gates(0));
         pac::NPU.clkctrl().ctrl().write_value(pac::npu::regs::ClkctrlCtrl(0));
 
         // Gate the NPU kernel clock.

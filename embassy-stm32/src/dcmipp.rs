@@ -43,21 +43,21 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         let r = T::regs();
         let sr = r.cmsr2().read();
 
-        if sr.p0framef() || sr.p0ovrf() {
+        if sr.framef(0) || sr.ovrf(0) {
             r.p0ier().modify(|w| {
                 w.set_frameie(false);
                 w.set_ovrie(false);
             });
             PIPE0_STATE.waker.wake();
         }
-        if sr.p1framef() || sr.p1ovrf() {
+        if sr.framef(1) || sr.ovrf(1) {
             r.p1ier().modify(|w| {
                 w.set_frameie(false);
                 w.set_ovrie(false);
             });
             PIPE1_STATE.waker.wake();
         }
-        if sr.p2framef() || sr.p2ovrf() {
+        if sr.framef(2) || sr.ovrf(2) {
             r.p2ier().modify(|w| {
                 w.set_frameie(false);
                 w.set_ovrie(false);
@@ -664,14 +664,14 @@ impl<'d, T: Instance> Pipe1<'d, T> {
         // `DCMIPP_DTMODE_DTIDA`).
         r.p1fscr().modify(|w| {
             w.set_vc(cfg.virtual_channel & 0x3);
-            w.set_dtmode(0);
+            w.set_dtmode(crate::pac::dcmipp::vals::Dtmode::from_bits(0));
             w.set_dtida(cfg.csi_data_type & 0x3F);
             w.set_pipen(false);
         });
 
         match cfg.demosaic {
             Some(pattern) => r.p1dmcr().modify(|w| {
-                w.set_type_(pattern as u8);
+                w.set_type_(crate::pac::dcmipp::vals::Bayertype::from_bits(pattern as u8));
                 w.set_enable(true);
             }),
             None => r.p1dmcr().modify(|w| w.set_enable(false)),
@@ -714,7 +714,7 @@ impl<'d, T: Instance> Pipe1<'d, T> {
         }
 
         r.p1ppcr().modify(|w| {
-            w.set_format(cfg.output as u8);
+            w.set_format(crate::pac::dcmipp::vals::Ppformat::from_bits(cfg.output as u8));
             w.set_swaprb(cfg.swap_rb);
             w.set_dbm(false);
         });
@@ -950,16 +950,16 @@ impl<'d, T: Instance> Pipe1<'d, T> {
         });
         // src: 4 = post-demosaic R, 5 = G, 6 = B (BSP `IS_DCMIPP_STAT_*`).
         // mode = 0 (mean), bins = 0 (don't care for mean).
-        r.p1st1cr().write(|w| {
-            w.set_src(4);
+        r.p1stcr(0).write(|w| {
+            w.set_src(crate::pac::dcmipp::vals::Statsrc::from_bits(4));
             w.set_enable(true);
         });
-        r.p1st2cr().write(|w| {
-            w.set_src(5);
+        r.p1stcr(1).write(|w| {
+            w.set_src(crate::pac::dcmipp::vals::Statsrc::from_bits(5));
             w.set_enable(true);
         });
-        r.p1st3cr().write(|w| {
-            w.set_src(6);
+        r.p1stcr(2).write(|w| {
+            w.set_src(crate::pac::dcmipp::vals::Statsrc::from_bits(6));
             w.set_enable(true);
         });
     }
@@ -972,9 +972,9 @@ impl<'d, T: Instance> Pipe1<'d, T> {
     pub fn read_rgb_means(&self) -> (u32, u32, u32) {
         let r = T::regs();
         (
-            r.p1st1sr().read().accu(),
-            r.p1st2sr().read().accu(),
-            r.p1st3sr().read().accu(),
+            r.p1stsr(0).read().accu(),
+            r.p1stsr(1).read().accu(),
+            r.p1stsr(2).read().accu(),
         )
     }
 }
@@ -1049,7 +1049,7 @@ impl<'d, T: Instance> Pipe2<'d, T> {
         }
 
         r.p2ppcr().modify(|w| {
-            w.set_format(cfg.output as u8);
+            w.set_format(crate::pac::dcmipp::vals::Ppformat::from_bits(cfg.output as u8));
             w.set_swaprb(cfg.swap_rb);
             w.set_dbm(false);
         });

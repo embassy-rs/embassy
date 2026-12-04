@@ -160,8 +160,8 @@ impl<'d, T: Instance> FullBridgeConverter<'d, T> {
 
     /// The duty is the period in which the primary switch is active
     pub fn disable_outputs(&mut self) {
-        // Enable timer outputs
-        T::regs().odisr().modify(|w| {
+        // Disable timer outputs. Writing 0 to ODISR has no effect.
+        T::regs().odisr().write(|w| {
             w.set_t1odis(self.ch1.index(), true);
             w.set_t2odis(self.ch1.index(), true);
             w.set_t1odis(self.ch2.index(), true);

@@ -347,29 +347,29 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
     fn error_occurred(&self, isr: &i2c::regs::Isr, timeout: Timeout) -> Result<(), Error> {
         if isr.nackf() {
             trace!("NACK triggered.");
-            self.info.regs.icr().modify(|reg| reg.set_nackcf(true));
+            self.info.regs.icr().write(|reg| reg.set_nackcf(true));
             // NACK should be followed by STOP
             if let Ok(()) = self.wait_stop(timeout) {
                 trace!("Got STOP after NACK, clearing flag.");
-                self.info.regs.icr().modify(|reg| reg.set_stopcf(true));
+                self.info.regs.icr().write(|reg| reg.set_stopcf(true));
             }
             self.flush_txdr();
             return Err(Error::Nack);
         } else if isr.berr() {
             trace!("BERR triggered.");
-            self.info.regs.icr().modify(|reg| reg.set_berrcf(true));
+            self.info.regs.icr().write(|reg| reg.set_berrcf(true));
             self.flush_txdr();
             self.soft_reset();
             return Err(Error::Bus);
         } else if isr.arlo() {
             trace!("ARLO triggered.");
-            self.info.regs.icr().modify(|reg| reg.set_arlocf(true));
+            self.info.regs.icr().write(|reg| reg.set_arlocf(true));
             self.flush_txdr();
             self.soft_reset();
             return Err(Error::Arbitration);
         } else if isr.ovr() {
             trace!("OVR triggered.");
-            self.info.regs.icr().modify(|reg| reg.set_ovrcf(true));
+            self.info.regs.icr().write(|reg| reg.set_ovrcf(true));
             return Err(Error::Overrun);
         }
         Ok(())
@@ -405,21 +405,21 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
             // Check for actual errors (not NACK, which is expected in slave mode)
             if isr.berr() {
                 trace!("BERR triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_berrcf(true));
+                self.info.regs.icr().write(|reg| reg.set_berrcf(true));
                 self.flush_txdr();
                 self.soft_reset();
                 return Err(Error::Bus);
             }
             if isr.arlo() {
                 trace!("ARLO triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_arlocf(true));
+                self.info.regs.icr().write(|reg| reg.set_arlocf(true));
                 self.flush_txdr();
                 self.soft_reset();
                 return Err(Error::Arbitration);
             }
             if isr.ovr() {
                 trace!("OVR triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_ovrcf(true));
+                self.info.regs.icr().write(|reg| reg.set_ovrcf(true));
                 self.flush_txdr();
                 return Err(Error::Overrun);
             }
@@ -431,7 +431,7 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
 
             if isr.nackf() {
                 trace!("NACK received (master terminated early)");
-                self.info.regs.icr().modify(|reg| reg.set_nackcf(true));
+                self.info.regs.icr().write(|reg| reg.set_nackcf(true));
                 return Ok(false);
             }
 
@@ -445,7 +445,7 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
             self.error_occurred(&isr, timeout)?;
             if isr.stopf() {
                 trace!("STOP triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_stopcf(true));
+                self.info.regs.icr().write(|reg| reg.set_stopcf(true));
                 return Ok(());
             }
             timeout.check()?;
@@ -456,7 +456,7 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
             let isr = self.info.regs.isr().read();
             if isr.stopf() {
                 trace!("STOP triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_stopcf(true));
+                self.info.regs.icr().write(|reg| reg.set_stopcf(true));
                 return Ok(());
             }
             timeout.check()?;
@@ -468,7 +468,7 @@ impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
             let isr = self.info.regs.isr().read();
             if isr.nackf() {
                 trace!("AF triggered.");
-                self.info.regs.icr().modify(|reg| reg.set_nackcf(true));
+                self.info.regs.icr().write(|reg| reg.set_nackcf(true));
                 return Ok(());
             }
             timeout.check()?;
@@ -1100,7 +1100,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
         result?;
         trace!("STOP triggered.");
-        self.info.regs.icr().modify(|reg| reg.set_stopcf(true));
+        self.info.regs.icr().write(|reg| reg.set_stopcf(true));
         Ok(())
     }
 
@@ -1472,7 +1472,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
                 let regs = self.info.regs;
                 if regs.isr().read().stopf() {
-                    regs.icr().modify(|w| w.set_stopcf(true));
+                    regs.icr().write(|w| w.set_stopcf(true));
                     return Poll::Ready(());
                 }
 
@@ -2237,7 +2237,7 @@ impl<'d, M: Mode> I2c<'d, M, MultiMaster> {
 
         // clear the address flag, will stop the clock stretching.
         // this should only be done after the dma transfer has been set up.
-        info.regs.icr().modify(|reg| reg.set_addrcf(true));
+        info.regs.icr().write(|reg| reg.set_addrcf(true));
         trace!("ADDRCF cleared (ADDR interrupt enabled, clock stretching ended)");
     }
 
@@ -2395,7 +2395,7 @@ impl<'d, M: Mode> I2c<'d, M, MultiMaster> {
                 let isr = self.info.regs.isr().read();
                 if isr.nackf() {
                     trace!("NACK received at byte {} of chunk {}", index, number);
-                    self.info.regs.icr().modify(|reg| reg.set_nackcf(true));
+                    self.info.regs.icr().write(|reg| reg.set_nackcf(true));
                     self.flush_txdr();
                     self.wait_stop_or_err(timeout)?;
                     let leftover = total_len - bytes_sent;
@@ -2900,7 +2900,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
                 // and clear BERR here so it does not leak into the next transaction.
                 // Do NOT clear ADDR — listen() polls that flag to pick up the new address
                 // that followed the RESTART.
-                self.info.regs.icr().modify(|w| w.set_berrcf(true));
+                self.info.regs.icr().write(|w| w.set_berrcf(true));
                 let mut leftover = dma_transfer.get_remaining_transfers() as usize;
                 if !self.info.regs.isr().read().txe() {
                     leftover = leftover.saturating_add(1);

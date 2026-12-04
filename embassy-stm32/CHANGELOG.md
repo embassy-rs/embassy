@@ -63,11 +63,17 @@ UCPD:
 - fix: stm32/ucpd: a transmission after a cancelled `PdPhy::transmit` no longer loses its first byte. The cancelled message ran out of data, which left the TX DMA request for its next byte pending, so the next transmission's DMA wrote its first byte before the message started. Every following message was sent corrupted.
 - fix: stm32/ucpd: `PdPhy::transmit` no longer hangs after a cancelled `PdPhy::transmit_hardreset`. The Hard Reset is still sent, and while it is, the UCPD ignores a transmission request without reporting it. `transmit` now waits for the Hard Reset first.
 
+DTS:
+- change: stm32/dts n6: the driver is no longer available on N6, whose DTS is a different peripheral (breaking change).
+
 VREFBUF:
 - feat: stm32/vrefbuf g0x1: enable the VREFBUF clock. On G0x1, including G0B1, it is `SYSCFGEN` in `RCC_APBENR2`, shared with SYSCFG and COMP (RM0444 5.4.16). Without it `VoltageReferenceBuffer::new` never sees `VRR` and waits forever.
+- feat: stm32/vrefbuf: enable the driver on STM32U0.
 
 USB:
 - fix: stm32/usb-host: all host channels of the OTG peripheral can be used: 8, 12 or 16 depending on the chip. Before, at most as many pipes as device endpoints could be open at once.
+- fix: stm32/usb g0b0: enable the USB supply (`PWR_CR2.USV`); USB did not work without it.
+- fix: stm32/usb wba2: use the USB register and packet memory layout of this chip (32-bit buffer descriptors).
 - fix: stm32/usb-host: pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
 - change: stm32/usb: on isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`, and ignores `needs_zlp`. Applies to the USB and OTG peripherals.
 - feat: stm32/usb: re-export `Endpoint`, `In` and `Out` for the OTG peripheral, so endpoint types can be named.
@@ -85,6 +91,21 @@ RCC:
 - fix: stm32/rcc f2, f4, f7, g0, g4, h5, h7: report the LSE and LSI frequencies, so peripherals can use them as kernel clock
 - fix: stm32/rcc u3: `LseConfig::peripherals_clocked` sets `LSESYSEN`; it was ignored
 - feat: stm32/rcc g5: add `Config::ls` to configure the LSI, the LSE and the RTC clock.
+- fix: stm32/rcc f412, f413, f446: the USB, SDIO and SAI kernel clocks use the right clock mux; F446 programs the PLLSAI input divider.
+- fix: stm32/rcc f2, f401, f40x, f411: SDIO and RNG report the PLL48CK kernel clock instead of the bus clock.
+- fix: stm32/rcc l5, wl5, g4, h7a3, h7b0, h7b3: the USART, LPUART, I2C, SAI, DFSDM, OCTOSPI and QUADSPI kernel clocks follow their clock mux.
+- fix: stm32/rcc c0, c5, g5: the RTC kernel clock follows `RTCSEL`.
+- fix: stm32/rcc wb: `mux::Usart1sel::Lse` and `mux::Lpuartsel::Lse` select the LSE; they were called `Hse`.
+- fix: stm32/rcc n6: the HSE RTC clock divider is `(RTCPRE + 1)²`.
+- fix: stm32/rcc n6: the VDDIO2/VDDIO3/VDDIO4 I/O compensation cells are configured; the code wrote the registers of other supplies.
+- fix: stm32 h7a3, h7b0, h7b3: `Config::enable_analog_switch_booster` sets `PWR_CR1.BOOSTE`; it wrote a reserved SYSCFG bit.
+- change: stm32/rcc: the HSE options of `RtcClockSource` are named after their divider: `HseDiv32`, `HseDiv128` or `HseDivRtcpre` (breaking change).
+- change: stm32/rcc: the clock mux enums have the same name on all families: `mux::Lptimsel`, `mux::Lpuartsel`, `mux::I2csel`, `mux::Usartsel`, `mux::Timsel`, `mux::Clk48sel`, `mux::Fdcansel`. `config.rcc.mux.fdcan1sel` and `fdcan12sel` are now `fdcansel` (breaking change).
+- change: stm32/rcc h723, h725, h730, h733, h735, h7a3, h7b0, h7b3: `config.rcc.mux.octospisel` takes `mux::Octospisel` (breaking change).
+- change: stm32/rcc c0: `LseDrive::Low` and `LseDrive::MediumLow` are removed; C0 only has medium-high and high drive (breaking change).
+- change: stm32/rcc wb: `HseMode::Bypass` is removed; WB has no HSE bypass (breaking change).
+- change: stm32/rcc n6: `HsiCalibration` is removed, `Hsi::trim` is a `u8` (breaking change).
+- change: stm32/rcc f334: `mux::Timsw::Pll1P` is now `Pll1PMul2` (breaking change).
 
 LPTIM:
 - fix: stm32/lptim: a period whose tick count is at least 65536 no longer panics when rounding the divider up to a power of two still leaves the reload above 65535. The prescaler is the smallest of /1, /2, ..., /128 for which the reload fits in 16 bits. A period that does not fit even at /128 still panics.
@@ -116,10 +137,19 @@ USART:
 - fix: stm32/usart: `BufferedUartTx::flush` could return before the last bytes left the UART when a write wrapped around the end of the TX buffer. The TC interrupt now reports done only when the TX buffer is empty, and every write pends the interrupt.
 - fix: stm32/usart v3/v4: a DMA `UartRx::read` or `read_until_idle` no longer clears TC along with its own flags, so a `UartTx::flush` running alongside it no longer hangs after the transmission completes.
 - fix: stm32/usart: a DMA `UartRx::read` or `read_until_idle` no longer drops a byte received before it started: it takes the bytes already waiting (the RX FIFO's on v3/v4) into the front of its buffer and DMAs the rest, and `read_until_idle` returns them at once when their frame already ended. On v3/v4 it also no longer reads RDR while its DMA runs, which could take a byte from the DMA.
+- fix: stm32/usart v4: `BufferedUart` programs `tx_fifo_threshold` and `rx_fifo_threshold` as the FIFO level at or below the given byte count. It wrote the byte count itself into the threshold field, so the default TX threshold of 6 selected a reserved value.
 
 SPI:
+- fix: stm32/spi f2, f4, l0, l1: enabling a 16-bit CRC no longer switches the data frame to 16 bits.
 - fix: stm32/spi: async slave `transfer`, `transfer_in_place` and `read` with an EXTI channel on NSS return when the master deselects, like `write`. Returning as soon as the buffers were full left that transaction's deselect edge to the next call, which then ended at once with nothing received, and the slave stayed one transaction behind.
 - fix: stm32/spi: async slave transfers no longer busy-wait for TXC/BSY once their DMA completes. The master owns the clock, so the wait never ended if it stopped with frames left in the TX FIFO, and it starved the executor.
+
+SAI:
+- fix: stm32/sai l4p5, l4q5, l4r5, l4s5: `MasterClockDivider::DivN` divides the master clock by N; it divided by N/2.
+- feat: stm32/sai l4p5, l4q5, l4r5, l4s5: add `SyncInput::External`.
+
+TSC:
+- fix: stm32/tsc: the available groups match the chip: 8 on F04x/F05x/F07x/F09x, F302/F303/F328/F358/F373/F378/F398, WBA6, U3B/U3C; 7 on L41x–L46x and U3; 6 on F301/F318/F334, WBA5 and U031.
 
 Ethernet:
 - change: constructors, `Phy::phy_reset` / `phy_init`, and `StationManagement::smi_read` / `smi_write` return `Result` with `eth::Error` when MAC reset, MDIO, or PHY initialization cannot complete. `GenericPhy::new_auto` returns `PhyNotFound` when no address completes a PHY reset; link polls report down on MDIO error.
@@ -129,6 +159,7 @@ Ethernet:
 - fix: stm32/eth v1: drop received frames whose descriptor has the error summary set or holds only part of a frame. An operator-precedence mistake made the check always pass.
 
 Flash:
+- fix: stm32/flash wl: writes to the secure flash area return `Error::Protected`; the secure-area check read a reserved bit and never triggered.
 - change: `Flash::new` and `Flash::new_blocking` take a `flash::Config`. On STM32F2/F4/F7/H7, `Config::erase_parallelism` selects the erase parallelism (default x32).
 - change: Use the `embassy_stm32::mode::{Blocking, Async}` markers, removed `flash::Blocking` and `flash::Async`.
 - add: async support on all families.
@@ -208,6 +239,10 @@ Align to API guidelines:
 Crypto:
 - feat: stm32/hash, stm32/aes, stm32/cryp: the `embassy-crypto` drivers are now registered per operation behind `embassy-crypto-<operation>` features (`embassy-crypto-sha256`, `embassy-crypto-aes128-gcm`, ...) instead of unconditionally.
 - feat: stm32/aes: enable the driver on STM32U3 and STM32U5
+- feat: stm32/aes f423, l4, l4+: support 256-bit keys, GCM, GMAC and CCM.
+- feat: stm32/hash: enable the driver on STM32C5 and STM32H7P.
+- feat: stm32/saes: enable the driver on STM32H7R/S.
+- change: stm32/cryp h7a3, h7b0, h7b3, n6: the DES and TDES ciphers are removed; this CRYP has no DES (breaking change).
 
 CAN:
 - fix: stm32/fdcan: `set_bitrate` and `set_fd_data_bitrate` accepted prescalers up to 1024, the bxCAN limit, but NBRP holds 1 to 512 and DBRP 1 to 32, so a larger prescaler was cut to its low bits and the bus ran at a different bitrate (10 kbit/s nominal at a 100 MHz kernel clock became 55.3 kbit/s). They now fail like any other unreachable bitrate. The largest valid values of a `NominalBitTiming` or `DataBitTiming` (prescaler 512 or 32, and so on) no longer overflow when they are written.
@@ -281,6 +316,9 @@ ADC:
 - fix: stm32/adc: account for the fixed /2 in front of the H7 ADC1/ADC2/ADC3 converter in the automatic prescaler, `clock()`, the maximum-clock check and `BOOST`, and set the single `BOOST` bit of revision Y H742/H743/H750/H753 above 20 MHz.
 
 RNG:
+- fix: stm32/rng h7a3, h7b0, h7b3, l5: program the health test configuration value of the reference manual (`HTCR`).
+- fix: stm32/rng h5, u0, u5, wba5, h7rs, n6: program the health test configuration value `0xAAC7` of the reference manual; it wrote the L4+ value.
+- fix: stm32/rng wba6: the default configuration is configuration C of RM0515 (`RNG_CONFIG1` = 0x82).
 - fix: stm32/rng h7: recover from a seed error as RM0433 34.3.7 says: clear SEIS, discard 12 words, check SEIS. A reset discarded only one word, so the next words could be ones generated before or during the error.
 - fix: stm32/rng g4, wb: use that same seed-error recovery. RM0440 and the WB manuals (RM0434, RM0471, RM0473, RM0478) specify the same clear-SEIS, discard-12-words sequence.
 - fix: stm32/rng h7, g4, wb: the seed-error recovery waits for DRDY before each of the 12 discards (bounded). Plain back-to-back reads return zero once the 8-word output buffer is empty and take nothing out, so the last 4 pipeline words reached the caller.
@@ -330,6 +368,7 @@ SAES:
 
 OSPI:
 - feat: stm32/ospi: add `Ospi::configure_hyperbus` + `HyperbusConfig`/`HyperbusLatencyMode` to program the HyperBus latency register (HLCR), enabling HyperBus/HyperRAM memory-mapped bring-up without reaching for `unstable-pac`
+- change: stm32/hspi: `Config::delay_block_bypass`, `Config::max_transfer` and `Config::delay_hold_quarter_cycle` are removed; the HSPI has no such bits (breaking change).
 
 RCC:
 - feat: stm32/rcc/c0: add `Config::sys_div` to configure the SYSDIV divider on chips that have it (C051, C071, C091/C092). It was previously never programmed and not accounted for in the reported SYSCLK

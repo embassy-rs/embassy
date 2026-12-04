@@ -399,7 +399,7 @@ impl<'d, I: Instance> OctaDtrFlashMemory<'d, I> {
 }
 
 mod rcc_setup {
-    use embassy_stm32::rcc::mux::Fmcsel;
+    use embassy_stm32::rcc::mux::Octospisel;
     use embassy_stm32::rcc::{Hse, HseMode, *};
     use embassy_stm32::time::Hertz;
     use embassy_stm32::{Config, Peripherals};
@@ -443,7 +443,7 @@ mod rcc_setup {
         config.rcc.apb2_pre = APBPrescaler::Div2;
         config.rcc.apb3_pre = APBPrescaler::Div2;
         config.rcc.apb4_pre = APBPrescaler::Div2;
-        config.rcc.mux.octospisel = Fmcsel::Pll2R;
+        config.rcc.mux.octospisel = Octospisel::Pll2R;
         embassy_stm32::init(config)
     }
 }

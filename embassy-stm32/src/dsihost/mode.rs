@@ -281,7 +281,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
 
     fn set_color<Panel: DsiPanel>(&mut self, color: DsiColor) {
         T::regs().lcolcr().modify(|w| {
-            w.set_colc(color as u8);
+            w.set_colc(crate::pac::dsihost::vals::ColorCoding::from_bits(color as u8));
             w.set_lpe(match color {
                 DsiColor::Rgb666Config1 | DsiColor::Rgb666Config2 => Panel::LOOSELY_PACKED,
                 _ => false,
@@ -290,7 +290,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
 
         // Set color coding in DSI wrapper COLMUX
         T::regs().wcfgr().modify(|w| {
-            w.set_colmux(color as u8);
+            w.set_colmux(crate::pac::dsihost::vals::ColorMux::from_bits(color as u8));
         });
     }
 
@@ -304,7 +304,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
         T::regs().wcfgr().modify(|w| w.set_dsim(false));
 
         T::regs().vmcr().modify(|w| {
-            w.set_vmt(config.mode as u8);
+            w.set_vmt(crate::pac::dsihost::vals::VideoModeType::from_bits(config.mode as u8));
             w.set_lpvsae(config.lpvsa);
             w.set_lpvbpe(config.lpvbp);
             w.set_lpvfpe(config.lpvfp);

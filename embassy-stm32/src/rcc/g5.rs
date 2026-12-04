@@ -2,7 +2,7 @@ use core::ops::RangeInclusive;
 
 use crate::pac::rcc::vals::{Hseext, Pllrge, Pllvcosel};
 pub use crate::pac::rcc::vals::{
-    Hsidiv as HSIPrescaler, Plldiv as PllDiv, Pllm as PllPreDiv, Plln as PllMul, Pllsrc as PllSource, Syssw as Sysclk,
+    Hsidiv as HSIPrescaler, Plldiv as PllDiv, Pllm as PllPreDiv, Plln as PllMul, Pllsrc as PllSource, Sw as Sysclk,
 };
 use crate::pac::{PWR, RCC};
 use crate::time::Hertz;
@@ -121,8 +121,8 @@ pub(crate) unsafe fn init(config: Config) {
     while !RCC.cr().read().hsirdy() {}
 
     // Use the HSI clock as system clock during the actual clock setup
-    RCC.cfgr1().modify(|w| w.set_syssw(Sysclk::Hsi));
-    while RCC.cfgr1().read().syssws() != Sysclk::Hsi {}
+    RCC.cfgr1().modify(|w| w.set_sw(Sysclk::Hsi));
+    while RCC.cfgr1().read().sws() != Sysclk::Hsi {}
 
     // Configure HSI
     let hsi = config.hsi.map(|hsidiv| HSI_FREQ / hsidiv);
@@ -201,8 +201,8 @@ pub(crate) unsafe fn init(config: Config) {
         });
     }
 
-    RCC.cfgr1().modify(|w| w.set_syssw(config.sys));
-    while RCC.cfgr1().read().syssws() != config.sys {}
+    RCC.cfgr1().modify(|w| w.set_sw(config.sys));
+    while RCC.cfgr1().read().sws() != config.sys {}
 
     // Disable HSI if not used
     if config.hsi.is_none() {
@@ -213,6 +213,8 @@ pub(crate) unsafe fn init(config: Config) {
 
     set_clocks!(
         sys: Some(sys),
+        // RTC from HSE / RTCPRE is not supported yet.
+        hse_div_rtcpre: None,
         hclk1: Some(hclk),
         hclk2: Some(hclk),
         hclk3: Some(hclk),

@@ -26,7 +26,7 @@ async fn main(_spawner: Spawner) {
 
     // Package type
     let pkgr = DESIG.pkgr().read();
-    info!("Package:     0x{:02x}", pkgr.pkg().to_bits());
+    info!("Package:     0x{:02x}", pkgr.pkg());
 
     // IEEE 64-bit unique ID
     let uid64r1 = DESIG.uid64r1().read();

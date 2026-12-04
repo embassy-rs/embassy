@@ -165,8 +165,8 @@ fn test_sectors() -> [Option<Sector>; 2] {
         let end = {
             let f = embassy_stm32::pac::FLASH;
             let (enabled, start) = match bank {
-                FlashBank::Bank1 => (f.edata1r_cur().read().edata1_en(), f.edata1r_cur().read().edata1_strt()),
-                _ => (f.edata2r_cur().read().edata2_en(), f.edata2r_cur().read().edata2_strt()),
+                FlashBank::Bank1 => (f.edata1r_cur().read().en(), f.edata1r_cur().read().strt()),
+                _ => (f.edata2r_cur().read().en(), f.edata2r_cur().read().strt()),
             };
             let sectors = if enabled { start as u32 + 1 } else { 0 };
             end - sectors * region.erase_size

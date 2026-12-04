@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use embassy_hal_internal::PeripheralType;
 
-use crate::dflt::{Acqmod, Cckdir, Ccken, Cicmod, Ckgmod, Datsrc, Rxfifo};
+use crate::dflt::{Acqmod, Cckdir, Cicmod, Ckgmod, Datsrc, Rxfifo};
 pub use crate::dflt::{ClockConfig, FilterConfig, SitfConfig, sample_from_dma_word, samples_from_dma_words};
 use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, TransferOptions};
 use crate::gpio::{AfType, OutputType, Pull, Speed};
@@ -135,16 +135,8 @@ impl<'d, T: Instance> Adf<'d, T> {
             } else {
                 Cckdir::Input
             });
-            w.set_cck0en(if config.clock.cck0_output {
-                Ccken::Generated
-            } else {
-                Ccken::NotGenerated
-            });
-            w.set_cck1en(if config.clock.cck1_output {
-                Ccken::Generated
-            } else {
-                Ccken::NotGenerated
-            });
+            w.set_cck0en(config.clock.cck0_output);
+            w.set_cck1en(config.clock.cck1_output);
             w.set_ckgden(true);
         });
 

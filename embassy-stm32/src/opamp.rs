@@ -92,7 +92,7 @@ impl<'d, T: Instance> OpAmp<'d, T> {
         out_pin.pin_number().set_as_analog();
 
         #[cfg(any(opamp_v5, opamp_c5))]
-        let vm_sel = VmSel::Output;
+        let vm_sel = VmSel::Follower;
         #[cfg(not(any(opamp_v5, opamp_c5)))]
         let vm_sel = VmSel::from_bits(0b11);
 
@@ -222,8 +222,8 @@ impl<'d, T: Instance> OpAmp<'d, T> {
         T::regs().csr().modify(|w| {
             use crate::pac::opamp::vals::*;
 
-            w.set_vm_sel(VmSel::Output);
-            w.set_vp_sel(VpSel::Dac3Ch1);
+            w.set_vm_sel(VmSel::Follower);
+            w.set_vp_sel(VpSel::Vinp3OrDac);
             w.set_opaintoen(false);
             w.set_opampen(true);
         });
@@ -248,7 +248,7 @@ impl<'d, T: Instance> OpAmp<'d, T> {
 
         T::regs().csr().modify(|w| {
             w.set_vp_sel(VpSel::from_bits(pin.channel()));
-            w.set_vm_sel(VmSel::Output);
+            w.set_vm_sel(VmSel::Follower);
             #[cfg(opamp_v5)]
             w.set_opaintoen(true);
             w.set_opampen(true);
@@ -351,7 +351,7 @@ impl<'d, T: Instance> OpAmp<'d, T> {
 
         T::regs().csr().modify(|w| {
             use crate::pac::opamp::vals::*;
-            w.set_vp_sel(VpSel::Dac3Ch1); // Actually DAC3_CHx
+            w.set_vp_sel(VpSel::Vinp3OrDac);
             w.set_vm_sel(VmSel::from_bits(m_pin.channel()));
             w.set_opaintoen(true);
             w.set_opampen(true);
@@ -381,7 +381,7 @@ impl<'d, T: Instance> OpAmp<'d, T> {
 
         T::regs().csr().modify(|w| {
             use crate::pac::opamp::vals::*;
-            w.set_vp_sel(VpSel::Dac3Ch1); // Actually DAC3_CHx
+            w.set_vp_sel(VpSel::Vinp3OrDac);
             w.set_vm_sel(VmSel::from_bits(m_pin.channel()));
             w.set_opaintoen(false);
             w.set_opampen(true);
