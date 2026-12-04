@@ -803,12 +803,12 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_shake128"]
     pub trait Shake128 {
         /// Opaque storage for the implementation's absorbing state.
-        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake128"), opaque(size = 640, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake128"), opaque(size = 768, align = 16))]
         #[opaque(size = 448, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
         /// Opaque storage for the implementation's squeezing state.
-        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake128"), opaque(size = 640, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake128"), opaque(size = 768, align = 16))]
         #[opaque(size = 448, align = 16)]
         pub type Reader: Send + Sync + Clone + Drop;
 
@@ -841,12 +841,12 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_shake256"]
     pub trait Shake256 {
         /// Opaque storage for the implementation's absorbing state.
-        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake256"), opaque(size = 640, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake256"), opaque(size = 768, align = 16))]
         #[opaque(size = 448, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
         /// Opaque storage for the implementation's squeezing state.
-        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake256"), opaque(size = 640, align = 16))]
+        #[cfg_attr(any(target_pointer_width = "64", feature = "large-shake256"), opaque(size = 768, align = 16))]
         #[opaque(size = 448, align = 16)]
         pub type Reader: Send + Sync + Clone + Drop;
 
