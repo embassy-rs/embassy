@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased - ReleaseDate
 
+- Fixed: a device's control IN transfers hung after the host abandoned one.
 - Fixed: 2 ms full-speed frames on hosts with a 16-bit UTMI+ PHY interface.
 - Fixed: host `request_out()` sends a ZLP after a full-packet OUT transfer when `ensure_transaction_end` is set. Isochronous pipes ignore it.
 - Fixed: USB host pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
