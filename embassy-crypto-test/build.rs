@@ -171,8 +171,7 @@ impl Wycheproof {
         let path = self.dir.join(format!("{name}_test.json"));
         let text = fs::read_to_string(&path)
             .unwrap_or_else(|e| panic!("cannot read the vectors of {name} from {}: {e}", path.display()));
-        serde_json::from_str(&text)
-            .unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()))
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()))
     }
 
     /// Every (group, test) pair of the file.
@@ -207,7 +206,10 @@ fn fetch_tarball(root: &Path) -> Result<(), String> {
     let mut files = 0;
     for entry in archive.entries().map_err(|e| format!("reading the archive: {e}"))? {
         let mut entry = entry.map_err(|e| format!("reading an entry: {e}"))?;
-        let path = entry.path().map_err(|e| format!("an entry without a path: {e}"))?.into_owned();
+        let path = entry
+            .path()
+            .map_err(|e| format!("an entry without a path: {e}"))?
+            .into_owned();
 
         // `<wycheproof-<commit>>/testvectors_v1/<name>`: the repository also
         // carries the vector generator and its test data, which this script
@@ -238,7 +240,9 @@ fn fetch_tarball(root: &Path) -> Result<(), String> {
         if let Some(parent) = target.parent() {
             fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
         }
-        entry.unpack(&target).map_err(|e| format!("unpacking {}: {e}", target.display()))?;
+        entry
+            .unpack(&target)
+            .map_err(|e| format!("unpacking {}: {e}", target.display()))?;
         files += 1;
     }
 
@@ -1762,7 +1766,12 @@ fn main() {
     kem_keygen(&mut out, &w);
     kem_encaps(&mut out, &w);
     kem_decaps(&mut out, &w, "mlkem_768", "mlkem_768_decaps");
-    kem_decaps(&mut out, &w, "mlkem_768_semi_expanded_decaps", "mlkem_768_decaps_expanded");
+    kem_decaps(
+        &mut out,
+        &w,
+        "mlkem_768_semi_expanded_decaps",
+        "mlkem_768_decaps_expanded",
+    );
 
     let mut src = String::new();
     writeln!(
