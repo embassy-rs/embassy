@@ -103,19 +103,9 @@ impl<I: Instance> interrupt::typelevel::Handler<I::Interrupt> for USBHostInterru
     }
 }
 
-const EP_COUNT: usize = 8;
-
-#[cfg(usbram_16x1_512)]
-const USBRAM_SIZE: usize = 512;
-#[cfg(any(usbram_16x2_1024, usbram_32_1024))]
-const USBRAM_SIZE: usize = 1024;
-#[cfg(usbram_32_2048)]
-const USBRAM_SIZE: usize = 2048;
-
-#[cfg(not(any(usbram_32_2048, usbram_32_1024)))]
-const USBRAM_ALIGN: usize = 2;
-#[cfg(any(usbram_32_2048, usbram_32_1024))]
-const USBRAM_ALIGN: usize = 4;
+const EP_COUNT: usize = crate::peripherals::USB::HOST_CHANNEL_COUNT;
+const USBRAM_SIZE: usize = crate::peripherals::USB::USBRAM_SIZE;
+const USBRAM_ALIGN: usize = crate::peripherals::USB::USBRAM_ALIGN;
 
 /// Endpoint buffer memory is allocated in fixed-size blocks tracked by the
 /// `HostState::used_blocks` bitmap, so it can be reclaimed on pipe drop. 64
