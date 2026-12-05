@@ -5,6 +5,7 @@ use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::adc::{Adc, AdcChannel, Config, Exten, RegularAdcTrigger, SampleTime};
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::triggers::TIM1_CH1;
 use embassy_stm32::{bind_interrupts, dma, peripherals};
 use embassy_time::Timer;
@@ -21,11 +22,13 @@ async fn main(_spawner: Spawner) {
     info!("Hello World!");
 
     let mut adc_dma_buf: [u16; 2] = [0; 2];
+    let mut slot = RingBufferTableSlot::new();
 
     // TODO: impl. triggers for this
     let mut adc_ring_buffered = Adc::new_blocking(p.ADC2, Config::default()).into_ring_buffered(
         p.DMA2_CH2,
         &mut adc_dma_buf,
+        &mut slot,
         Irqs,
         [(p.PA0.reborrow_adc(), SampleTime::Cycles112)].into_iter(),
         Some(RegularAdcTrigger::from(TIM1_CH1, Exten::RisingEdge)),

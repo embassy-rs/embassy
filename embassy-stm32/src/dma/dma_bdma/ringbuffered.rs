@@ -8,6 +8,19 @@ use crate::dma::word::Word;
 use crate::dma::{RingBufferError, TransferOptions};
 use crate::rcc::MaybeWakeGuard;
 
+/// Storage for the ring buffer DMA linked-list table.
+/// In this implementation it is zero sized.
+pub struct RingBufferTableSlot {
+    _private: (),
+}
+
+impl RingBufferTableSlot {
+    /// Create storage for the ring buffer DMA linked-list table.
+    pub const fn new() -> Self {
+        Self { _private: () }
+    }
+}
+
 struct DmaCtrlImpl<'a>(Channel<'a>);
 
 impl<'a> DmaCtrl for DmaCtrlImpl<'a> {
@@ -48,6 +61,7 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
         _request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
+        _slot: &'a mut RingBufferTableSlot,
         mut options: TransferOptions,
     ) -> Self {
         let mut channel: Channel<'a> = channel.into();
@@ -221,6 +235,7 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         _request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
+        _slot: &'a mut RingBufferTableSlot,
         mut options: TransferOptions,
     ) -> Self {
         let mut channel: Channel<'a> = channel.into();

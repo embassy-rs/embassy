@@ -6,6 +6,7 @@ mod common;
 use common::*;
 use defmt::{info, panic};
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::mode::Async;
 use embassy_stm32::usart::{Config, DataBits, Parity, RingBufferedUartRx, StopBits, Uart, UartTx};
 use embassy_time::Timer;
@@ -53,7 +54,10 @@ async fn main(spawner: Spawner) {
     let usart = Uart::new(usart, tx, rx, tx_dma, rx_dma, irq, config).unwrap();
     let (tx, rx) = usart.split();
     static mut DMA_BUF: [u8; DMA_BUF_SIZE] = [0; DMA_BUF_SIZE];
-    let rx = rx.into_ring_buffered(unsafe { &mut *core::ptr::addr_of_mut!(DMA_BUF) });
+    static mut SLOT: RingBufferTableSlot = RingBufferTableSlot::new();
+    let rx = rx.into_ring_buffered(unsafe { &mut *core::ptr::addr_of_mut!(DMA_BUF) }, unsafe {
+        &mut *core::ptr::addr_of_mut!(SLOT)
+    });
 
     info!("Spawning tasks");
     spawner.spawn(transmit_task(tx).unwrap());

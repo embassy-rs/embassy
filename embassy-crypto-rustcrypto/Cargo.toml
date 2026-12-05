@@ -39,6 +39,7 @@ aead = { version = "0.6", default-features = false, optional = true }
 md-5 = { version = "0.11", default-features = false, optional = true }
 sha1 = { version = "0.11", default-features = false, optional = true }
 sha2 = { version = "0.11", default-features = false, optional = true }
+sha3 = { version = "0.11", default-features = false, optional = true }
 hmac = { version = "0.13", default-features = false, optional = true }
 aes = { version = "0.9", default-features = false, optional = true }
 cbc = { version = "0.2", default-features = false, optional = true }
@@ -63,8 +64,11 @@ embassy-crypto-test = { version = "0.1.0", path = "../embassy-crypto-test", feat
 all = [
     "embassy-crypto-md5", "embassy-crypto-sha1", "embassy-crypto-sha224", "embassy-crypto-sha256",
     "embassy-crypto-sha384", "embassy-crypto-sha512", "embassy-crypto-sha512-224", "embassy-crypto-sha512-256",
+    "embassy-crypto-sha3-224", "embassy-crypto-sha3-256", "embassy-crypto-sha3-384", "embassy-crypto-sha3-512",
     "embassy-crypto-hmac-sha1", "embassy-crypto-hmac-sha224", "embassy-crypto-hmac-sha256", "embassy-crypto-hmac-sha384",
     "embassy-crypto-hmac-sha512", "embassy-crypto-hmac-sha512-224", "embassy-crypto-hmac-sha512-256", "embassy-crypto-poly1305",
+    "embassy-crypto-hmac-sha3-224", "embassy-crypto-hmac-sha3-256", "embassy-crypto-hmac-sha3-384", "embassy-crypto-hmac-sha3-512",
+    "embassy-crypto-shake128", "embassy-crypto-shake256",
     "embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cbc", "embassy-crypto-aes128-ctr",
     "embassy-crypto-aes128-gcm", "embassy-crypto-aes128-ccm", "embassy-crypto-aes128-cmac",
     "embassy-crypto-aes256-ecb", "embassy-crypto-aes256-cbc", "embassy-crypto-aes256-ctr",
@@ -86,6 +90,10 @@ embassy-crypto-sha384 = ["dep:sha2", "dep:digest"]
 embassy-crypto-sha512 = ["dep:sha2", "dep:digest"]
 embassy-crypto-sha512-224 = ["dep:sha2", "dep:digest"]
 embassy-crypto-sha512-256 = ["dep:sha2", "dep:digest"]
+embassy-crypto-sha3-224 = ["dep:sha3", "dep:digest"]
+embassy-crypto-sha3-256 = ["dep:sha3", "dep:digest"]
+embassy-crypto-sha3-384 = ["dep:sha3", "dep:digest"]
+embassy-crypto-sha3-512 = ["dep:sha3", "dep:digest"]
 embassy-crypto-hmac-sha1 = ["dep:hmac", "dep:sha1", "dep:digest"]
 embassy-crypto-hmac-sha224 = ["dep:hmac", "dep:sha2", "dep:digest"]
 embassy-crypto-hmac-sha256 = ["dep:hmac", "dep:sha2", "dep:digest"]
@@ -93,6 +101,12 @@ embassy-crypto-hmac-sha384 = ["dep:hmac", "dep:sha2", "dep:digest"]
 embassy-crypto-hmac-sha512 = ["dep:hmac", "dep:sha2", "dep:digest"]
 embassy-crypto-hmac-sha512-224 = ["dep:hmac", "dep:sha2", "dep:digest"]
 embassy-crypto-hmac-sha512-256 = ["dep:hmac", "dep:sha2", "dep:digest"]
+embassy-crypto-hmac-sha3-224 = ["dep:hmac", "dep:sha3", "dep:digest"]
+embassy-crypto-hmac-sha3-256 = ["dep:hmac", "dep:sha3", "dep:digest"]
+embassy-crypto-hmac-sha3-384 = ["dep:hmac", "dep:sha3", "dep:digest"]
+embassy-crypto-hmac-sha3-512 = ["dep:hmac", "dep:sha3", "dep:digest"]
+embassy-crypto-shake128 = ["dep:sha3", "dep:digest"]
+embassy-crypto-shake256 = ["dep:sha3", "dep:digest"]
 embassy-crypto-poly1305 = ["dep:poly1305"]
 embassy-crypto-aes128-ecb = ["dep:aes", "dep:cipher"]
 embassy-crypto-aes128-cbc = ["dep:aes", "dep:cbc", "dep:cipher"]

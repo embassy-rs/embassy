@@ -51,10 +51,13 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         if istr.susp() {
             //trace!("USB IRQ: susp");
             IRQ_SUSPEND.store(true, Ordering::Relaxed);
-            regs.cntr().modify(|w| {
-                w.set_fsusp(true);
-                w.set_lpmode(true);
-            });
+            // Suspend procedure of the reference manual: FSUSP first, LP_MODE in a later step. LP_MODE
+            // set before the suspend state is effective raises a wake-up at once, which ends the
+            // suspend. The state is effective up to two full-speed bit times after the FSUSP write, and
+            // only some chips (e.g. STM32G4, unlike STM32L4) stretch the register access by that time.
+            regs.cntr().modify(|w| w.set_fsusp(true));
+            crate::wait::block_for_us(1);
+            regs.cntr().modify(|w| w.set_lpmode(true));
 
             // Write 0 to clear.
             let mut clear = regs::Istr(!0);

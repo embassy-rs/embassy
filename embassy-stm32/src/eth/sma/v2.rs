@@ -28,7 +28,11 @@ impl<'d, T: Instance> Sma<'d, T> {
             });
             #[cfg(eth_v2b)]
             crate::pac::RCC.ahb1enr().modify(|w| {
+                #[cfg(not(stm32h5ef))]
                 w.set_eth1en(true);
+
+                #[cfg(stm32h5ef)]
+                w.set_ethen(true);
             });
             #[cfg(eth_v2a)]
             crate::pac::RCC.ahb5enr().modify(|w| {

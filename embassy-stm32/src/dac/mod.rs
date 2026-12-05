@@ -13,7 +13,7 @@ use embassy_hal_internal::PeripheralType;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 pub use ringbuffered::RingBufferedDacChannel;
 
-use crate::dma::{ChannelAndRequest, Packing, word as dma};
+use crate::dma::{ChannelAndRequest, Packing, RingBufferTableSlot, word as dma};
 use crate::mode::{Async, Blocking, Mode as PeriMode};
 #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
 use crate::pac::dac;
@@ -278,7 +278,11 @@ impl<'d> DacChannel<'d, Async> {
     ///
     /// Each element of `dma_buf` holds one 8-bit sample in bits [7:0].
     /// The DMA runs in circular mode so output is uninterrupted between writes.
-    pub fn into_ring_buffered<W: Word>(self, dma_buf: &'d mut [W]) -> RingBufferedDacChannel<'d, W> {
+    pub fn into_ring_buffered<W: Word>(
+        self,
+        dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
+    ) -> RingBufferedDacChannel<'d, W> {
         let info = self.info;
         let state = self.state;
         let idx = self.idx;
@@ -298,6 +302,7 @@ impl<'d> DacChannel<'d, Async> {
                 request,
                 W::dma_ptr(info.regs, idx),
                 W::dma_buf_mut(dma_buf),
+                slot,
                 crate::dma::TransferOptions {
                     packing: Packing::ZeroExtendOrLeftTruncate,
                     ..Default::default()

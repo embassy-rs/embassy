@@ -11,6 +11,10 @@
     feature = "embassy-crypto-sha512",
     feature = "embassy-crypto-sha512-224",
     feature = "embassy-crypto-sha512-256",
+    feature = "embassy-crypto-sha3-224",
+    feature = "embassy-crypto-sha3-256",
+    feature = "embassy-crypto-sha3-384",
+    feature = "embassy-crypto-sha3-512",
     feature = "embassy-crypto-hmac-sha1",
     feature = "embassy-crypto-hmac-sha224",
     feature = "embassy-crypto-hmac-sha256",
@@ -18,6 +22,12 @@
     feature = "embassy-crypto-hmac-sha512",
     feature = "embassy-crypto-hmac-sha512-224",
     feature = "embassy-crypto-hmac-sha512-256",
+    feature = "embassy-crypto-hmac-sha3-224",
+    feature = "embassy-crypto-hmac-sha3-256",
+    feature = "embassy-crypto-hmac-sha3-384",
+    feature = "embassy-crypto-hmac-sha3-512",
+    feature = "embassy-crypto-shake128",
+    feature = "embassy-crypto-shake256",
 ))]
 mod hash;
 

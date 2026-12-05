@@ -17,7 +17,9 @@ macro_rules! suites {
 
 suites! {
     md5, sha1, sha224, sha256, sha384, sha512, sha512_224, sha512_256,
+    sha3_224, sha3_256, sha3_384, sha3_512, shake128, shake256,
     hmac_sha1, hmac_sha224, hmac_sha256, hmac_sha384, hmac_sha512, hmac_sha512_224, hmac_sha512_256,
+    hmac_sha3_224, hmac_sha3_256, hmac_sha3_384, hmac_sha3_512,
     hkdf_sha256, hkdf_sha384,
     aes128_ecb, aes256_ecb, aes128_cbc, aes256_cbc, aes128_ctr, aes256_ctr,
     aes128_gcm, aes256_gcm, aes128_ccm, aes256_ccm, aes128_cmac, aes256_cmac,
