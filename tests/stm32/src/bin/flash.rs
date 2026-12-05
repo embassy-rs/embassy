@@ -910,10 +910,11 @@ mod ecc {
     /// Erratum "Overwriting with all zeros a flash memory location previously programmed with all
     /// ones fails" (G071: ES0418, WB55: ES0394 2.2.10, WL55: ES0500): programming zeros over a word
     /// programmed with all ones sets PROGERR. A word left with all its data bits erased but not
-    /// its ECC bits looks like one.
+    /// its ECC bits looks like one; STM32U083 hits this too (not listed in ES0602).
     #[cfg(ecc_reset)]
     const ZEROS_OVER_ONES_FAIL: bool = cfg!(any(
         feature = "stm32g071rb",
+        feature = "stm32u083rc",
         feature = "stm32wb55rg",
         feature = "stm32wl55jc"
     ));
