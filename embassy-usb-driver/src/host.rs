@@ -240,6 +240,11 @@ pub trait UsbHostController<'d>: Sized {
     /// Pipe allocator associated with this controller.
     type Allocator: UsbHostAllocator<'d>;
 
+    /// Returns the fastest bus speed supported by this controller instance, if known.
+    fn max_speed(&self) -> Option<Speed> {
+        None
+    }
+
     /// Return an allocator handle.
     ///
     /// Callers may keep the handle and use it to allocate pipes concurrently

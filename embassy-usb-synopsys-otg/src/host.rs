@@ -686,6 +686,7 @@ where
 {
     regs: Otg,
     state: HostState<'d, M>,
+    phy_type: PhyType,
 }
 
 impl<'d, M> Clone for OtgHostAllocator<'d, M>
@@ -696,6 +697,7 @@ where
         Self {
             regs: self.regs,
             state: self.state.clone(),
+            phy_type: self.phy_type,
         }
     }
 }
@@ -729,6 +731,11 @@ where
 
         let ep_number = endpoint.addr.index() as u8;
         let max_packet_size = endpoint.max_packet_size;
+        if max_packet_size == 0
+            || !crate::valid_max_packet_size(T::ep_type(), max_packet_size, self.phy_type.high_speed())
+        {
+            return Err(HostError::Other("packet size exceeds controller speed limit"));
+        }
 
         // Read root-port speed from port_speed atomic (stored by ISR)
         let speed_code = self.state.fields.port_speed.load(Ordering::Acquire);
@@ -786,10 +793,19 @@ where
 {
     type Allocator = OtgHostAllocator<'d, M>;
 
+    fn max_speed(&self) -> Option<Speed> {
+        Some(if self.instance.phy_type.high_speed() {
+            Speed::High
+        } else {
+            Speed::Full
+        })
+    }
+
     fn allocator(&self) -> Self::Allocator {
         OtgHostAllocator {
             regs: self.instance.regs,
             state: self.instance.state.clone(),
+            phy_type: self.instance.phy_type,
         }
     }
 
@@ -1875,4 +1891,52 @@ async fn yield_now() {
         }
     })
     .await
+}
+
+#[cfg(test)]
+mod tests {
+    use embassy_usb_driver::{EndpointAddress, EndpointInterval};
+
+    use super::*;
+
+    fn host_instance<'d>(state: HostState<'d>, phy_type: PhyType) -> OtgHostInstance<'d> {
+        OtgHostInstance {
+            regs: unsafe { Otg::from_ptr(core::ptr::null_mut()) },
+            state,
+            fifo_depth_words: if phy_type.high_speed() { 1024 } else { 320 },
+            phy_type,
+        }
+    }
+
+    #[test]
+    fn host_max_speed_and_pipe_packet_limits_follow_phy() {
+        let storage = HostStateStorage::<8>::new(CriticalSectionRawMutex::new());
+
+        let fs_host = OtgHost::new(host_instance(storage.as_host_state(), PhyType::InternalFullSpeed));
+        assert_eq!(fs_host.max_speed(), Some(Speed::Full));
+        let fs_alloc = fs_host.allocator();
+        let bulk_512 = EndpointInfo::new(
+            EndpointAddress::from_parts(1, embassy_usb_driver::Direction::In),
+            EndpointType::Bulk,
+            512,
+            EndpointInterval::NONE,
+        );
+        assert!(matches!(
+            fs_alloc.alloc_pipe::<pipe::Bulk, pipe::In>(1, &bulk_512, None),
+            Err(HostError::Other(_))
+        ));
+        let bulk_64 = EndpointInfo::new(
+            EndpointAddress::from_parts(1, embassy_usb_driver::Direction::In),
+            EndpointType::Bulk,
+            64,
+            EndpointInterval::NONE,
+        );
+        // `regs` is a null pointer in tests, so avoid running `Channel::drop` which touches HC regs.
+        core::mem::forget(fs_alloc.alloc_pipe::<pipe::Bulk, pipe::In>(1, &bulk_64, None).unwrap());
+
+        let hs_host = OtgHost::new(host_instance(storage.as_host_state(), PhyType::InternalHighSpeed));
+        assert_eq!(hs_host.max_speed(), Some(Speed::High));
+        let hs_alloc = hs_host.allocator();
+        core::mem::forget(hs_alloc.alloc_pipe::<pipe::Bulk, pipe::In>(1, &bulk_512, None).unwrap());
+    }
 }

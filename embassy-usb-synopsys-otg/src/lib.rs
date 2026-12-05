@@ -664,6 +664,34 @@ impl Default for Config {
     }
 }
 
+pub(crate) fn valid_max_packet_size(ep_type: EndpointType, max_packet_size: u16, high_speed: bool) -> bool {
+    let max_mps = match ep_type {
+        EndpointType::Control => return matches!(max_packet_size, 8 | 16 | 32 | 64),
+        EndpointType::Bulk => {
+            if high_speed {
+                512
+            } else {
+                64
+            }
+        }
+        EndpointType::Interrupt => {
+            if high_speed {
+                1024
+            } else {
+                64
+            }
+        }
+        EndpointType::Isochronous => {
+            if high_speed {
+                1024
+            } else {
+                1023
+            }
+        }
+    };
+    max_packet_size <= max_mps
+}
+
 /// USB OTG driver.
 pub struct Driver<'d, M = CriticalSectionRawMutex>
 where
@@ -722,36 +750,7 @@ where
             D::dir()
         );
 
-        let max_mps = match ep_type {
-            EndpointType::Control => {
-                if !matches!(max_packet_size, 8 | 16 | 32 | 64) {
-                    return Err(EndpointAllocError);
-                }
-                64
-            }
-            EndpointType::Bulk => {
-                if self.instance.phy_type.high_speed() {
-                    512
-                } else {
-                    64
-                }
-            }
-            EndpointType::Interrupt => {
-                if self.instance.phy_type.high_speed() {
-                    1024
-                } else {
-                    64
-                }
-            }
-            EndpointType::Isochronous => {
-                if self.instance.phy_type.high_speed() {
-                    1024
-                } else {
-                    1023
-                }
-            }
-        };
-        if max_packet_size > max_mps {
+        if !valid_max_packet_size(ep_type, max_packet_size, self.instance.phy_type.high_speed()) {
             return Err(EndpointAllocError);
         }
 
