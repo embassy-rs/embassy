@@ -93,12 +93,16 @@ impl<'d, T: Instance> OpAmp<'d, T> {
 
         #[cfg(any(opamp_v5, opamp_c5))]
         let vm_sel = VmSel::Follower;
-        #[cfg(not(any(opamp_v5, opamp_c5)))]
+        #[cfg(opamp_v3)]
+        let vm_sel = VmSel::NotConnected;
+        #[cfg(not(any(opamp_v3, opamp_v5, opamp_c5)))]
         let vm_sel = VmSel::from_bits(0b11);
 
         T::regs().csr().modify(|w| {
             w.set_vp_sel(VpSel::from_bits(in_pin.channel()));
             w.set_vm_sel(vm_sel);
+            #[cfg(opamp_v3)]
+            w.set_opamode(Opamode::Follower);
             #[cfg(any(opamp_v5, opamp_c5))]
             w.set_opaintoen(false);
             w.set_opampen(true);
@@ -154,6 +158,8 @@ impl<'d, T: Instance> OpAmp<'d, T> {
             w.set_vp_sel(VpSel::from_bits(in_pin.channel()));
             w.set_vm_sel(vm_sel);
             w.set_pga_gain(pga_gain);
+            #[cfg(opamp_v3)]
+            w.set_opamode(Opamode::Pga);
             #[cfg(any(opamp_v5, opamp_c5))]
             w.set_opaintoen(false);
             w.set_opampen(true);
