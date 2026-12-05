@@ -588,6 +588,11 @@ impl<'d, T: Instance> PdPhy<'d, T> {
     /// is still waiting is dropped, and reported as [`RxError::Overrun`] after the waiting one. A
     /// received Hard Reset discards the waiting message, and is reported as [`RxError::HardReset`].
     ///
+    /// The SOP is read when the interrupt handles the end of a message, and the UCPD replaces it as
+    /// soon as the next message starts. If more than one kind of SOP is received and the UCPD
+    /// interrupt is held off for longer than the gap between messages (~300 us), a message may be
+    /// returned with the SOP of the next one.
+    ///
     /// Returns the start of packet type and number of received bytes or an error.
     pub async fn receive_with_sop(&mut self, buf: &mut [u8]) -> Result<(Sop, usize), RxError> {
         let msg = poll_fn(|cx| {
@@ -668,12 +673,18 @@ impl<'d, T: Instance> PdPhy<'d, T> {
         // Dropping `rx` stops the DMA and gives up both buffers.
     }
 
-    /// Transmits an SOP PD message.
+    /// Transmits an SOP PD message. See [`Self::transmit_with_sop`].
     pub async fn transmit(&mut self, buf: &[u8]) -> Result<(), TxError> {
         self.transmit_with_sop(Sop::Sop, buf).await
     }
 
     /// Transmits a PD message with a given SOP.
+    ///
+    /// `buf` holds the message without its CRC, which the UCPD adds: 2 to 264 bytes.
+    ///
+    /// `Ok` means that the message went out, not that the partner received it. On the STM32G071,
+    /// the first message after a Hard Reset that aborted a cancelled transmission may go out with a
+    /// bad CRC.
     pub async fn transmit_with_sop(&mut self, sop: Sop, buf: &[u8]) -> Result<(), TxError> {
         let r = T::REGS;
 
