@@ -875,6 +875,8 @@ foreach_interrupt!(
                     stm32u5,
                     stm32wba,
                     stm32h7rs,
+                    // RM0517 Rev 1, §66.2.3: EP0 + 5 IN + 5 OUT.
+                    stm32h5ef,
                 ) => {
                     const ENDPOINT_COUNT: usize = 6;
                     #[cfg(feature = "usb-host")]
@@ -924,6 +926,8 @@ foreach_interrupt!(
                     stm32u5,
                     stm32wba,
                     stm32h7rs,
+                    // RM0517 Rev 1, §66.2.4: 1.25 KB of dedicated FIFO RAM.
+                    stm32h5ef,
                 ) => {
                     const FIFO_DEPTH_WORDS: u16 = 320;
                 }
@@ -991,6 +995,12 @@ foreach_interrupt!(
                     #[cfg(feature = "usb-host")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
+                // RM0517 Rev 1, §67.2.3: EP0 + 8 IN + 8 OUT.
+                stm32h5ef => {
+                    const ENDPOINT_COUNT: usize = 9;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
+                }
                 _ => {
                     compile_error!("USB_OTG_HS peripheral is not supported by this chip.");
                 }
@@ -1024,6 +1034,10 @@ foreach_interrupt!(
                     const FIFO_DEPTH_WORDS: u16 = 1024;
                 }
                 any(stm32u5, stm32wba) => {
+                    const FIFO_DEPTH_WORDS: u16 = 1024;
+                }
+                // RM0517 Rev 1, §67.2.4: 4 KB of dedicated FIFO RAM.
+                stm32h5ef => {
                     const FIFO_DEPTH_WORDS: u16 = 1024;
                 }
                 _ => {

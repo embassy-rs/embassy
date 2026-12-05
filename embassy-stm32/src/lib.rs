@@ -300,7 +300,7 @@ pub mod ucpd;
 pub mod uid;
 #[cfg(usart)]
 pub mod usart;
-#[cfg(all(any(usb, otg), not(stm32h5ef)))]
+#[cfg(any(usb, otg))]
 pub mod usb;
 #[cfg(vrefbuf)]
 pub mod vrefbuf;
