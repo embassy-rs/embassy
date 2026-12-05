@@ -668,10 +668,24 @@ impl<'d> UartTx<'d, Async> {
         r.cr3().set_bits(|reg| {
             reg.set_dmat(true);
         });
+        // ST errata ES0565 / ES0499 (`USART_DMAREQUESTS_SW_WA`): clearing and re-setting `DMAT`
+        // without toggling `UE` can stop the peripheral from generating TX DMA requests.
+        #[cfg(not(any(
+            stm32h503, stm32h523, stm32h533, stm32h562, stm32h563, stm32h573, stm32u575, stm32u585
+        )))]
+        let clear_dmat = DropGuard::new((), move |()| {
+            r.cr3().clear_bits(|reg| {
+                reg.set_dmat(false);
+            });
+        });
         // If we don't assign future to a variable, the data register pointer
         // is held across an await and makes the future non-Send.
         let transfer = unsafe { ch.write(buffer, W::tdr_ptr(r), Default::default()) };
         transfer.await;
+        #[cfg(not(any(
+            stm32h503, stm32h523, stm32h533, stm32h562, stm32h563, stm32h573, stm32u575, stm32u585
+        )))]
+        drop(clear_dmat);
 
         if half_duplex {
             // A concurrently running reader (e.g. a long-lived task parked in
