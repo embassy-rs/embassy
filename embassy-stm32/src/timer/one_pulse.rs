@@ -369,6 +369,7 @@ impl<'d, T: GeneralInstance4Channel> OnePulseChannel<'d, T> {
 
     /// Waits until the trigger and following delay has passed.
     pub async fn wait_for_pulse_start(&mut self) {
+        self.inner.clear_input_interrupt(self.channel);
         self.inner.enable_input_interrupt(self.channel, true);
 
         OnePulseFuture::<T> {
