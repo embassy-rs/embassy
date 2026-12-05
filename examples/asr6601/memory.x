@@ -1,0 +1,6 @@
+MEMORY
+{
+  /* ASR6601CB: 128 KiB main flash, 16 KiB SRAM (Ai-Thinker Ra-08H). */
+  FLASH : ORIGIN = 0x08000000, LENGTH = 128K
+  RAM   : ORIGIN = 0x20000000, LENGTH = 16K
+}
