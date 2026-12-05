@@ -2265,7 +2265,7 @@ fn main() {
         let mut adc_pairs: BTreeMap<u8, (Option<Ident>, Option<Ident>)> = BTreeMap::new();
         let mut seen_lcd_seg_pins = HashSet::new();
 
-        if stm32h5ef && (regs.kind == "adf" || regs.kind == "usb" || regs.kind == "otg") {
+        if stm32h5ef && (regs.kind == "usb" || regs.kind == "otg") {
             continue;
         }
 
@@ -2684,10 +2684,6 @@ fn main() {
 
     let mut has_dfsdm_adc = false;
     for (p, regs) in &peripheral_list {
-        if stm32h5ef && regs.kind == "adf" {
-            continue;
-        }
-
         if regs.kind == "dfsdm" {
             g.extend(dfsdm_codegen::gen_instance(p.name, regs.block));
             if dfsdm_codegen::parse(regs.block).map_or(false, |s| s.adc) {

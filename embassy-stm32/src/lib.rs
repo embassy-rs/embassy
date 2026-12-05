@@ -101,7 +101,7 @@ pub(crate) mod dflt;
 
 #[cfg(adc)]
 pub mod adc;
-#[cfg(all(adf, not(stm32h5ef)))]
+#[cfg(adf)]
 pub mod adf;
 #[cfg(aes)]
 pub mod aes;
