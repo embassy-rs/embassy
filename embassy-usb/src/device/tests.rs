@@ -2370,3 +2370,83 @@ fn negotiated_speed_updates_on_reset() {
         assert_eq!(usb.speed(), None);
     });
 }
+
+struct SpeedCappedDriver {
+    inner: TestDriver,
+    max_speed: Speed,
+}
+
+impl<'d> Driver<'d> for SpeedCappedDriver {
+    type EndpointOut = crate::device::test_utils::TestEndpoint;
+    type EndpointIn = crate::device::test_utils::TestEndpoint;
+    type Bus = TestBus;
+
+    fn alloc_endpoint_in(
+        &mut self,
+        config: &EndpointConfig,
+    ) -> Result<Self::EndpointIn, crate::driver::EndpointAllocError> {
+        self.inner.alloc_endpoint_in(config)
+    }
+
+    fn alloc_endpoint_out(
+        &mut self,
+        config: &EndpointConfig,
+    ) -> Result<Self::EndpointOut, crate::driver::EndpointAllocError> {
+        self.inner.alloc_endpoint_out(config)
+    }
+
+    fn max_speed(&self) -> Option<Speed> {
+        Some(self.max_speed)
+    }
+
+    fn start(self, control_max_packet_size: u16) -> Self::Bus {
+        self.inner.start(control_max_packet_size)
+    }
+}
+
+#[test]
+#[should_panic(expected = "exceeds the driver's supported speed")]
+fn rejects_max_speed_exceeding_driver_capability() {
+    let mut config_descriptor = [0; 256];
+    let mut bos_descriptor = [0; 64];
+    let mut control_buf = [0; 64];
+    let mut config = Config::new(0x1234, 0x5678);
+    config.max_speed = UsbDeviceSpeed::High;
+
+    let driver = SpeedCappedDriver {
+        inner: TestDriver::default(),
+        max_speed: Speed::Full,
+    };
+
+    let _builder = Builder::new(
+        driver,
+        config,
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut [],
+        &mut control_buf,
+    );
+}
+
+#[test]
+fn accepts_max_speed_within_driver_capability() {
+    let mut config_descriptor = [0; 256];
+    let mut bos_descriptor = [0; 64];
+    let mut control_buf = [0; 64];
+    let mut config = Config::new(0x1234, 0x5678);
+    config.max_speed = UsbDeviceSpeed::High;
+
+    let driver = SpeedCappedDriver {
+        inner: TestDriver::default(),
+        max_speed: Speed::High,
+    };
+
+    let _builder = Builder::new(
+        driver,
+        config,
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut [],
+        &mut control_buf,
+    );
+}

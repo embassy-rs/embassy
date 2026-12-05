@@ -4,7 +4,7 @@ use embassy_futures::select::{Either, select};
 use embassy_hal_internal::PeripheralType;
 use embassy_usb_driver::{
     Bus as _, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, Event,
-    Unsupported,
+    Speed as UsbSpeed, Unsupported,
 };
 use embassy_usb_synopsys_otg::otg_v1::Otg;
 use embassy_usb_synopsys_otg::otg_v1::vals::Dspd;
@@ -251,11 +251,19 @@ pub struct Driver<'d, T: Instance, V: VbusDetect = ()> {
 
 impl<'d, T: Instance> Driver<'d, T, ()> {
     fn new_inner(phy_type: PhyType, ep_out_buffer: &'d mut [u8], config: Config) -> Self {
+        if config.vbus_detection {
+            assert!(
+                T::VBUS_SENSING,
+                "Hardware VBUS sensing pin is not available on this package"
+            );
+        }
+
         let instance = OtgInstance {
             regs: T::regs(),
             state: T::state(),
             fifo_depth_words: T::FIFO_DEPTH_WORDS,
             tx_fifo_count: T::TX_FIFO_COUNT,
+            tx_fifo_min_words: T::TX_FIFO_MIN_WORDS,
             extra_rx_fifo_words: T::RX_FIFO_MARGIN_WORDS,
             phy_type,
             hclk_gating: true,
@@ -310,6 +318,8 @@ impl<'d, T: Instance> Driver<'d, T, ()> {
         ep_out_buffer: &'d mut [u8],
         config: Config,
     ) -> Self {
+        assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
+
         #[cfg(usb_alternate_function)]
         {
             set_as_af!(dp, AfType::output(OutputType::PushPull, Speed::VeryHigh)).persist();
@@ -371,6 +381,8 @@ impl<'d, T: Instance> Driver<'d, T, ()> {
         ep_out_buffer: &'d mut [u8],
         config: Config,
     ) -> Self {
+        assert!(T::ULPI_PHY, "Peripheral does not have a ULPI PHY on this package");
+
         config_ulpi_pins!(
             ulpi_clk, ulpi_dir, ulpi_nxt, ulpi_stp, ulpi_d0, ulpi_d1, ulpi_d2, ulpi_d3, ulpi_d4, ulpi_d5, ulpi_d6,
             ulpi_d7
@@ -404,7 +416,8 @@ impl<'d, T: Instance> Driver<'d, T, ()> {
         ep_out_buffer: &'d mut [u8],
         config: Config,
     ) -> Self {
-        assert!(T::HIGH_SPEED == true, "Peripheral is not capable of high-speed USB");
+        assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
+        assert!(T::ULPI_PHY, "Peripheral does not have a ULPI PHY on this package");
 
         config_ulpi_pins!(
             ulpi_clk, ulpi_dir, ulpi_nxt, ulpi_stp, ulpi_d0, ulpi_d1, ulpi_d2, ulpi_d3, ulpi_d4, ulpi_d5, ulpi_d6,
@@ -441,6 +454,10 @@ impl<'d, T: Instance, V: VbusDetect + 'd> embassy_usb_driver::Driver<'d> for Dri
 
     fn alloc_endpoint_out(&mut self, config: &EndpointConfig) -> Result<Self::EndpointOut, EndpointAllocError> {
         self.inner.alloc_endpoint_out(config)
+    }
+
+    fn max_speed(&self) -> Option<UsbSpeed> {
+        self.inner.max_speed()
     }
 
     fn start(self, control_max_packet_size: u16) -> Self::Bus {
@@ -752,8 +769,11 @@ impl<'d, T: Instance, V: VbusDetect> Drop for Bus<'d, T, V> {
 
 pub(super) trait SealedInstance {
     const HIGH_SPEED: bool;
+    const ULPI_PHY: bool;
+    const VBUS_SENSING: bool;
     const FIFO_DEPTH_WORDS: u16;
     const TX_FIFO_COUNT: u8;
+    const TX_FIFO_MIN_WORDS: u16;
     const RX_FIFO_MARGIN_WORDS: u16;
 
     fn regs() -> Otg;
@@ -843,8 +863,11 @@ macro_rules! impl_otg_instance {
     ($inst:ident, $irq:ident $(, phy_init: $phy_init:block)?) => {
         impl SealedInstance for crate::peripherals::$inst {
             const HIGH_SPEED: bool = crate::peripherals::$inst::HIGH_SPEED;
+            const ULPI_PHY: bool = crate::peripherals::$inst::ULPI_PHY;
+            const VBUS_SENSING: bool = crate::peripherals::$inst::VBUS_SENSING;
             const FIFO_DEPTH_WORDS: u16 = crate::peripherals::$inst::FIFO_DEPTH_WORDS;
             const TX_FIFO_COUNT: u8 = crate::peripherals::$inst::TX_FIFO_COUNT;
+            const TX_FIFO_MIN_WORDS: u16 = crate::peripherals::$inst::TX_FIFO_MIN_WORDS;
             const RX_FIFO_MARGIN_WORDS: u16 = crate::peripherals::$inst::RX_FIFO_MARGIN_WORDS;
 
             fn regs() -> Otg {
@@ -1087,6 +1110,8 @@ mod host_impl {
             dm: crate::Peri<'d, impl DmPin<T>>,
             _irq: impl interrupt::typelevel::Binding<T::Interrupt, HostInterruptHandler<T>> + 'd,
         ) -> Self {
+            assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
+
             #[cfg(usb_alternate_function)]
             {
                 set_as_af!(dp, AfType::output(OutputType::PushPull, Speed::VeryHigh)).persist();

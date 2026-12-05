@@ -308,6 +308,22 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
         #[cfg(not(feature = "superspeed"))]
         let superspeed = false;
 
+        if let Some(driver_max) = driver.max_speed() {
+            let supported = match driver_max {
+                crate::driver::Speed::Low | crate::driver::Speed::Full => UsbDeviceSpeed::Full,
+                crate::driver::Speed::High => UsbDeviceSpeed::High,
+                crate::driver::Speed::Super => UsbDeviceSpeed::Super,
+                crate::driver::Speed::SuperPlus => UsbDeviceSpeed::SuperPlus,
+                _ => UsbDeviceSpeed::SuperPlus,
+            };
+            assert!(
+                config.max_speed <= supported,
+                "`Config::max_speed` ({:?}) exceeds the driver's supported speed ({:?})",
+                config.max_speed,
+                driver_max
+            );
+        }
+
         if superspeed {
             assert!(
                 config.max_power <= 900,

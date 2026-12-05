@@ -265,6 +265,13 @@ pub trait Driver<'a> {
     /// It can only be called before [`start`](Self::start) is called.
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, EndpointAllocError>;
 
+    /// Returns the fastest bus speed supported by this driver instance, if known.
+    ///
+    /// USB stacks can use this during setup to catch invalid speed configurations early.
+    fn max_speed(&self) -> Option<Speed> {
+        None
+    }
+
     /// Start operation of the USB device.
     ///
     /// This returns the `Bus` instance that is used to operate the USB device, including its

@@ -10,7 +10,8 @@ use quote::{format_ident, quote};
 use stm32_metapac::metadata::ir::{BitOffset, BlockItemInner};
 use stm32_metapac::metadata::{
     ALL_CHIPS, ALL_PERIPHERAL_VERSIONS, METADATA, MemoryRegion, MemoryRegionKind, Peripheral, PeripheralRccKernelClock,
-    PeripheralRccMux, PeripheralRccRegister, PeripheralRegisters, PowerModeKind, TempCalibration, UsbKind, UsbSpeed,
+    PeripheralRccMux, PeripheralRccRegister, PeripheralRegisters, PowerModeKind, TempCalibration, UsbKind, UsbPhy,
+    UsbSpeed,
 };
 
 fn single_digit(s: &str, prefix: &str) -> bool {
@@ -3251,10 +3252,12 @@ fn main() {
         let pname = format_ident!("{}", p.name);
         let endpoint_count = usb.device_endpoints as usize;
         let host_channel_count = usb.host_channels as usize;
+        let vbus_sensing = usb.vbus_sensing;
 
         let kind_consts = match &usb.kind {
             UsbKind::Otg(otg) => {
                 let high_speed = matches!(usb.speed, UsbSpeed::High);
+                let ulpi_phy = usb.phys.contains(&UsbPhy::Ulpi);
                 let fifo_depth_words = otg.ram_words;
                 let tx_fifo_count = otg.tx_fifo_count;
                 let tx_fifo_min_words = otg.tx_fifo_min_words;
@@ -3262,6 +3265,8 @@ fn main() {
                 quote! {
                     #[allow(dead_code)]
                     pub(crate) const HIGH_SPEED: bool = #high_speed;
+                    #[allow(dead_code)]
+                    pub(crate) const ULPI_PHY: bool = #ulpi_phy;
                     #[allow(dead_code)]
                     pub(crate) const FIFO_DEPTH_WORDS: u16 = #fifo_depth_words;
                     #[allow(dead_code)]
@@ -3296,6 +3301,8 @@ fn main() {
                 pub(crate) const ENDPOINT_COUNT: usize = #endpoint_count;
                 #[allow(dead_code)]
                 pub(crate) const HOST_CHANNEL_COUNT: usize = #host_channel_count;
+                #[allow(dead_code)]
+                pub(crate) const VBUS_SENSING: bool = #vbus_sensing;
                 #kind_consts
             }
         });
