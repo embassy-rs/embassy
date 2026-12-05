@@ -3224,16 +3224,32 @@ fn main() {
         }
     }
 
-    cfgs.declare_all(&["power_stop0", "power_stop1", "power_stop2", "power_stop3"]);
+    cfgs.declare_all(&[
+        "power_stop0",
+        "power_stop1",
+        "power_stop2",
+        "power_stop3",
+        "power_stop_mr",
+        "power_stop_lp",
+        "power_stop",
+        "power_deepstop",
+        "power_ultra_deepstop",
+    ]);
     if let Some(power) = &METADATA.power {
         for m in power.modes {
-            let cfg = match m.kind {
-                PowerModeKind::Stop0 => "power_stop0",
-                PowerModeKind::Stop1 => "power_stop1",
-                PowerModeKind::Stop2 => "power_stop2",
-                PowerModeKind::Stop3 => "power_stop3",
-            };
-            cfgs.enable(cfg);
+            // Keep the numbered cfgs enabled for the existing low-power code, and
+            // expose the real mode names so family-specific handling can use them.
+            match m.kind {
+                PowerModeKind::Stop0 => cfgs.enable("power_stop0"),
+                PowerModeKind::Stop1 => cfgs.enable("power_stop1"),
+                PowerModeKind::Stop2 => cfgs.enable("power_stop2"),
+                PowerModeKind::Stop3 => cfgs.enable("power_stop3"),
+                PowerModeKind::StopMr => cfgs.enable_all(&["power_stop_mr", "power_stop0"]),
+                PowerModeKind::StopLp => cfgs.enable_all(&["power_stop_lp", "power_stop1"]),
+                PowerModeKind::Stop => cfgs.enable_all(&["power_stop", "power_stop0"]),
+                PowerModeKind::Deepstop => cfgs.enable_all(&["power_deepstop", "power_stop1"]),
+                PowerModeKind::UltraDeepstop => cfgs.enable_all(&["power_ultra_deepstop", "power_stop2"]),
+            }
         }
     }
 
