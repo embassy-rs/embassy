@@ -1,7 +1,7 @@
 //! Generates the vector tables in `$OUT_DIR/vectors.rs` and the byte blobs
 //! they point into, one per suite, `$OUT_DIR/blob<n>.bin`.
 //!
-//! Two sources: a Wycheproof checkout (cloned at a pinned commit), and vectors computed here
+//! Two sources: a Wycheproof checkout (fetched at a pinned commit), and vectors computed here
 //! with the RustCrypto crates for the algorithms Wycheproof has no file for:
 //!
 //! - plain digests
@@ -18,11 +18,14 @@
 //! - Ed25519 signing
 
 use std::collections::HashMap;
+use std::ffi::OsStr;
 use std::fmt::Write as _;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::time::Duration;
 use std::{env, fs};
 
 use crypto_bigint::{BoxedUint, ConcatenatingMul, Resize};
+use flate2::read::GzDecoder;
 use serde_json::Value;
 
 // =============================================================================
@@ -124,6 +127,10 @@ fn expected(result: &str) -> &'static str {
 
 const WYCHEPROOF_URL: &str = "https://github.com/C2SP/wycheproof";
 const WYCHEPROOF_COMMIT: &str = "3fa63dd0344abb611f1fb1d77e119938603ea230";
+/// The archive of [`WYCHEPROOF_COMMIT`]: one request, no `git` needed.
+const WYCHEPROOF_TARBALL: &str = "https://codeload.github.com/C2SP/wycheproof/tar.gz";
+/// How long the tarball request may take before giving up on it.
+const WYCHEPROOF_TIMEOUT: Duration = Duration::from_secs(300);
 
 struct Wycheproof {
     dir: PathBuf,
@@ -132,8 +139,10 @@ struct Wycheproof {
 impl Wycheproof {
     /// The `testvectors_v1` directory of a checkout at [`WYCHEPROOF_COMMIT`].
     ///
-    /// Cloned into `OUT_DIR` on first use. Set `WYCHEPROOF_DIR` to the root of
-    /// an existing checkout to build offline.
+    /// Fetched as a tarball of the commit into `OUT_DIR` on first use, and
+    /// extracted there; when that fails, it falls back to a shallow `git`
+    /// clone. Set `WYCHEPROOF_DIR` to the root of an existing checkout to
+    /// build offline.
     fn checkout(out_dir: &Path) -> Self {
         println!("cargo:rerun-if-env-changed=WYCHEPROOF_DIR");
         let root = match env::var_os("WYCHEPROOF_DIR") {
@@ -144,17 +153,10 @@ impl Wycheproof {
                 if fs::read_to_string(&stamp).ok().as_deref() != Some(WYCHEPROOF_COMMIT) {
                     let _ = fs::remove_dir_all(&root);
                     fs::create_dir_all(&root).unwrap();
-                    let git = |args: &[&str]| {
-                        let status = std::process::Command::new("git")
-                            .current_dir(&root)
-                            .args(args)
-                            .status()
-                            .expect("failed to run git; set WYCHEPROOF_DIR to a checkout of C2SP/wycheproof");
-                        assert!(status.success(), "git {} failed", args.join(" "));
-                    };
-                    git(&["init", "-q"]);
-                    git(&["fetch", "-q", "--depth=1", WYCHEPROOF_URL, WYCHEPROOF_COMMIT]);
-                    git(&["checkout", "-q", "FETCH_HEAD"]);
+                    if let Err(why) = fetch_tarball(&root) {
+                        eprintln!("cargo:warning=Wycheproof tarball unavailable ({why}), cloning instead");
+                        git_clone(&root);
+                    }
                     fs::write(&stamp, WYCHEPROOF_COMMIT).unwrap();
                 }
                 root
@@ -167,7 +169,10 @@ impl Wycheproof {
 
     fn load(&self, name: &str) -> Value {
         let path = self.dir.join(format!("{name}_test.json"));
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap()
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read the vectors of {name} from {}: {e}", path.display()));
+        serde_json::from_str(&text)
+            .unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()))
     }
 
     /// Every (group, test) pair of the file.
@@ -181,6 +186,82 @@ impl Wycheproof {
         }
         out
     }
+}
+
+/// Fetch the tarball of [`WYCHEPROOF_COMMIT`] and unpack `testvectors_v1` from
+/// it into `root`.
+///
+/// The response is a gzip'd tar stream, so it is decoded and unpacked as it
+/// arrives: nothing but the vectors this script reads is written, and no part
+/// of the archive is held whole.
+fn fetch_tarball(root: &Path) -> Result<(), String> {
+    let url = format!("{WYCHEPROOF_TARBALL}/{WYCHEPROOF_COMMIT}");
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(WYCHEPROOF_TIMEOUT))
+        .build()
+        .new_agent();
+    let response = agent.get(&url).call().map_err(|e| format!("GET {url}: {e}"))?;
+    let mut archive = tar::Archive::new(GzDecoder::new(response.into_body().into_reader()));
+
+    let dest = root.join("testvectors_v1");
+    let mut files = 0;
+    for entry in archive.entries().map_err(|e| format!("reading the archive: {e}"))? {
+        let mut entry = entry.map_err(|e| format!("reading an entry: {e}"))?;
+        let path = entry.path().map_err(|e| format!("an entry without a path: {e}"))?.into_owned();
+
+        // `<wycheproof-<commit>>/testvectors_v1/<name>`: the repository also
+        // carries the vector generator and its test data, which this script
+        // never reads.
+        let mut components = path.components();
+        let _top = components.next();
+        if components.next() != Some(Component::Normal(OsStr::new("testvectors_v1"))) {
+            continue;
+        }
+        // Regular files only, and nothing that could escape `dest`.
+        if !entry.header().entry_type().is_file() {
+            continue;
+        }
+        let mut target = dest.clone();
+        let mut inside = true;
+        for component in components {
+            match component {
+                Component::Normal(part) => target.push(part),
+                _ => {
+                    inside = false;
+                    break;
+                }
+            }
+        }
+        if !inside || target == dest {
+            continue;
+        }
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent).map_err(|e| format!("{}: {e}", parent.display()))?;
+        }
+        entry.unpack(&target).map_err(|e| format!("unpacking {}: {e}", target.display()))?;
+        files += 1;
+    }
+
+    if files == 0 {
+        return Err("the archive has no testvectors_v1 files".into());
+    }
+    Ok(())
+}
+
+/// A shallow clone of [`WYCHEPROOF_COMMIT`]: what the build falls back to when
+/// the tarball cannot be fetched.
+fn git_clone(root: &Path) {
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .expect("failed to run git; set WYCHEPROOF_DIR to a checkout of C2SP/wycheproof");
+        assert!(status.success(), "git {} failed", args.join(" "));
+    };
+    git(&["init", "-q"]);
+    git(&["fetch", "-q", "--depth=1", WYCHEPROOF_URL, WYCHEPROOF_COMMIT]);
+    git(&["checkout", "-q", "FETCH_HEAD"]);
 }
 
 fn field(v: &Value, name: &str) -> Vec<u8> {
