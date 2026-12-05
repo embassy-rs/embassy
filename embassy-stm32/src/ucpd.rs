@@ -1116,11 +1116,15 @@ impl RxState {
                 };
                 slot.get_or_insert(error.unwrap_or(RxError::Overrun));
                 self.spare = spare;
+                // A frame too long for the buffer leaves a byte in RXDR, with a DMA request that
+                // neither reading RXDR nor clearing RXNE cancels (seen on the STM32G071). Let the
+                // restarted DMA take it, then restart again, so that the next message starts at the
+                // start of the buffer. Like `stop_reception`, this relies on the request staying
+                // pending, and waits for the DMA to serve it.
+                let leftover = self.dma.received() == RX_BUFFER_LEN && r.sr().read().rxne();
                 self.dma.restart();
-                // A frame too long for the buffer leaves a byte in RXDR, which the restarted DMA
-                // takes at once. Restart it again, so that the next message starts at the start of
-                // the buffer.
-                if self.dma.received() != 0 {
+                if leftover {
+                    while r.sr().read().rxne() {}
                     self.dma.restart();
                 }
             }

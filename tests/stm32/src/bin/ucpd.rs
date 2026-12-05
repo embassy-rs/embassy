@@ -50,6 +50,10 @@ static LONG_MESSAGE: [u8; 264] = {
 /// Number of times reception is stopped in the middle of `LONG_MESSAGE`, at different points.
 const STOP_STEPS: u64 = 32;
 
+/// Lengths of frames longer than any message: one that fills the RX buffer, one that leaves a byte
+/// over, and longer ones up to the largest that the UCPD can count.
+const OVER_LONG_LENGTHS: [u16; 4] = [265, 266, 300, 1023];
+
 /// A notification between the source and the sink, which run in the same task.
 struct Flag(AtomicBool);
 
@@ -120,6 +124,47 @@ async fn expect_message_after_cancelled_transmission<T: ucpd::Instance>(pd_phy: 
             Err(error) => assert!(matches!(error, RxError::Crc)),
         }
     }
+}
+
+/// Sends a frame of `len` bytes from UCPD2, past `transmit`, which rejects over-long frames.
+///
+/// It uses the TX DMA channel of the sink's `PdPhy` (DMA1 channel 4), which the driver has set up,
+/// and must only run while the driver isn't transmitting.
+async fn transmit_over_long(len: u16) {
+    use embassy_stm32::pac::bdma::vals::Dir;
+    use embassy_stm32::pac::ucpd::vals::Txmode;
+    use embassy_stm32::pac::{DMA1, UCPD2};
+
+    static BYTE: u8 = 0x55;
+    let ch = DMA1.ch(3);
+    ch.par().write_value(UCPD2.txdr().as_ptr() as u32);
+    ch.mar().write_value(&BYTE as *const u8 as u32);
+    ch.ndtr().write(|w| w.set_ndt(len.into()));
+    ch.cr().write(|w| {
+        w.set_dir(Dir::FromMemory);
+        w.set_en(true);
+    });
+
+    UCPD2.icr().write(|w| {
+        w.set_txmsgsentcf(true);
+        w.set_txmsgdisccf(true);
+        w.set_txundcf(true);
+    });
+    // SOP
+    UCPD2.tx_ordsetr().write(|w| w.set_txordset(0b10001_11000_11000_11000));
+    UCPD2.tx_payszr().write(|w| w.set_txpaysz(len));
+    UCPD2.cr().modify(|w| {
+        w.set_txmode(Txmode::Packet);
+        w.set_txsend(true);
+    });
+    while !UCPD2.sr().read().txmsgsent() {
+        assert!(!UCPD2.sr().read().txmsgdisc());
+        yield_now().await;
+    }
+    // An underrun would send the frame at its full length anyway, with other bytes.
+    assert!(!UCPD2.sr().read().txund());
+    assert_eq!(ch.ndtr().read().ndt(), 0);
+    ch.cr().write(|w| w.set_en(false));
 }
 
 async fn source(
@@ -211,6 +256,17 @@ async fn source(
             Ok(n) => assert_eq!(&snk_to_src_buf[..n], MESSAGES[0].as_slice()),
             r => assert!(matches!(r, Err(RxError::Crc))),
         }
+    }
+
+    // The sink sends frames longer than any message, and its message after each arrives intact.
+    // The buffer holds any frame that the driver could wrongly accept, so that `Overrun` can only
+    // mean that it rejected the frame.
+    debug!("source: receiving over-long frames");
+    let mut buf = [0_u8; 265];
+    for _ in OVER_LONG_LENGTHS {
+        assert!(matches!(pd_phy.receive(&mut buf).await, Err(RxError::Overrun)));
+        let n = unwrap!(pd_phy.receive(&mut buf).await);
+        assert_eq!(&buf[..n], MESSAGES[0].as_slice());
     }
 
     // Wait for hard-reset
@@ -338,6 +394,13 @@ async fn sink(
     for len in [0, 1, too_long.len()] {
         let sent = pd_phy.transmit(&too_long[..len]).await;
         assert!(matches!(sent, Err(TxError::InvalidLength)));
+    }
+
+    // Frames longer than any message are dropped, and the message after each arrives intact.
+    debug!("sink: sending over-long frames");
+    for len in OVER_LONG_LENGTHS {
+        transmit_over_long(len).await;
+        unwrap!(pd_phy.transmit(&MESSAGES[0]).await);
     }
 
     // Send hard reset
