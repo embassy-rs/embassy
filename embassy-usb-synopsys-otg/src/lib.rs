@@ -215,10 +215,12 @@ where
         let frame_is_odd = frame_number & 0x01 == 1;
         let frame_mask = frame_mask(dsts.enumspd() == vals::Dspd::HIGH_SPEED);
 
-        // Discard the packets of the endpoints that missed their frame, as the reference manual describes: NAK and
-        // disable the endpoint, then flush its FIFO. Keeping the packet in the FIFO and only flipping the frame parity
-        // left the FIFO and the core out of step on some cores. The writer still has the packet, and arms it again
-        // for the next frame (see `write_iso_packet`).
+        // While `iso_in_rearms` is not zero, a packet that missed its frame stays in the FIFO and only its frame
+        // parity changes, so the core sends it in the next frame. The endpoint stays enabled: disabling it and
+        // enabling it again with the packet still in the FIFO left the FIFO and the core out of step on some cores.
+        // Otherwise the packet is discarded, as the reference manual describes: NAK and disable the endpoint, then
+        // flush its FIFO. The writer still has the packet, and arms it again for a later frame (see
+        // `write_iso_packet`).
         for ep_num in (0..ep_count).into_iter().filter(|ep_num| {
             let diepctl = r.diepctl(*ep_num).read();
             // Find iso endpoints
@@ -227,7 +229,7 @@ where
                 && diepctl.epena()
                 // Where the frame polarity matches the current frame
                 && diepctl.eonum_dpid() == frame_is_odd
-                // And the host had its last chance to collect it. Before that, the frames of this parity are
+                // And the frame the packet was armed for has ended. Before that, the frames of this parity are
                 // ones in which the host may not poll this endpoint at all.
                 && {
                     let deadline = state.ep_states[*ep_num].iso_in_deadline.load(Ordering::Acquire);
@@ -238,16 +240,34 @@ where
         }) {
             trace!("Unsent message at EOF for ep: {}, frame: {}", ep_num, frame_number);
 
+            let ep = &state.ep_states[ep_num];
+            let rearms = ep.iso_in_rearms.load(Ordering::Relaxed);
+            if rearms > 0 {
+                ep.iso_in_rearms.store(rearms - 1, Ordering::Relaxed);
+                let frame = frame_number.wrapping_add(1) & frame_mask;
+                ep.iso_in_deadline.store(frame, Ordering::Release);
+                state.mutex.lock(|| {
+                    let len = ep.iso_in_len.load(Ordering::Relaxed);
+                    r.dieptsiz(ep_num).write(|w| {
+                        w.set_mcnt(1);
+                        w.set_pktcnt(1);
+                        w.set_xfrsiz(u32::from(len));
+                    });
+                    set_in_frame_parity(r, ep_num, frame);
+                });
+                continue;
+            }
+
             // Set before the endpoint is disabled: the writer takes a disabled endpoint without this flag as a
             // collected packet.
-            state.ep_states[ep_num].iso_in_missed.store(true, Ordering::Release);
+            ep.iso_in_missed.store(true, Ordering::Release);
 
             // Set NAK and disable the endpoint, then discard the packet.
             abort_in_endpoint(r, ep_num);
             flush_tx_fifo(r, r.diepctl(ep_num).read().txfnum());
 
             // Let the writer arm the packet again.
-            state.ep_states[ep_num].in_waker.wake();
+            ep.in_waker.wake();
         }
     }
 
@@ -363,9 +383,13 @@ struct EpState {
     /// Set by [`on_interrupt`] when it discards an isochronous IN packet that the host did not
     /// collect in its frame.
     iso_in_missed: AtomicBool,
-    /// The last frame in which the armed isochronous IN packet may be collected. Until then,
-    /// [`on_interrupt`] leaves the packet armed.
+    /// The frame the isochronous IN packet is armed for. Until that frame, [`on_interrupt`] leaves
+    /// the packet armed.
     iso_in_deadline: AtomicU16,
+    /// Remaining moves of the armed packet onto the next frame. No moves left discards the packet.
+    iso_in_rearms: AtomicU16,
+    /// `DIEPTSIZ.XFRSIZ` written back when the armed packet moves to the next frame.
+    iso_in_len: AtomicU16,
     /// DSTS.FNSOF when an IN transfer last completed.
     in_done_frame: AtomicU16,
     /// A frame in which the host polls the isochronous IN endpoint, or [`NO_FRAME`].
@@ -594,6 +618,8 @@ where
                     out_enabled: AtomicBool::new(false),
                     iso_in_missed: AtomicBool::new(false),
                     iso_in_deadline: AtomicU16::new(0),
+                    iso_in_rearms: AtomicU16::new(0),
+                    iso_in_len: AtomicU16::new(0),
                     in_done_frame: AtomicU16::new(0),
                     iso_in_poll_frame: AtomicU16::new(NO_FRAME),
                     out_xfer: UnsafeCell::new(None),
@@ -968,6 +994,19 @@ fn abort_in_endpoint(regs: Otg, index: usize) {
         warn!("timeout during the wait for epdisd on in ep={}", index);
     }
     int.write(|w| w.set_epdisd(true));
+}
+
+/// Sets `SODDFRM` when `frame` is odd, and `SD0PID` when `frame` is even.
+///
+/// Call with [`State::mutex`] held.
+fn set_in_frame_parity(regs: Otg, index: usize, frame: u16) {
+    regs.diepctl(index).modify(|w| {
+        if frame & 1 == 1 {
+            w.set_soddfrm_sd1pid(true);
+        } else {
+            w.set_sd0pid_sevnfrm(true);
+        }
+    });
 }
 
 /// Stops a transfer that is in progress on an OUT endpoint.
@@ -2285,10 +2324,9 @@ where
     /// The core sends an isochronous packet only in a frame of the parity that the even/odd frame
     /// bit names, and the host polls an endpoint with an interval above one frame in one frame of
     /// each interval. Once a packet has been collected, that frame is known, and the next packet is
-    /// armed for the next poll. Until then, the packet is armed for the frames of one parity for one
-    /// interval, then for the other parity. [`on_interrupt`] discards a packet that was not
-    /// collected by the last frame it was armed for. A packet the host did not collect in any of
-    /// these tries is dropped.
+    /// armed for the next poll. Until then, the packet is armed for the next frame, and
+    /// [`on_interrupt`] moves it on to each next frame it is not collected in, for one interval.
+    /// A packet the host did not collect in any of these frames is dropped.
     ///
     /// Returns when the host collected the packet, or when it was dropped.
     async fn write_iso_packet(&mut self, packet: &[u8]) -> Result<(), EndpointDisabledError> {
@@ -2302,8 +2340,7 @@ where
         }
         .clamp(1, u32::from(mask / 2) + 1) as u16;
 
-        let mut parities_left = 2;
-        let mut missed_parity = None;
+        let mut searched = false;
         loop {
             self.wait_in_idle().await?;
             if !packet.is_empty() {
@@ -2314,53 +2351,46 @@ where
             let armed = self.mutex.lock(|| {
                 let now = self.regs.dsts().read().fnsof();
                 let poll = self.state.iso_in_poll_frame.load(Ordering::Relaxed);
-                let (frame, deadline) = if poll != NO_FRAME {
+                let (frame, rearms) = if poll != NO_FRAME {
                     let polls = (now.wrapping_sub(poll) & mask) / interval + 1;
-                    let frame = poll.wrapping_add(polls * interval) & mask;
-                    (frame, frame)
-                } else if parities_left > 0 {
-                    parities_left -= 1;
-                    let mut frame = now.wrapping_add(1) & mask;
-                    if missed_parity == Some(frame & 1) {
-                        frame = frame.wrapping_add(1) & mask;
-                    }
-                    // The last frame of the same parity in one interval.
-                    (frame, frame.wrapping_add((interval - 1) & !1) & mask)
+                    (poll.wrapping_add(polls * interval) & mask, 0)
+                } else if !searched {
+                    // `rearms` counts the frames after this one, so the tries cover one interval.
+                    searched = true;
+                    (now.wrapping_add(1) & mask, interval - 1)
                 } else {
                     trace!("write_iso ep={:?}: not collected, dropped", self.info.addr);
-                    return None;
+                    return false;
                 };
 
                 self.state.iso_in_missed.store(false, Ordering::Relaxed);
-                self.state.iso_in_deadline.store(deadline, Ordering::Release);
+                self.state.iso_in_rearms.store(rearms, Ordering::Relaxed);
+                self.state.iso_in_len.store(packet.len() as u16, Ordering::Relaxed);
+                self.state.iso_in_deadline.store(frame, Ordering::Release);
                 self.start_in_transfer(packet.len());
-                self.regs.diepctl(index).modify(|w| {
-                    if frame & 1 == 1 {
-                        w.set_soddfrm_sd1pid(true);
-                    } else {
-                        w.set_sd0pid_sevnfrm(true);
-                    }
-                });
+                set_in_frame_parity(self.regs, index, frame);
                 self.write_fifo(packet);
-                Some((frame, frame == deadline))
+                true
             });
-            let Some((frame, one_frame)) = armed else {
+            if !armed {
                 return Ok(());
-            };
+            }
 
             // Wait until the host collects it, or the interrupt discards it.
             self.wait_in_idle().await?;
             if !self.state.iso_in_missed.load(Ordering::Acquire) {
-                let poll = if one_frame {
-                    frame
-                } else {
-                    // The interrupt can run in the frame after the one the host polled in.
+                let frame = self.state.iso_in_deadline.load(Ordering::Acquire);
+                let poll = if searched {
+                    // XFRC runs in the poll frame or the next frame. A late IISOIXFR leaves the packet
+                    // armed for a later frame of the poll frame's parity.
                     let done = self.state.in_done_frame.load(Ordering::Acquire);
                     if done & 1 == frame & 1 {
                         done
                     } else {
                         done.wrapping_sub(1) & mask
                     }
+                } else {
+                    frame
                 };
                 self.state.iso_in_poll_frame.store(poll, Ordering::Relaxed);
                 return Ok(());
@@ -2368,7 +2398,6 @@ where
 
             // The host did not poll where expected: find its frame again.
             self.state.iso_in_poll_frame.store(NO_FRAME, Ordering::Relaxed);
-            missed_parity = Some(frame & 1);
         }
     }
 
