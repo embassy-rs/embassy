@@ -28,4 +28,5 @@ suites! {
     p256_arith, p256_ecdh, p256_ecdsa, p256_decompress, p384_arith, p384_ecdh, p384_ecdsa, p384_decompress,
     x25519_dh, x25519_keygen,
     ed25519_verify, ed25519_sign,
+    mlkem_768_keygen, mlkem_768_encaps, mlkem_768_decaps, mlkem_768_decaps_expanded,
 }

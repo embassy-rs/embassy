@@ -13,6 +13,7 @@ mod hkdf;
 mod poly1305;
 
 pub mod ed25519;
+pub mod ml_kem;
 pub mod p256;
 pub mod p384;
 pub mod x25519;
@@ -77,6 +78,23 @@ mod tests {
         let _: fn(&[u8; x25519::SecretKey::KEY_SIZE]) -> x25519::SecretKey = x25519::SecretKey::from_bytes;
         let _: fn(&[u8; x25519::PublicKey::KEY_SIZE]) -> x25519::PublicKey = x25519::PublicKey::from_bytes;
         let _: fn(&x25519::SharedSecret) -> &[u8; x25519::SharedSecret::SECRET_SIZE] = x25519::SharedSecret::as_bytes;
+    }
+
+    #[test]
+    fn ml_kem_sizes() {
+        assert_eq!(ml_kem::EncapsulationKey::KEY_SIZE, 1184);
+        assert_eq!(ml_kem::DecapsulationKey::KEY_SIZE, 2400);
+        assert_eq!(ml_kem::DecapsulationKey::SEED_SIZE, 64);
+        assert_eq!(ml_kem::Ciphertext::CIPHERTEXT_SIZE, 1088);
+        assert_eq!(ml_kem::SharedSecret::SECRET_SIZE, 32);
+        let _: fn(&[u8; ml_kem::EncapsulationKey::KEY_SIZE]) -> ml_kem::EncapsulationKey =
+            ml_kem::EncapsulationKey::from_bytes;
+        let _: fn(&[u8; ml_kem::DecapsulationKey::SEED_SIZE]) -> Result<ml_kem::DecapsulationKey, Error> =
+            ml_kem::DecapsulationKey::from_seed;
+        let _: fn(&[u8; ml_kem::DecapsulationKey::KEY_SIZE]) -> ml_kem::DecapsulationKey =
+            ml_kem::DecapsulationKey::from_bytes;
+        let _: fn(&[u8; ml_kem::Ciphertext::CIPHERTEXT_SIZE]) -> ml_kem::Ciphertext = ml_kem::Ciphertext::from_bytes;
+        let _: fn(&ml_kem::SharedSecret) -> &[u8; ml_kem::SharedSecret::SECRET_SIZE] = ml_kem::SharedSecret::as_bytes;
     }
 
     #[test]

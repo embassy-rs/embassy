@@ -268,6 +268,15 @@ fn field(v: &Value, name: &str) -> Vec<u8> {
     hex(v[name].as_str().unwrap_or_else(|| panic!("missing field {name}")))
 }
 
+/// A byte string field that a test may not carry at all: the invalid cases of
+/// a file often drop the fields they got wrong, or leave them empty.
+fn opt_field(v: &Value, name: &str) -> Vec<u8> {
+    match v[name].as_str() {
+        Some(s) => hex(s),
+        None => Vec::new(),
+    }
+}
+
 fn tc_id(t: &Value) -> u64 {
     t["tcId"].as_u64().unwrap()
 }
@@ -436,6 +445,66 @@ fn eddsa(out: &mut Out, w: &Wycheproof, file: &str, suite: &str) {
         })
         .collect();
     out.suite(suite, "Eddsa", cases);
+}
+
+/// ML-KEM-768 key generation from a seed (Wycheproof `mlkem_768_keygen_seed_test`).
+fn kem_keygen(out: &mut Out, w: &Wycheproof) {
+    let cases: Vec<String> = w
+        .tests("mlkem_768_keygen_seed")
+        .iter()
+        .map(|(_, t)| {
+            let mut f = |n| out.bytes(&field(t, n));
+            let (seed, ek, dk) = (f("seed"), f("ek"), f("dk"));
+            format!(
+                "KemKeyGen {{ tc_id: {}, seed: {seed}, ek: {ek}, dk: {dk}, result: {} }}",
+                tc_id(t),
+                expected(t["result"].as_str().unwrap())
+            )
+        })
+        .collect();
+    out.suite("mlkem_768_keygen", "KemKeyGen", cases);
+}
+
+/// ML-KEM-768 encapsulation (Wycheproof `mlkem_768_encaps_test`): `c` and `K`
+/// are absent when `ek` must be rejected, and `ek` itself has the wrong length
+/// in some of those cases.
+fn kem_encaps(out: &mut Out, w: &Wycheproof) {
+    let cases: Vec<String> = w
+        .tests("mlkem_768_encaps")
+        .iter()
+        .map(|(_, t)| {
+            let mut f = |n| out.bytes(&opt_field(t, n));
+            let (m, ek, c, k) = (f("m"), f("ek"), f("c"), f("K"));
+            format!(
+                "KemEncaps {{ tc_id: {}, m: {m}, ek: {ek}, c: {c}, k: {k}, result: {} }}",
+                tc_id(t),
+                expected(t["result"].as_str().unwrap())
+            )
+        })
+        .collect();
+    out.suite("mlkem_768_encaps", "KemEncaps", cases);
+}
+
+/// ML-KEM-768 decapsulation (Wycheproof `mlkem_768_test` and
+/// `mlkem_768_semi_expanded_decaps_test`): the key is derived from `seed` in
+/// one file and given expanded as `dk` in the other, so one of the two fields
+/// is empty in every case. Malformed seeds, keys and ciphertexts must be
+/// rejected.
+fn kem_decaps(out: &mut Out, w: &Wycheproof, file: &str, suite: &str) {
+    let cases: Vec<String> = w
+        .tests(file)
+        .iter()
+        .map(|(_, t)| {
+            let mut f = |n| out.bytes(&opt_field(t, n));
+            let (seed, dk, ek, c, k) = (f("seed"), f("dk"), f("ek"), f("c"), f("K"));
+            format!(
+                "KemDecaps {{ tc_id: {}, seed: {seed}, dk: {dk}, ek: {ek}, c: {c}, k: {k}, result: {} }}",
+                tc_id(t),
+                expected(t["result"].as_str().unwrap())
+            )
+        })
+        .collect();
+    out.suite(suite, "KemDecaps", cases);
 }
 
 // =============================================================================
@@ -1689,6 +1758,11 @@ fn main() {
     x25519_keygen(&mut out);
     eddsa(&mut out, &w, "ed25519", "ed25519");
     ed25519_sign(&mut out, &msg);
+
+    kem_keygen(&mut out, &w);
+    kem_encaps(&mut out, &w);
+    kem_decaps(&mut out, &w, "mlkem_768", "mlkem_768_decaps");
+    kem_decaps(&mut out, &w, "mlkem_768_semi_expanded_decaps", "mlkem_768_decaps_expanded");
 
     let mut src = String::new();
     writeln!(

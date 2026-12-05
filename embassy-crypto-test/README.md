@@ -15,7 +15,8 @@ embassy_crypto_test::aes128_gcm().unwrap();
 ## Vectors
 
 - [Wycheproof](https://github.com/C2SP/wycheproof) for HMAC, HKDF, AES-CBC, GCM,
-  CCM, CMAC, ChaCha20-Poly1305, ECDH, ECDSA verification, X25519 and Ed25519 verification. `build.rs` downloads the tarball of the
+  CCM, CMAC, ChaCha20-Poly1305, ECDH, ECDSA verification, X25519, Ed25519
+  verification and ML-KEM-768. `build.rs` downloads the tarball of the
   repository at a pinned commit into `OUT_DIR` and unpacks the vectors from it,
   falling back to a shallow `git` clone; set `WYCHEPROOF_DIR` to an existing
   checkout to build offline.

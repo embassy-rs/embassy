@@ -1913,6 +1913,148 @@ pub mod ed25519 {
 }
 
 // =============================================================================
+// ML-KEM
+// =============================================================================
+
+/// ML-KEM-768 suites.
+pub mod ml_kem {
+    use embassy_crypto::ml_kem::{Ciphertext, DecapsulationKey, EncapsulationKey};
+
+    use super::*;
+
+    /// Run the key generation suite: key pairs from the seeds, checked against
+    /// both halves of the vector, plus a generated pair that encapsulates to
+    /// itself and back through the expanded serialization.
+    pub fn keygen(suite: &Suite<KemKeyGen>) -> Outcome {
+        let stats = run(
+            suite,
+            |_, c| c.tc_id,
+            |case| {
+                let Ok(seed) = <&[u8; DecapsulationKey::SEED_SIZE]>::try_from(case.seed) else {
+                    return judge(case.result, false);
+                };
+                let Ok(dk) = DecapsulationKey::from_seed(seed) else {
+                    return judge(case.result, false);
+                };
+                if dk.encapsulation_key().as_bytes() != case.ek {
+                    return Err("encapsulation key mismatch");
+                }
+                if dk.to_bytes() != case.dk {
+                    return Err("decapsulation key mismatch");
+                }
+                judge(case.result, true)
+            },
+        )?;
+
+        let fail = |what| Failure {
+            suite: suite.name,
+            tc_id: u32::MAX,
+            what,
+        };
+
+        // A generated pair: the encapsulation key embedded in the
+        // decapsulation key is the one that encapsulates to it.
+        let dk = DecapsulationKey::generate().map_err(|_| fail("key generation failed"))?;
+        let ek = dk.encapsulation_key();
+        let (ct, ss) = ek.encapsulate().map_err(|_| fail("encapsulation failed"))?;
+        let ss2 = dk.decapsulate(&ct).map_err(|_| fail("decapsulation failed"))?;
+        if ss.as_bytes() != ss2.as_bytes() {
+            return Err(fail("shared secrets differ"));
+        }
+
+        // The expanded serialization round trips, and a tampered ciphertext
+        // decapsulates to the implicit rejection secret rather than to `ss`.
+        let loaded = DecapsulationKey::from_bytes(&dk.to_bytes());
+        let reloaded = loaded.decapsulate(&ct).map_err(|_| fail("reloaded key rejected"))?;
+        if reloaded.as_bytes() != ss.as_bytes() {
+            return Err(fail("reloaded key decapsulates differently"));
+        }
+        let mut tampered = ct.to_bytes();
+        tampered[0] ^= 1;
+        let rejected = loaded
+            .decapsulate(&Ciphertext::from_bytes(&tampered))
+            .map_err(|_| fail("decapsulation failed"))?;
+        if rejected.as_bytes() == ss.as_bytes() {
+            return Err(fail("tampered ciphertext decapsulated to the shared secret"));
+        }
+        Ok(stats)
+    }
+
+    /// Run the encapsulation suite: `c` and `k` against the vectors with `m`
+    /// as the explicit randomness, and rejection of the malformed
+    /// encapsulation keys the vectors carry.
+    pub fn encaps(suite: &Suite<KemEncaps>) -> Outcome {
+        run(
+            suite,
+            |_, c| c.tc_id,
+            |case| {
+                let (Ok(m), Ok(ek)) = (
+                    <&[u8; 32]>::try_from(case.m),
+                    <&[u8; EncapsulationKey::KEY_SIZE]>::try_from(case.ek),
+                ) else {
+                    return judge(case.result, false);
+                };
+                let Ok((ct, ss)) = EncapsulationKey::from_bytes(ek).encapsulate_deterministic(m) else {
+                    return judge(case.result, false);
+                };
+                if case.result != Expected::Valid {
+                    return judge(case.result, true);
+                }
+                if ct.as_bytes() != case.c {
+                    return Err("ciphertext mismatch");
+                }
+                if ss.as_bytes() != case.k {
+                    return Err("shared secret mismatch");
+                }
+                Ok(Verdict::Pass)
+            },
+        )
+    }
+
+    /// Run the decapsulation suite, from a seed or from an expanded key.
+    /// Malformed seeds, keys and ciphertexts are part of the vectors: the
+    /// fixed-size parsing and the key checks must reject them.
+    pub fn decaps(suite: &Suite<KemDecaps>) -> Outcome {
+        run(
+            suite,
+            |_, c| c.tc_id,
+            |case| {
+                let dk = if case.seed.is_empty() {
+                    let Ok(bytes) = <&[u8; DecapsulationKey::KEY_SIZE]>::try_from(case.dk) else {
+                        return judge(case.result, false);
+                    };
+                    DecapsulationKey::from_bytes(bytes)
+                } else {
+                    let Ok(seed) = <&[u8; DecapsulationKey::SEED_SIZE]>::try_from(case.seed) else {
+                        return judge(case.result, false);
+                    };
+                    let Ok(dk) = DecapsulationKey::from_seed(seed) else {
+                        return judge(case.result, false);
+                    };
+                    dk
+                };
+                let Ok(ct) = <&[u8; Ciphertext::CIPHERTEXT_SIZE]>::try_from(case.c) else {
+                    return judge(case.result, false);
+                };
+                let Ok(ss) = dk.decapsulate(&Ciphertext::from_bytes(ct)) else {
+                    return judge(case.result, false);
+                };
+                if case.result != Expected::Valid {
+                    return judge(case.result, true);
+                }
+                if dk.encapsulation_key().as_bytes() != case.ek {
+                    return Err("encapsulation key mismatch");
+                }
+                if ss.as_bytes() != case.k {
+                    return Err("shared secret mismatch");
+                }
+                Ok(Verdict::Pass)
+            },
+        )
+    }
+}
+
+// =============================================================================
 // Named suites
 // =============================================================================
 
@@ -2053,4 +2195,13 @@ named! {
     ed25519_verify => ed25519::verify(&ED25519);
     /// Ed25519 key derivation and signing (generated).
     ed25519_sign => ed25519::sign(&ED25519_SIGN);
+
+    /// ML-KEM-768 key generation (Wycheproof `mlkem_768_keygen_seed_test`).
+    mlkem_768_keygen => ml_kem::keygen(&MLKEM_768_KEYGEN);
+    /// ML-KEM-768 encapsulation (Wycheproof `mlkem_768_encaps_test`).
+    mlkem_768_encaps => ml_kem::encaps(&MLKEM_768_ENCAPS);
+    /// ML-KEM-768 decapsulation (Wycheproof `mlkem_768_test`).
+    mlkem_768_decaps => ml_kem::decaps(&MLKEM_768_DECAPS);
+    /// ML-KEM-768 decapsulation from an expanded key (Wycheproof `mlkem_768_semi_expanded_decaps_test`).
+    mlkem_768_decaps_expanded => ml_kem::decaps(&MLKEM_768_DECAPS_EXPANDED);
 }
