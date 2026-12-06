@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Fixed: 2 ms full-speed frames on hosts with a 16-bit UTMI+ PHY interface.
 - Fixed: device endpoint allocation failing with "Not enough FIFO capacity" on cores with a small FIFO.
 - Fixed: a new isochronous IN stream missed the host's first polls when the endpoint's interval is longer than one (micro)frame.
+- Fixed: an isochronous IN packet that the host collected late in its frame could be sent twice.
 - Fixed: host `request_out()` sends a ZLP after a full-packet OUT transfer when `ensure_transaction_end` is set. Isochronous pipes ignore it.
 - Fixed: USB host pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
 - Fixed: host control requests without a data stage have an IN status stage, whatever their direction. Before, a control IN request with `wLength` 0 hung.

@@ -220,7 +220,8 @@ where
         // enabling it again with the packet still in the FIFO left the FIFO and the core out of step on some cores.
         // Otherwise the packet is discarded, as the reference manual describes: NAK and disable the endpoint, then
         // flush its FIFO. The writer still has the packet, and arms it again for a later frame (see
-        // `write_iso_packet`).
+        // `write_iso_packet`), unless the host collected it while this ran: this interrupt comes at the periodic
+        // frame interval (80% of the frame), and the host can still poll after it.
         for ep_num in (0..ep_count).into_iter().filter(|ep_num| {
             let diepctl = r.diepctl(*ep_num).read();
             // Find iso endpoints
@@ -241,12 +242,15 @@ where
             trace!("Unsent message at EOF for ep: {}, frame: {}", ep_num, frame_number);
 
             let ep = &state.ep_states[ep_num];
-            let rearms = ep.iso_in_rearms.load(Ordering::Relaxed);
-            if rearms > 0 {
-                ep.iso_in_rearms.store(rearms - 1, Ordering::Relaxed);
-                let frame = frame_number.wrapping_add(1) & frame_mask;
-                ep.iso_in_deadline.store(frame, Ordering::Release);
-                state.mutex.lock(|| {
+            let ctl = r.diepctl(ep_num);
+            // The writer reads `iso_in_missed` with the mutex held, so it can't see the endpoint
+            // disabled before this sets the flag.
+            let discarded = state.mutex.lock(|| {
+                let rearms = ep.iso_in_rearms.load(Ordering::Relaxed);
+                if rearms > 0 {
+                    ep.iso_in_rearms.store(rearms - 1, Ordering::Relaxed);
+                    let frame = frame_number.wrapping_add(1) & frame_mask;
+                    ep.iso_in_deadline.store(frame, Ordering::Release);
                     let len = ep.iso_in_len.load(Ordering::Relaxed);
                     r.dieptsiz(ep_num).write(|w| {
                         w.set_mcnt(1);
@@ -254,20 +258,45 @@ where
                         w.set_xfrsiz(u32::from(len));
                     });
                     set_in_frame_parity(r, ep_num, frame);
+                    // The host can still poll in the rest of the frame. If it collected the packet
+                    // meanwhile, it did so in this frame, which `write_iso_packet` takes as its poll
+                    // frame.
+                    if r.diepint(ep_num).read().xfrc() || !ctl.read().epena() {
+                        ep.iso_in_deadline.store(frame_number, Ordering::Release);
+                    }
+                    return false;
+                }
+
+                // The host can still poll in the rest of the frame, and the core can be sending the
+                // packet right now. Set NAK and wait until it is effective: then the core is done with
+                // the endpoint, and EPENA tells whether it sent the packet.
+                ctl.modify(|w| w.set_snak(true));
+                if !wait_for(|| r.diepint(ep_num).read().inepne()) {
+                    warn!("timeout during the wait for inepne on in ep={}", ep_num);
+                }
+                if !ctl.read().epena() {
+                    // Collected after all. The transfer complete interrupt reports it.
+                    return false;
+                }
+
+                // Disable the endpoint, then discard the packet.
+                ctl.modify(|w| {
+                    w.set_snak(true);
+                    w.set_epdis(true);
                 });
-                continue;
+                if !wait_for(|| r.diepint(ep_num).read().epdisd()) {
+                    warn!("timeout during the wait for epdisd on in ep={}", ep_num);
+                }
+                r.diepint(ep_num).write(|w| w.set_epdisd(true));
+                flush_tx_fifo(r, ctl.read().txfnum());
+                ep.iso_in_missed.store(true, Ordering::Release);
+                true
+            });
+
+            if discarded {
+                // Let the writer arm the packet again.
+                ep.in_waker.wake();
             }
-
-            // Set before the endpoint is disabled: the writer takes a disabled endpoint without this flag as a
-            // collected packet.
-            ep.iso_in_missed.store(true, Ordering::Release);
-
-            // Set NAK and disable the endpoint, then discard the packet.
-            abort_in_endpoint(r, ep_num);
-            flush_tx_fifo(r, r.diepctl(ep_num).read().txfnum());
-
-            // Let the writer arm the packet again.
-            ep.in_waker.wake();
         }
     }
 
@@ -2420,7 +2449,9 @@ where
 
             // Wait until the host collects it, or the interrupt discards it.
             self.wait_in_idle().await?;
-            if !self.state.iso_in_missed.load(Ordering::Acquire) {
+            // See the IISOIXFR handler in `on_interrupt`: with the mutex held, a disabled endpoint
+            // without this flag was collected.
+            if !self.mutex.lock(|| self.state.iso_in_missed.load(Ordering::Acquire)) {
                 let frame = self.state.iso_in_deadline.load(Ordering::Acquire);
                 let poll = if searched {
                     // XFRC runs in the poll frame or the next frame. A late IISOIXFR leaves the packet
