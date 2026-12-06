@@ -20,10 +20,18 @@ pub(crate) const FAULT_COUNT: usize = 6;
 #[cfg(hrtim_g5)]
 pub(crate) const FAULT_COUNT: usize = 8;
 
+/// Fault sampling div
+///
+/// Division ratio between the timer clock frequency (fHRTIM) and the fault
+/// signal sampling clock (fFLTS) used by the digital filters.
 pub enum FaultSamplingDiv {
+    /// fFLTS=fHRTIM
     Div1,
+    /// fFLTS=fHRTIM / 2
     Div2,
+    /// fFLTS=fHRTIM / 4
     Div4,
+    /// fFLTS=fHRTIM / 8
     Div8,
 }
 
@@ -55,13 +63,19 @@ impl Default for Config {
     }
 }
 
+/// Fault configuration
 pub struct FaultConfig {
+    /// Fault source
     pub src: FaultSource,
-    pub filter: stm32_metapac::hrtim::vals::Filter,
+    /// Fault filter
+    pub filter: FaultFilter,
+    /// Faulter polarity
     pub polarity: OutputPolarity,
+    /// Blanking source
     #[cfg(not(hrtim_v1))]
     pub blanking_source: Option<FaultBlankingSource>,
 
+    /// Lock filter configuration
     pub lock: bool,
 }
 
@@ -71,12 +85,83 @@ pub struct FaultConfig {
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum FaultSource {
+    /// External pin as fault source
     Pin = 0b00,
+    /// Internal comparator as fault source
     Comp = 0b01,
     #[cfg(not(hrtim_v1))]
+    /// Eev as fault source
     Eev = 0b10,
+    /// PLAY output as fault source
     #[cfg(not(hrtim_v1))]
     Play = 0b11,
+}
+
+/// Fault filter
+///
+/// Defines the frequency used to sample the fault input and the length of the digital filter.
+/// The digital filter is made of an event counter in which N events are needed to
+/// validate a transition on the output
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FaultFilter {
+    /// Filter disabled
+    Disabled = 0x0,
+    /// f_SAMPLING = f_HRTIM, N=2
+    FhrtimN2 = 0x01,
+    /// f_SAMPLING = f_HRTIM, N=4
+    FhrtimN4 = 0x02,
+    /// f_SAMPLING = f_HRTIM, N=8
+    FhrtimN8 = 0x03,
+    /// f_SAMPLING = f_FLTS/2, N=6
+    Div2n6 = 0x04,
+    /// f_SAMPLING = f_FLTS/2, N=8
+    Div2n8 = 0x05,
+    /// f_SAMPLING = f_FLTS/4, N=6
+    Div4n6 = 0x06,
+    /// f_SAMPLING = f_FLTS/4, N=8
+    Div4n8 = 0x07,
+    /// f_SAMPLING = f_FLTS/8, N=6
+    Div8n6 = 0x08,
+    /// f_SAMPLING = f_FLTS/8, N=8
+    Div8n8 = 0x09,
+    /// f_SAMPLING = f_FLTS/16, N=5
+    Div16n5 = 0x0a,
+    /// f_SAMPLING = f_FLTS/16, N=6
+    Div16n6 = 0x0b,
+    /// f_SAMPLING = f_FLTS/16, N=8
+    Div16n8 = 0x0c,
+    /// f_SAMPLING = f_FLTS/32, N=5
+    Div32n5 = 0x0d,
+    /// f_SAMPLING = f_FLTS/32, N=6
+    Div32n6 = 0x0e,
+    /// f_SAMPLING = f_FLTS/32, N=8
+    Div32n8 = 0x0f,
+}
+
+impl From<FaultFilter> for stm32_metapac::hrtim::vals::Filter {
+    fn from(value: FaultFilter) -> Self {
+        use stm32_metapac::hrtim::vals::Filter;
+
+        match value {
+            FaultFilter::Disabled => Filter::Disabled,
+            FaultFilter::FhrtimN2 => Filter::FhrtimN2,
+            FaultFilter::FhrtimN4 => Filter::FhrtimN4,
+            FaultFilter::FhrtimN8 => Filter::FhrtimN8,
+            FaultFilter::Div2n6 => Filter::Div2n6,
+            FaultFilter::Div2n8 => Filter::Div2n8,
+            FaultFilter::Div4n6 => Filter::Div4n6,
+            FaultFilter::Div4n8 => Filter::Div4n8,
+            FaultFilter::Div8n6 => Filter::Div8n6,
+            FaultFilter::Div8n8 => Filter::Div8n8,
+            FaultFilter::Div16n5 => Filter::Div16n5,
+            FaultFilter::Div16n6 => Filter::Div16n6,
+            FaultFilter::Div16n8 => Filter::Div16n8,
+            FaultFilter::Div32n5 => Filter::Div32n5,
+            FaultFilter::Div32n6 => Filter::Div32n6,
+            FaultFilter::Div32n8 => Filter::Div32n8,
+        }
+    }
 }
 
 /// Fault blanking mode
@@ -183,7 +268,7 @@ impl<'d, H: Instance> Hrtim<'d, H> {
         match n {
             0..=3 => H::regs().fltinr1().modify(|w| {
                 w.set_flte(n, true);
-                w.set_fltf(n, cfg.filter);
+                w.set_fltf(n, cfg.filter.into());
                 w.set_fltp(n, cfg.polarity == OutputPolarity::ActiveHigh);
                 w.set_fltsrc(n, src_bit0);
                 w.set_fltlck(n, cfg.lock);
@@ -191,7 +276,7 @@ impl<'d, H: Instance> Hrtim<'d, H> {
             4..=6 => H::regs().fltinr2().modify(|w| {
                 let n = n - 4;
                 w.set_flte(n, true);
-                w.set_fltf(n, cfg.filter);
+                w.set_fltf(n, cfg.filter.into());
                 w.set_fltp(n, cfg.polarity == OutputPolarity::ActiveHigh);
                 w.set_fltsrc(n, src_bit0);
                 w.set_fltlck(n, cfg.lock);
@@ -200,7 +285,7 @@ impl<'d, H: Instance> Hrtim<'d, H> {
             7..=FAULT_COUNT => H::regs().fltinr5().modify(|w| {
                 let n = n - 8;
                 w.set_flte(n, true);
-                w.set_fltf(n, cfg.filter);
+                w.set_fltf(n, cfg.filter.into());
                 w.set_fltp(n, cfg.polarity == OutputPolarity::ActiveHigh);
                 w.set_fltsrc(n, src_bit0);
                 w.set_fltlck(n, cfg.lock);
