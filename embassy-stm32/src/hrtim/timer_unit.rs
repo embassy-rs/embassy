@@ -249,14 +249,14 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
     }
 
     /// Get the maximum compare value of a duty cycle
-    pub fn get_max_compare_value(&mut self) -> u16 {
+    pub fn get_max_compare_value(&self) -> u16 {
         H::regs().tim(self.index()).per().read().per()
     }
 
     /// Start timer
     ///
     /// NOTE: prescaler can not be changes once the timer has been started
-    pub fn start(&self, _common: &mut Common) {
+    pub fn start(&mut self, _common: &mut Common) {
         H::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
     }
 
