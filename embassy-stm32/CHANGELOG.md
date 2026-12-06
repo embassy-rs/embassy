@@ -87,6 +87,9 @@ USB:
 - fix: stm32/usb: bus suspend is no longer lost on the non-OTG USB peripheral (seen on L432 and G431). The interrupt handler set `LP_MODE` in the same write as `FSUSP`, which raises a wake-up at once, so `Bus::poll` reported `Event::Resume` and never `Event::Suspend`. `LP_MODE` is now set in a second step, once the suspend state is effective.
 
 RCC:
+- fix: stm32/rcc g5: timer kernel clocks are HCLK, prevents timer driver panicking on startup.
+- feat: stm32/rcc g5: add `Config::hsi48` to start the HSI48 (not g53x, g54x, which do not have it).
+- fix: stm32/rcc g53x, g54x: init does not attempt to configure a PLL2 that these variants do not have.
 - fix: stm32/rcc g0: enable the flash prefetch after setting the latency; with 2 wait states at 64 MHz and prefetch off code ran 8-16% slower.
 - fix: stm32/rcc g0: keep the flash prefetch off on G0B0/G0B1/G0C1 while the flash runs dual-bank (ES0547 2.2.8, ES0548/ES0549 2.2.10, prefetch fails on branches across the banks); `rcc::Config::flash_prefetch = FlashPrefetch::IfCodeInOneBank` turns it on for an application whose code stays in one bank.
 - feat: stm32/rcc u5: backup SRAM; `BackupMemory::new` enables its clock
