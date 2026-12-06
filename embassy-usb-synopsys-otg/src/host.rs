@@ -12,10 +12,10 @@ use embassy_usb_driver::host::{
     UsbHostController, UsbPipe, pipe,
 };
 use embassy_usb_driver::{EndpointInfo, EndpointType, Speed};
-use portable_atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
+use portable_atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
 
 use crate::otg_v1::{Otg, vals};
-use crate::{PhyType, SharedRawMutex};
+use crate::{DmaMode, PhyType, Pio, SharedRawMutex};
 
 // Per-channel event flags, OR'd into an AtomicU16 mailbox by the ISR.
 const EV_XFRC: u16 = 1 << 0;
@@ -32,9 +32,19 @@ const EV_DISCONNECT: u16 = 1 << 9;
 const EV_REARM: u16 = 1 << 10;
 /// A received packet didn't fit in the buffer.
 const EV_OVERFLOW: u16 = 1 << 11;
+/// AHB bus error in internal DMA mode.
+const EV_AHBERR: u16 = 1 << 12;
 
-/// HCINT.NYET bit (not exposed by the PAC struct).
-const HCINT_NYET_MASK: u32 = 1 << 6;
+/// Maximum transfer byte count in `HCTSIZ.XFRSIZ` (19 bits).
+const HOST_DMA_MAX_XFRSIZ: usize = 0x7_FFFF;
+/// Maximum packet count in `HCTSIZ.PKTCNT` (10 bits).
+const HOST_DMA_MAX_PKTCNT: usize = 0x3FF;
+/// Size of one aligned DMA staging slot in 32-bit words (`1024 B`).
+const HOST_DMA_STAGING_SLOT_WORDS: usize = 256;
+/// Size of one aligned DMA staging slot in bytes.
+const HOST_DMA_STAGING_BYTES: usize = HOST_DMA_STAGING_SLOT_WORDS * core::mem::size_of::<u32>();
+/// Maximum number of DMA staging slots tracked in `staging_busy: AtomicU8`.
+const HOST_DMA_STAGING_MAX_SLOTS: usize = 8;
 
 enum ChannelEvent {
     None,
@@ -78,21 +88,27 @@ struct HostStateFields {
     port_event: AtomicU8,
     port_speed: AtomicU8,
     device_generation: [AtomicU8; 128],
+    dma_active: AtomicBool,
+    dma_dummy: AtomicU32,
+    staging_busy: AtomicU8,
+    staging_waker: AtomicWaker,
 }
 
 /// Storage object for USB host driver state. Create one per OTG instance.
-pub struct HostStateStorage<const CH_COUNT: usize, M = CriticalSectionRawMutex>
+pub struct HostStateStorage<const CH_COUNT: usize, M = CriticalSectionRawMutex, D: DmaMode = Pio>
 where
     M: SharedRawMutex,
 {
     channels: [ChannelState; CH_COUNT],
     fields: HostStateFields,
     mutex: M,
+    _dma: PhantomData<fn() -> D>,
 }
 
-impl<const CH_COUNT: usize, M> HostStateStorage<CH_COUNT, M>
+impl<const CH_COUNT: usize, M, D> HostStateStorage<CH_COUNT, M, D>
 where
     M: SharedRawMutex,
+    D: DmaMode,
 {
     /// Create a new host state.
     pub const fn new(mutex: M) -> Self {
@@ -113,17 +129,23 @@ where
                 port_event: AtomicU8::new(0),
                 port_speed: AtomicU8::new(0),
                 device_generation: [const { AtomicU8::new(0) }; 128],
+                dma_active: AtomicBool::new(false),
+                dma_dummy: AtomicU32::new(0),
+                staging_busy: AtomicU8::new(0),
+                staging_waker: AtomicWaker::new(),
             },
             mutex,
+            _dma: PhantomData,
         }
     }
 
     /// Borrow this [`HostStateStorage`] as a [`HostState`] for [`OtgHostInstance`].
-    pub fn as_host_state(&self) -> HostState<'_, M> {
+    pub fn as_host_state(&self) -> HostState<'_, M, D> {
         HostState {
             channels: self.channels.as_slice(),
             fields: &self.fields,
             mutex: self.mutex.share(),
+            _dma: PhantomData,
         }
     }
 }
@@ -131,31 +153,35 @@ where
 /// Type-erased view of [`HostState`] for [`OtgHostInstance`], [`OtgHost`], [`on_host_interrupt`], and pipes.
 ///
 /// Build from [`HostState::as_host_state`].
-pub struct HostState<'d, M = CriticalSectionRawMutex>
+pub struct HostState<'d, M = CriticalSectionRawMutex, D: DmaMode = Pio>
 where
     M: SharedRawMutex,
 {
     channels: &'d [ChannelState],
     fields: &'d HostStateFields,
     mutex: M,
+    _dma: PhantomData<fn() -> D>,
 }
 
-impl<'d, M> Clone for HostState<'d, M>
+impl<'d, M, D> Clone for HostState<'d, M, D>
 where
     M: SharedRawMutex,
+    D: DmaMode,
 {
     fn clone(&self) -> Self {
         Self {
             channels: self.channels,
             fields: self.fields,
             mutex: self.mutex.share(),
+            _dma: PhantomData,
         }
     }
 }
 
-impl<'d, M> HostState<'d, M>
+impl<'d, M, D> HostState<'d, M, D>
 where
     M: SharedRawMutex,
+    D: DmaMode,
 {
     /// Returns the number of host channels supported by this state.
     pub fn channel_count(&self) -> usize {
@@ -164,23 +190,24 @@ where
 }
 
 /// Hardware-dependent host configuration.
-pub struct OtgHostInstance<'d, M = CriticalSectionRawMutex>
+pub struct OtgHostInstance<'d, M = CriticalSectionRawMutex, D: DmaMode = Pio>
 where
     M: SharedRawMutex,
 {
     /// The USB peripheral registers.
     pub regs: Otg,
     /// Shared host driver state from [`HostState::as_host_state`].
-    pub state: HostState<'d, M>,
+    pub state: HostState<'d, M, D>,
     /// FIFO depth in words.
     pub fifo_depth_words: u16,
     /// The PHY type.
     pub phy_type: PhyType,
 }
 
-impl<'d, M> Clone for OtgHostInstance<'d, M>
+impl<'d, M, D> Clone for OtgHostInstance<'d, M, D>
 where
     M: SharedRawMutex,
+    D: DmaMode,
 {
     fn clone(&self) -> Self {
         Self {
@@ -196,12 +223,14 @@ where
 ///
 /// # Safety
 /// Must be called from the USB OTG interrupt handler when the controller is in host mode.
-pub unsafe fn on_host_interrupt<M>(r: Otg, state: &HostState<'_, M>)
+pub unsafe fn on_host_interrupt<M, D>(r: Otg, state: &HostState<'_, M, D>)
 where
     M: SharedRawMutex,
+    D: DmaMode,
 {
     let gintsts = r.gintsts().read();
     let ch_count = state.channels.len();
+    let dma_active = D::ENABLED && state.fields.dma_active.load(Ordering::Acquire);
 
     // Clear SOF interrupt immediately to avoid flooding.
     if gintsts.sof() {
@@ -272,8 +301,8 @@ where
         state.fields.port_waker.wake();
     }
 
-    // RX FIFO non-empty (IN data received)
-    while r.gintsts().read().rxflvl() {
+    // RX FIFO non-empty (IN data received in slave/PIO mode; in DMA mode the core drains RX FIFO)
+    while !dma_active && r.gintsts().read().rxflvl() {
         let status = r.grxstsp().read();
         let ch_num = status.epnum() as usize; // In host mode, epnum field is channel number
         let len = status.bcnt() as usize;
@@ -416,7 +445,11 @@ where
                 if hcint.frmor() {
                     events |= EV_FRMOR;
                 }
-                if hcint.0 & HCINT_NYET_MASK != 0 {
+                if hcint.ahberr() {
+                    error!("otg-host: AHB error on ch={}", ch);
+                    events |= EV_AHBERR;
+                }
+                if hcint.nyet() {
                     events |= EV_NYET;
                 }
                 if hcint.nak() {
@@ -485,24 +518,37 @@ fn hprt_read_safe(r: Otg) -> u32 {
 }
 
 /// USB OTG Host Driver.
-pub struct OtgHost<'d, M = CriticalSectionRawMutex>
+pub struct OtgHost<'d, M = CriticalSectionRawMutex, D: DmaMode = Pio>
 where
     M: SharedRawMutex,
 {
-    instance: OtgHostInstance<'d, M>,
+    instance: OtgHostInstance<'d, M, D>,
+    dma_staging_buffer: Option<&'d [core::sync::atomic::AtomicU32]>,
     inited: bool,
 }
 
-impl<'d, M> OtgHost<'d, M>
+impl<'d, M, D> OtgHost<'d, M, D>
 where
     M: SharedRawMutex,
+    D: DmaMode,
 {
     /// Create a new OTG host driver.
-    pub fn new(instance: OtgHostInstance<'d, M>) -> Self {
+    pub fn new(instance: OtgHostInstance<'d, M, D>) -> Self {
         Self {
             instance,
+            dma_staging_buffer: None,
             inited: false,
         }
+    }
+
+    /// Configure a 4-byte aligned staging buffer for DMA mode.
+    ///
+    /// Divided into 1 KiB (256-word) slots, up to 8 slots, used for unaligned transfers and
+    /// `< max_packet_size` IN reads. At least one 1 KiB slot is required for internal DMA to
+    /// be enabled; omitted or smaller buffers fall back to PIO.
+    pub fn with_dma_staging_buffer(mut self, buf: &'d [core::sync::atomic::AtomicU32]) -> Self {
+        self.dma_staging_buffer = Some(buf);
+        self
     }
 
     /// Waits until a connection has been stable for 100 ms (USB 2.0 §7.1.7.3, TATTDB).
@@ -601,14 +647,25 @@ where
 
     fn init_host(&self) {
         let r = self.instance.regs;
+        let has_staging = self
+            .dma_staging_buffer
+            .is_some_and(|b| b.len() >= HOST_DMA_STAGING_SLOT_WORDS);
+        let dma_active = D::ENABLED && has_staging && r.hwcfg2().read().architecture() == 2;
+        self.instance
+            .state
+            .fields
+            .dma_active
+            .store(dma_active, Ordering::Release);
+        self.instance.state.fields.staging_busy.store(0, Ordering::Release);
 
         // Ensure PHY clock is running (clear any power/clock gating).
         r.pcgcctl().write_value(Default::default());
 
-        // Configure HCFG: set PHY clock.
+        // Configure HCFG: set PHY clock and ensure scatter/gather (descriptor) DMA is off.
         // fslspcs=0: 30/60 MHz (HS PHY); fslspcs=1: 48 MHz (FS PHY).
         r.hcfg().modify(|w| {
             w.set_fslspcs(if self.instance.phy_type.high_speed() { 0 } else { 1 });
+            w.set_descdma(false);
         });
 
         // Configure FIFO sizes for host mode:
@@ -659,18 +716,24 @@ where
         // Clear all pending interrupts
         r.gintsts().write_value(crate::otg_v1::regs::Gintsts(0xFFFF_FFFF));
 
+        let dma_active = D::ENABLED && self.instance.state.fields.dma_active.load(Ordering::Acquire);
+
         // Enable host-mode interrupts
         r.gintmsk().write(|w| {
             w.set_prtim(true); // Port interrupt
             w.set_hcim(true); // Host channel interrupt
             w.set_discint(true); // Disconnect interrupt
-            w.set_rxflvlm(true); // RX FIFO non-empty
+            w.set_rxflvlm(!dma_active); // RX FIFO non-empty (PIO only)
             w.set_sofm(true); // SOF required for periodic (interrupt/isochronous) transfers
         });
 
-        // Enable global interrupt
+        // Enable global interrupt and internal buffer DMA when active.
         r.gahbcfg().write(|w| {
             w.set_gint(true);
+            if dma_active {
+                w.set_hbstlen(0b0011); // INCR4
+                w.set_dmaen(true);
+            }
         });
     }
 }
@@ -680,33 +743,37 @@ where
 /// Obtained from [`UsbHostController::allocator`]. Holds only handles to the
 /// controller's `'d`-borrowed state, so it can be freely cloned and retained by
 /// class drivers independently of the controller's `&mut` borrow.
-pub struct OtgHostAllocator<'d, M = CriticalSectionRawMutex>
+pub struct OtgHostAllocator<'d, M = CriticalSectionRawMutex, D: DmaMode = Pio>
 where
     M: SharedRawMutex,
 {
     regs: Otg,
-    state: HostState<'d, M>,
+    state: HostState<'d, M, D>,
     phy_type: PhyType,
+    dma_staging_buffer: Option<&'d [core::sync::atomic::AtomicU32]>,
 }
 
-impl<'d, M> Clone for OtgHostAllocator<'d, M>
+impl<'d, M, DMA> Clone for OtgHostAllocator<'d, M, DMA>
 where
     M: SharedRawMutex,
+    DMA: DmaMode,
 {
     fn clone(&self) -> Self {
         Self {
             regs: self.regs,
             state: self.state.clone(),
             phy_type: self.phy_type,
+            dma_staging_buffer: self.dma_staging_buffer,
         }
     }
 }
 
-impl<'d, M> UsbHostAllocator<'d> for OtgHostAllocator<'d, M>
+impl<'d, M, DMA> UsbHostAllocator<'d> for OtgHostAllocator<'d, M, DMA>
 where
     M: SharedRawMutex + 'd,
+    DMA: DmaMode + 'd,
 {
-    type Pipe<T: pipe::Type, D: pipe::Direction> = Channel<'d, T, D, M>;
+    type Pipe<T: pipe::Type, D: pipe::Direction> = Channel<'d, T, D, M, DMA>;
 
     fn device_removed(&self, addrs: AddressSet) {
         for addr in addrs {
@@ -767,6 +834,7 @@ where
                 return Ok(Channel {
                     regs: self.regs,
                     state: self.state.clone(),
+                    dma_staging_buffer: self.dma_staging_buffer,
                     index: i,
                     device_address: addr,
                     device_generation: self.state.fields.device_generation[addr as usize].load(Ordering::Acquire),
@@ -787,11 +855,12 @@ where
     }
 }
 
-impl<'d, M> UsbHostController<'d> for OtgHost<'d, M>
+impl<'d, M, D> UsbHostController<'d> for OtgHost<'d, M, D>
 where
     M: SharedRawMutex + 'd,
+    D: DmaMode + 'd,
 {
-    type Allocator = OtgHostAllocator<'d, M>;
+    type Allocator = OtgHostAllocator<'d, M, D>;
 
     fn max_speed(&self) -> Option<Speed> {
         Some(if self.instance.phy_type.high_speed() {
@@ -806,6 +875,7 @@ where
             regs: self.instance.regs,
             state: self.instance.state.clone(),
             phy_type: self.instance.phy_type,
+            dma_staging_buffer: self.dma_staging_buffer,
         }
     }
 
@@ -1014,14 +1084,15 @@ where
 /// A USB host channel for performing transfers.
 ///
 /// The channel is automatically released when dropped.
-pub struct Channel<'d, T, D, M = CriticalSectionRawMutex>
+pub struct Channel<'d, T, D, M = CriticalSectionRawMutex, DMA: DmaMode = Pio>
 where
     T: pipe::Type,
     D: pipe::Direction,
     M: SharedRawMutex,
 {
     regs: Otg,
-    state: HostState<'d, M>,
+    state: HostState<'d, M, DMA>,
+    dma_staging_buffer: Option<&'d [core::sync::atomic::AtomicU32]>,
     index: usize,
     device_address: u8,
     device_generation: u8,
@@ -1038,7 +1109,24 @@ where
     toggle_lost: bool,
     /// Control pipes: how long a transfer may take.
     timeout: TimeoutConfig,
-    phantom: PhantomData<(T, D)>,
+    phantom: PhantomData<(T, D, DMA)>,
+}
+
+fn halt_channel_sync(r: Otg, ch: usize, dma_active: bool) {
+    if r.hcchar(ch).read().chena() {
+        r.hcchar(ch).modify(|w| {
+            w.set_chena(true);
+            w.set_chdis(true);
+        });
+        if dma_active {
+            // In DMA mode the core writes directly to HCDMA; wait until CHENA clears
+            // before letting the caller buffer or channel state go out of scope.
+            #[cfg(not(test))]
+            crate::wait_for(|| !r.hcchar(ch).read().chena());
+            #[cfg(test)]
+            while r.hcchar(ch).read().chena() {}
+        }
+    }
 }
 
 /// Stops a channel whose transfer is dropped before it's done.
@@ -1049,6 +1137,7 @@ struct AbortGuard<'a> {
     regs: Otg,
     index: usize,
     state: &'a ChannelState,
+    dma_active: bool,
     armed: bool,
 }
 
@@ -1069,47 +1158,36 @@ impl Drop for AbortGuard<'_> {
             *self.state.rx_capacity.get() = 0;
             *self.state.rx_count.get() = 0;
         }
-        let r = self.regs;
-        if r.hcchar(self.index).read().chena() {
-            r.hcchar(self.index).modify(|w| {
-                w.set_chena(true);
-                w.set_chdis(true);
-            });
-        }
+        halt_channel_sync(self.regs, self.index, self.dma_active);
     }
 }
 
 // SAFETY: Channel only accesses its own state in the shared HostState. It holds a handle to the
 // shared lock, so the handle must be `Send`.
-unsafe impl<T, D, M> Send for Channel<'_, T, D, M>
+unsafe impl<T, D, M, DMA> Send for Channel<'_, T, D, M, DMA>
 where
     T: pipe::Type,
     D: pipe::Direction,
     M: SharedRawMutex + Send,
+    DMA: DmaMode,
 {
 }
 
-impl<T, D, M> Drop for Channel<'_, T, D, M>
+impl<T, D, M, DMA> Drop for Channel<'_, T, D, M, DMA>
 where
     T: pipe::Type,
     D: pipe::Direction,
     M: SharedRawMutex,
+    DMA: DmaMode,
 {
     fn drop(&mut self) {
         let r = self.regs;
         let ch = self.index;
 
-        // Request the hardware to halt this channel. We can't wait for
-        // completion (Drop is synchronous), but the halt ensures the
-        // controller stops issuing tokens for this endpoint. Any
-        // resulting CHH interrupt is harmless — we mask it below.
-        let hcchar = r.hcchar(ch).read();
-        if hcchar.chena() {
-            r.hcchar(ch).modify(|w| {
-                w.set_chena(true);
-                w.set_chdis(true);
-            });
-        }
+        // Request the hardware to halt this channel (and wait until DMA stops touching RAM
+        // before releasing the channel index). Any resulting CHH interrupt is harmless — we
+        // mask and clear it below.
+        halt_channel_sync(r, ch, self.dma_active());
 
         // Mask this channel's interrupt so the ISR won't deliver stale
         // results to whatever gets allocated at this index next.
@@ -1127,18 +1205,74 @@ where
     }
 }
 
-impl<'d, T, D, M> Channel<'d, T, D, M>
+impl<'d, T, D, M, DMA> Channel<'d, T, D, M, DMA>
 where
     T: pipe::Type,
     D: pipe::Direction,
     M: SharedRawMutex,
+    DMA: DmaMode,
 {
+    #[inline(always)]
+    pub(crate) fn dma_active(&self) -> bool {
+        DMA::ENABLED && self.state.fields.dma_active.load(Ordering::Acquire)
+    }
+
+    #[inline(always)]
+    fn dma_dummy_addr(&self) -> u32 {
+        self.state.fields.dma_dummy.as_ptr() as u32
+    }
+
+    async fn acquire_staging_slot(&self) -> StagingSlotGuard<'_, M> {
+        let buf = self
+            .dma_staging_buffer
+            .expect("embassy-usb-synopsys-otg: dma_staging_buffer missing in DMA mode");
+        let slots = (buf.len() / HOST_DMA_STAGING_SLOT_WORDS).min(HOST_DMA_STAGING_MAX_SLOTS);
+        assert!(
+            slots >= 1,
+            "embassy-usb-synopsys-otg: dma_staging_buffer smaller than one 1 KiB slot"
+        );
+        let avail_mask = ((1u16 << slots) - 1) as u8;
+
+        poll_fn(|cx| {
+            self.state.fields.staging_waker.register(cx.waker());
+            let allocated = self.state.mutex.lock(|| {
+                let busy = self.state.fields.staging_busy.load(Ordering::Relaxed);
+                let free = !busy & avail_mask;
+                if free == 0 {
+                    None
+                } else {
+                    let idx = free.trailing_zeros() as usize;
+                    let mask = 1u8 << idx;
+                    self.state.fields.staging_busy.store(busy | mask, Ordering::Relaxed);
+                    Some((idx, mask))
+                }
+            });
+            match allocated {
+                Some((idx, mask)) => Poll::Ready(StagingSlotGuard {
+                    busy: &self.state.fields.staging_busy,
+                    waker: &self.state.fields.staging_waker,
+                    mutex: &self.state.mutex,
+                    ptr: buf[idx * HOST_DMA_STAGING_SLOT_WORDS].as_ptr().cast::<u8>(),
+                    mask,
+                }),
+                None => Poll::Pending,
+            }
+        })
+        .await
+    }
+
+    #[inline(always)]
+    fn max_dma_len(mps: usize) -> usize {
+        (HOST_DMA_MAX_XFRSIZ / mps).min(HOST_DMA_MAX_PKTCNT) * mps
+    }
+
     fn abort_guard(&self) -> AbortGuard<'d> {
         let channels: &'d [ChannelState] = self.state.channels;
         AbortGuard {
             regs: self.regs,
             index: self.index,
             state: &channels[self.index],
+            dma_active: self.dma_active(),
             armed: true,
         }
     }
@@ -1205,7 +1339,15 @@ where
             != self.device_generation
     }
 
-    fn configure_channel(&self, dir_in: bool, ep_type: EndpointType, pktcnt: u16, xfrsiz: u32, dpid: u8) {
+    fn configure_channel(
+        &self,
+        dir_in: bool,
+        ep_type: EndpointType,
+        pktcnt: u16,
+        xfrsiz: u32,
+        dpid: u8,
+        dma_addr: Option<u32>,
+    ) {
         let r = self.regs;
         let ch = self.index;
         trace!(
@@ -1258,19 +1400,31 @@ where
             w.set_dpid(dpid);
         });
 
-        // Enable channel interrupt mask
+        if let Some(addr) = dma_addr {
+            r.hcdma(ch).write_value(crate::otg_v1::regs::Hcdma(addr));
+        }
+
+        // Enable channel interrupt mask. In buffer DMA mode the core handles per-packet
+        // handshakes internally and halts the channel (raising CHH along with XFRC/error/
+        // periodic NAK) when done, so only CHHM and AHBERRM are unmasked.
+        let dma_active = self.dma_active();
         r.hcintmsk(ch).write(|w| {
-            w.set_xfrcm(true);
-            w.set_chhm(true);
-            w.set_stallm(true);
-            w.set_nakm(true);
-            // HCINTMSK bit 6: NYET response (HS bulk OUT PING protocol).
-            // Named `nyet` (no `m` suffix) in the PAC.
-            w.set_nyet(true);
-            w.set_txerrm(true);
-            w.set_bberrm(true);
-            w.set_frmorm(true);
-            w.set_dterrm(true);
+            if dma_active {
+                w.set_chhm(true);
+                w.set_ahberrm(true);
+            } else {
+                w.set_xfrcm(true);
+                w.set_chhm(true);
+                w.set_stallm(true);
+                w.set_nakm(true);
+                // HCINTMSK bit 6: NYET response (HS bulk OUT PING protocol).
+                // Named `nyet` (no `m` suffix) in the PAC.
+                w.set_nyet(true);
+                w.set_txerrm(true);
+                w.set_bberrm(true);
+                w.set_frmorm(true);
+                w.set_dterrm(true);
+            }
         });
 
         // Enable this channel in HAINTMSK (critical section guards the RMW against concurrent alloc_pipe)
@@ -1298,6 +1452,10 @@ where
 
     /// Enables an IN channel, which posts an IN request, once the request queue has room.
     async fn enable_in_channel(&self) {
+        if self.dma_active() {
+            self.enable_channel();
+            return;
+        }
         let r = self.regs;
         let ch = self.index;
         loop {
@@ -1332,18 +1490,25 @@ where
                     w.set_haintm(w.haintm() | (1 << ch));
                 });
             });
-            // The disable request needs a free entry in the request queue. While there is
-            // none, flush the channel's posted requests, which frees some (RM0090 §35.13.5,
-            // "Halting a channel").
-            while !critical_section::with(|_| {
-                let space = queue_space(r, ch) > 0;
+            if self.dma_active() {
                 r.hcchar(ch).modify(|w| {
-                    w.set_chena(space);
+                    w.set_chena(true);
                     w.set_chdis(true);
                 });
-                space
-            }) {
-                yield_now().await;
+            } else {
+                // The disable request needs a free entry in the request queue. While there is
+                // none, flush the channel's posted requests, which frees some (RM0090 §35.13.5,
+                // "Halting a channel").
+                while !critical_section::with(|_| {
+                    let space = queue_space(r, ch) > 0;
+                    r.hcchar(ch).modify(|w| {
+                        w.set_chena(space);
+                        w.set_chdis(true);
+                    });
+                    space
+                }) {
+                    yield_now().await;
+                }
             }
             loop {
                 let events = self.wait_for_result().await;
@@ -1433,6 +1598,8 @@ where
             ChannelEvent::Error(PipeError::Disconnected)
         } else if events & EV_OVERFLOW != 0 {
             ChannelEvent::Error(PipeError::BufferOverflow)
+        } else if events & EV_AHBERR != 0 {
+            ChannelEvent::Error(PipeError::BadResponse)
         } else if events & EV_STALL != 0 {
             ChannelEvent::Error(PipeError::Stall)
         } else if events & EV_DTERR != 0 {
@@ -1469,12 +1636,66 @@ where
     /// transfer resumes from the first packet that was not acknowledged.
     async fn do_out_transfer(&mut self, ep_type: EndpointType, data: &[u8], dpid: u8) -> Result<(), PipeError> {
         let guard = self.abort_guard();
-        let r = self.do_out_transfer_inner(ep_type, data, dpid).await;
-        guard.disarm();
+        let r = DMA::host_out_transfer(self, ep_type, data, dpid).await;
+        if r.is_ok() {
+            guard.disarm();
+        }
         r
     }
 
-    async fn do_out_transfer_inner(&mut self, ep_type: EndpointType, data: &[u8], dpid: u8) -> Result<(), PipeError> {
+    async fn finish_out_events(
+        &self,
+        ep_type: EndpointType,
+        events: u16,
+        pkts: usize,
+        len: usize,
+        offset: &mut usize,
+        dpid: &mut u8,
+        do_ping: &mut bool,
+        xact_errors: &mut u8,
+    ) -> Result<bool, PipeError> {
+        let mps = self.max_packet_size as usize;
+        match Self::classify_events(events) {
+            ChannelEvent::Complete => {
+                *xact_errors = 0;
+                *offset += len;
+                if pkts % 2 == 1 {
+                    *dpid = toggle_dpid(*dpid);
+                }
+                Ok(true)
+            }
+            ChannelEvent::XactErr if ep_type == EndpointType::Isochronous || *xact_errors + 1 >= MAX_XACT_ERRORS => {
+                Err(PipeError::BadResponse)
+            }
+            ev @ (ChannelEvent::Nak
+            | ChannelEvent::Nyet
+            | ChannelEvent::Halted
+            | ChannelEvent::None
+            | ChannelEvent::XactErr) => {
+                match ev {
+                    ChannelEvent::Nyet => *do_ping = true,
+                    ChannelEvent::XactErr => *xact_errors += 1,
+                    ChannelEvent::Nak => *xact_errors = 0,
+                    _ => {}
+                }
+                self.halt_channel().await?;
+                let hctsiz = self.regs.hctsiz(self.index).read();
+                let sent = pkts - hctsiz.pktcnt() as usize;
+                *offset += len.min(sent * mps);
+                *dpid = hctsiz.dpid();
+                yield_now().await;
+                Ok(false)
+            }
+            ChannelEvent::Error(e) => Err(e),
+        }
+    }
+
+    pub(crate) async fn do_out_transfer_pio(
+        &mut self,
+        ep_type: EndpointType,
+        data: &[u8],
+        dpid: u8,
+    ) -> Result<(), PipeError> {
         if self.is_removed() {
             return Err(PipeError::Disconnected);
         }
@@ -1515,7 +1736,7 @@ where
                 let pkts = remaining.div_ceil(mps).clamp(1, max_pkts);
                 let len = remaining.min(pkts * mps);
 
-                self.configure_channel(false, ep_type, pkts as u16, len as u32, dpid);
+                self.configure_channel(false, ep_type, pkts as u16, len as u32, dpid, None);
                 if do_ping {
                     r.hctsiz(ch).modify(|w| w.set_doping(true));
                 }
@@ -1531,39 +1752,95 @@ where
             do_ping = false;
 
             let events = self.wait_for_result().await;
-            match Self::classify_events(events) {
-                ChannelEvent::Complete => {
-                    xact_errors = 0;
-                    offset += len;
-                    if offset == data.len() {
-                        return Ok(());
-                    }
-                    if pkts % 2 == 1 {
-                        dpid = toggle_dpid(dpid);
-                    }
+            if self
+                .finish_out_events(
+                    ep_type,
+                    events,
+                    pkts,
+                    len,
+                    &mut offset,
+                    &mut dpid,
+                    &mut do_ping,
+                    &mut xact_errors,
+                )
+                .await?
+                && offset == data.len()
+            {
+                return Ok(());
+            }
+        }
+    }
+
+    pub(crate) async fn do_out_transfer_dma(
+        &mut self,
+        ep_type: EndpointType,
+        data: &[u8],
+        dpid: u8,
+    ) -> Result<(), PipeError> {
+        if self.is_removed() {
+            return Err(PipeError::Disconnected);
+        }
+        let r = self.regs;
+        let ch = self.index;
+        let mps = self.max_packet_size as usize;
+        let max_dma = Self::max_dma_len(mps);
+        assert!(
+            HOST_DMA_STAGING_BYTES >= mps,
+            "embassy-usb-synopsys-otg: host DMA staging slot smaller than max_packet_size"
+        );
+        let max_staging = ((HOST_DMA_STAGING_BYTES / mps) * mps).min(max_dma);
+
+        let mut offset = 0;
+        let mut dpid = dpid;
+        let mut do_ping = false;
+        let mut xact_errors = 0;
+        loop {
+            if self.is_removed() {
+                return Err(PipeError::Disconnected);
+            }
+            self.halt_channel().await?;
+
+            let slice = &data[offset..];
+            let (_staging, dma_addr, pkts, len) = if slice.is_empty() {
+                (None, self.dma_dummy_addr(), 1usize, 0usize)
+            } else if (slice.as_ptr() as usize).is_multiple_of(4) {
+                let len = slice.len().min(max_dma);
+                (None, slice.as_ptr() as u32, len.div_ceil(mps), len)
+            } else {
+                let slot = self.acquire_staging_slot().await;
+                let staging_ptr = slot.ptr;
+                let len = slice.len().min(max_staging);
+                unsafe {
+                    core::ptr::copy_nonoverlapping(slice.as_ptr(), staging_ptr, len);
                 }
-                ChannelEvent::XactErr if ep_type == EndpointType::Isochronous || xact_errors + 1 >= MAX_XACT_ERRORS => {
-                    return Err(PipeError::BadResponse);
-                }
-                ev @ (ChannelEvent::Nak
-                | ChannelEvent::Nyet
-                | ChannelEvent::Halted
-                | ChannelEvent::None
-                | ChannelEvent::XactErr) => {
-                    match ev {
-                        ChannelEvent::Nyet => do_ping = true,
-                        ChannelEvent::XactErr => xact_errors += 1,
-                        ChannelEvent::Nak => xact_errors = 0,
-                        _ => {}
-                    }
-                    self.halt_channel().await?;
-                    let hctsiz = r.hctsiz(ch).read();
-                    let sent = pkts - hctsiz.pktcnt() as usize;
-                    offset += len.min(sent * mps);
-                    dpid = hctsiz.dpid();
-                    yield_now().await;
-                }
-                ChannelEvent::Error(e) => return Err(e),
+                (Some(slot), staging_ptr as u32, len.div_ceil(mps), len)
+            };
+
+            // Armed after `_staging` so future cancellation always halts DMA before releasing the slot.
+            let xfer_guard = self.abort_guard();
+            self.configure_channel(false, ep_type, pkts as u16, len as u32, dpid, Some(dma_addr));
+            if do_ping {
+                r.hctsiz(ch).modify(|w| w.set_doping(true));
+            }
+            do_ping = false;
+            self.enable_channel();
+
+            let events = self.wait_for_result().await;
+            let done = self
+                .finish_out_events(
+                    ep_type,
+                    events,
+                    pkts,
+                    len,
+                    &mut offset,
+                    &mut dpid,
+                    &mut do_ping,
+                    &mut xact_errors,
+                )
+                .await?;
+            xfer_guard.disarm();
+            if done && offset == data.len() {
+                return Ok(());
             }
         }
     }
@@ -1576,12 +1853,40 @@ where
     /// [`PipeError::Disconnected`].
     async fn do_in_transfer(&mut self, ep_type: EndpointType, buf: &mut [u8], dpid: u8) -> Result<usize, PipeError> {
         let guard = self.abort_guard();
-        let r = self.do_in_transfer_inner(ep_type, buf, dpid).await;
-        guard.disarm();
+        let r = DMA::host_in_transfer(self, ep_type, buf, dpid).await;
+        if r.is_ok() {
+            guard.disarm();
+        }
         r
     }
 
-    async fn do_in_transfer_inner(
+    async fn advance_in_retry(
+        &self,
+        ep_type: EndpointType,
+        ev: ChannelEvent,
+        xact_errors: &mut u8,
+    ) -> Result<(), PipeError> {
+        if matches!(ev, ChannelEvent::XactErr) {
+            if ep_type == EndpointType::Isochronous || *xact_errors + 1 >= MAX_XACT_ERRORS {
+                return Err(PipeError::BadResponse);
+            }
+            *xact_errors += 1;
+        } else if matches!(ev, ChannelEvent::Nak) {
+            *xact_errors = 0;
+        }
+        // Periodic channels auto-halt after NAK; settle before retry.
+        // Non-periodic ones are halted and re-enabled without touching HCTSIZ,
+        // so a transfer NAKed after some packets resumes where it stopped
+        // instead of restarting with a stale data toggle.
+        self.halt_channel().await?;
+        yield_now().await;
+        if self.is_removed() {
+            return Err(PipeError::Disconnected);
+        }
+        Ok(())
+    }
+
+    pub(crate) async fn do_in_transfer_pio(
         &mut self,
         ep_type: EndpointType,
         buf: &mut [u8],
@@ -1598,17 +1903,15 @@ where
         } else {
             buf.len() as u32
         };
-        let pktcnt: u16 = if is_periodic {
-            1
-        } else if buf.is_empty() {
+        let pktcnt: u16 = if is_periodic || buf.is_empty() {
             1
         } else {
-            ((buf.len() as u32 + self.max_packet_size as u32 - 1) / self.max_packet_size as u32) as u16
+            (buf.len() as u32).div_ceil(self.max_packet_size as u32) as u16
         };
 
         self.halt_channel().await?;
         self.setup_rx_buffer(&mut buf[..xfer_size as usize]);
-        self.configure_channel(true, ep_type, pktcnt, xfer_size, dpid);
+        self.configure_channel(true, ep_type, pktcnt, xfer_size, dpid, None);
         self.enable_in_channel().await;
 
         let mut xact_errors = 0;
@@ -1621,33 +1924,17 @@ where
             }
             match Self::classify_events(events) {
                 ChannelEvent::Complete => break Ok(self.rx_count()),
-                ChannelEvent::XactErr if ep_type == EndpointType::Isochronous || xact_errors + 1 >= MAX_XACT_ERRORS => {
-                    break Err(PipeError::BadResponse);
-                }
                 ev @ (ChannelEvent::Nak
                 | ChannelEvent::Nyet
                 | ChannelEvent::Halted
                 | ChannelEvent::None
                 | ChannelEvent::XactErr) => {
-                    match ev {
-                        ChannelEvent::XactErr => xact_errors += 1,
-                        ChannelEvent::Nak => xact_errors = 0,
-                        _ => {}
-                    }
-                    // Periodic channels auto-halt after NAK; settle before retry.
-                    // Non-periodic ones are halted and re-enabled without touching HCTSIZ,
-                    // so a transfer NAKed after some packets resumes where it stopped
-                    // instead of restarting with a stale data toggle.
-                    if let Err(e) = self.halt_channel().await {
+                    if let Err(e) = self.advance_in_retry(ep_type, ev, &mut xact_errors).await {
                         break Err(e);
-                    }
-                    yield_now().await;
-                    if self.is_removed() {
-                        break Err(PipeError::Disconnected);
                     }
                     if is_periodic {
                         self.setup_rx_buffer(&mut buf[..xfer_size as usize]);
-                        self.configure_channel(true, ep_type, pktcnt, xfer_size, dpid);
+                        self.configure_channel(true, ep_type, pktcnt, xfer_size, dpid, None);
                     }
                     self.enable_in_channel().await;
                 }
@@ -1656,6 +1943,112 @@ where
         };
         self.clear_rx_buffer();
         res
+    }
+
+    pub(crate) async fn do_in_transfer_dma(
+        &mut self,
+        ep_type: EndpointType,
+        buf: &mut [u8],
+        dpid: u8,
+    ) -> Result<usize, PipeError> {
+        if self.is_removed() {
+            return Err(PipeError::Disconnected);
+        }
+        let r = self.regs;
+        let ch = self.index;
+        let mps = self.max_packet_size as usize;
+        let is_periodic = matches!(ep_type, EndpointType::Interrupt | EndpointType::Isochronous);
+        let target_len = if is_periodic { buf.len().min(mps) } else { buf.len() };
+        let max_dma = Self::max_dma_len(mps);
+        assert!(
+            HOST_DMA_STAGING_BYTES >= mps,
+            "embassy-usb-synopsys-otg: host DMA staging slot smaller than max_packet_size"
+        );
+        let max_staging = ((HOST_DMA_STAGING_BYTES / mps) * mps).min(max_dma);
+
+        let mut offset = 0usize;
+        let mut dpid = dpid;
+        let mut xact_errors = 0u8;
+
+        loop {
+            if self.is_removed() {
+                return Err(PipeError::Disconnected);
+            }
+            self.halt_channel().await?;
+
+            let remaining = target_len - offset;
+            let slice_ptr = buf[offset..].as_mut_ptr();
+            // DWC2 IN DMA writes full 32-bit words and up to `PKTCNT * mps`, so direct zero-copy
+            // is only sound for whole `mps`-sized chunks starting at a 4-byte aligned address when
+            // `mps` is itself a multiple of 4.
+            let (_staging, staging_ptr, dma_addr, xfer_size, pkts, cap) =
+                if remaining >= mps && mps.is_multiple_of(4) && (slice_ptr as usize).is_multiple_of(4) {
+                    let direct = ((remaining / mps) * mps).min(max_dma);
+                    (
+                        None,
+                        core::ptr::null_mut(),
+                        slice_ptr as u32,
+                        direct,
+                        (direct / mps) as u16,
+                        direct,
+                    )
+                } else {
+                    let slot = self.acquire_staging_slot().await;
+                    let ptr = slot.ptr;
+                    if remaining >= mps && mps.is_multiple_of(4) {
+                        let chunk = ((remaining / mps) * mps).min(max_staging);
+                        (Some(slot), ptr, ptr as u32, chunk, (chunk / mps) as u16, chunk)
+                    } else {
+                        (Some(slot), ptr, ptr as u32, mps, 1u16, remaining)
+                    }
+                };
+
+            // Armed after `_staging` so future cancellation always halts DMA before releasing the slot.
+            let xfer_guard = self.abort_guard();
+            self.configure_channel(true, ep_type, pkts, xfer_size as u32, dpid, Some(dma_addr));
+            self.enable_channel();
+
+            let chunk_received = loop {
+                let events = self.wait_for_result().await;
+                match Self::classify_events(events) {
+                    ChannelEvent::Complete => {
+                        xact_errors = 0;
+                        let rem = r.hctsiz(ch).read().xfrsiz() as usize;
+                        break xfer_size.saturating_sub(rem);
+                    }
+                    ev @ (ChannelEvent::Nak
+                    | ChannelEvent::Nyet
+                    | ChannelEvent::Halted
+                    | ChannelEvent::None
+                    | ChannelEvent::XactErr) => {
+                        self.advance_in_retry(ep_type, ev, &mut xact_errors).await?;
+                        if is_periodic {
+                            self.configure_channel(true, ep_type, pkts, xfer_size as u32, dpid, Some(dma_addr));
+                        }
+                        self.enable_channel();
+                    }
+                    ChannelEvent::Error(e) => return Err(e),
+                }
+            };
+            xfer_guard.disarm();
+
+            if !staging_ptr.is_null() {
+                if chunk_received > cap {
+                    return Err(PipeError::BufferOverflow);
+                }
+                unsafe {
+                    core::ptr::copy_nonoverlapping(staging_ptr, buf[offset..].as_mut_ptr(), chunk_received);
+                }
+            }
+
+            offset += chunk_received;
+            if is_periodic || offset == target_len || chunk_received < xfer_size {
+                return Ok(offset);
+            }
+            if pkts % 2 == 1 {
+                dpid = toggle_dpid(dpid);
+            }
+        }
     }
 
     async fn write_transfer(&mut self, buf: &[u8]) -> Result<(), PipeError> {
@@ -1749,11 +2142,12 @@ where
     }
 }
 
-impl<T, D, M> UsbPipe<T, D> for Channel<'_, T, D, M>
+impl<T, D, M, DMA> UsbPipe<T, D> for Channel<'_, T, D, M, DMA>
 where
     T: pipe::Type,
     D: pipe::Direction,
     M: SharedRawMutex,
+    DMA: DmaMode,
 {
     async fn control_in(&mut self, setup: &[u8; 8], buf: &mut [u8]) -> Result<usize, PipeError>
     where
@@ -1842,6 +2236,24 @@ where
     }
 }
 
+struct StagingSlotGuard<'a, M: SharedRawMutex> {
+    busy: &'a AtomicU8,
+    waker: &'a AtomicWaker,
+    mutex: &'a M,
+    ptr: *mut u8,
+    mask: u8,
+}
+
+impl<M: SharedRawMutex> Drop for StagingSlotGuard<'_, M> {
+    fn drop(&mut self) {
+        self.mutex.lock(|| {
+            let busy = self.busy.load(Ordering::Relaxed);
+            self.busy.store(busy & !self.mask, Ordering::Relaxed);
+        });
+        self.waker.wake();
+    }
+}
+
 /// Dpid extension for SETUP token.
 impl vals::Dpid {
     /// SETUP PID (value 3 = MDATA, used for SETUP token in host mode).
@@ -1899,7 +2311,10 @@ mod tests {
 
     use super::*;
 
-    fn host_instance<'d>(state: HostState<'d>, phy_type: PhyType) -> OtgHostInstance<'d> {
+    fn host_instance<'d, D: DmaMode>(
+        state: HostState<'d, CriticalSectionRawMutex, D>,
+        phy_type: PhyType,
+    ) -> OtgHostInstance<'d, CriticalSectionRawMutex, D> {
         OtgHostInstance {
             regs: unsafe { Otg::from_ptr(core::ptr::null_mut()) },
             state,
@@ -1938,5 +2353,37 @@ mod tests {
         assert_eq!(hs_host.max_speed(), Some(Speed::High));
         let hs_alloc = hs_host.allocator();
         core::mem::forget(hs_alloc.alloc_pipe::<pipe::Bulk, pipe::In>(1, &bulk_512, None).unwrap());
+    }
+
+    #[test]
+    fn host_dma_storage_and_registers() {
+        use core::sync::atomic::AtomicU32 as CoreAtomicU32;
+
+        use crate::InternalDma;
+        use crate::otg_v1::regs::{Hcint, Hcintmsk};
+
+        let pio_size = core::mem::size_of::<HostStateStorage<16, CriticalSectionRawMutex, Pio>>();
+        let dma_size = core::mem::size_of::<HostStateStorage<16, CriticalSectionRawMutex, InternalDma>>();
+        assert_eq!(pio_size, dma_size);
+
+        let storage = HostStateStorage::<4, CriticalSectionRawMutex, InternalDma>::new(CriticalSectionRawMutex::new());
+        let staging = [const { CoreAtomicU32::new(0) }; HOST_DMA_STAGING_SLOT_WORDS * 2];
+        let host = OtgHost::new(host_instance(storage.as_host_state(), PhyType::InternalHighSpeed))
+            .with_dma_staging_buffer(&staging);
+        assert_eq!(host.allocator().dma_staging_buffer.unwrap().len(), 512);
+
+        let mut hcint = Hcint(0);
+        hcint.set_ahberr(true);
+        hcint.set_nyet(true);
+        assert_eq!(hcint.0, (1 << 2) | (1 << 6));
+        assert!(hcint.ahberr());
+        assert!(hcint.nyet());
+
+        let mut msk = Hcintmsk(0);
+        msk.set_chhm(true);
+        msk.set_ahberrm(true);
+        assert_eq!(msk.0, (1 << 1) | (1 << 2));
+        assert!(msk.chhm());
+        assert!(msk.ahberrm());
     }
 }

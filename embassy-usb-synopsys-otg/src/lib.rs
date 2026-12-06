@@ -394,6 +394,8 @@ fn read_fifo(r: Otg, buf: &mut [u8]) {
 }
 
 mod sealed {
+    #[cfg(feature = "host")]
+    use super::EndpointType;
     use super::{
         AtomicBool, AtomicU8, AtomicU32, AtomicWaker, Endpoint, EndpointDisabledError, EndpointError, In, Out,
         SharedRawMutex,
@@ -423,6 +425,32 @@ mod sealed {
         fn dma_active<'d>(data: &Self::EndpointData<'d>) -> bool;
 
         fn internal_data<'d>(data: Self::EndpointData<'d>) -> InternalDmaEndpointData<'d>;
+
+        #[cfg(feature = "host")]
+        async fn host_out_transfer<
+            T: embassy_usb_driver::host::pipe::Type,
+            D: embassy_usb_driver::host::pipe::Direction,
+            M: SharedRawMutex,
+            DMA: super::DmaMode,
+        >(
+            ch: &mut crate::host::Channel<'_, T, D, M, DMA>,
+            ep_type: EndpointType,
+            data: &[u8],
+            dpid: u8,
+        ) -> Result<(), embassy_usb_driver::host::PipeError>;
+
+        #[cfg(feature = "host")]
+        async fn host_in_transfer<
+            T: embassy_usb_driver::host::pipe::Type,
+            D: embassy_usb_driver::host::pipe::Direction,
+            M: SharedRawMutex,
+            DMA: super::DmaMode,
+        >(
+            ch: &mut crate::host::Channel<'_, T, D, M, DMA>,
+            ep_type: EndpointType,
+            buf: &mut [u8],
+            dpid: u8,
+        ) -> Result<usize, embassy_usb_driver::host::PipeError>;
 
         async fn read_rest<M: SharedRawMutex, D: super::DmaMode>(
             ep: &mut Endpoint<'_, Out, M, D>,
@@ -483,6 +511,38 @@ impl sealed::DmaMode for Pio {
 
     fn internal_data<'d>(_data: ()) -> sealed::InternalDmaEndpointData<'d> {
         unreachable!()
+    }
+
+    #[cfg(feature = "host")]
+    #[inline(always)]
+    async fn host_out_transfer<
+        T: embassy_usb_driver::host::pipe::Type,
+        D: embassy_usb_driver::host::pipe::Direction,
+        M: SharedRawMutex,
+        DMA: DmaMode,
+    >(
+        ch: &mut crate::host::Channel<'_, T, D, M, DMA>,
+        ep_type: EndpointType,
+        data: &[u8],
+        dpid: u8,
+    ) -> Result<(), embassy_usb_driver::host::PipeError> {
+        ch.do_out_transfer_pio(ep_type, data, dpid).await
+    }
+
+    #[cfg(feature = "host")]
+    #[inline(always)]
+    async fn host_in_transfer<
+        T: embassy_usb_driver::host::pipe::Type,
+        D: embassy_usb_driver::host::pipe::Direction,
+        M: SharedRawMutex,
+        DMA: DmaMode,
+    >(
+        ch: &mut crate::host::Channel<'_, T, D, M, DMA>,
+        ep_type: EndpointType,
+        buf: &mut [u8],
+        dpid: u8,
+    ) -> Result<usize, embassy_usb_driver::host::PipeError> {
+        ch.do_in_transfer_pio(ep_type, buf, dpid).await
     }
 
     #[inline(always)]
@@ -553,6 +613,44 @@ impl sealed::DmaMode for InternalDma {
 
     fn internal_data<'d>(data: Self::EndpointData<'d>) -> sealed::InternalDmaEndpointData<'d> {
         data
+    }
+
+    #[cfg(feature = "host")]
+    async fn host_out_transfer<
+        T: embassy_usb_driver::host::pipe::Type,
+        D: embassy_usb_driver::host::pipe::Direction,
+        M: SharedRawMutex,
+        DMA: DmaMode,
+    >(
+        ch: &mut crate::host::Channel<'_, T, D, M, DMA>,
+        ep_type: EndpointType,
+        data: &[u8],
+        dpid: u8,
+    ) -> Result<(), embassy_usb_driver::host::PipeError> {
+        if ch.dma_active() {
+            ch.do_out_transfer_dma(ep_type, data, dpid).await
+        } else {
+            ch.do_out_transfer_pio(ep_type, data, dpid).await
+        }
+    }
+
+    #[cfg(feature = "host")]
+    async fn host_in_transfer<
+        T: embassy_usb_driver::host::pipe::Type,
+        D: embassy_usb_driver::host::pipe::Direction,
+        M: SharedRawMutex,
+        DMA: DmaMode,
+    >(
+        ch: &mut crate::host::Channel<'_, T, D, M, DMA>,
+        ep_type: EndpointType,
+        buf: &mut [u8],
+        dpid: u8,
+    ) -> Result<usize, embassy_usb_driver::host::PipeError> {
+        if ch.dma_active() {
+            ch.do_in_transfer_dma(ep_type, buf, dpid).await
+        } else {
+            ch.do_in_transfer_pio(ep_type, buf, dpid).await
+        }
     }
 
     async fn read_rest<M: SharedRawMutex, D: DmaMode>(
