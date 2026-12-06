@@ -76,3 +76,6 @@ mod x25519;
 
 #[cfg(feature = "embassy-crypto-ed25519")]
 mod ed25519;
+
+#[cfg(feature = "embassy-crypto-ml-kem-768")]
+mod ml_kem;

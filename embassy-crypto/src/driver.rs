@@ -2060,3 +2060,71 @@ unitrait::unitrait! {
     /// Register the global [`Ed25519`] implementation.
     macro ed25519_impl(path = $crate::driver);
 }
+
+// ===========================================================================
+// ML-KEM-768
+// ===========================================================================
+
+/// ML-KEM-768 encapsulation key `ek`: `t ‖ ρ`, `1184` bytes (FIPS 203 Table 2).
+///
+/// Encapsulation keys are untrusted: [`MlKem768::encapsulate`] runs the check
+/// of FIPS 203 section 7.2 and rejects a malformed one with
+/// [`Error::InvalidKey`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct MlKem768EncapsulationKey(pub [u8; 1184]);
+
+/// ML-KEM-768 decapsulation key `dk`: `dk_PKE ‖ ek ‖ H(ek) ‖ Z`, `2400` bytes
+/// (FIPS 203 `ML-KEM.KeyGen_internal`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct MlKem768DecapsulationKey(pub [u8; 2400]);
+
+/// ML-KEM-768 ciphertext `c`, `1088` bytes (FIPS 203 Table 2).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct MlKem768Ciphertext(pub [u8; 1088]);
+
+unitrait::unitrait! {
+    /// ML-KEM-768 (FIPS 203) driver.
+    ///
+    /// ## Contract
+    ///
+    /// - Randomness is an explicit input: `d` and `z` of `ML-KEM.KeyGen_internal`
+    ///   and `m` of `ML-KEM.Encaps_internal`. The public API draws them from
+    ///   [`RngImpl`], which is what makes known-answer tests possible and lets
+    ///   a caller supply its own DRBG.
+    /// - `encapsulate` rejects an encapsulation key that fails the check of
+    ///   FIPS 203 section 7.2 with [`Error::InvalidKey`], and `decapsulate`
+    ///   rejects a decapsulation key that fails the checks of FIPS 203
+    ///   section 7.3 the same way.
+    /// - For keys that pass those checks `decapsulate` is total: a ciphertext
+    ///   that does not decrypt returns the implicit rejection shared secret
+    ///   FIPS 203 prescribes, not an error.
+    /// - No secret-dependent timing with respect to `dk`, `d`, `z` and `m`.
+    /// - Implementations wipe copies of secrets they materialize in RAM.
+    #[symbol_prefix = "_embassy_crypto_ml_kem_768"]
+    pub trait MlKem768 {
+        /// `ML-KEM.KeyGen_internal(d, z)`: the decapsulation key of a fresh
+        /// key pair.
+        ///
+        /// The encapsulation key of the pair is `dk[1152..2336]`, as
+        /// `ML-KEM.KeyGen_internal` lays `dk` out; the public API recovers it
+        /// from there.
+        fn keygen(d: &[u8; 32], z: &[u8; 32]) -> Result<MlKem768DecapsulationKey, Error>;
+
+        /// `ML-KEM.Encaps_internal(ek, m)`: the ciphertext and shared secret of
+        /// an encapsulation to `ek` with the randomness `m`.
+        fn encapsulate(ek: &MlKem768EncapsulationKey, m: &[u8; 32])
+            -> Result<(MlKem768Ciphertext, [u8; 32]), Error>;
+
+        /// `ML-KEM.Decaps(dk, ct)`: the shared secret of `ct`.
+        fn decapsulate(dk: &MlKem768DecapsulationKey, ct: &MlKem768Ciphertext) -> Result<[u8; 32], Error>;
+    }
+
+    /// The global [`MlKem768`] implementation.
+    pub(crate) struct MlKem768Impl;
+
+    /// Register the global [`MlKem768`] implementation.
+    macro ml_kem_768_impl(path = $crate::driver);
+}

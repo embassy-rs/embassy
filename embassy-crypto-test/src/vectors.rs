@@ -235,4 +235,40 @@ pub struct Sign {
     pub sig: &'static [u8],
 }
 
+/// An ML-KEM key generation case: `seed` is `d ‖ z`, `dk` the expanded
+/// decapsulation key and `ek` the encapsulation key of the pair.
+pub struct KemKeyGen {
+    pub tc_id: u32,
+    pub seed: &'static [u8],
+    pub ek: &'static [u8],
+    pub dk: &'static [u8],
+    pub result: Expected,
+}
+
+/// An ML-KEM encapsulation case: encapsulating `m` to `ek` produces `c` and
+/// `k`, unless `ek` is malformed, in which case it must be rejected.
+pub struct KemEncaps {
+    pub tc_id: u32,
+    pub m: &'static [u8],
+    pub ek: &'static [u8],
+    pub c: &'static [u8],
+    pub k: &'static [u8],
+    pub result: Expected,
+}
+
+/// An ML-KEM decapsulation case. Exactly one of `seed` (the key generated
+/// from `d ‖ z`) and `dk` (the expanded decapsulation key) is set.
+/// Decapsulating `c` gives `k`, unless the key or the ciphertext is malformed,
+/// in which case it must be rejected. `ek` is the encapsulation key of the
+/// pair, for the cases that carry it.
+pub struct KemDecaps {
+    pub tc_id: u32,
+    pub seed: &'static [u8],
+    pub dk: &'static [u8],
+    pub ek: &'static [u8],
+    pub c: &'static [u8],
+    pub k: &'static [u8],
+    pub result: Expected,
+}
+
 include!(concat!(env!("OUT_DIR"), "/vectors.rs"));
