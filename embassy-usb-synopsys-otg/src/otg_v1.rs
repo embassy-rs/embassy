@@ -4298,17 +4298,6 @@ pub mod regs {
         pub fn set_chh(&mut self, val: bool) {
             self.0 = (self.0 & !(0x01 << 1usize)) | (((val as u32) & 0x01) << 1usize);
         }
-        #[doc = "AHB error"]
-        #[inline(always)]
-        pub const fn ahberr(&self) -> bool {
-            let val = (self.0 >> 2usize) & 0x01;
-            val != 0
-        }
-        #[doc = "AHB error"]
-        #[inline(always)]
-        pub fn set_ahberr(&mut self, val: bool) {
-            self.0 = (self.0 & !(0x01 << 2usize)) | (((val as u32) & 0x01) << 2usize);
-        }
         #[doc = "STALL response received interrupt"]
         #[inline(always)]
         pub const fn stall(&self) -> bool {
@@ -4341,17 +4330,6 @@ pub mod regs {
         #[inline(always)]
         pub fn set_ack(&mut self, val: bool) {
             self.0 = (self.0 & !(0x01 << 5usize)) | (((val as u32) & 0x01) << 5usize);
-        }
-        #[doc = "NYET response received interrupt"]
-        #[inline(always)]
-        pub const fn nyet(&self) -> bool {
-            let val = (self.0 >> 6usize) & 0x01;
-            val != 0
-        }
-        #[doc = "NYET response received interrupt"]
-        #[inline(always)]
-        pub fn set_nyet(&mut self, val: bool) {
-            self.0 = (self.0 & !(0x01 << 6usize)) | (((val as u32) & 0x01) << 6usize);
         }
         #[doc = "Transaction error"]
         #[inline(always)]
@@ -4430,17 +4408,6 @@ pub mod regs {
         #[inline(always)]
         pub fn set_chhm(&mut self, val: bool) {
             self.0 = (self.0 & !(0x01 << 1usize)) | (((val as u32) & 0x01) << 1usize);
-        }
-        #[doc = "AHB error mask"]
-        #[inline(always)]
-        pub const fn ahberrm(&self) -> bool {
-            let val = (self.0 >> 2usize) & 0x01;
-            val != 0
-        }
-        #[doc = "AHB error mask"]
-        #[inline(always)]
-        pub fn set_ahberrm(&mut self, val: bool) {
-            self.0 = (self.0 & !(0x01 << 2usize)) | (((val as u32) & 0x01) << 2usize);
         }
         #[doc = "STALL response received interrupt mask"]
         #[inline(always)]

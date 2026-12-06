@@ -9,7 +9,7 @@ use core::ops::Deref;
 
 use bitflags::bitflags;
 use embassy_time::Timer;
-use embassy_usb_driver::host::{HostError, SplitInfo, SplitSpeed, TimeoutConfig, UsbHostAllocator, UsbPipe, pipe};
+use embassy_usb_driver::host::{HostError, SplitInfo, SplitSpeed, UsbHostAllocator, UsbPipe, pipe};
 use embassy_usb_driver::{Direction, EndpointInfo, EndpointInterval, EndpointType, Speed};
 
 use crate::control::Request;
@@ -125,12 +125,6 @@ impl<'d, A: UsbHostAllocator<'d>, const MAX_PORTS: usize> HubHandler<'d, A, MAX_
             &interrupt_ep.endpoint_info(enum_info.speed()),
             enum_info.split(),
         )?;
-
-        // Hub requests like SET_FEATURE(PORT_RESET / PORT_POWER) can hold STATUS NAK longer than
-        // the default 50 ms no-data timeout (USB 2.0 §9.2.6.4 allows up to 500 ms / 5 s).
-        let mut timeout = TimeoutConfig::default();
-        timeout.no_data_timeout = core::time::Duration::from_millis(500);
-        control_channel.set_timeout(timeout);
 
         let desc = crate::host::handler::retry_descriptor(async || {
             control_channel
