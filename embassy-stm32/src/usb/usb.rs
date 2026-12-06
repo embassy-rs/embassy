@@ -860,20 +860,6 @@ impl<'d, T: Instance> Driver<'d, T> {
             D::dir()
         );
 
-        let max_mps = match ep_type {
-            EndpointType::Control => {
-                if !matches!(max_packet_size, 8 | 16 | 32 | 64) {
-                    return Err(EndpointAllocError);
-                }
-                64
-            }
-            EndpointType::Bulk | EndpointType::Interrupt => 64,
-            EndpointType::Isochronous => 1023,
-        };
-        if max_packet_size > max_mps {
-            return Err(EndpointAllocError);
-        }
-
         let index = if let Some(addr) = ep_addr {
             // Use the specified endpoint address
             self.is_endpoint_available::<D>(addr.index(), ep_type)
@@ -980,10 +966,6 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
 
     fn alloc_endpoint_out(&mut self, config: &EndpointConfig) -> Result<Self::EndpointOut, driver::EndpointAllocError> {
         self.alloc_endpoint_with_config(config)
-    }
-
-    fn max_speed(&self) -> Option<Speed> {
-        Some(Speed::Full)
     }
 
     fn start(mut self, control_max_packet_size: u16) -> Self::Bus {

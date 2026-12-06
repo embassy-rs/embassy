@@ -4,7 +4,7 @@ use embassy_futures::select::{Either, select};
 use embassy_hal_internal::PeripheralType;
 use embassy_usb_driver::{
     Bus as _, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, Event,
-    Speed as UsbSpeed, Unsupported,
+    Unsupported,
 };
 use embassy_usb_synopsys_otg::otg_v1::Otg;
 use embassy_usb_synopsys_otg::otg_v1::vals::Dspd;
@@ -251,19 +251,11 @@ pub struct Driver<'d, T: Instance, V: VbusDetect = ()> {
 
 impl<'d, T: Instance> Driver<'d, T, ()> {
     fn new_inner(phy_type: PhyType, ep_out_buffer: &'d mut [u8], config: Config) -> Self {
-        if config.vbus_detection {
-            assert!(
-                T::VBUS_SENSING,
-                "Hardware VBUS sensing pin is not available on this package"
-            );
-        }
-
         let instance = OtgInstance {
             regs: T::regs(),
             state: T::state(),
             fifo_depth_words: T::FIFO_DEPTH_WORDS,
             tx_fifo_count: T::TX_FIFO_COUNT,
-            tx_fifo_min_words: T::TX_FIFO_MIN_WORDS,
             extra_rx_fifo_words: T::RX_FIFO_MARGIN_WORDS,
             phy_type,
             hclk_gating: true,
@@ -318,8 +310,6 @@ impl<'d, T: Instance> Driver<'d, T, ()> {
         ep_out_buffer: &'d mut [u8],
         config: Config,
     ) -> Self {
-        assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
-
         #[cfg(usb_alternate_function)]
         {
             set_as_af!(dp, AfType::output(OutputType::PushPull, Speed::VeryHigh)).persist();
@@ -381,8 +371,6 @@ impl<'d, T: Instance> Driver<'d, T, ()> {
         ep_out_buffer: &'d mut [u8],
         config: Config,
     ) -> Self {
-        assert!(T::ULPI_PHY, "Peripheral does not have a ULPI PHY on this package");
-
         config_ulpi_pins!(
             ulpi_clk, ulpi_dir, ulpi_nxt, ulpi_stp, ulpi_d0, ulpi_d1, ulpi_d2, ulpi_d3, ulpi_d4, ulpi_d5, ulpi_d6,
             ulpi_d7
@@ -416,8 +404,7 @@ impl<'d, T: Instance> Driver<'d, T, ()> {
         ep_out_buffer: &'d mut [u8],
         config: Config,
     ) -> Self {
-        assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
-        assert!(T::ULPI_PHY, "Peripheral does not have a ULPI PHY on this package");
+        assert!(T::HIGH_SPEED == true, "Peripheral is not capable of high-speed USB");
 
         config_ulpi_pins!(
             ulpi_clk, ulpi_dir, ulpi_nxt, ulpi_stp, ulpi_d0, ulpi_d1, ulpi_d2, ulpi_d3, ulpi_d4, ulpi_d5, ulpi_d6,
@@ -454,10 +441,6 @@ impl<'d, T: Instance, V: VbusDetect + 'd> embassy_usb_driver::Driver<'d> for Dri
 
     fn alloc_endpoint_out(&mut self, config: &EndpointConfig) -> Result<Self::EndpointOut, EndpointAllocError> {
         self.inner.alloc_endpoint_out(config)
-    }
-
-    fn max_speed(&self) -> Option<UsbSpeed> {
-        self.inner.max_speed()
     }
 
     fn start(self, control_max_packet_size: u16) -> Self::Bus {
@@ -582,7 +565,31 @@ impl<'d, T: Instance, V: VbusDetect> Bus<'d, T, V> {
 
         // Enable ULPI clock if external PHY is used
         let phy_type = self.inner.phy_type();
-        configure_ulpi_clock::<T>(!phy_type.internal());
+        let _ulpien = !phy_type.internal();
+
+        #[cfg(any(stm32f2, rcc_f4_f407, rcc_f4_f429, rcc_f4_f446, stm32f7))]
+        if T::HIGH_SPEED {
+            critical_section::with(|_| {
+                let rcc = crate::pac::RCC;
+                rcc.ahb1enr().modify(|w| w.set_usb_otg_hs_ulpien(_ulpien));
+                rcc.ahb1lpenr().modify(|w| w.set_usb_otg_hs_ulpilpen(_ulpien));
+            });
+        }
+
+        #[cfg(stm32h7)]
+        critical_section::with(|_| {
+            let rcc = crate::pac::RCC;
+            if T::HIGH_SPEED {
+                rcc.ahb1enr().modify(|w| w.set_usb_otg_hs_ulpien(_ulpien));
+                rcc.ahb1lpenr().modify(|w| w.set_usb_otg_hs_ulpilpen(_ulpien));
+            }
+            // Only the RM0399/RM0433 parts have the second (full-speed) OTG.
+            #[cfg(any(rcc_h7, rcc_h7rm0433))]
+            if !T::HIGH_SPEED {
+                rcc.ahb1enr().modify(|w| w.set_usb_otg_fs_ulpien(_ulpien));
+                rcc.ahb1lpenr().modify(|w| w.set_usb_otg_fs_ulpilpen(_ulpien));
+            }
+        });
 
         #[cfg(stm32h7rs)]
         critical_section::with(|_| {
@@ -745,11 +752,8 @@ impl<'d, T: Instance, V: VbusDetect> Drop for Bus<'d, T, V> {
 
 pub(super) trait SealedInstance {
     const HIGH_SPEED: bool;
-    const ULPI_PHY: bool;
-    const VBUS_SENSING: bool;
     const FIFO_DEPTH_WORDS: u16;
     const TX_FIFO_COUNT: u8;
-    const TX_FIFO_MIN_WORDS: u16;
     const RX_FIFO_MARGIN_WORDS: u16;
 
     fn regs() -> Otg;
@@ -779,33 +783,6 @@ pub(super) fn fsel_from_freq(freq: crate::time::Hertz) -> crate::pac::usbphyc::v
             freq.0
         ),
     }
-}
-
-/// Enable or disable the ULPI clock for `T`, required by both device and host modes.
-fn configure_ulpi_clock<T: Instance>(_ulpien: bool) {
-    #[cfg(any(stm32f2, rcc_f4_f407, rcc_f4_f429, rcc_f4_f446, stm32f7))]
-    if T::HIGH_SPEED {
-        critical_section::with(|_| {
-            let rcc = crate::pac::RCC;
-            rcc.ahb1enr().modify(|w| w.set_usb_otg_hs_ulpien(_ulpien));
-            rcc.ahb1lpenr().modify(|w| w.set_usb_otg_hs_ulpilpen(_ulpien));
-        });
-    }
-
-    #[cfg(stm32h7)]
-    critical_section::with(|_| {
-        let rcc = crate::pac::RCC;
-        if T::HIGH_SPEED {
-            rcc.ahb1enr().modify(|w| w.set_usb_otg_hs_ulpien(_ulpien));
-            rcc.ahb1lpenr().modify(|w| w.set_usb_otg_hs_ulpilpen(_ulpien));
-        }
-        // Only the RM0399/RM0433 parts have the second (full-speed) OTG.
-        #[cfg(any(rcc_h7, rcc_h7rm0433))]
-        if !T::HIGH_SPEED {
-            rcc.ahb1enr().modify(|w| w.set_usb_otg_fs_ulpien(_ulpien));
-            rcc.ahb1lpenr().modify(|w| w.set_usb_otg_fs_ulpilpen(_ulpien));
-        }
-    });
 }
 
 /// Enable the OTG_HS PHY, with the disconnect and squelch thresholds ST recommends.
@@ -866,11 +843,8 @@ macro_rules! impl_otg_instance {
     ($inst:ident, $irq:ident $(, phy_init: $phy_init:block)?) => {
         impl SealedInstance for crate::peripherals::$inst {
             const HIGH_SPEED: bool = crate::peripherals::$inst::HIGH_SPEED;
-            const ULPI_PHY: bool = crate::peripherals::$inst::ULPI_PHY;
-            const VBUS_SENSING: bool = crate::peripherals::$inst::VBUS_SENSING;
             const FIFO_DEPTH_WORDS: u16 = crate::peripherals::$inst::FIFO_DEPTH_WORDS;
             const TX_FIFO_COUNT: u8 = crate::peripherals::$inst::TX_FIFO_COUNT;
-            const TX_FIFO_MIN_WORDS: u16 = crate::peripherals::$inst::TX_FIFO_MIN_WORDS;
             const RX_FIFO_MARGIN_WORDS: u16 = crate::peripherals::$inst::RX_FIFO_MARGIN_WORDS;
 
             fn regs() -> Otg {
@@ -1049,32 +1023,6 @@ mod host_impl {
 
     #[allow(private_bounds)]
     impl<'d, T: SealedHostInstance> HostDriver<'d, T> {
-        fn new_inner_host(phy_type: PhyType) -> Self {
-            super::super::common_init::<T>();
-
-            // The ULPI clock has to be disabled for an internal PHY (otherwise OTG_HS waits on
-            // an absent external ULPI PHY and never detects a device) and enabled for ULPI.
-            configure_ulpi_clock::<T>(!phy_type.internal());
-
-            // Same PHY bring-up as the device path, for the internal HS PHY.
-            #[cfg(any(all(stm32u5, peri_usb_otg_hs), all(stm32wba, peri_usb_otg_hs)))]
-            if phy_type == PhyType::InternalHighSpeed {
-                otghs_phy_enable();
-            }
-
-            let instance = OtgHostInstance {
-                regs: T::regs(),
-                state: T::host_state(),
-                fifo_depth_words: T::FIFO_DEPTH_WORDS,
-                phy_type,
-            };
-
-            Self {
-                inner: OtgHostDriver::new(instance),
-                phantom: PhantomData,
-            }
-        }
-
         /// Initializes USB OTG peripheral in host mode with internal Full-Speed PHY.
         pub fn new_fs_host(
             _peri: crate::Peri<'d, T>,
@@ -1090,7 +1038,46 @@ mod host_impl {
             #[cfg(not(usb_alternate_function))]
             let _ = (dp, dm);
 
-            Self::new_inner_host(PhyType::InternalFullSpeed)
+            super::super::common_init::<T>();
+
+            // The ULPI clock has to be disabled for an internal PHY.
+            // Left enabled, the OTG_HS core waits on an absent external ULPI PHY
+            // and never enters host mode, so no downstream device is ever detected.
+            #[cfg(any(stm32f2, rcc_f4_f407, rcc_f4_f429, rcc_f4_f446, stm32f7))]
+            if T::HIGH_SPEED {
+                critical_section::with(|_| {
+                    let rcc = crate::pac::RCC;
+                    rcc.ahb1enr().modify(|w| w.set_usb_otg_hs_ulpien(false));
+                    rcc.ahb1lpenr().modify(|w| w.set_usb_otg_hs_ulpilpen(false));
+                });
+            }
+
+            #[cfg(stm32h7)]
+            critical_section::with(|_| {
+                let rcc = crate::pac::RCC;
+                if T::HIGH_SPEED {
+                    rcc.ahb1enr().modify(|w| w.set_usb_otg_hs_ulpien(false));
+                    rcc.ahb1lpenr().modify(|w| w.set_usb_otg_hs_ulpilpen(false));
+                }
+                // Only the RM0399/RM0433 parts have the second (full-speed) OTG.
+                #[cfg(any(rcc_h7, rcc_h7rm0433))]
+                if !T::HIGH_SPEED {
+                    rcc.ahb1enr().modify(|w| w.set_usb_otg_fs_ulpien(false));
+                    rcc.ahb1lpenr().modify(|w| w.set_usb_otg_fs_ulpilpen(false));
+                }
+            });
+
+            let instance = OtgHostInstance {
+                regs: T::regs(),
+                state: T::host_state(),
+                fifo_depth_words: T::FIFO_DEPTH_WORDS,
+                phy_type: PhyType::InternalFullSpeed,
+            };
+
+            Self {
+                inner: OtgHostDriver::new(instance),
+                phantom: PhantomData,
+            }
         }
 
         /// Initializes USB OTG peripheral in host mode with internal High-Speed PHY.
@@ -1100,8 +1087,6 @@ mod host_impl {
             dm: crate::Peri<'d, impl DmPin<T>>,
             _irq: impl interrupt::typelevel::Binding<T::Interrupt, HostInterruptHandler<T>> + 'd,
         ) -> Self {
-            assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
-
             #[cfg(usb_alternate_function)]
             {
                 set_as_af!(dp, AfType::output(OutputType::PushPull, Speed::VeryHigh)).persist();
@@ -1110,83 +1095,29 @@ mod host_impl {
             #[cfg(not(usb_alternate_function))]
             let _ = (dp, dm);
 
-            Self::new_inner_host(PhyType::InternalHighSpeed)
-        }
+            super::super::common_init::<T>();
 
-        /// Initializes USB OTG peripheral in host mode with internal High-Speed PHY on chips
-        /// whose PHY drives dedicated package pins rather than GPIO alternate functions (e.g. STM32N6).
-        pub fn new_hs_dedicated_pins_host(
-            _peri: crate::Peri<'d, T>,
-            _irq: impl interrupt::typelevel::Binding<T::Interrupt, HostInterruptHandler<T>> + 'd,
-        ) -> Self {
-            assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
+            // Same PHY bring-up as the device path, for the internal HS PHY.
+            #[cfg(any(all(stm32u5, peri_usb_otg_hs), all(stm32wba, peri_usb_otg_hs)))]
+            otghs_phy_enable();
 
-            Self::new_inner_host(PhyType::InternalHighSpeed)
-        }
+            let instance = OtgHostInstance {
+                regs: T::regs(),
+                state: T::host_state(),
+                fifo_depth_words: T::FIFO_DEPTH_WORDS,
+                phy_type: PhyType::InternalHighSpeed,
+            };
 
-        /// Initializes USB OTG peripheral in host mode with external Full-Speed ULPI PHY.
-        pub fn new_fs_ulpi_host(
-            _peri: crate::Peri<'d, T>,
-            ulpi_clk: crate::Peri<'d, impl UlpiClkPin<T>>,
-            ulpi_dir: crate::Peri<'d, impl UlpiDirPin<T>>,
-            ulpi_nxt: crate::Peri<'d, impl UlpiNxtPin<T>>,
-            ulpi_stp: crate::Peri<'d, impl UlpiStpPin<T>>,
-            ulpi_d0: crate::Peri<'d, impl UlpiD0Pin<T>>,
-            ulpi_d1: crate::Peri<'d, impl UlpiD1Pin<T>>,
-            ulpi_d2: crate::Peri<'d, impl UlpiD2Pin<T>>,
-            ulpi_d3: crate::Peri<'d, impl UlpiD3Pin<T>>,
-            ulpi_d4: crate::Peri<'d, impl UlpiD4Pin<T>>,
-            ulpi_d5: crate::Peri<'d, impl UlpiD5Pin<T>>,
-            ulpi_d6: crate::Peri<'d, impl UlpiD6Pin<T>>,
-            ulpi_d7: crate::Peri<'d, impl UlpiD7Pin<T>>,
-            _irq: impl interrupt::typelevel::Binding<T::Interrupt, HostInterruptHandler<T>> + 'd,
-        ) -> Self {
-            assert!(T::ULPI_PHY, "Peripheral does not have a ULPI PHY on this package");
-
-            config_ulpi_pins!(
-                ulpi_clk, ulpi_dir, ulpi_nxt, ulpi_stp, ulpi_d0, ulpi_d1, ulpi_d2, ulpi_d3, ulpi_d4, ulpi_d5, ulpi_d6,
-                ulpi_d7
-            );
-
-            Self::new_inner_host(PhyType::ExternalFullSpeed)
-        }
-
-        /// Initializes USB OTG peripheral in host mode with external High-Speed ULPI PHY.
-        pub fn new_hs_ulpi_host(
-            _peri: crate::Peri<'d, T>,
-            ulpi_clk: crate::Peri<'d, impl UlpiClkPin<T>>,
-            ulpi_dir: crate::Peri<'d, impl UlpiDirPin<T>>,
-            ulpi_nxt: crate::Peri<'d, impl UlpiNxtPin<T>>,
-            ulpi_stp: crate::Peri<'d, impl UlpiStpPin<T>>,
-            ulpi_d0: crate::Peri<'d, impl UlpiD0Pin<T>>,
-            ulpi_d1: crate::Peri<'d, impl UlpiD1Pin<T>>,
-            ulpi_d2: crate::Peri<'d, impl UlpiD2Pin<T>>,
-            ulpi_d3: crate::Peri<'d, impl UlpiD3Pin<T>>,
-            ulpi_d4: crate::Peri<'d, impl UlpiD4Pin<T>>,
-            ulpi_d5: crate::Peri<'d, impl UlpiD5Pin<T>>,
-            ulpi_d6: crate::Peri<'d, impl UlpiD6Pin<T>>,
-            ulpi_d7: crate::Peri<'d, impl UlpiD7Pin<T>>,
-            _irq: impl interrupt::typelevel::Binding<T::Interrupt, HostInterruptHandler<T>> + 'd,
-        ) -> Self {
-            assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
-            assert!(T::ULPI_PHY, "Peripheral does not have a ULPI PHY on this package");
-
-            config_ulpi_pins!(
-                ulpi_clk, ulpi_dir, ulpi_nxt, ulpi_stp, ulpi_d0, ulpi_d1, ulpi_d2, ulpi_d3, ulpi_d4, ulpi_d5, ulpi_d6,
-                ulpi_d7
-            );
-
-            Self::new_inner_host(PhyType::ExternalHighSpeed)
+            Self {
+                inner: OtgHostDriver::new(instance),
+                phantom: PhantomData,
+            }
         }
     }
 
     #[allow(private_bounds)]
     impl<'d, T: SealedHostInstance> embassy_usb_driver::host::UsbHostController<'d> for HostDriver<'d, T> {
         type Allocator = <OtgHostDriver<'d> as embassy_usb_driver::host::UsbHostController<'d>>::Allocator;
-
-        fn max_speed(&self) -> Option<UsbSpeed> {
-            self.inner.max_speed()
-        }
 
         fn allocator(&self) -> Self::Allocator {
             self.inner.allocator()

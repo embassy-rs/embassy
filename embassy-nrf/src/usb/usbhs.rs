@@ -68,7 +68,6 @@ impl<'d, V: VbusDetect> Driver<'d, V> {
             state: T::state(),
             fifo_depth_words: FIFO_DEPTH_WORDS,
             tx_fifo_count: MAX_EP_COUNT as u8,
-            tx_fifo_min_words: 16,
             phy_type: PhyType::InternalHighSpeed,
             extra_rx_fifo_words: RX_FIFO_EXTRA_SIZE_WORDS,
             hclk_gating: false,
