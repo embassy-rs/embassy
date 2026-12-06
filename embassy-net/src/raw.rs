@@ -306,12 +306,14 @@ impl<'d> RawSocket<'d> {
     ///
     /// # Errors
     /// - `InvalidState`: if the socket is not bound.
-    /// - `Unaddressable`: if there is no route to the
-    ///   packet's destination or the destination is the unspecified address (IP
-    ///   mode), or no Ethernet interface to send on (Ethernet mode).
-    /// - `Malformed`: if the packet fails basic validation (too short for an
-    ///   Ethernet header in Ethernet mode, malformed IP header in IP mode), or
-    ///   does not match the socket's bind filters.
+    /// - `Unaddressable`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Malformed`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
     /// - `BufferFull`: if the headers don't fit in front of the data: the buffer has
     ///   less headroom than they need, and too little tailroom to move the data
     ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
@@ -337,12 +339,14 @@ impl<'d> RawSocket<'d> {
     /// - `WouldBlock`: if every packet buffer is in use, or the interface the
     ///   packet would go out of has no room for it right now.
     /// - `Other(InvalidState)`: if the socket is not bound.
-    /// - `Other(Unaddressable)`: if there is no route to the
-    ///   packet's destination or the destination is the unspecified address (IP
-    ///   mode), or no Ethernet interface to send on (Ethernet mode).
-    /// - `Other(Malformed)`: if the packet fails basic validation (too short for an
-    ///   Ethernet header in Ethernet mode, malformed IP header in IP mode), or
-    ///   does not match the socket's bind filters.
+    /// - `Other(Unaddressable)`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Other(Malformed)`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
     /// - `Other(BufferFull)`: if the headers don't fit in front of the data: the buffer has
     ///   less headroom than they need, and too little tailroom to move the data
     ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
@@ -365,12 +369,14 @@ impl<'d> RawSocket<'d> {
     ///
     /// # Errors
     /// - `InvalidState`: if the socket is not bound.
-    /// - `Unaddressable`: if there is no route to the
-    ///   packet's destination or the destination is the unspecified address (IP
-    ///   mode), or no Ethernet interface to send on (Ethernet mode).
-    /// - `Malformed`: if the packet fails basic validation (too short for an
-    ///   Ethernet header in Ethernet mode, malformed IP header in IP mode), or
-    ///   does not match the socket's bind filters.
+    /// - `Unaddressable`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Malformed`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
     /// - `BufferFull`: if the headers don't fit in front of the data: the buffer has
     ///   less headroom than they need, and too little tailroom to move the data
     ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
@@ -398,12 +404,14 @@ impl<'d> RawSocket<'d> {
     ///
     /// # Errors
     /// - `InvalidState`: if the socket is not bound.
-    /// - `Unaddressable`: if there is no route to the
-    ///   packet's destination or the destination is the unspecified address (IP
-    ///   mode), or no Ethernet interface to send on (Ethernet mode).
-    /// - `Malformed`: if the packet fails basic validation (too short for an
-    ///   Ethernet header in Ethernet mode, malformed IP header in IP mode), or
-    ///   does not match the socket's bind filters.
+    /// - `Unaddressable`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Malformed`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
     /// - `BufferFull`: if the packet cannot fit in a packet buffer.
     ///
     /// # Panics
@@ -422,12 +430,14 @@ impl<'d> RawSocket<'d> {
     /// - `WouldBlock`: if every packet buffer is in use, or the interface the
     ///   packet would go out of has no room for it right now.
     /// - `Other(InvalidState)`: if the socket is not bound.
-    /// - `Other(Unaddressable)`: if there is no route to the
-    ///   packet's destination or the destination is the unspecified address (IP
-    ///   mode), or no Ethernet interface to send on (Ethernet mode).
-    /// - `Other(Malformed)`: if the packet fails basic validation (too short for an
-    ///   Ethernet header in Ethernet mode, malformed IP header in IP mode), or
-    ///   does not match the socket's bind filters.
+    /// - `Other(Unaddressable)`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Other(Malformed)`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
     /// - `Other(BufferFull)`: if the packet cannot fit in a packet buffer.
     ///
     /// # Panics
@@ -446,12 +456,14 @@ impl<'d> RawSocket<'d> {
     ///
     /// # Errors
     /// - `InvalidState`: if the socket is not bound.
-    /// - `Unaddressable`: if there is no route to the
-    ///   packet's destination or the destination is the unspecified address (IP
-    ///   mode), or no Ethernet interface to send on (Ethernet mode).
-    /// - `Malformed`: if the packet fails basic validation (too short for an
-    ///   Ethernet header in Ethernet mode, malformed IP header in IP mode), or
-    ///   does not match the socket's bind filters.
+    /// - `Unaddressable`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Malformed`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
     /// - `BufferFull`: if the packet cannot fit in a packet buffer.
     ///
     /// # Panics

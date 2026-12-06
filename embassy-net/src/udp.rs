@@ -132,9 +132,10 @@ impl<'d> UdpSocket<'d> {
     ///   [is_open](#method.is_open)).
     /// - `InUse`: on an identical bind.
     /// - `NoFreePorts`: if the ephemeral range is exhausted.
-    /// - `Unaddressable`: on an address family mismatch, if the local address is
-    ///   not ours, or if no local address is available for the given
-    ///   remote.
+    /// - `Unaddressable`: if:
+    ///   - the local and remote addresses are of different IP versions.
+    ///   - the local address is not ours.
+    ///   - no local address is available for the given remote.
     pub fn bind(
         &mut self,
         local: impl Into<ListenSocketAddr>,
@@ -339,10 +340,11 @@ impl<'d> UdpSocket<'d> {
     ///
     /// # Errors
     /// - `InvalidState`: if the socket is not bound.
-    /// - `Unaddressable`: if the destination address or port is still
-    ///   unspecified after defaulting, the destination's address family does not
-    ///   match the source address, no source address is available, or the source
-    ///   address is not assigned to any interface.
+    /// - `Unaddressable`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
     /// - `BufferFull`: if the headers don't fit in front of the data: the buffer has
     ///   less headroom than they need, and too little tailroom to move the data
     ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
@@ -366,10 +368,11 @@ impl<'d> UdpSocket<'d> {
     /// - `WouldBlock`: if every packet buffer is in use, or the interface the
     ///   datagram would go out of has no room for it right now.
     /// - `Other(InvalidState)`: if the socket is not bound.
-    /// - `Other(Unaddressable)`: if the destination address or port is still
-    ///   unspecified after defaulting, the destination's address family does not
-    ///   match the source address, no source address is available, or the source
-    ///   address is not assigned to any interface.
+    /// - `Other(Unaddressable)`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
     /// - `Other(BufferFull)`: if the headers don't fit in front of the data: the buffer has
     ///   less headroom than they need, and too little tailroom to move the data
     ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
@@ -390,10 +393,11 @@ impl<'d> UdpSocket<'d> {
     ///
     /// # Errors
     /// - `InvalidState`: if the socket is not bound.
-    /// - `Unaddressable`: if the destination address or port is still
-    ///   unspecified after defaulting, the destination's address family does not
-    ///   match the source address, no source address is available, or the source
-    ///   address is not assigned to any interface.
+    /// - `Unaddressable`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
     /// - `BufferFull`: if the headers don't fit in front of the data: the buffer has
     ///   less headroom than they need, and too little tailroom to move the data
     ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
@@ -426,10 +430,11 @@ impl<'d> UdpSocket<'d> {
     ///
     /// # Errors
     /// - `InvalidState`: if the socket is not bound.
-    /// - `Unaddressable`: if the destination address or port is still
-    ///   unspecified after defaulting, the destination's address family does not
-    ///   match the source address, no source address is available, or the source
-    ///   address is not assigned to any interface.
+    /// - `Unaddressable`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
     /// - `BufferFull`: if the payload cannot fit in a packet buffer.
     pub async fn send_slice(&self, buf: &[u8], remote: impl Into<UdpMetadata>) -> Result<(), SendError> {
         let remote: UdpMetadata = remote.into();
@@ -446,10 +451,11 @@ impl<'d> UdpSocket<'d> {
     /// - `WouldBlock`: if every packet buffer is in use, or the interface the
     ///   datagram would go out of has no room for it right now.
     /// - `Other(InvalidState)`: if the socket is not bound.
-    /// - `Other(Unaddressable)`: if the destination address or port is still
-    ///   unspecified after defaulting, the destination's address family does not
-    ///   match the source address, no source address is available, or the source
-    ///   address is not assigned to any interface.
+    /// - `Other(Unaddressable)`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
     /// - `Other(BufferFull)`: if the payload cannot fit in a packet buffer.
     pub fn try_send_slice(&self, buf: &[u8], remote: impl Into<UdpMetadata>) -> Result<(), TryError<SendError>> {
         let remote: UdpMetadata = remote.into();
@@ -466,10 +472,11 @@ impl<'d> UdpSocket<'d> {
     ///
     /// # Errors
     /// - `InvalidState`: if the socket is not bound.
-    /// - `Unaddressable`: if the destination address or port is still
-    ///   unspecified after defaulting, the destination's address family does not
-    ///   match the source address, no source address is available, or the source
-    ///   address is not assigned to any interface.
+    /// - `Unaddressable`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
     /// - `BufferFull`: if the payload cannot fit in a packet buffer.
     pub fn poll_send_slice(
         &self,
