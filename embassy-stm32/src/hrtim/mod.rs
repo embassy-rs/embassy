@@ -23,6 +23,7 @@ pub use timer_unit::{Config, TimingUnit};
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::rcc::RccPeripheral;
+use crate::timer::low_level::OutputPolarity;
 use crate::timer::simple_pwm::PwmPinConfig;
 
 /// Timing unit.
@@ -121,8 +122,8 @@ pub enum TimF {}
 /// Sub timer token
 ///
 /// You get this from [Hrtim], use it with [TimingUnit::new]
-pub struct SubTimer<'d, T, C> {
-    _p: PhantomData<&'d (T, C)>,
+pub struct SubTimer<'d, H, T> {
+    _p: PhantomData<&'d (H, T)>,
 }
 
 /// Common token
@@ -176,72 +177,100 @@ impl SealedTimingUnitInstance for TimF {}
 /// HRTIM pin1 wrapper.
 ///
 /// This wraps a pin for timer output 1 to make it usable with a HRTIM timing unit
-pub struct HrPin1<'d, T, C, #[cfg(afio)] A> {
+pub struct HrPin1<'d, H, T, #[cfg(afio)] A> {
     #[allow(unused)]
     pub(crate) pin: Flex<'d>,
-    phantom: PhantomData<if_afio!((T, C, A))>,
+    pub(crate) af_num: u8,
+    pub(crate) pin_config: PwmPinConfig,
+    phantom: PhantomData<if_afio!((H, T, A))>,
 }
 
-impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin1<'d, T, C, A>) {
+impl<'d, H: Instance, T: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin1<'d, H, T, A>) {
     /// Create a new PWM pin instance.
-    pub fn new(pin: Peri<'d, if_afio!(impl Out1Pin<T, C, A>)>, output_type: OutputType) -> Self {
-        // TODO: Dont force low as default. Also
-        let pin =
-            critical_section::with(|_| set_as_af!(pin, AfType::output(output_type, Speed::VeryHigh), Flex::set_low));
+    pub fn new(pin: Peri<'d, if_afio!(impl Out1Pin<H, T, A>)>, output_type: OutputType) -> Self {
+        Self::new_with_config(
+            pin,
+            PwmPinConfig {
+                output_type,
+                speed: Speed::Medium,
+                pull: crate::gpio::Pull::None,
+            },
+        )
+    }
+
+    /// Create a new PWM pin instance with a specific configuration.
+    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out1Pin<H, T, A>)>, pin_config: PwmPinConfig) -> Self {
+        let af_num = pin.af_num();
+        let pin: Flex = Flex::new(pin);
         Self {
             pin,
+            af_num,
+            pin_config,
             phantom: PhantomData,
         }
     }
 
-    /// Create a new PWM pin instance with a specific configuration.
-    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out1Pin<T, C, A>)>, pin_config: PwmPinConfig) -> Self {
-        #[cfg(gpio_v1)]
-        let af_type = AfType::output(pin_config.output_type, pin_config.speed);
-        #[cfg(gpio_v2)]
-        let af_type = AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull);
-        let pin = critical_section::with(|_| set_as_af!(pin, af_type, Flex::set_low));
-
-        Self {
-            pin,
-            phantom: PhantomData,
-        }
+    /// Connect to hrtim peripheral
+    ///
+    /// Dont call this until the HRTIM timing unit is ready,
+    /// Idle states etc should be setup before calling this to prevent glitches on the pins.
+    pub(crate) fn connect(self) -> Flex<'d> {
+        connect(self.pin, self.pin_config, self.af_num)
     }
 }
 
 /// HRTIM pin2 wrapper.
 ///
 /// This wraps a pin for timer output 2 to make it usable with a HRTIM timing unit
-pub struct HrPin2<'d, T, C, #[cfg(afio)] A> {
+pub struct HrPin2<'d, H, T, #[cfg(afio)] A> {
     #[allow(unused)]
     pub(crate) pin: Flex<'d>,
-    phantom: PhantomData<if_afio!((T, C, A))>,
+    pub(crate) af_num: u8,
+    pub(crate) pin_config: PwmPinConfig,
+    phantom: PhantomData<if_afio!((H, T, A))>,
 }
 
-impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin2<'d, T, C, A>) {
+impl<'d, H: Instance, T: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin2<'d, H, T, A>) {
     /// Create a new PWM pin instance.
-    pub fn new(pin: Peri<'d, if_afio!(impl Out2Pin<T, C, A>)>, output_type: OutputType) -> Self {
-        let pin =
-            critical_section::with(|_| set_as_af!(pin, AfType::output(output_type, Speed::VeryHigh), Flex::set_low));
-        Self {
+    pub fn new(pin: Peri<'d, if_afio!(impl Out2Pin<H, T, A>)>, output_type: OutputType) -> Self {
+        Self::new_with_config(
             pin,
-            phantom: PhantomData,
-        }
+            PwmPinConfig {
+                output_type,
+                speed: Speed::Medium,
+                pull: crate::gpio::Pull::None,
+            },
+        )
     }
 
     /// Create a new PWM pin instance with a specific configuration.
-    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out2Pin<T, C, A>)>, pin_config: PwmPinConfig) -> Self {
-        #[cfg(gpio_v1)]
-        let af_type = AfType::output(pin_config.output_type, pin_config.speed);
-        #[cfg(gpio_v2)]
-        let af_type = AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull);
-        let pin = critical_section::with(|_| set_as_af!(pin, af_type, Flex::set_low));
-
+    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out2Pin<H, T, A>)>, pin_config: PwmPinConfig) -> Self {
+        let af_num = pin.af_num();
+        let pin: Flex = Flex::new(pin);
         Self {
             pin,
+            af_num,
+            pin_config,
             phantom: PhantomData,
         }
     }
+
+    /// Connect to hrtim peripheral
+    ///
+    /// Dont call this until the HRTIM timing unit is ready,
+    /// Idle states etc should be setup before calling this to prevent glitches on the pins.
+    pub(crate) fn connect(self) -> Flex<'d> {
+        connect(self.pin, self.pin_config, self.af_num)
+    }
+}
+
+fn connect(mut pin: Flex, pin_config: PwmPinConfig, af_num: u8) -> Flex {
+    #[cfg(gpio_v1)]
+    let af_type = AfType::output(pin_config.output_type, pin_config.speed);
+    #[cfg(gpio_v2)]
+    let af_type = AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull);
+    pin.set_as_af_unchecked(af_num, af_type);
+    pin
 }
 
 /// Wrapper a pin that can be used as output to one of the HRTIM timer instances
@@ -255,6 +284,40 @@ pub struct Pin<P> {
 
 pin_trait!(Out1Pin, Instance, TimingUnitInstance, @A);
 pin_trait!(Out2Pin, Instance, TimingUnitInstance, @A);
+
+impl From<OutputPolarity> for stm32_metapac::hrtim::vals::Pol {
+    fn from(value: OutputPolarity) -> Self {
+        match value {
+            OutputPolarity::ActiveHigh => stm32_metapac::hrtim::vals::Pol::ActiveHigh,
+            OutputPolarity::ActiveLow => stm32_metapac::hrtim::vals::Pol::ActiveLow,
+        }
+    }
+}
+
+/// Output state after a fault
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FaultPolarity {
+    /// No action: the output is not affected by the fault input and stays in run mode
+    NoAction,
+    /// The output is set to its active level
+    SetActive,
+    /// The output is set to its inactive level
+    SetInactive,
+    /// The output put into high impedance mode
+    SetHighZ,
+}
+
+impl From<FaultPolarity> for stm32_metapac::hrtim::vals::Fault {
+    fn from(value: FaultPolarity) -> Self {
+        match value {
+            FaultPolarity::NoAction => stm32_metapac::hrtim::vals::Fault::Disabled,
+            FaultPolarity::SetActive => stm32_metapac::hrtim::vals::Fault::SetActive,
+            FaultPolarity::SetInactive => stm32_metapac::hrtim::vals::Fault::SetInactive,
+            FaultPolarity::SetHighZ => stm32_metapac::hrtim::vals::Fault::SetHighZ,
+        }
+    }
+}
 
 /// Prescaler
 #[repr(u8)]
