@@ -64,6 +64,20 @@ impl Default for Config {
     }
 }
 
+/// State of output
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum OutputState {
+    /// Idle state
+    Idle,
+    /// Fault state
+    Fault,
+    /// Normal Run state
+    ///
+    /// This is the normal "enabled" state
+    Run,
+}
+
 /// Advanced timing unit
 pub struct TimingUnit<'d, H: Instance> {
     _inner: PhantomData<&'d H>,
@@ -247,11 +261,68 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
     }
 
     /// Enable output
-    pub fn enable_output(&self, output: Output) {
+    ///
+    /// Clears any faults status if the underlaying fault is no longer active
+    pub fn enable_output(&mut self, output: Output) {
+        // Write only register
         H::regs().oenr().write(|w| match output {
             Output::One => w.set_t1oen(self.index(), true),
             Output::Two => w.set_t2oen(self.index(), true),
         });
+    }
+
+    /// Enable both outputs
+    ///
+    /// Clears any faults status if the underlaying fault is no longer active
+    pub fn enable_outputs(&mut self) {
+        // Write only register
+        H::regs().oenr().write(|w| {
+            w.set_t1oen(self.index(), true);
+            w.set_t2oen(self.index(), true);
+        });
+    }
+
+    /// Disable output
+    ///
+    /// Clears any faults status if the underlaying fault is no longer active
+    pub fn disable_output(&mut self, output: Output) {
+        // Write only register
+        H::regs().odisr().write(|w| match output {
+            Output::One => w.set_t1odis(self.index(), true),
+            Output::Two => w.set_t2odis(self.index(), true),
+        });
+    }
+
+    /// Disable both outputs
+    ///
+    /// Clears any faults status if the underlaying fault is no longer active
+    pub fn disable_outputs(&mut self) {
+        // Write only register
+        H::regs().odisr().write(|w| {
+            w.set_t1odis(self.index(), true);
+            w.set_t2odis(self.index(), true);
+        });
+    }
+
+    /// Get output states
+    pub fn get_output_states(&self) -> (OutputState, OutputState) {
+        let oenr = H::regs().oenr().read();
+        let odsr = H::regs().odsr().read();
+
+        let en1 = oenr.t1oen(self.index());
+        let dis1 = odsr.t1odis(self.index());
+
+        let en2 = oenr.t2oen(self.index());
+        let dis2 = odsr.t2odis(self.index());
+
+        // For G5 see RM0514 Rev 1 Table 438. Output state programming
+        let mode = |en, dis| match (en, dis) {
+            (true, _) => OutputState::Run,
+            (false, false) => OutputState::Idle,
+            (false, true) => OutputState::Fault,
+        };
+
+        (mode(en1, dis1), mode(en2, dis2))
     }
 }
 
