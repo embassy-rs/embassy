@@ -92,23 +92,21 @@ async fn main(spawner: Spawner) {
 
         info!("Listening on {:?} UDP:1234...", local);
 
-        let mut recv_buf = [0; 12];
         loop {
             delay.delay_ms(2000).await;
             if socket.can_recv() {
-                let n = match socket.recv_from(&mut recv_buf).await {
-                    Ok((0, _)) => panic!(),
-                    Ok((n, _)) => n,
+                let buf = match socket.recv().await {
+                    Ok((buf, _)) => buf,
                     Err(e) => {
                         warn!("read error: {:?}", e);
                         break;
                     }
                 };
-                info!("Received {:02x}", &recv_buf[..n]);
+                info!("Received {:02x}", &buf[..]);
             }
 
             info!("Sending");
-            socket.send_to(b"Hello World", rep).await.unwrap();
+            socket.send_slice(b"Hello World", rep).await.unwrap();
         }
     }
 }
