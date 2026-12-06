@@ -111,6 +111,45 @@ fn addresses(range: core::ops::Range<u8>) -> AddressSet {
 
 /// Frame numbers wrap around at this (SOF_RD.COUNT).
 const FRAME_MASK: u16 = 0x7ff;
+/// Longest interval, in frames, the 11-bit frame number can schedule.
+const MAX_INTERVAL: u16 = 512;
+
+/// Frame of the last SOF. Reading acks HOST_SOF, so the first read of a new frame wakes waiters.
+fn frame<T: SealedHostInstance>() -> u16 {
+    let (frame, new) = T::host_state().with_arbiter(|a| {
+        let frame = T::regs().sof_rd().read().count() & FRAME_MASK;
+        let new = a.frame != frame && a.frame_waiting != 0;
+        a.frame = frame;
+        (frame, new)
+    });
+    if new {
+        T::host_state().wake_all_epx();
+    }
+    frame
+}
+
+/// EPX pipe waiting for a frame, keeps the SOF interrupt on.
+struct FrameWait<T: SealedHostInstance> {
+    slot: usize,
+    _phantom: PhantomData<T>,
+}
+
+impl<T: SealedHostInstance> FrameWait<T> {
+    fn new(slot: usize) -> Self {
+        T::host_state().with_arbiter(|a| a.frame_waiting |= 1 << slot);
+        T::regs().inte().modify(|w| w.set_host_sof(true));
+        Self {
+            slot,
+            _phantom: PhantomData,
+        }
+    }
+}
+
+impl<T: SealedHostInstance> Drop for FrameWait<T> {
+    fn drop(&mut self) {
+        T::host_state().with_arbiter(|a| a.frame_waiting &= !(1 << self.slot));
+    }
+}
 
 /// Default control timeout, overriding the trait's 50 ms: devices may overrun the
 /// USB 2.0 §9.2.6.4 response requirement while configuring.
@@ -128,6 +167,10 @@ struct EpxArbiter {
     yielded: u16,
     /// Bitset of EPX pipes queued in `wait_ready_for_transaction`.
     waiting: u16,
+    /// Bitset of EPX pipes waiting for a frame.
+    frame_waiting: u16,
+    /// Last frame read by [`frame`].
+    frame: u16,
     /// Whether EPX has a transaction armed. Framing errors come from the shared RX
     /// engine, so they are only charged to EPX while it is mid-transaction.
     armed: bool,
@@ -144,6 +187,9 @@ struct EpxArbiter {
     /// second SOF with no completion in between can stop it.
     #[cfg(feature = "rp2040")]
     switch_requested: bool,
+    /// RP2040 only: SOF stops deferred by a busy bus.
+    #[cfg(feature = "rp2040")]
+    stop_deferrals: u8,
 }
 
 impl EpxArbiter {
@@ -152,12 +198,16 @@ impl EpxArbiter {
         Self {
             yielded: 0,
             waiting: 0,
+            frame_waiting: 0,
+            frame: 0,
             armed: false,
             completed: 0,
             error: 0,
             last: 0,
             #[cfg(feature = "rp2040")]
             switch_requested: false,
+            #[cfg(feature = "rp2040")]
+            stop_deferrals: 0,
         }
     }
 
@@ -535,11 +585,9 @@ pub struct Channel<'d, T: SealedHostInstance, E, D> {
     ep_addr: u8,
 
     /// Interrupt endpoint poll interval, isochronous service interval, in frames.
-    interval: u8,
+    interval: u16,
     /// Isochronous pipes: the frame of the next service interval.
     next_frame: Option<u16>,
-    /// Isochronous pipes: the frame of the last transaction.
-    last_frame: Option<u16>,
 
     /// DATA0-DATA1 state
     pid: bool,
@@ -615,7 +663,7 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
             max_packet_size: ep_info.max_packet_size,
             // The register carries the endpoint number; direction is configured separately.
             ep_addr: u8::from(ep_info.addr) & 0x0f,
-            interval: ep_info.interval.frames().min(255) as u8,
+            interval: ep_info.interval.frames().min(MAX_INTERVAL.into()) as u16,
             pid: false,
             pre,
             timeout: default_timeout(),
@@ -624,7 +672,6 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
             stash: [0; 64],
             stash_len: None,
             next_frame: None,
-            last_frame: None,
         }
     }
 }
@@ -646,8 +693,15 @@ fn arm_epx_yield<T: SealedHostInstance>() {
     {
         // RP2040 has no stop-on-NAK bit, so stretch the retry interval and watch frame
         // boundaries instead, as TinyUSB's fallback does.
+        // Full-speed IN keeps the short retry: it fits before the stop after SOF.
+        let sie = T::regs().sie_ctrl().read();
+        let fs = if sie.receive_data() && !sie.preamble_en() {
+            NAK_POLL_DELAY_FS
+        } else {
+            NAK_POLL_DELAY_YIELD
+        };
         T::regs().nak_poll().write(|w| {
-            w.set_delay_fs(NAK_POLL_DELAY_YIELD);
+            w.set_delay_fs(fs);
             w.set_delay_ls(NAK_POLL_DELAY_YIELD);
         });
         T::regs().inte().modify(|w| w.set_host_sof(true));
@@ -664,8 +718,10 @@ fn disarm_epx_yield<T: SealedHostInstance>() {
     #[cfg(feature = "rp2040")]
     {
         T::host_state().with_arbiter(|a| a.switch_requested = false);
-        T::regs().inte().modify(|w| w.set_host_sof(false));
-        if T::regs().nak_poll().read().delay_fs() == NAK_POLL_DELAY_YIELD {
+        if T::host_state().with_arbiter(|a| a.frame_waiting) == 0 {
+            T::regs().inte().modify(|w| w.set_host_sof(false));
+        }
+        if T::regs().nak_poll().read().delay_ls() == NAK_POLL_DELAY_YIELD {
             T::regs().nak_poll().write(|w| {
                 w.set_delay_fs(NAK_POLL_DELAY_FS);
                 w.set_delay_ls(NAK_POLL_DELAY_LS);
@@ -720,6 +776,10 @@ fn yield_epx<T: SealedHostInstance>(index: usize) -> bool {
     }
 
     state.mark_epx_yielded(index);
+    // Resume round-robin from here.
+    if let Some(slot) = HostState::epx_slot(index) {
+        state.with_arbiter(|a| a.last = slot);
+    }
 
     // Nothing was transferred. Revoke the buffer before another pipe installs its own.
     buf_ctrl.modify(|w| {
@@ -1347,7 +1407,6 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
     ///
     fn set_data_in(&mut self, len: u16, pid: bool) {
         assert!(E::ep_type() != EndpointType::Interrupt);
-        let sof_sync = self.iso_sof_sync();
         let pid = if E::ep_type() == EndpointType::Isochronous {
             false
         } else {
@@ -1367,7 +1426,7 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
             w.set_send_data(false);
             w.set_send_setup(false);
             w.set_receive_data(true);
-            w.set_sof_sync(sof_sync);
+            w.set_sof_sync(false);
         });
     }
 
@@ -1375,7 +1434,6 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
     /// Returns count of copied bytes
     fn set_data_out(&mut self, data: &[u8], pid: bool) -> usize {
         assert!(E::ep_type() != EndpointType::Interrupt);
-        let sof_sync = self.iso_sof_sync();
         let pid = if E::ep_type() == EndpointType::Isochronous {
             false
         } else {
@@ -1403,7 +1461,7 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
             w.set_send_data(true);
             w.set_send_setup(false);
             w.set_receive_data(false);
-            w.set_sof_sync(sof_sync);
+            w.set_sof_sync(false);
         });
 
         chunk.len()
@@ -1426,7 +1484,8 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
 
     /// Claim EPX and run one transaction on it. `arm` programs the buffer once this
     /// pipe owns the endpoint.
-    async fn run_transaction(&mut self, mut arm: impl FnMut(&mut Self)) -> Result<(), PipeError> {
+    /// Returns the received length, read while owning EPX.
+    async fn run_transaction(&mut self, mut arm: impl FnMut(&mut Self)) -> Result<u16, PipeError> {
         let deadline = self
             .control_timeout_us
             .map(|us| embassy_time::Instant::now() + embassy_time::Duration::from_micros(us));
@@ -1452,8 +1511,9 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
             // outcome leaves the guard armed and its `Drop` issues STOP_TRANS.
             match result? {
                 TransactionStatus::Complete => {
+                    let length = self.buffer_control().read().length(0);
                     guard.disarm();
-                    return Ok(());
+                    return Ok(length);
                 }
                 // Isochronous data is only valid in its own frame, so a yielded
                 // transfer is dropped rather than replayed later.
@@ -1486,9 +1546,7 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
 
     /// Receive one packet, returning its length.
     async fn transfer_in_packet(&mut self, len: u16, pid: bool) -> Result<usize, PipeError> {
-        self.run_transaction(|s| s.set_data_in(len, pid)).await?;
-
-        Ok(self.buffer_control().read().length(0) as usize)
+        Ok(self.run_transaction(|s| s.set_data_in(len, pid)).await? as usize)
     }
 
     /// Send one packet, returning how much of `data` it carried.
@@ -1561,56 +1619,38 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
         }
     }
 
-    /// Whether the isochronous transaction about to start must wait for the next SOF, and
-    /// records the frame it goes out in.
+    /// Isochronous pipes: wait for the SOF of the next service interval.
     ///
-    /// An isochronous pipe has one transaction per frame at most, and one that starts late in
-    /// a frame runs into its SOF: the controller only keeps transactions of up to 64 bytes
-    /// clear of it (RP2040 datasheet §4.1.2.9). So it waits for the SOF, unless the pipe
-    /// sends every frame and its last transaction was in the previous one. Then this one
-    /// starts right after that one, early in the frame, and doesn't wait: other EPX pipes,
-    /// like the other direction of an audio stream, can then use the same frame.
-    ///
-    /// Reading the frame number acknowledges the SOF interrupt on RP2040, which only delays
-    /// an EPX yield by a frame.
-    fn iso_sof_sync(&mut self) -> bool {
-        if E::ep_type() != EndpointType::Isochronous {
-            return false;
-        }
-        let now = T::regs().sof_rd().read().count() & FRAME_MASK;
-        let sync = self.interval > 1 || self.last_frame != Some(now.wrapping_sub(1) & FRAME_MASK);
-        self.last_frame = Some(if sync { now.wrapping_add(1) & FRAME_MASK } else { now });
-        sync
-    }
-
-    /// Isochronous pipes with a service interval longer than a frame: waits for the frame
-    /// before the next service interval, so the transaction, which waits for the SOF, goes out
-    /// in it.
-    ///
-    /// A transaction goes out in every `2^(bInterval-1)` frames (USB 2.0 §5.6.4), not in the
-    /// frames in between. If the caller is late, the transaction goes out in the next service
-    /// interval, keeping their phase.
+    /// Leaves EPX free until the SOF, unlike SOF_SYNC, and clear of the next SOF, only guarded up to
+    /// 64 bytes (RP2040 datasheet §4.1.2.9). A late caller takes the next interval.
     async fn wait_service_interval(&mut self) {
-        let interval = u16::from(self.interval);
-        if E::ep_type() != EndpointType::Isochronous || interval <= 1 {
+        if E::ep_type() != EndpointType::Isochronous {
             return;
         }
-        loop {
-            let now = T::regs().sof_rd().read().count() & FRAME_MASK;
-            let target = *self.next_frame.get_or_insert(now.wrapping_add(1) & FRAME_MASK);
-            let ahead = target.wrapping_sub(now) & FRAME_MASK;
-            if ahead == 1 {
-                self.next_frame = Some(target.wrapping_add(interval) & FRAME_MASK);
-                return;
-            }
-            if ahead == 0 || ahead > FRAME_MASK / 2 {
-                // Missed it: the next one, as many intervals later as it takes.
-                let late = now.wrapping_sub(target) & FRAME_MASK;
-                self.next_frame = Some(target.wrapping_add((late / interval + 1) * interval) & FRAME_MASK);
-                continue;
-            }
-            embassy_time::Timer::after_micros(u64::from(ahead - 2) * 1000 + 250).await;
+        let interval = self.interval.max(1);
+        let now = frame::<T>();
+        let mut target = *self.next_frame.get_or_insert(now.wrapping_add(1) & FRAME_MASK);
+        let ahead = target.wrapping_sub(now) & FRAME_MASK;
+        if ahead == 0 || ahead > FRAME_MASK / 2 {
+            let late = now.wrapping_sub(target) & FRAME_MASK;
+            target = target.wrapping_add((late / interval + 1) * interval) & FRAME_MASK;
         }
+        self.next_frame = Some(target.wrapping_add(interval) & FRAME_MASK);
+        self.wait_frame(target).await
+    }
+
+    /// Wait for frame `target` to start.
+    async fn wait_frame(&self, target: u16) {
+        let _waiting = FrameWait::<T>::new(self.epx_slot());
+        poll_fn(|cx| {
+            self.waker().register(cx.waker());
+            if frame::<T>().wrapping_sub(target) & FRAME_MASK <= FRAME_MASK / 2 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
     }
 
     /// Send SETUP packet
@@ -1809,6 +1849,12 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
         poll_fn(|cx| {
             self.waker().register(cx.waker());
 
+            // Yield if EPX was handed to another pipe.
+            if T::host_state().current_channel.load(Ordering::Acquire) != self.index {
+                T::host_state().take_epx_yielded(self.epx_slot());
+                return Poll::Ready(Ok(BulkEvent::NakYield));
+            }
+
             // The device was removed: NAKs from it would otherwise be retried forever.
             if T::host_state().generation(self.dev_addr) != self.generation {
                 return Poll::Ready(Err(PipeError::Disconnected));
@@ -1823,9 +1869,6 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
                 return Poll::Ready(Err(error));
             }
 
-            // Clear only; buffer state identifies progress.
-            T::host_state().take_epx_completed(self.epx_slot());
-
             // Buffers must complete in order. Both from one read: the controller can complete
             // both in between two.
             let control = self.buffer_control().read();
@@ -1836,7 +1879,8 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
                 return Poll::Ready(Err(PipeError::BadResponse));
             }
 
-            if self.take_nak_yield() {
+            // Yield after collecting buffers completed at stop.
+            if self.take_nak_yield() || T::host_state().take_epx_completed(self.epx_slot()) {
                 return Poll::Ready(Ok(BulkEvent::NakYield));
             }
 
@@ -2037,7 +2081,8 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> UsbPipe<E, D>
             } else {
                 0
             };
-            self.control_status(false).await?;
+            // No data stage, status stage is IN (USB 2.0 §8.5.3).
+            self.control_status(length == 0).await?;
             Ok(read)
         }
         .await;
@@ -2444,16 +2489,18 @@ fn on_nak_stop<T: SealedHostInstance>() -> bool {
 fn on_host_sof<T: SealedHostInstance>() -> &'static str {
     #[allow(unused)]
     let regs = T::regs();
+    // Acks HOST_SOF and wakes frame waiters.
+    frame::<T>();
     #[cfg(feature = "_rp235x")]
     {
-        // Prevent nonstop SOF interrupt
-        T::regs().inte().write_clear(|w| w.set_host_sof(true));
+        if T::host_state().with_arbiter(|a| a.frame_waiting) == 0 {
+            // Prevent nonstop SOF interrupt
+            T::regs().inte().write_clear(|w| w.set_host_sof(true));
+        }
         "sof"
     }
     #[cfg(feature = "rp2040")]
     {
-        // Reading SOF_RD acknowledges HOST_SOF on RP2040.
-        let _ = regs.sof_rd().read();
         let state = T::host_state();
         let index = state.current_channel.load(Ordering::Acquire);
 
@@ -2468,6 +2515,11 @@ fn on_host_sof<T: SealedHostInstance>() -> &'static str {
         } else if state.with_arbiter(|a| a.switch_requested) {
             // Two frame boundaries with no completion between them means the
             // holder is retrying NAKs: safe to stop it here.
+            // Stop between transactions: cutting one can lose or resend a packet.
+            if !epx_bus_idle::<T>() && state.with_arbiter(|a| a.stop_deferrals) < MAX_STOP_DEFERRALS {
+                state.with_arbiter(|a| a.stop_deferrals += 1);
+                return "sof stop deferred";
+            }
             regs.sie_ctrl().modify(|w| w.set_stop_trans(true));
             while regs.sie_ctrl().read().stop_trans() {}
 
@@ -2478,10 +2530,26 @@ fn on_host_sof<T: SealedHostInstance>() -> &'static str {
                 "sof stop raced a completion; packet kept"
             }
         } else {
-            state.with_arbiter(|a| a.switch_requested = true);
+            state.with_arbiter(|a| {
+                a.switch_requested = true;
+                a.stop_deferrals = 0;
+            });
             "sof armed EPx yield"
         }
     }
+}
+
+/// Max SOFs an EPX stop is deferred while the bus is busy.
+#[cfg(feature = "rp2040")]
+const MAX_STOP_DEFERRALS: u8 = 3;
+
+/// Bus idle, and no EPX completion pending.
+#[cfg(feature = "rp2040")]
+fn epx_bus_idle<T: SealedHostInstance>() -> bool {
+    let sie = T::regs().sie_status().read();
+    // J: D- high at low speed, D+ high at full speed.
+    let j = if sie.speed() == 1 { 2 } else { 1 };
+    sie.line_state() == j && !sie.trans_complete() && T::regs().buff_status().read().0 & 0b11 == 0
 }
 
 /// USB interrupt handler.
