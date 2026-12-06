@@ -8,6 +8,7 @@ use crate::hrtim::{
     Common, CompareRegister, HrPin1, HrPin2, Output, SubTimer, TimerId, TimingUnitInstance, TriggerSource,
 };
 use crate::time::Hertz;
+use crate::timer::low_level::OutputPolarity;
 
 /// Timer config
 #[non_exhaustive]
@@ -21,12 +22,28 @@ pub struct Config {
     ///     f_sw = f_cnt / period
     ///
     pub prescaler: Prescaler,
+    /// Polarity when output1 is enabled
+    pub polarity_out1: OutputPolarity,
+    /// Polarity when output2 is enabled
+    pub polarity_out2: OutputPolarity,
+    /// Polarity when output1 is idle
+    ///
+    /// ActiveHigh: output is low when idle
+    pub idle_polarity_out1: OutputPolarity,
+    /// Polarity when output2 is idle
+    ///
+    /// ActiveHigh: output is low when idle
+    pub idle_polarity_out2: OutputPolarity,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
             prescaler: Prescaler::Div32,
+            polarity_out1: OutputPolarity::ActiveHigh,
+            polarity_out2: OutputPolarity::ActiveHigh,
+            idle_polarity_out1: OutputPolarity::ActiveHigh,
+            idle_polarity_out2: OutputPolarity::ActiveHigh,
         }
     }
 }
@@ -57,14 +74,24 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
         pin2: Option<if_afio!(HrPin2<'d, T, C, A>)>,
         config: Config,
     ) -> Self {
+        T::regs().tim(C::INDEX as _).outr().modify(|w| {
+            w.set_idles(0, config.idle_polarity_out1 == OutputPolarity::ActiveLow);
+            w.set_idles(1, config.idle_polarity_out2 == OutputPolarity::ActiveLow);
+        });
+
+        // Connect outputs after idle polarity is setup to prevent glitches on the outputs
+        let pin1 = pin1.map(HrPin1::connect);
+        let pin2 = pin2.map(HrPin2::connect);
+
         let mut s = Self {
             _inner: PhantomData,
             tim: C::INDEX,
-            _pin1: pin1.map(|x| x.pin),
-            _pin2: pin2.map(|x| x.pin),
+            _pin1: pin1,
+            _pin2: pin2,
         };
 
         // TODO: Set preloads etc
+        s.set_polarity(config.polarity_out1, config.polarity_out2);
         s.set_prescaler(config.prescaler);
 
         s
@@ -85,6 +112,18 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
         assert!(T::regs().isr().read().dllrdy() || ckpsc as u8 >= Prescaler::Div32 as u8);
 
         T::regs().tim(self.index()).cr().modify(|w| w.set_ckpsc(ckpsc.into()))
+    }
+
+    /// Set output polarity
+    ///
+    /// PANIC: Can only be used when the timing unit is disabled
+    pub fn set_polarity(&mut self, out1: OutputPolarity, out2: OutputPolarity) {
+        // Can only be changed before timer is enabled
+        assert!(!T::regs().mcr().read().tcen(self.index()));
+        T::regs().tim(self.index()).outr().modify(|w| {
+            w.set_pol(0, out1.into());
+            w.set_pol(1, out2.into());
+        });
     }
 
     /// Set timing unit period
