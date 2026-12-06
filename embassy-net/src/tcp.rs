@@ -514,11 +514,12 @@ impl<'a, 'd> TcpSocket<'a, 'd> {
         self.io.with(|s| (s.bound_iface(), NoWake))
     }
 
-    fn start_connect(&mut self, remote: impl Into<SocketAddr>) -> Result<(), ConnectError> {
-        match self
-            .io
-            .with(|s| wake_if_ok(s.connect(remote, ListenSocketAddr::UNSPECIFIED)))
-        {
+    fn start_connect(
+        &mut self,
+        remote: impl Into<SocketAddr>,
+        local: impl Into<ListenSocketAddr>,
+    ) -> Result<(), ConnectError> {
+        match self.io.with(|s| wake_if_ok(s.connect(remote, local))) {
             Ok(()) => Ok(()),
             Err(tcp::ConnectError::InvalidState) => Err(ConnectError::InvalidState),
             Err(tcp::ConnectError::Unaddressable) => Err(ConnectError::Unaddressable),
@@ -542,7 +543,37 @@ impl<'a, 'd> TcpSocket<'a, 'd> {
     /// - `InUse`: if another TCP socket already holds the identical 4-tuple.
     /// - `ConnectionReset`: if the connection is reset or aborted during the handshake.
     pub async fn connect(&mut self, remote: impl Into<SocketAddr>) -> Result<(), ConnectError> {
-        self.start_connect(remote)?;
+        self.connect_from(remote, ListenSocketAddr::UNSPECIFIED).await
+    }
+
+    /// Connect to a given remote address from a given local address, and wait until the
+    /// connection is established.
+    ///
+    /// A local port of zero picks an ephemeral port, as [`connect`](Self::connect) does. A local
+    /// address left out is selected by the stack from the remote address; an unspecified one
+    /// (`0.0.0.0` or `::`) is selected the same way, but must match the remote's IP version. A
+    /// concrete local address is used as given, so it should be one of the interface's addresses.
+    ///
+    /// Only the 4-tuple must be unique: several sockets may connect from the same local port
+    /// while their remote addresses differ. Connecting from the local port of an established
+    /// connection, to the address and port a peer does the same from, makes a TCP simultaneous
+    /// open, as used for NAT hole punching.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is open.
+    /// - `Unaddressable`: if the remote port is zero, the remote address is
+    ///   unspecified, there is no route to the remote address, the interface
+    ///   the route goes out of has no address to send from, or the local address
+    ///   is unspecified and of the other IP version.
+    /// - `NoFreePorts`: if the local port is zero and the ephemeral range is exhausted.
+    /// - `InUse`: if another TCP socket already holds the identical 4-tuple.
+    /// - `ConnectionReset`: if the connection is reset or aborted during the handshake.
+    pub async fn connect_from(
+        &mut self,
+        remote: impl Into<SocketAddr>,
+        local: impl Into<ListenSocketAddr>,
+    ) -> Result<(), ConnectError> {
+        self.start_connect(remote, local)?;
 
         poll_fn(|cx| {
             self.io.with(|s| {
@@ -611,10 +642,12 @@ impl<'a, 'd> TcpSocket<'a, 'd> {
     /// this method will return `Ok(())`.
     pub fn try_connect(&mut self, remote: impl Into<SocketAddr>) -> Result<(), TryError<ConnectError>> {
         match self.state() {
-            tcp::State::Closed | tcp::State::TimeWait => match self.start_connect(remote) {
-                Ok(()) => Err(TryError::WouldBlock),
-                Err(e) => Err(TryError::Other(e)),
-            },
+            tcp::State::Closed | tcp::State::TimeWait => {
+                match self.start_connect(remote, ListenSocketAddr::UNSPECIFIED) {
+                    Ok(()) => Err(TryError::WouldBlock),
+                    Err(e) => Err(TryError::Other(e)),
+                }
+            }
             tcp::State::SynSent | tcp::State::SynReceived => Err(TryError::WouldBlock),
             _ => Ok(()),
         }
