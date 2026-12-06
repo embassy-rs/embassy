@@ -11,7 +11,9 @@ use defmt::{assert, assert_eq};
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
 use embassy_futures::{poll_once, yield_now};
-use embassy_stm32::ucpd::{self, ActivePdPhy, CcPhy, CcPull, CcSel, CcVState, PdPhy, RxBuffers, RxError, Ucpd};
+use embassy_stm32::ucpd::{
+    self, ActivePdPhy, CcPhy, CcPull, CcSel, CcVState, PdPhy, RxBuffers, RxError, TxError, Ucpd,
+};
 use embassy_stm32::{Peri, bind_interrupts, peripherals};
 use embassy_time::{Duration, Timer, block_for, with_timeout};
 
@@ -47,6 +49,10 @@ static LONG_MESSAGE: [u8; 264] = {
 
 /// Number of times reception is stopped in the middle of `LONG_MESSAGE`, at different points.
 const STOP_STEPS: u64 = 32;
+
+/// Lengths of frames longer than any message: one that fills the RX buffer, one that leaves a byte
+/// over, and longer ones up to the largest that the UCPD can count.
+const OVER_LONG_LENGTHS: [u16; 4] = [265, 266, 300, 1023];
 
 /// A notification between the source and the sink, which run in the same task.
 struct Flag(AtomicBool);
@@ -120,6 +126,47 @@ async fn expect_message_after_cancelled_transmission<T: ucpd::Instance>(pd_phy: 
     }
 }
 
+/// Sends a frame of `len` bytes from UCPD2, past `transmit`, which rejects over-long frames.
+///
+/// It uses the TX DMA channel of the sink's `PdPhy` (DMA1 channel 4), which the driver has set up,
+/// and must only run while the driver isn't transmitting.
+async fn transmit_over_long(len: u16) {
+    use embassy_stm32::pac::bdma::vals::Dir;
+    use embassy_stm32::pac::ucpd::vals::Txmode;
+    use embassy_stm32::pac::{DMA1, UCPD2};
+
+    static BYTE: u8 = 0x55;
+    let ch = DMA1.ch(3);
+    ch.par().write_value(UCPD2.txdr().as_ptr() as u32);
+    ch.mar().write_value(&BYTE as *const u8 as u32);
+    ch.ndtr().write(|w| w.set_ndt(len));
+    ch.cr().write(|w| {
+        w.set_dir(Dir::FromMemory);
+        w.set_en(true);
+    });
+
+    UCPD2.icr().write(|w| {
+        w.set_txmsgsentcf(true);
+        w.set_txmsgdisccf(true);
+        w.set_txundcf(true);
+    });
+    // SOP
+    UCPD2.tx_ordsetr().write(|w| w.set_txordset(0b10001_11000_11000_11000));
+    UCPD2.tx_payszr().write(|w| w.set_txpaysz(len));
+    UCPD2.cr().modify(|w| {
+        w.set_txmode(Txmode::Packet);
+        w.set_txsend(true);
+    });
+    while !UCPD2.sr().read().txmsgsent() {
+        assert!(!UCPD2.sr().read().txmsgdisc());
+        yield_now().await;
+    }
+    // An underrun would send the frame at its full length anyway, with other bytes.
+    assert!(!UCPD2.sr().read().txund());
+    assert_eq!(ch.ndtr().read().ndt(), 0);
+    ch.cr().write(|w| w.set_en(false));
+}
+
 async fn source(
     mut ucpd: Ucpd<'static, peripherals::UCPD1>,
     rx_dma: Peri<'static, peripherals::DMA1_CH1>,
@@ -133,11 +180,12 @@ async fn source(
     wait_for_vstate(ucpd.cc_phy(), CcVState::Low).await;
 
     // Advertise a higher current by changing the pull-up resistor.
+    SINK_READY.wait().await;
     debug!("source: sink detected, setting 3.0A current pull-up");
     ucpd.cc_phy().set_pull(CcPull::Source3_0A);
 
     let mut rx_buffers = RxBuffers::new();
-    let (_, mut pd_phy) = ucpd.split_pd_phy(rx_dma, tx_dma, Irqs, CcSel::Cc1, &mut rx_buffers);
+    let (_cc_phy, mut pd_phy) = ucpd.split_pd_phy(rx_dma, tx_dma, Irqs, CcSel::Cc1, &mut rx_buffers);
 
     // Listen for an incoming message
     debug!("source: wait for message from sink");
@@ -193,6 +241,33 @@ async fn source(
     let n = unwrap!(pd_phy.receive(snk_to_src_buf.as_mut()).await);
     assert_eq!(&snk_to_src_buf[..n], MESSAGES[2].as_slice());
 
+    // The sink's Hard Reset aborts a cancelled long message, and its next messages arrive. The
+    // first may go out with a bad CRC (see `transmit_with_sop`), the second must arrive intact.
+    debug!("source: receiving after a hard reset that aborted a message");
+    let mut r = pd_phy.receive(snk_to_src_buf.as_mut()).await;
+    if matches!(r, Err(RxError::Crc)) {
+        // The cut long message.
+        r = pd_phy.receive(snk_to_src_buf.as_mut()).await;
+    }
+    assert!(matches!(r, Err(RxError::HardReset)));
+    match pd_phy.receive(snk_to_src_buf.as_mut()).await {
+        Ok(n) => assert_eq!(&snk_to_src_buf[..n], MESSAGES[0].as_slice()),
+        r => assert!(matches!(r, Err(RxError::Crc))),
+    }
+    let n = unwrap!(pd_phy.receive(snk_to_src_buf.as_mut()).await);
+    assert_eq!(&snk_to_src_buf[..n], MESSAGES[1].as_slice());
+
+    // The sink sends frames longer than any message, and its message after each arrives intact.
+    // The buffer holds any frame that the driver could wrongly accept, so that `Overrun` can only
+    // mean that it rejected the frame.
+    debug!("source: receiving over-long frames");
+    let mut buf = [0_u8; 265];
+    for _ in OVER_LONG_LENGTHS {
+        assert!(matches!(pd_phy.receive(&mut buf).await, Err(RxError::Overrun)));
+        let n = unwrap!(pd_phy.receive(&mut buf).await);
+        assert_eq!(&buf[..n], MESSAGES[0].as_slice());
+    }
+
     // Wait for hard-reset
     debug!("source: message sent, waiting for hard-reset");
     assert!(matches!(
@@ -212,15 +287,14 @@ async fn sink(
     // Wait for default source.
     debug!("sink: waiting for default vstate");
     wait_for_vstate(ucpd.cc_phy(), CcVState::Low).await;
+    SINK_READY.set();
 
     // Wait higher current pull-up.
-    //debug!("sink: source default vstate detected, waiting for 3.0A vstate");
-    //wait_for_vstate(ucpd.cc_phy(), CcVState::HIGHEST).await;
-    //debug!("sink: source 3.0A vstate detected");
-    // TODO: not working yet, why? no idea, replace with timer for now
-    Timer::after_millis(100).await;
+    debug!("sink: source default vstate detected, waiting for 3.0A vstate");
+    wait_for_vstate(ucpd.cc_phy(), CcVState::Highest).await;
+    debug!("sink: source 3.0A vstate detected");
 
-    let (_, mut idle_pd_phy) = ucpd.split_idle_pd_phy(rx_dma, tx_dma, Irqs);
+    let (_cc_phy, mut idle_pd_phy) = ucpd.split_idle_pd_phy(rx_dma, tx_dma, Irqs);
     let mut rx_buffers = RxBuffers::new();
     let mut pd_phy = idle_pd_phy.activate(CcSel::Cc1, &mut rx_buffers);
 
@@ -292,7 +366,8 @@ async fn sink(
     // Cancelling a transmission while it clears up after a cancelled one, before the DMA interrupt
     // could run (as when the task has a higher priority), doesn't affect the next transmission.
     debug!("sink: cancelling a transmission after a cancelled one");
-    let _ = with_timeout(Duration::from_millis(2), pd_phy.transmit(&LONG_MESSAGE)).await;
+    let cancelled = with_timeout(Duration::from_millis(2), pd_phy.transmit(&LONG_MESSAGE)).await;
+    assert!(cancelled.is_err());
     Timer::after_millis(10).await;
     let first = critical_section::with(|_| poll_once(pd_phy.transmit(&MESSAGES[1])));
     assert!(first.is_pending());
@@ -304,6 +379,30 @@ async fn sink(
     assert!(poll_once(pd_phy.transmit_hardreset()).is_pending());
     let sent = with_timeout(Duration::from_millis(10), pd_phy.transmit(&MESSAGES[2])).await;
     assert!(matches!(sent, Ok(Ok(()))));
+
+    // A Hard Reset that aborts a message doesn't block the next transmissions.
+    debug!("sink: aborting a cancelled transmission with a hard reset");
+    let cancelled = with_timeout(Duration::from_millis(2), pd_phy.transmit(&LONG_MESSAGE)).await;
+    assert!(cancelled.is_err());
+    unwrap!(pd_phy.transmit_hardreset().await);
+    for message in &MESSAGES[..2] {
+        let sent = with_timeout(Duration::from_millis(10), pd_phy.transmit(message)).await;
+        assert!(matches!(sent, Ok(Ok(()))));
+    }
+
+    // Messages shorter than a header or longer than the largest PD message are rejected.
+    let too_long = [0_u8; LONG_MESSAGE.len() + 1];
+    for len in [0, 1, too_long.len()] {
+        let sent = pd_phy.transmit(&too_long[..len]).await;
+        assert!(matches!(sent, Err(TxError::InvalidLength)));
+    }
+
+    // Frames longer than any message are dropped, and the message after each arrives intact.
+    debug!("sink: sending over-long frames");
+    for len in OVER_LONG_LENGTHS {
+        transmit_over_long(len).await;
+        unwrap!(pd_phy.transmit(&MESSAGES[0]).await);
+    }
 
     // Send hard reset
     debug!("sink: message received, sending hard-reset");

@@ -509,6 +509,10 @@ pub enum TxError {
 
     /// Hard Reset received before or during transmission.
     HardReset,
+
+    /// The message is shorter than a message header (2 bytes) or longer than the largest PD
+    /// message (264 bytes).
+    InvalidLength,
 }
 
 /// Size of the largest message: header, extended header and 260 data bytes of an unchunked
@@ -517,10 +521,9 @@ const MAX_MESSAGE_LEN: usize = 264;
 
 /// Size of an RX buffer: one byte more than the largest message.
 ///
-/// An over-long frame fills the buffer and leaves its next byte in RXDR, which the DMA then puts
-/// at the start of the next buffer. Thanks to the spare byte, that byte always shows up in the
-/// byte count of the next message, even for a message of the largest size, which is then dropped
-/// instead of being returned shifted by one byte.
+/// An over-long frame fills the buffer and leaves its next byte in RXDR. Thanks to the spare byte,
+/// that happens only for frames that are longer than any message, which are dropped, and the
+/// byte left over is cleared up before the next message (see `RxState::on_message_end`).
 const RX_BUFFER_LEN: usize = MAX_MESSAGE_LEN + 1;
 
 /// How often `transmit` checks whether the DMA served a request left by an underrun. On the
@@ -584,6 +587,11 @@ impl<'d, T: Instance> PdPhy<'d, T> {
     /// returned right away. One message can wait for this call; one that arrives while another one
     /// is still waiting is dropped, and reported as [`RxError::Overrun`] after the waiting one. A
     /// received Hard Reset discards the waiting message, and is reported as [`RxError::HardReset`].
+    ///
+    /// The SOP is read when the interrupt handles the end of a message, and the UCPD replaces it as
+    /// soon as the next message starts. If more than one kind of SOP is received and the UCPD
+    /// interrupt is held off for longer than the gap between messages (~300 us), a message may be
+    /// returned with the SOP of the next one.
     ///
     /// Returns the start of packet type and number of received bytes or an error.
     pub async fn receive_with_sop(&mut self, buf: &mut [u8]) -> Result<(Sop, usize), RxError> {
@@ -665,14 +673,25 @@ impl<'d, T: Instance> PdPhy<'d, T> {
         // Dropping `rx` stops the DMA and gives up both buffers.
     }
 
-    /// Transmits an SOP PD message.
+    /// Transmits an SOP PD message. See [`Self::transmit_with_sop`].
     pub async fn transmit(&mut self, buf: &[u8]) -> Result<(), TxError> {
         self.transmit_with_sop(Sop::Sop, buf).await
     }
 
     /// Transmits a PD message with a given SOP.
+    ///
+    /// `buf` holds the message without its CRC, which the UCPD adds: 2 to 264 bytes.
+    ///
+    /// `Ok` means that the message went out, not that the partner received it. On the STM32G071,
+    /// the first message after a Hard Reset that aborted a cancelled transmission may go out with a
+    /// bad CRC.
     pub async fn transmit_with_sop(&mut self, sop: Sop, buf: &[u8]) -> Result<(), TxError> {
         let r = T::REGS;
+
+        // No PD message is shorter than its header or longer than `MAX_MESSAGE_LEN`.
+        if !(2..=MAX_MESSAGE_LEN).contains(&buf.len()) {
+            return Err(TxError::InvalidLength);
+        }
 
         // When a previous transmission was dropped before it had finished it
         // might still be running because there is no way to abort an ongoing
@@ -719,10 +738,13 @@ impl<'d, T: Instance> PdPhy<'d, T> {
             }
         }
 
-        // Clear the TX interrupt flags.
+        // Clear the TX interrupt flags. While TXMSGABT is set, which a Hard Reset that aborted a
+        // message leaves, the UCPD ignores TXSEND. If the aborted message had run out of data, the
+        // next message still goes out with a CRC of 0 on the STM32G071, so the partner drops it.
         T::REGS.icr().write(|w| {
             w.set_txmsgdisccf(true);
             w.set_txmsgsentcf(true);
+            w.set_txmsgabtcf(true);
             w.set_txundcf(true);
         });
 
@@ -1105,7 +1127,17 @@ impl RxState {
                 };
                 slot.get_or_insert(error.unwrap_or(RxError::Overrun));
                 self.spare = spare;
+                // A frame too long for the buffer leaves a byte in RXDR, with a DMA request that
+                // neither reading RXDR nor clearing RXNE cancels (seen on the STM32G071). Let the
+                // restarted DMA take it, then restart again, so that the next message starts at the
+                // start of the buffer. Like `stop_reception`, this relies on the request staying
+                // pending, and waits for the DMA to serve it.
+                let leftover = self.dma.received() == RX_BUFFER_LEN && r.sr().read().rxne();
                 self.dma.restart();
+                if leftover {
+                    while r.sr().read().rxne() {}
+                    self.dma.restart();
+                }
             }
         }
     }
