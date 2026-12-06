@@ -60,9 +60,12 @@ pub struct Pll {
 pub struct Config {
     pub hsi: Option<HSIPrescaler>,
     pub hse: Option<Hse>,
+    #[cfg(crs)]
+    pub hsi48: Option<super::Hsi48Config>,
     pub sys: Sysclk,
 
     pub pll1: Option<Pll>,
+    #[cfg(not(any(stm32g53x, stm32g54x)))]
     pub pll2: Option<Pll>,
 
     pub ahb_pre: AHBPrescaler,
@@ -83,8 +86,11 @@ impl Config {
         Self {
             hsi: Some(HSIPrescaler::Div1),
             hse: None,
+            #[cfg(crs)]
+            hsi48: Some(crate::rcc::Hsi48Config::new()),
             sys: Sysclk::Hsi,
             pll1: None,
+            #[cfg(not(any(stm32g53x, stm32g54x)))]
             pll2: None,
 
             ahb_pre: AHBPrescaler::Div2,
@@ -147,16 +153,26 @@ pub(crate) unsafe fn init(config: Config) {
         }
     };
 
+    // Configure HSI48.
+    #[cfg(crs)]
+    let hsi48 = config.hsi48.map(super::init_hsi48);
+    #[cfg(not(crs))]
+    let hsi48 = None;
+
     // Configure PLLs.
     let pll_input = PllInput { hse, hsi };
     disable_pll(0);
     let pll1 = config
         .pll1
         .map_or_else(PllOutput::default, |c| init_pll(0, c, &pll_input));
+    #[cfg(not(any(stm32g53x, stm32g54x)))]
     disable_pll(1);
+    #[cfg(not(any(stm32g53x, stm32g54x)))]
     let pll2 = config
         .pll2
         .map_or_else(PllOutput::default, |c| init_pll(1, c, &pll_input));
+    #[cfg(any(stm32g53x, stm32g54x))]
+    let pll2 = PllOutput::default();
 
     // Configure sysclk
     let sys = match config.sys {
@@ -209,6 +225,12 @@ pub(crate) unsafe fn init(config: Config) {
         RCC.cr().modify(|w| w.set_hsion(false));
     }
 
+    // Disable HSI48 if not used
+    #[cfg(crs)]
+    if config.hsi48.is_none() {
+        super::disable_hsi48();
+    }
+
     config.mux.init();
 
     set_clocks!(
@@ -224,12 +246,14 @@ pub(crate) unsafe fn init(config: Config) {
         pclk2: Some(apb2),
         pclk3: Some(apb3),
 
-        pclk1_tim: None,
-        pclk2_tim: None,
-        pclk3_tim: None,
+        // The timer kernel clock (rcc_tim_ker_ck) is HCLK, whatever the APB prescalers
+        // (RM0514, page 512, §Clock distribution for TIMs, HRTIM1 and LPTIM1).
+        pclk1_tim: Some(hclk),
+        pclk2_tim: Some(hclk),
+        pclk3_tim: Some(hclk),
 
         hsi: hsi,
-        hsi48: None,
+        hsi48: hsi48,
         hse: hse,
 
         ic1: None,
