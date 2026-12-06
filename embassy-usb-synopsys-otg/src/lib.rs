@@ -664,6 +664,34 @@ impl Default for Config {
     }
 }
 
+pub(crate) fn valid_max_packet_size(ep_type: EndpointType, max_packet_size: u16, high_speed: bool) -> bool {
+    let max_mps = match ep_type {
+        EndpointType::Control => return matches!(max_packet_size, 8 | 16 | 32 | 64),
+        EndpointType::Bulk => {
+            if high_speed {
+                512
+            } else {
+                64
+            }
+        }
+        EndpointType::Interrupt => {
+            if high_speed {
+                1024
+            } else {
+                64
+            }
+        }
+        EndpointType::Isochronous => {
+            if high_speed {
+                1024
+            } else {
+                1023
+            }
+        }
+    };
+    max_packet_size <= max_mps
+}
+
 /// USB OTG driver.
 pub struct Driver<'d, M = CriticalSectionRawMutex>
 where
@@ -722,6 +750,10 @@ where
             D::dir()
         );
 
+        if !valid_max_packet_size(ep_type, max_packet_size, self.instance.phy_type.high_speed()) {
+            return Err(EndpointAllocError);
+        }
+
         if D::dir() == Direction::Out {
             if self.ep_out_buffer_offset + max_packet_size as usize > self.ep_out_buffer.len() {
                 error!("Not enough endpoint out buffer capacity");
@@ -731,8 +763,8 @@ where
 
         let fifo_size_words = match D::dir() {
             Direction::Out => (max_packet_size + 3) / 4,
-            // INEPTXFD requires minimum size of 16 words
-            Direction::In => u16::max((max_packet_size + 3) / 4, 16),
+            // Hardware enforces a minimum dedicated TX FIFO size (`INEPTXFD`).
+            Direction::In => u16::max((max_packet_size + 3) / 4, self.instance.tx_fifo_min_words),
         };
 
         if fifo_size_words + self.allocated_fifo_words() > self.instance.fifo_depth_words {
@@ -843,6 +875,14 @@ where
 
     fn alloc_endpoint_out(&mut self, config: &EndpointConfig) -> Result<Self::EndpointOut, EndpointAllocError> {
         self.alloc_endpoint(config.ep_type, config.addr, config.max_packet_size, config.interval)
+    }
+
+    fn max_speed(&self) -> Option<Speed> {
+        Some(if self.instance.phy_type.high_speed() {
+            Speed::High
+        } else {
+            Speed::Full
+        })
     }
 
     fn start(mut self, control_max_packet_size: u16) -> Self::Bus {
@@ -2817,6 +2857,8 @@ where
     /// This value can be less than [`State::endpoint_count`].
     /// If there is no free TX FIFO, allocation of an IN endpoint fails.
     pub tx_fifo_count: u8,
+    /// Minimum size of a dedicated IN TX FIFO, in words.
+    pub tx_fifo_min_words: u16,
     /// Gate HCLK while the bus is suspended. Only for high-speed cores that can detect a resume or
     /// a reset with HCLK gated.
     pub hclk_gating: bool,
@@ -2836,6 +2878,7 @@ where
             phy_type: self.phy_type,
             extra_rx_fifo_words: self.extra_rx_fifo_words,
             tx_fifo_count: self.tx_fifo_count,
+            tx_fifo_min_words: self.tx_fifo_min_words,
             hclk_gating: self.hclk_gating,
             calculate_trdt_fn: self.calculate_trdt_fn,
         }
@@ -2856,6 +2899,7 @@ mod tests {
             phy_type: PhyType::InternalFullSpeed,
             extra_rx_fifo_words: 30,
             tx_fifo_count: 4,
+            tx_fifo_min_words: 16,
             hclk_gating: false,
             calculate_trdt_fn: |_| 0,
         }
@@ -2926,5 +2970,69 @@ mod tests {
         assert!(!state.cp_state.setup_ready.load(Ordering::Acquire));
         assert!(!state.cp_state.setup_pending.load(Ordering::Acquire));
         let _ = driver.start(64);
+    }
+
+    #[test]
+    fn tx_fifo_min_words_sets_in_fifo_floor() {
+        let storage = StateStorage::<4>::new(CriticalSectionRawMutex::new());
+        let mut inst = instance(storage.as_state());
+        inst.tx_fifo_min_words = 32;
+
+        let mut buf = [0; 256];
+        let mut driver = Driver::new(&mut buf, inst, Config::default());
+        driver
+            .alloc_endpoint_in(&EndpointConfig::new(
+                None,
+                EndpointType::Interrupt,
+                8,
+                EndpointInterval::NONE,
+            ))
+            .unwrap();
+
+        assert_eq!(driver.instance.state.ep_fifo_size_in(), 32);
+    }
+
+    #[test]
+    fn max_speed_and_packet_size_follow_phy() {
+        let storage = StateStorage::<4>::new(CriticalSectionRawMutex::new());
+        let mut buf = [0; 1024];
+        let mut fs_driver = Driver::new(&mut buf, instance(storage.as_state()), Config::default());
+        assert_eq!(fs_driver.max_speed(), Some(Speed::Full));
+        assert!(
+            fs_driver
+                .alloc_endpoint_in(&EndpointConfig::new(
+                    None,
+                    EndpointType::Bulk,
+                    512,
+                    EndpointInterval::NONE
+                ))
+                .is_err()
+        );
+        assert!(
+            fs_driver
+                .alloc_endpoint_in(&EndpointConfig::new(
+                    None,
+                    EndpointType::Bulk,
+                    64,
+                    EndpointInterval::NONE
+                ))
+                .is_ok()
+        );
+
+        let mut hs_inst = instance(storage.as_state());
+        hs_inst.phy_type = PhyType::InternalHighSpeed;
+        hs_inst.fifo_depth_words = 1024;
+        let mut hs_driver = Driver::new(&mut buf, hs_inst, Config::default());
+        assert_eq!(hs_driver.max_speed(), Some(Speed::High));
+        assert!(
+            hs_driver
+                .alloc_endpoint_in(&EndpointConfig::new(
+                    None,
+                    EndpointType::Bulk,
+                    512,
+                    EndpointInterval::NONE
+                ))
+                .is_ok()
+        );
     }
 }
