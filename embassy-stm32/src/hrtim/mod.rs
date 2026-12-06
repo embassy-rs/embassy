@@ -294,6 +294,31 @@ impl From<OutputPolarity> for stm32_metapac::hrtim::vals::Pol {
     }
 }
 
+/// Output state after a fault
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FaultPolarity {
+    /// No action: the output is not affected by the fault input and stays in run mode
+    NoAction,
+    /// The output is set to its active level
+    SetActive,
+    /// The output is set to its inactive level
+    SetInactive,
+    /// The output put into high impedance mode
+    SetHighZ,
+}
+
+impl From<FaultPolarity> for stm32_metapac::hrtim::vals::Fault {
+    fn from(value: FaultPolarity) -> Self {
+        match value {
+            FaultPolarity::NoAction => stm32_metapac::hrtim::vals::Fault::Disabled,
+            FaultPolarity::SetActive => stm32_metapac::hrtim::vals::Fault::SetActive,
+            FaultPolarity::SetInactive => stm32_metapac::hrtim::vals::Fault::SetInactive,
+            FaultPolarity::SetHighZ => stm32_metapac::hrtim::vals::Fault::SetHighZ,
+        }
+    }
+}
+
 /// Prescaler
 #[repr(u8)]
 #[derive(Clone, Copy)]

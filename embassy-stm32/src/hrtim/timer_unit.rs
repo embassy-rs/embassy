@@ -5,7 +5,8 @@ use core::marker::PhantomData;
 use super::{Instance, Prescaler};
 use crate::gpio::Flex;
 use crate::hrtim::{
-    Common, CompareRegister, HrPin1, HrPin2, Output, SubTimer, TimerId, TimingUnitInstance, TriggerSource,
+    Common, CompareRegister, FaultPolarity, HrPin1, HrPin2, Output, SubTimer, TimerId, TimingUnitInstance,
+    TriggerSource,
 };
 use crate::time::Hertz;
 use crate::timer::low_level::OutputPolarity;
@@ -34,6 +35,10 @@ pub struct Config {
     ///
     /// ActiveHigh: output is low when idle
     pub idle_polarity_out2: OutputPolarity,
+    /// Output1 state after a fault
+    pub fault_polarity_out1: FaultPolarity,
+    /// Output2 state after a fault
+    pub fault_polarity_out2: FaultPolarity,
 }
 
 impl Default for Config {
@@ -44,6 +49,8 @@ impl Default for Config {
             polarity_out2: OutputPolarity::ActiveHigh,
             idle_polarity_out1: OutputPolarity::ActiveHigh,
             idle_polarity_out2: OutputPolarity::ActiveHigh,
+            fault_polarity_out1: FaultPolarity::NoAction,
+            fault_polarity_out2: FaultPolarity::NoAction,
         }
     }
 }
@@ -75,6 +82,8 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
         config: Config,
     ) -> Self {
         T::regs().tim(C::INDEX as _).outr().modify(|w| {
+            w.set_fault(0, config.fault_polarity_out1.into());
+            w.set_fault(1, config.fault_polarity_out2.into());
             w.set_idles(0, config.idle_polarity_out1 == OutputPolarity::ActiveLow);
             w.set_idles(1, config.idle_polarity_out2 == OutputPolarity::ActiveLow);
         });
