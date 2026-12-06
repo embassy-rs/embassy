@@ -122,8 +122,8 @@ pub enum TimF {}
 /// Sub timer token
 ///
 /// You get this from [Hrtim], use it with [TimingUnit::new]
-pub struct SubTimer<'d, T, C> {
-    _p: PhantomData<&'d (T, C)>,
+pub struct SubTimer<'d, H, T> {
+    _p: PhantomData<&'d (H, T)>,
 }
 
 /// Common token
@@ -177,17 +177,17 @@ impl SealedTimingUnitInstance for TimF {}
 /// HRTIM pin1 wrapper.
 ///
 /// This wraps a pin for timer output 1 to make it usable with a HRTIM timing unit
-pub struct HrPin1<'d, T, C, #[cfg(afio)] A> {
+pub struct HrPin1<'d, H, T, #[cfg(afio)] A> {
     #[allow(unused)]
     pub(crate) pin: Flex<'d>,
     pub(crate) af_num: u8,
     pub(crate) pin_config: PwmPinConfig,
-    phantom: PhantomData<if_afio!((T, C, A))>,
+    phantom: PhantomData<if_afio!((H, T, A))>,
 }
 
-impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin1<'d, T, C, A>) {
+impl<'d, H: Instance, T: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin1<'d, H, T, A>) {
     /// Create a new PWM pin instance.
-    pub fn new(pin: Peri<'d, if_afio!(impl Out1Pin<T, C, A>)>, output_type: OutputType) -> Self {
+    pub fn new(pin: Peri<'d, if_afio!(impl Out1Pin<H, T, A>)>, output_type: OutputType) -> Self {
         Self::new_with_config(
             pin,
             PwmPinConfig {
@@ -199,7 +199,7 @@ impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin1<'d,
     }
 
     /// Create a new PWM pin instance with a specific configuration.
-    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out1Pin<T, C, A>)>, pin_config: PwmPinConfig) -> Self {
+    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out1Pin<H, T, A>)>, pin_config: PwmPinConfig) -> Self {
         let af_num = pin.af_num();
         let pin: Flex = Flex::new(pin);
         Self {
@@ -222,17 +222,17 @@ impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin1<'d,
 /// HRTIM pin2 wrapper.
 ///
 /// This wraps a pin for timer output 2 to make it usable with a HRTIM timing unit
-pub struct HrPin2<'d, T, C, #[cfg(afio)] A> {
+pub struct HrPin2<'d, H, T, #[cfg(afio)] A> {
     #[allow(unused)]
     pub(crate) pin: Flex<'d>,
     pub(crate) af_num: u8,
     pub(crate) pin_config: PwmPinConfig,
-    phantom: PhantomData<if_afio!((T, C, A))>,
+    phantom: PhantomData<if_afio!((H, T, A))>,
 }
 
-impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin2<'d, T, C, A>) {
+impl<'d, H: Instance, T: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin2<'d, H, T, A>) {
     /// Create a new PWM pin instance.
-    pub fn new(pin: Peri<'d, if_afio!(impl Out2Pin<T, C, A>)>, output_type: OutputType) -> Self {
+    pub fn new(pin: Peri<'d, if_afio!(impl Out2Pin<H, T, A>)>, output_type: OutputType) -> Self {
         Self::new_with_config(
             pin,
             PwmPinConfig {
@@ -244,7 +244,7 @@ impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin2<'d,
     }
 
     /// Create a new PWM pin instance with a specific configuration.
-    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out2Pin<T, C, A>)>, pin_config: PwmPinConfig) -> Self {
+    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out2Pin<H, T, A>)>, pin_config: PwmPinConfig) -> Self {
         let af_num = pin.af_num();
         let pin: Flex = Flex::new(pin);
         Self {
