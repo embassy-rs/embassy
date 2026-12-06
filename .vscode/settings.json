@@ -49,6 +49,8 @@
     // "examples/stm32f7/Cargo.toml",
     // "examples/stm32g0/Cargo.toml",
     // "examples/stm32g4/Cargo.toml",
+    // "examples/stm32g474/Cargo.toml",
+    // "examples/stm32g5/Cargo.toml",
     // "examples/stm32h5/Cargo.toml",
     // "examples/stm32h5f5/Cargo.toml",
     // "examples/stm32h7/Cargo.toml",
