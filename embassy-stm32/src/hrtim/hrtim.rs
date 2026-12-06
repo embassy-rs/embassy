@@ -281,7 +281,7 @@ impl<'d, H: Instance> Hrtim<'d, H> {
                 w.set_fltsrc(n, src_bit0);
                 w.set_fltlck(n, cfg.lock);
             }),
-            4..=6 => H::regs().fltinr2().modify(|w| {
+            4..=5 => H::regs().fltinr2().modify(|w| {
                 let n = n - 4;
                 w.set_flte(n, true);
                 w.set_fltf(n, cfg.filter.into());
@@ -290,7 +290,7 @@ impl<'d, H: Instance> Hrtim<'d, H> {
                 w.set_fltlck(n, cfg.lock);
             }),
             #[cfg(hrtim_g5)]
-            7..=FAULT_COUNT => H::regs().fltinr5().modify(|w| {
+            6..=7 => H::regs().fltinr5().modify(|w| {
                 let n = n - 8;
                 w.set_flte(n, true);
                 w.set_fltf(n, cfg.filter.into());
