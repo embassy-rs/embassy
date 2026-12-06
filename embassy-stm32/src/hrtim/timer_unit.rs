@@ -4,6 +4,7 @@ use core::marker::PhantomData;
 
 use super::{Instance, Prescaler};
 use crate::gpio::Flex;
+use crate::hrtim::hrtim::FAULT_COUNT;
 use crate::hrtim::{
     Common, CompareRegister, FaultPolarity, HrPin1, HrPin2, Output, SubTimer, TimerId, TimingUnitInstance,
     TriggerSource,
@@ -39,6 +40,12 @@ pub struct Config {
     pub fault_polarity_out1: FaultPolarity,
     /// Output2 state after a fault
     pub fault_polarity_out2: FaultPolarity,
+    /// Fault to listen to
+    ///
+    /// This corresponds to the faults configured in [super::hrtim::Config::fault_configs]
+    pub faults_enabled: [bool; FAULT_COUNT],
+    /// Lock fault configuration for this timing unit
+    pub fault_lock: bool,
 }
 
 impl Default for Config {
@@ -51,6 +58,8 @@ impl Default for Config {
             idle_polarity_out2: OutputPolarity::ActiveHigh,
             fault_polarity_out1: FaultPolarity::NoAction,
             fault_polarity_out2: FaultPolarity::NoAction,
+            faults_enabled: [false; _],
+            fault_lock: true,
         }
     }
 }
@@ -86,6 +95,13 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
             w.set_fault(1, config.fault_polarity_out2.into());
             w.set_idles(0, config.idle_polarity_out1 == OutputPolarity::ActiveLow);
             w.set_idles(1, config.idle_polarity_out2 == OutputPolarity::ActiveLow);
+        });
+
+        H::regs().tim(T::INDEX as _).flt().modify(|w| {
+            for (n, f) in config.faults_enabled.into_iter().enumerate() {
+                w.set_flten(n, f);
+            }
+            w.set_fltlck(config.fault_lock);
         });
 
         // Connect outputs after idle polarity is setup to prevent glitches on the outputs

@@ -9,6 +9,92 @@ use super::TimF;
 use super::low_level::HrTimer;
 use super::{Instance, TimA, TimB, TimC, TimD, TimE};
 use crate::hrtim::{Common, Master, SubTimer};
+use crate::timer::low_level::OutputPolarity;
+
+#[cfg(hrtim_v1)]
+pub(crate) const FAULT_COUNT: usize = 5;
+
+#[cfg(hrtim_v2)]
+pub(crate) const FAULT_COUNT: usize = 6;
+
+#[cfg(hrtim_g5)]
+pub(crate) const FAULT_COUNT: usize = 8;
+
+pub enum FaultSamplingDiv {
+    Div1,
+    Div2,
+    Div4,
+    Div8,
+}
+
+impl From<FaultSamplingDiv> for stm32_metapac::hrtim::vals::Samplingdiv {
+    fn from(value: FaultSamplingDiv) -> Self {
+        use stm32_metapac::hrtim::vals::Samplingdiv;
+
+        match value {
+            FaultSamplingDiv::Div1 => Samplingdiv::Div1,
+            FaultSamplingDiv::Div2 => Samplingdiv::Div2,
+            FaultSamplingDiv::Div4 => Samplingdiv::Div4,
+            FaultSamplingDiv::Div8 => Samplingdiv::Div8,
+        }
+    }
+}
+
+#[non_exhaustive]
+pub struct Config {
+    pub fault_sampling_div: FaultSamplingDiv,
+    pub fault_configs: [Option<FaultConfig>; FAULT_COUNT],
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            fault_sampling_div: FaultSamplingDiv::Div1,
+            fault_configs: [const { None }; _],
+        }
+    }
+}
+
+pub struct FaultConfig {
+    pub src: FaultSource,
+    pub filter: stm32_metapac::hrtim::vals::Filter,
+    pub polarity: OutputPolarity,
+    #[cfg(not(hrtim_v1))]
+    pub blanking_source: Option<FaultBlankingSource>,
+
+    pub lock: bool,
+}
+
+/// Fault input source
+///
+/// For G5, see: RM0514 Rev 1 Table 416. Fault inputs
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FaultSource {
+    Pin = 0b00,
+    Comp = 0b01,
+    #[cfg(not(hrtim_v1))]
+    Eev = 0b10,
+    #[cfg(not(hrtim_v1))]
+    Play = 0b11,
+}
+
+/// Fault blanking mode
+#[cfg(not(hrtim_v1))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FaultBlankingSource {
+    /// Reset aligned
+    ///
+    /// Window from timer reset/roll-over to compare event as specified for G5 in
+    /// RM0514 Rev 1 Table 441. Fault input blanking events
+    ResetAligned,
+    /// Reset aligned
+    ///
+    /// Window between two compare events as specified for G5 in
+    /// RM0514 Rev 1 Table 441. Fault input blanking events
+    MovingWindow,
+}
 
 /// Struct used to divide a high resolution timer into multiple timing units
 pub struct Hrtim<'d, H: Instance> {
@@ -39,10 +125,13 @@ impl<'d, H: Instance> Hrtim<'d, H> {
     ///
     /// This splits the HRTIM into its constituent parts, which you can then use individually.
     pub fn new(tim: Peri<'d, H>) -> Self {
-        Self::new_inner(tim)
+        Self::new_with_config(tim, Config::default())
     }
 
-    fn new_inner(tim: Peri<'d, H>) -> Self {
+    /// Create a new HRTIM driver with configuration.
+    ///
+    /// This splits the HRTIM into its constituent parts, which you can then use individually.
+    pub fn new_with_config(tim: Peri<'d, H>, config: Config) -> Self {
         // Unused on H7, which has no DLL to calibrate
         #[allow(unused_mut, unused_variables)]
         let mut tim = HrTimer::new(tim);
@@ -56,6 +145,16 @@ impl<'d, H: Instance> Hrtim<'d, H> {
         #[cfg(not(any(stm32f334, stm32h7)))]
         tim.calibrate();
 
+        H::regs()
+            .fltinr2()
+            .modify(|w| w.set_fltsd(config.fault_sampling_div.into()));
+
+        for (n, cfg) in config.fault_configs.into_iter().enumerate() {
+            if let Some(cfg) = cfg {
+                Self::setup_fault(n, cfg);
+            }
+        }
+
         Self {
             common: Common,
             master: SubTimer { _p: PhantomData },
@@ -66,6 +165,67 @@ impl<'d, H: Instance> Hrtim<'d, H> {
             time: SubTimer { _p: PhantomData },
             #[cfg(any(hrtim_v2, hrtim_g5))]
             timf: SubTimer { _p: PhantomData },
+        }
+    }
+
+    fn setup_fault(n: usize, cfg: FaultConfig) {
+        let src = cfg.src as u8;
+        let src_bit0 = (src & 0b01) != 0;
+
+        #[cfg(not(hrtim_v1))]
+        {
+            let src_bit1 = (src & 0b10) != 0;
+            H::regs().fltinr2().modify(|w| {
+                w.set_fltsrc_1(n, src_bit1);
+            });
+        }
+
+        match n {
+            0..=3 => H::regs().fltinr1().modify(|w| {
+                w.set_flte(n, true);
+                w.set_fltf(n, cfg.filter);
+                w.set_fltp(n, cfg.polarity == OutputPolarity::ActiveHigh);
+                w.set_fltsrc(n, src_bit0);
+                w.set_fltlck(n, cfg.lock);
+            }),
+            4..=6 => H::regs().fltinr2().modify(|w| {
+                let n = n - 4;
+                w.set_flte(n, true);
+                w.set_fltf(n, cfg.filter);
+                w.set_fltp(n, cfg.polarity == OutputPolarity::ActiveHigh);
+                w.set_fltsrc(n, src_bit0);
+                w.set_fltlck(n, cfg.lock);
+            }),
+            #[cfg(hrtim_g5)]
+            7..=FAULT_COUNT => H::regs().fltinr5().modify(|w| {
+                let n = n - 8;
+                w.set_flte(n, true);
+                w.set_fltf(n, cfg.filter);
+                w.set_fltp(n, cfg.polarity == OutputPolarity::ActiveHigh);
+                w.set_fltsrc(n, src_bit0);
+                w.set_fltlck(n, cfg.lock);
+            }),
+            _ => unreachable!(),
+        }
+
+        #[cfg(not(hrtim_v1))]
+        match n {
+            0..=4 => H::regs().fltinr3().modify(|w| {
+                w.set_fltblke(n, cfg.blanking_source.is_some());
+                if let Some(src) = cfg.blanking_source {
+                    w.set_fltblks(n, src == FaultBlankingSource::MovingWindow);
+                }
+                w.set_fltrstm(n, false);
+            }),
+            5..=FAULT_COUNT => H::regs().fltinr4().modify(|w| {
+                let n = n - 5;
+                w.set_fltblke(n, cfg.blanking_source.is_some());
+                if let Some(src) = cfg.blanking_source {
+                    w.set_fltblks(n, src == FaultBlankingSource::MovingWindow);
+                }
+                w.set_fltrstm(n, false);
+            }),
+            _ => unreachable!(),
         }
     }
 }
