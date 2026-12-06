@@ -80,7 +80,7 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
         // Prescaler can only be changed before timer is enabled
         assert!(!T::regs().mcr().read().tcen(self.index()));
 
-        // Prescaler faster than Div32 are require the DLL to be enabled on f334
+        // Prescaler faster than Div32 require the DLL to be enabled on f334
         #[cfg(stm32f334)]
         assert!(T::regs().isr().read().dllrdy() || ckpsc as u8 >= Prescaler::Div32 as u8);
 
