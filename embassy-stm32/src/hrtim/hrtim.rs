@@ -220,7 +220,9 @@ impl<'d, H: Instance> Hrtim<'d, H> {
     /// This splits the HRTIM into its constituent parts, which you can then use individually.
     pub fn new_with_config(tim: Peri<'d, H>, config: Config) -> Self {
         critical_section::with(|_| {
-            crate::pac::DBGMCU.apb2fzr().read().set_hrtim1(config.fault_when_halted);
+            crate::pac::DBGMCU
+                .apb2fzr()
+                .modify(|w| w.set_hrtim1(config.fault_when_halted));
         });
 
         // Unused on H7, which has no DLL to calibrate
