@@ -16,6 +16,7 @@ use crate::timer::low_level::OutputPolarity;
 #[non_exhaustive]
 pub struct Config {
     /// Counting mode
+    #[cfg(not(hrtim_v1))]
     pub counting_mode: CountingMode,
     /// Timer operating mode
     pub operating_mode: OperatingMode,
@@ -65,6 +66,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            #[cfg(not(hrtim_v1))]
             counting_mode: CountingMode::Up,
             operating_mode: OperatingMode::Continuous,
             enable_push_pull_mode: false,
@@ -82,6 +84,7 @@ impl Default for Config {
 }
 
 /// Timer counting mode
+#[cfg(not(hrtim_v1))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum CountingMode {
@@ -182,8 +185,8 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
             w.set_cont(config.operating_mode == OperatingMode::Continuous);
         });
 
+        #[cfg(not(hrtim_v1))]
         H::regs().tim(s.index()).cr2().modify(|w| {
-            w.set_rom(stm32_metapac::hrtim::vals::Rom::ZeroOrPeriod);
             w.set_udm(config.counting_mode == CountingMode::UpDown);
         });
 
