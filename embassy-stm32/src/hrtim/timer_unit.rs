@@ -56,16 +56,16 @@ impl Default for Config {
 }
 
 /// Advanced timing unit
-pub struct TimingUnit<'d, T: Instance> {
-    _inner: PhantomData<&'d T>,
+pub struct TimingUnit<'d, H: Instance> {
+    _inner: PhantomData<&'d H>,
     tim: TimerId,
     _pin1: Option<Flex<'d>>,
     _pin2: Option<Flex<'d>>,
 }
 
-impl<'d, T: Instance> Drop for TimingUnit<'d, T> {
+impl<'d, H: Instance> Drop for TimingUnit<'d, H> {
     fn drop(&mut self) {
-        T::regs().odisr().write(|w| {
+        H::regs().odisr().write(|w| {
             w.set_t1odis(self.index(), true);
             w.set_t2odis(self.index(), true);
         });
@@ -73,15 +73,15 @@ impl<'d, T: Instance> Drop for TimingUnit<'d, T> {
 }
 
 #[allow(private_bounds)]
-impl<'d, T: Instance> TimingUnit<'d, T> {
+impl<'d, H: Instance> TimingUnit<'d, H> {
     /// Create a new HRTIM timing unit driver.
-    pub fn new<C: TimingUnitInstance, #[cfg(afio)] A>(
-        _tim: SubTimer<'d, T, C>,
-        pin1: Option<if_afio!(HrPin1<'d, T, C, A>)>,
-        pin2: Option<if_afio!(HrPin2<'d, T, C, A>)>,
+    pub fn new<T: TimingUnitInstance, #[cfg(afio)] A>(
+        _tim: SubTimer<'d, H, T>,
+        pin1: Option<if_afio!(HrPin1<'d, H, T, A>)>,
+        pin2: Option<if_afio!(HrPin2<'d, H, T, A>)>,
         config: Config,
     ) -> Self {
-        T::regs().tim(C::INDEX as _).outr().modify(|w| {
+        H::regs().tim(T::INDEX as _).outr().modify(|w| {
             w.set_fault(0, config.fault_polarity_out1.into());
             w.set_fault(1, config.fault_polarity_out2.into());
             w.set_idles(0, config.idle_polarity_out1 == OutputPolarity::ActiveLow);
@@ -94,7 +94,7 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
 
         let mut s = Self {
             _inner: PhantomData,
-            tim: C::INDEX,
+            tim: T::INDEX,
             _pin1: pin1,
             _pin2: pin2,
         };
@@ -114,13 +114,13 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
     /// Set timing unit prescaler
     pub fn set_prescaler(&mut self, ckpsc: Prescaler) {
         // Prescaler can only be changed before timer is enabled
-        assert!(!T::regs().mcr().read().tcen(self.index()));
+        assert!(!H::regs().mcr().read().tcen(self.index()));
 
         // Prescaler faster than Div32 require the DLL to be enabled on f334
         #[cfg(stm32f334)]
-        assert!(T::regs().isr().read().dllrdy() || ckpsc as u8 >= Prescaler::Div32 as u8);
+        assert!(H::regs().isr().read().dllrdy() || ckpsc as u8 >= Prescaler::Div32 as u8);
 
-        T::regs().tim(self.index()).cr().modify(|w| w.set_ckpsc(ckpsc.into()))
+        H::regs().tim(self.index()).cr().modify(|w| w.set_ckpsc(ckpsc.into()))
     }
 
     /// Set output polarity
@@ -128,8 +128,8 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
     /// PANIC: Can only be used when the timing unit is disabled
     pub fn set_polarity(&mut self, out1: OutputPolarity, out2: OutputPolarity) {
         // Can only be changed before timer is enabled
-        assert!(!T::regs().mcr().read().tcen(self.index()));
-        T::regs().tim(self.index()).outr().modify(|w| {
+        assert!(!H::regs().mcr().read().tcen(self.index()));
+        H::regs().tim(self.index()).outr().modify(|w| {
             w.set_pol(0, out1.into());
             w.set_pol(1, out2.into());
         });
@@ -137,7 +137,7 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
 
     /// Set timing unit period
     pub fn set_period(&mut self, per: u16) {
-        T::regs().tim(self.index()).per().modify(|w| w.set_per(per));
+        H::regs().tim(self.index()).per().modify(|w| w.set_per(per));
     }
 
     /// Set frequency
@@ -148,12 +148,12 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
 
         // TODO: wire up HRTIM to the RCC mux infra.
         //#[cfg(stm32f334)]
-        //let timer_f = unsafe { crate::rcc::get_freqs() }.hrtim.unwrap_or(T::frequency()).0;
+        //let timer_f = unsafe { crate::rcc::get_freqs() }.hrtim.unwrap_or(H::frequency()).0;
         //#[cfg(not(stm32f334))]
-        let timer_f = T::frequency().0;
+        let timer_f = H::frequency().0;
 
         let psc_min = (timer_f / f) / (u16::MAX as u32 / 32);
-        let psc = compute_min_prescaler::<T>(psc_min);
+        let psc = compute_min_prescaler::<H>(psc_min);
 
         let timer_f = 32 * (timer_f as u64 / psc as u64);
         let per: u16 = (timer_f / f as u64) as u16;
@@ -164,14 +164,14 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
 
     /// Set the dead time as a proportion of max_duty
     pub fn set_dead_time(&mut self, dead_time: u16) {
-        let regs = T::regs();
+        let regs = H::regs();
 
         let tim_psc: Prescaler = regs.tim(self.index()).cr().read().ckpsc().into();
 
         // The dead-time base clock runs 4 times slower than the hrtim base clock
         // u9::MAX = 511
         let psc_min = (tim_psc as u32 * dead_time as u32) / (4 * 511);
-        let psc = compute_min_prescaler::<T>(psc_min);
+        let psc = compute_min_prescaler::<H>(psc_min);
 
         let dt_val = (psc as u32 * dead_time as u32) / (4 * tim_psc as u32);
 
@@ -186,7 +186,7 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
     ///
     /// The output will be set to active level if the source triggers
     pub fn enable_set_src(&mut self, output: Output, src: TriggerSource) {
-        T::regs().tim(self.index()).setr(output as usize).modify(|w| match src {
+        H::regs().tim(self.index()).setr(output as usize).modify(|w| match src {
             TriggerSource::Period => w.set_per(true),
             TriggerSource::Cmp1 => w.set_cmp(0, true),
             TriggerSource::Cmp2 => w.set_cmp(1, true),
@@ -199,7 +199,7 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
     ///
     /// The output will be set to inactive level if the source triggers
     pub fn enable_rst_src(&mut self, output: Output, src: TriggerSource) {
-        T::regs().tim(self.index()).rstr(output as usize).modify(|w| match src {
+        H::regs().tim(self.index()).rstr(output as usize).modify(|w| match src {
             TriggerSource::Period => w.set_per(true),
             TriggerSource::Cmp1 => w.set_cmp(0, true),
             TriggerSource::Cmp2 => w.set_cmp(1, true),
@@ -212,7 +212,7 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
     pub fn set_compare(&mut self, cmp_idx: CompareRegister, value: u16) {
         // TODO: Add debug check to check for value too close to 0 or period.
         // See "Table 420. Period and compare registers min and max values" in RM0514 Rev 1
-        T::regs()
+        H::regs()
             .tim(self.index())
             .cmp(cmp_idx as usize)
             .write(|w| w.set_cmp(value));
@@ -220,28 +220,28 @@ impl<'d, T: Instance> TimingUnit<'d, T> {
 
     /// Get the maximum compare value of a duty cycle
     pub fn get_max_compare_value(&mut self) -> u16 {
-        T::regs().tim(self.index()).per().read().per()
+        H::regs().tim(self.index()).per().read().per()
     }
 
     /// Start timer
     ///
     /// NOTE: prescaler can not be changes once the timer has been started
     pub fn start(&self, _common: &mut Common) {
-        T::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
+        H::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
     }
 
     /// Enable output
     pub fn enable_output(&self, output: Output) {
-        T::regs().oenr().write(|w| match output {
+        H::regs().oenr().write(|w| match output {
             Output::One => w.set_t1oen(self.index(), true),
             Output::Two => w.set_t2oen(self.index(), true),
         });
     }
 }
 
-fn compute_min_prescaler<T: Instance>(psc_min: u32) -> Prescaler {
+fn compute_min_prescaler<H: Instance>(psc_min: u32) -> Prescaler {
     #[cfg(not(stm32h7))]
-    if T::regs().isr().read().dllrdy() {
+    if H::regs().isr().read().dllrdy() {
         Prescaler::compute_min_high_res(psc_min)
     } else {
         Prescaler::compute_min_low_res(psc_min)
@@ -252,29 +252,29 @@ fn compute_min_prescaler<T: Instance>(psc_min: u32) -> Prescaler {
 }
 
 #[allow(unused)]
-trait SealedAdvancedChannelMaster<T: Instance> {}
+trait SealedAdvancedChannelMaster<H: Instance> {}
 
 /// Advanced channel instance trait.
 #[allow(private_bounds)]
 #[allow(unused)]
-pub trait AdvancedChannelMaster<T: Instance>: SealedAdvancedChannelMaster<T> {
+pub trait AdvancedChannelMaster<H: Instance>: SealedAdvancedChannelMaster<H> {
     /// Set master frequency
     fn set_master_frequency(&mut self, frequency: Hertz) {
         let f = frequency.0;
 
         // TODO: wire up HRTIM to the RCC mux infra.
         //#[cfg(stm32f334)]
-        //let timer_f = unsafe { crate::rcc::get_freqs() }.hrtim.unwrap_or(T::frequency()).0;
+        //let timer_f = unsafe { crate::rcc::get_freqs() }.hrtim.unwrap_or(H::frequency()).0;
         //#[cfg(not(stm32f334))]
-        let timer_f = T::frequency().0;
+        let timer_f = H::frequency().0;
 
         let psc_min = (timer_f / f) / (u16::MAX as u32 / 32);
-        let psc = compute_min_prescaler::<T>(psc_min);
+        let psc = compute_min_prescaler::<H>(psc_min);
 
         let timer_f = 32 * (timer_f as u64 / psc as u64);
         let per: u16 = (timer_f / f as u64) as u16;
 
-        let regs = T::regs();
+        let regs = H::regs();
 
         regs.mcr().modify(|w| w.set_ckpsc(psc.into()));
         regs.mper().modify(|w| w.set_mper(per));

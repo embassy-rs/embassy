@@ -11,38 +11,38 @@ use super::{Instance, TimA, TimB, TimC, TimD, TimE};
 use crate::hrtim::{Common, Master, SubTimer};
 
 /// Struct used to divide a high resolution timer into multiple timing units
-pub struct Hrtim<'d, T: Instance> {
+pub struct Hrtim<'d, H: Instance> {
     /// Common token
     ///
     /// Needed when starting/stopping timers etc
     pub common: Common,
     /// Master timer
-    pub master: SubTimer<'d, T, Master>,
+    pub master: SubTimer<'d, H, Master>,
     /// Timer A
-    pub tima: SubTimer<'d, T, TimA>,
+    pub tima: SubTimer<'d, H, TimA>,
     /// Timer B
-    pub timb: SubTimer<'d, T, TimB>,
+    pub timb: SubTimer<'d, H, TimB>,
     /// Timer C
-    pub timc: SubTimer<'d, T, TimC>,
+    pub timc: SubTimer<'d, H, TimC>,
     /// Timer D
-    pub timd: SubTimer<'d, T, TimD>,
+    pub timd: SubTimer<'d, H, TimD>,
     /// Timer E
-    pub time: SubTimer<'d, T, TimE>,
+    pub time: SubTimer<'d, H, TimE>,
 
     /// Timer F
     #[cfg(any(hrtim_v2, hrtim_g5))]
-    pub timf: SubTimer<'d, T, TimF>,
+    pub timf: SubTimer<'d, H, TimF>,
 }
 
-impl<'d, T: Instance> Hrtim<'d, T> {
+impl<'d, H: Instance> Hrtim<'d, H> {
     /// Create a new HRTIM driver.
     ///
     /// This splits the HRTIM into its constituent parts, which you can then use individually.
-    pub fn new(tim: Peri<'d, T>) -> Self {
+    pub fn new(tim: Peri<'d, H>) -> Self {
         Self::new_inner(tim)
     }
 
-    fn new_inner(tim: Peri<'d, T>) -> Self {
+    fn new_inner(tim: Peri<'d, H>) -> Self {
         // Unused on H7, which has no DLL to calibrate
         #[allow(unused_mut, unused_variables)]
         let mut tim = HrTimer::new(tim);
