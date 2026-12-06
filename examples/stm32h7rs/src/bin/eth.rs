@@ -114,7 +114,10 @@ async fn main(spawner: Spawner) -> ! {
     let socket = unwrap!(UdpSocket::new(stack));
     loop {
         // You need to start a server on the host machine, for example: `nc -lu 8000`
-        socket.send_to(b"Hello, world", remote_addr).await.expect("Buffer sent");
+        socket
+            .send_slice(b"Hello, world", remote_addr)
+            .await
+            .expect("Buffer sent");
         Timer::after_secs(1).await;
     }
 }
