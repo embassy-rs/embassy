@@ -1004,29 +1004,31 @@ foreach_interrupt!(
 #[cfg(feature = "usb-host")]
 mod host_impl {
     use core::marker::PhantomData;
+    use core::sync::atomic::AtomicU32 as CoreAtomicU32;
 
+    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
     use embassy_usb_synopsys_otg::PhyType;
     use embassy_usb_synopsys_otg::host::{
         HostState, OtgHost as OtgHostDriver, OtgHostInstance, on_host_interrupt as on_host_interrupt_impl,
     };
 
-    use super::*;
+    use super::{Dma, *};
 
     /// Per-instance host state, analogous to `SealedInstance::state()` for device mode.
     #[allow(private_bounds)]
     pub(super) trait SealedHostInstance: Instance {
-        fn host_state() -> HostState<'static>;
+        fn host_state() -> HostState<'static, CriticalSectionRawMutex, Dma>;
     }
 
     macro_rules! impl_otg_host_instance {
         ($inst:ident) => {
             impl SealedHostInstance for crate::peripherals::$inst {
-                fn host_state() -> HostState<'static> {
-                    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+                fn host_state() -> HostState<'static, CriticalSectionRawMutex, Dma> {
                     use embassy_usb_synopsys_otg::host::HostStateStorage;
 
                     const CH_COUNT: usize = crate::peripherals::$inst::HOST_CHANNEL_COUNT;
-                    static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
+                    static STATE: HostStateStorage<CH_COUNT, CriticalSectionRawMutex, Dma> =
+                        HostStateStorage::new(CriticalSectionRawMutex::new());
                     STATE.as_host_state()
                 }
             }
@@ -1065,12 +1067,24 @@ mod host_impl {
     #[allow(private_interfaces, private_bounds)]
     pub struct HostDriver<'d, T: SealedHostInstance> {
         phantom: PhantomData<&'d mut T>,
-        inner: OtgHostDriver<'d>,
+        inner: OtgHostDriver<'d, CriticalSectionRawMutex, Dma>,
+    }
+
+    fn default_host_dma_staging_buffer() -> Option<&'static [CoreAtomicU32]> {
+        #[cfg(all(stm32wba, peri_usb_otg_hs))]
+        {
+            static DEFAULT_HOST_DMA_STAGING_BUFFER: [CoreAtomicU32; 1024] = [const { CoreAtomicU32::new(0) }; 1024];
+            Some(&DEFAULT_HOST_DMA_STAGING_BUFFER)
+        }
+        #[cfg(not(all(stm32wba, peri_usb_otg_hs)))]
+        {
+            None
+        }
     }
 
     #[allow(private_bounds)]
     impl<'d, T: SealedHostInstance> HostDriver<'d, T> {
-        fn new_inner_host(phy_type: PhyType) -> Self {
+        fn new_inner_host(phy_type: PhyType, dma_staging_buffer: Option<&'d [CoreAtomicU32]>) -> Self {
             super::super::common_init::<T>();
 
             // The ULPI clock has to be disabled for an internal PHY (otherwise OTG_HS waits on
@@ -1090,10 +1104,27 @@ mod host_impl {
                 phy_type,
             };
 
+            let mut inner = OtgHostDriver::new(instance);
+            if let Some(buf) = dma_staging_buffer {
+                inner = inner.with_dma_staging_buffer(buf);
+            }
+
             Self {
-                inner: OtgHostDriver::new(instance),
+                inner,
                 phantom: PhantomData,
             }
+        }
+
+        /// Overrides the DMA staging buffer before the controller is initialized on first use.
+        ///
+        /// Divided into 1 KiB (256-word) slots, up to 8 slots, used in DMA mode for unaligned
+        /// transfers and `< max_packet_size` IN reads. Passing fewer than 256 words disables
+        /// DMA and runs in PIO mode.
+        pub fn with_dma_staging_buffer(mut self, dma_staging_buffer: &'d mut [u32]) -> Self {
+            self.inner = self
+                .inner
+                .with_dma_staging_buffer(CoreAtomicU32::from_mut_slice(dma_staging_buffer));
+            self
         }
 
         /// Initializes USB OTG peripheral in host mode with internal Full-Speed PHY.
@@ -1111,7 +1142,7 @@ mod host_impl {
             #[cfg(not(usb_alternate_function))]
             let _ = (dp, dm);
 
-            Self::new_inner_host(PhyType::InternalFullSpeed)
+            Self::new_inner_host(PhyType::InternalFullSpeed, default_host_dma_staging_buffer())
         }
 
         /// Initializes USB OTG peripheral in host mode with internal High-Speed PHY.
@@ -1120,6 +1151,27 @@ mod host_impl {
             dp: crate::Peri<'d, impl DpPin<T>>,
             dm: crate::Peri<'d, impl DmPin<T>>,
             _irq: impl interrupt::typelevel::Binding<T::Interrupt, HostInterruptHandler<T>> + 'd,
+        ) -> Self {
+            Self::new_hs_host_inner(dp, dm, default_host_dma_staging_buffer())
+        }
+
+        /// Initializes USB OTG peripheral in host mode with internal High-Speed PHY and a
+        /// caller-supplied DMA staging buffer (`>= 256` `u32` words per 1 KiB slot, up to 8 slots),
+        /// avoiding the default static 4 KiB staging pool. Passing `&mut []` runs in PIO mode.
+        pub fn new_hs_host_with_dma_buffer(
+            _peri: crate::Peri<'d, T>,
+            dp: crate::Peri<'d, impl DpPin<T>>,
+            dm: crate::Peri<'d, impl DmPin<T>>,
+            _irq: impl interrupt::typelevel::Binding<T::Interrupt, HostInterruptHandler<T>> + 'd,
+            dma_staging_buffer: &'d mut [u32],
+        ) -> Self {
+            Self::new_hs_host_inner(dp, dm, Some(CoreAtomicU32::from_mut_slice(dma_staging_buffer)))
+        }
+
+        fn new_hs_host_inner(
+            dp: crate::Peri<'d, impl DpPin<T>>,
+            dm: crate::Peri<'d, impl DmPin<T>>,
+            dma_staging_buffer: Option<&'d [CoreAtomicU32]>,
         ) -> Self {
             assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
 
@@ -1131,7 +1183,7 @@ mod host_impl {
             #[cfg(not(usb_alternate_function))]
             let _ = (dp, dm);
 
-            Self::new_inner_host(PhyType::InternalHighSpeed)
+            Self::new_inner_host(PhyType::InternalHighSpeed, dma_staging_buffer)
         }
 
         /// Initializes USB OTG peripheral in host mode with internal High-Speed PHY on chips
@@ -1142,7 +1194,7 @@ mod host_impl {
         ) -> Self {
             assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
 
-            Self::new_inner_host(PhyType::InternalHighSpeed)
+            Self::new_inner_host(PhyType::InternalHighSpeed, default_host_dma_staging_buffer())
         }
 
         /// Initializes USB OTG peripheral in host mode with external Full-Speed ULPI PHY.
@@ -1169,7 +1221,7 @@ mod host_impl {
                 ulpi_d7
             );
 
-            Self::new_inner_host(PhyType::ExternalFullSpeed)
+            Self::new_inner_host(PhyType::ExternalFullSpeed, default_host_dma_staging_buffer())
         }
 
         /// Initializes USB OTG peripheral in host mode with external High-Speed ULPI PHY.
@@ -1197,13 +1249,14 @@ mod host_impl {
                 ulpi_d7
             );
 
-            Self::new_inner_host(PhyType::ExternalHighSpeed)
+            Self::new_inner_host(PhyType::ExternalHighSpeed, default_host_dma_staging_buffer())
         }
     }
 
     #[allow(private_bounds)]
     impl<'d, T: SealedHostInstance> embassy_usb_driver::host::UsbHostController<'d> for HostDriver<'d, T> {
-        type Allocator = <OtgHostDriver<'d> as embassy_usb_driver::host::UsbHostController<'d>>::Allocator;
+        type Allocator =
+            <OtgHostDriver<'d, CriticalSectionRawMutex, Dma> as embassy_usb_driver::host::UsbHostController<'d>>::Allocator;
 
         fn max_speed(&self) -> Option<UsbSpeed> {
             self.inner.max_speed()
