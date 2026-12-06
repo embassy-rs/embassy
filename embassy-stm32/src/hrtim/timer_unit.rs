@@ -88,9 +88,8 @@ pub enum CountingMode {
     /// Up counting mode aka left aligned
     Up,
     /// Up-down counting mode aka center aligned
-    UpDown
+    UpDown,
 }
-
 
 /// Timer operating mode
 #[derive(Clone, Copy, PartialEq, Eq)]
