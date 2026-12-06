@@ -2,16 +2,25 @@ use core::marker::PhantomData;
 
 use embassy_futures::select::{Either, select};
 use embassy_hal_internal::PeripheralType;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_usb_driver::{
     Bus as _, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, Event,
     Speed as UsbSpeed, Unsupported,
 };
 use embassy_usb_synopsys_otg::otg_v1::Otg;
 use embassy_usb_synopsys_otg::otg_v1::vals::Dspd;
-use embassy_usb_synopsys_otg::{
-    Bus as OtgBus, Driver as OtgDriver, OtgInstance, PhyType, State, on_interrupt as on_interrupt_impl,
-};
-pub use embassy_usb_synopsys_otg::{Config, Endpoint, In, Out};
+pub use embassy_usb_synopsys_otg::{Config, In, Out};
+use embassy_usb_synopsys_otg::{PhyType, on_interrupt as on_interrupt_impl};
+
+type Dma = embassy_usb_synopsys_otg::Pio;
+
+type OtgBus<'d> = embassy_usb_synopsys_otg::Bus<'d, CriticalSectionRawMutex, Dma>;
+type OtgDriver<'d> = embassy_usb_synopsys_otg::Driver<'d, CriticalSectionRawMutex, Dma>;
+type OtgInstance<'d> = embassy_usb_synopsys_otg::OtgInstance<'d, CriticalSectionRawMutex, Dma>;
+type OtgState<'d> = embassy_usb_synopsys_otg::State<'d, CriticalSectionRawMutex, Dma>;
+
+/// USB endpoint.
+pub type Endpoint<'d, D, M = CriticalSectionRawMutex> = embassy_usb_synopsys_otg::Endpoint<'d, D, M, Dma>;
 
 use crate::exti::ExtiInput;
 use crate::gpio::{AfType, OutputType, Speed};
@@ -267,6 +276,7 @@ impl<'d, T: Instance> Driver<'d, T, ()> {
             extra_rx_fifo_words: T::RX_FIFO_MARGIN_WORDS,
             phy_type,
             hclk_gating: true,
+            unaligned_in_dma_buffer: None,
             calculate_trdt_fn: calculate_trdt::<T>,
         };
 
@@ -753,7 +763,7 @@ pub(super) trait SealedInstance {
     const RX_FIFO_MARGIN_WORDS: u16;
 
     fn regs() -> Otg;
-    fn state() -> State<'static>;
+    fn state() -> OtgState<'static>;
 
     /// Bring up the PHY that feeds this instance, if it needs a bring-up of its own.
     ///
@@ -877,12 +887,12 @@ macro_rules! impl_otg_instance {
                 unsafe { Otg::from_ptr(crate::pac::$inst.as_ptr()) }
             }
 
-            fn state() -> State<'static> {
-                use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+            fn state() -> OtgState<'static> {
                 use embassy_usb_synopsys_otg::StateStorage;
 
                 const EP_COUNT: usize = crate::peripherals::$inst::ENDPOINT_COUNT;
-                static STATE: StateStorage<EP_COUNT> = StateStorage::new(CriticalSectionRawMutex::new());
+                static STATE: StateStorage<EP_COUNT, CriticalSectionRawMutex, Dma> =
+                    StateStorage::new(CriticalSectionRawMutex::new());
                 STATE.as_state()
             }
 
