@@ -44,7 +44,7 @@ fn common_init<T: Instance>() {
     #[cfg(any(stm32l4, stm32l5, stm32wb, stm32u0, stm32g0b0))]
     critical_section::with(|_| crate::pac::PWR.cr2().modify(|w| w.set_usv(true)));
 
-    #[cfg(all(stm32h5, not(pwr_h50)))]
+    #[cfg(any(all(stm32h5, not(pwr_h50)), stm32g5))]
     critical_section::with(|_| crate::pac::PWR.usbscr().modify(|w| w.set_usb33sv(true)));
 
     #[cfg(stm32h7)]

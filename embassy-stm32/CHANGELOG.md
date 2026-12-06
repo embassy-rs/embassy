@@ -74,6 +74,7 @@ VREFBUF:
 - feat: stm32/vrefbuf: enable the driver on STM32U0.
 
 USB:
+- fix: stm32/usb g5: set usb33sv when using the USB peripheral.
 - fix: stm32/usb-host: all host channels of the OTG peripheral can be used: 8, 12 or 16 depending on the chip. Before, at most as many pipes as device endpoints could be open at once.
 - fix: stm32/usb g0b0: enable the USB supply (`PWR_CR2.USV`); USB did not work without it.
 - fix: stm32/usb wba2: use the USB register and packet memory layout of this chip (32-bit buffer descriptors).
