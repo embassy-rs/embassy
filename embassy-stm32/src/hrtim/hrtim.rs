@@ -52,6 +52,7 @@ impl From<FaultSamplingDiv> for stm32_metapac::hrtim::vals::Samplingdiv {
 pub struct Config {
     pub fault_sampling_div: FaultSamplingDiv,
     pub fault_configs: [Option<FaultConfig>; FAULT_COUNT],
+    pub fault_when_halted: bool,
 }
 
 impl Default for Config {
@@ -59,6 +60,7 @@ impl Default for Config {
         Self {
             fault_sampling_div: FaultSamplingDiv::Div1,
             fault_configs: [const { None }; _],
+            fault_when_halted: false,
         }
     }
 }
@@ -217,6 +219,10 @@ impl<'d, H: Instance> Hrtim<'d, H> {
     ///
     /// This splits the HRTIM into its constituent parts, which you can then use individually.
     pub fn new_with_config(tim: Peri<'d, H>, config: Config) -> Self {
+        critical_section::with(|_| {
+            crate::pac::DBGMCU.apb2fzr().read().set_hrtim1(config.fault_when_halted);
+        });
+
         // Unused on H7, which has no DLL to calibrate
         #[allow(unused_mut, unused_variables)]
         let mut tim = HrTimer::new(tim);
