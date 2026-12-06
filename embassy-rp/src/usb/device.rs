@@ -45,6 +45,21 @@ static EP_OUT_XFERS: Mutex<RefCell<[Option<OutXfer>; EP_COUNT]>> = Mutex::new(Re
 static EP_IN_NEXT_BUF: Mutex<Cell<u16>> = Mutex::new(Cell::new(0));
 static EP_OUT_NEXT_BUF: Mutex<Cell<u16>> = Mutex::new(Cell::new(0));
 
+// Stalled endpoints bitmap (IN low, OUT high).
+static EP_STALLED: Mutex<Cell<u32>> = Mutex::new(Cell::new(0));
+
+fn stalled_mask(index: usize, dir: Direction) -> u32 {
+    1 << (index + if dir == Direction::In { 0 } else { 16 })
+}
+
+fn mark_stalled(ep_addr: EndpointAddress, stalled: bool) {
+    critical_section::with(|cs| {
+        let set = EP_STALLED.borrow(cs);
+        let mask = stalled_mask(ep_addr.index(), ep_addr.direction());
+        set.set(if stalled { set.get() | mask } else { set.get() & !mask });
+    });
+}
+
 // Offset of buffer 1 from buffer 0: 64 bytes, or 128 to 1024 for isochronous.
 const DOUBLE_BUFFER_STRIDE: u16 = 64;
 const ISO_MIN_STRIDE: u16 = 128;
@@ -432,6 +447,15 @@ impl Drop for InXferGuard {
     }
 }
 
+/// Disarm a cancelled isochronous IN packet.
+struct IsoInDisarm<T: Instance>(usize, PhantomData<T>);
+
+impl<T: Instance> Drop for IsoInDisarm<T> {
+    fn drop(&mut self) {
+        T::dpram().ep_in_buffer_control(self.0).write(|w| w.0 = 0);
+    }
+}
+
 fn arm_ep_out_buffer<T: Instance>(index: usize, pid: bool, len: u16) {
     let bufcontrol = T::dpram().ep_out_buffer_control(index);
     bufcontrol.write(|w| {
@@ -760,6 +784,10 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         }
         if ints.setup_req() {
             regs.inte().write_clear(|w| w.set_setup_req(true));
+            // Disarm EP0.
+            T::dpram().ep_in_buffer_control(0).write(|w| w.set_pid(0, false));
+            T::dpram().ep_out_buffer_control(0).write(|w| w.set_pid(0, false));
+            EP_IN_WAKERS[0].wake();
             EP_OUT_WAKERS[0].wake();
         }
 
@@ -774,8 +802,11 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
                 let mut in_xfers = EP_IN_XFERS.borrow(cs).borrow_mut();
                 let mut out_xfers = EP_OUT_XFERS.borrow(cs).borrow_mut();
 
+                let stalled = EP_STALLED.borrow(cs).get();
                 for i in 0..EP_COUNT {
-                    if s.ep_in(i) {
+                    if s.ep_in(i) && stalled & stalled_mask(i, Direction::In) != 0 {
+                        T::dpram().ep_in_buffer_control(i).write(|w| w.set_stall(true));
+                    } else if s.ep_in(i) {
                         if i == 0 && ep0_aborted {
                             if let Some(xfer) = in_xfers[0].as_mut() {
                                 if !xfer.done && xfer.error.is_none() {
@@ -795,7 +826,9 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
                         }
                     }
 
-                    if s.ep_out(i) {
+                    if s.ep_out(i) && stalled & stalled_mask(i, Direction::Out) != 0 {
+                        T::dpram().ep_out_buffer_control(i).write(|w| w.set_stall(true));
+                    } else if s.ep_out(i) {
                         if i == 0 && ep0_aborted {
                             if let Some(xfer) = out_xfers[0].as_mut() {
                                 if xfer.result.is_none() {
@@ -909,6 +942,10 @@ fn set_endpoint_stalled<T: Instance>(ep_addr: EndpointAddress, max_packet_size: 
         T::dpram().ep_out_buffer_control(n)
     };
 
+    if n != 0 {
+        mark_stalled(ep_addr, stalled);
+    }
+
     if n != 0 && is_double_buffered::<T>(ep_addr) {
         critical_section::with(|cs| {
             with_aborted_double_buffer::<T>(ep_addr, || {
@@ -962,6 +999,8 @@ fn is_endpoint_stalled<T: Instance>(ep_addr: EndpointAddress) -> bool {
     };
 
     ctrl.read().stall()
+        || (n != 0
+            && critical_section::with(|cs| EP_STALLED.borrow(cs).get() & stalled_mask(n, ep_addr.direction()) != 0))
 }
 
 /// Type representing the RP USB bus.
@@ -1079,6 +1118,7 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
 
         let n = ep_addr.index();
         let double_buffered = is_double_buffered::<T>(ep_addr);
+        mark_stalled(ep_addr, false);
         match ep_addr.direction() {
             Direction::In => {
                 critical_section::with(|cs| {
@@ -1505,6 +1545,7 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
         }
 
         let _guard = InXferGuard(index);
+        let disarm = (is_iso && !double).then(|| IsoInDisarm::<T>(index, PhantomData));
         poll_fn(|cx| {
             EP_IN_WAKERS[index].register(cx.waker());
             critical_section::with(|cs| {
@@ -1532,6 +1573,7 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
             })
         })
         .await?;
+        core::mem::forget(disarm);
         Ok(())
     }
 }
