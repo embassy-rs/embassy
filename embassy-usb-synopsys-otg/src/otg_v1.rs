@@ -405,12 +405,6 @@ impl Otg {
         core::assert!(n < 16usize);
         unsafe { Reg::from_ptr(self.ptr.add(0x0910usize + n * 32usize) as _) }
     }
-    #[doc = "Device IN endpoint DMA address register"]
-    #[inline(always)]
-    pub const fn diepdma(self, n: usize) -> Reg<u32, RW> {
-        core::assert!(n < 16usize);
-        unsafe { Reg::from_ptr(self.ptr.add(0x0914usize + n * 32usize) as _) }
-    }
     #[doc = "Device IN endpoint transmit FIFO status register"]
     #[inline(always)]
     pub const fn dtxfsts(self, n: usize) -> Reg<regs::Dtxfsts, R> {
@@ -1106,17 +1100,6 @@ pub mod regs {
         pub fn set_epdisd(&mut self, val: bool) {
             self.0 = (self.0 & !(0x01 << 1usize)) | (((val as u32) & 0x01) << 1usize);
         }
-        #[doc = "AHBERR"]
-        #[inline(always)]
-        pub const fn ahberr(&self) -> bool {
-            let val = (self.0 >> 2usize) & 0x01;
-            val != 0
-        }
-        #[doc = "AHBERR"]
-        #[inline(always)]
-        pub fn set_ahberr(&mut self, val: bool) {
-            self.0 = (self.0 & !(0x01 << 2usize)) | (((val as u32) & 0x01) << 2usize);
-        }
         #[doc = "TOC"]
         #[inline(always)]
         pub const fn toc(&self) -> bool {
@@ -1194,17 +1177,6 @@ pub mod regs {
         #[inline(always)]
         pub fn set_epdm(&mut self, val: bool) {
             self.0 = (self.0 & !(0x01 << 1usize)) | (((val as u32) & 0x01) << 1usize);
-        }
-        #[doc = "AHB error interrupt mask"]
-        #[inline(always)]
-        pub const fn ahberrm(&self) -> bool {
-            let val = (self.0 >> 2usize) & 0x01;
-            val != 0
-        }
-        #[doc = "AHB error interrupt mask"]
-        #[inline(always)]
-        pub fn set_ahberrm(&mut self, val: bool) {
-            self.0 = (self.0 & !(0x01 << 2usize)) | (((val as u32) & 0x01) << 2usize);
         }
         #[doc = "Timeout condition mask (Non-isochronous endpoints)"]
         #[inline(always)]
@@ -1485,17 +1457,6 @@ pub mod regs {
         pub fn set_epdisd(&mut self, val: bool) {
             self.0 = (self.0 & !(0x01 << 1usize)) | (((val as u32) & 0x01) << 1usize);
         }
-        #[doc = "AHBERR"]
-        #[inline(always)]
-        pub const fn ahberr(&self) -> bool {
-            let val = (self.0 >> 2usize) & 0x01;
-            val != 0
-        }
-        #[doc = "AHBERR"]
-        #[inline(always)]
-        pub fn set_ahberr(&mut self, val: bool) {
-            self.0 = (self.0 & !(0x01 << 2usize)) | (((val as u32) & 0x01) << 2usize);
-        }
         #[doc = "STUP"]
         #[inline(always)]
         pub const fn stup(&self) -> bool {
@@ -1528,18 +1489,6 @@ pub mod regs {
         #[inline(always)]
         pub fn set_b2bstup(&mut self, val: bool) {
             self.0 = (self.0 & !(0x01 << 6usize)) | (((val as u32) & 0x01) << 6usize);
-        }
-        #[doc = "Status phase received for control write"]
-        #[inline(always)]
-        pub const fn stsphsrx(&self) -> bool {
-            let val = (self.0 >> 5usize) & 0x01;
-            val != 0
-        }
-        #[doc = "Setup packet received in Buffer DMA mode"]
-        #[inline(always)]
-        pub const fn stpktrx(&self) -> bool {
-            let val = (self.0 >> 15usize) & 0x01;
-            val != 0
         }
     }
     impl Default for Doepint {
@@ -1574,17 +1523,6 @@ pub mod regs {
         #[inline(always)]
         pub fn set_epdm(&mut self, val: bool) {
             self.0 = (self.0 & !(0x01 << 1usize)) | (((val as u32) & 0x01) << 1usize);
-        }
-        #[doc = "AHB error interrupt mask"]
-        #[inline(always)]
-        pub const fn ahberrm(&self) -> bool {
-            let val = (self.0 >> 2usize) & 0x01;
-            val != 0
-        }
-        #[doc = "AHB error interrupt mask"]
-        #[inline(always)]
-        pub fn set_ahberrm(&mut self, val: bool) {
-            self.0 = (self.0 & !(0x01 << 2usize)) | (((val as u32) & 0x01) << 2usize);
         }
         #[doc = "SETUP phase done mask"]
         #[inline(always)]
@@ -3941,12 +3879,6 @@ pub mod regs {
     #[derive(Copy, Clone, Eq, PartialEq)]
     pub struct Ghwcfg2(pub u32);
     impl Ghwcfg2 {
-        #[doc = "Architecture (0=Slave only, 1=External DMA, 2=Internal DMA)"]
-        #[inline(always)]
-        pub const fn architecture(&self) -> u8 {
-            let val = (self.0 >> 3usize) & 0x03;
-            val as u8
-        }
         #[doc = "High-speed PHY type (0=not supported, 1=UTMI+, 2=ULPI, 3=UTMI+ and ULPI)"]
         #[inline(always)]
         pub const fn hs_phy_type(&self) -> u8 {

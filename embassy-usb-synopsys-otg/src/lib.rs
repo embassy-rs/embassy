@@ -16,7 +16,7 @@ use core::cmp::min;
 use core::future::{Future, poll_fn};
 use core::marker::PhantomData;
 use core::pin::pin;
-use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU16, AtomicU32, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use core::task::{Context, Poll};
 
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -39,22 +39,20 @@ pub mod host;
 use otg_v1::{Otg, regs, vals};
 
 /// Handle interrupts.
-pub unsafe fn on_interrupt<M, D>(r: Otg, state: &State<'_, M, D>)
+pub unsafe fn on_interrupt<M>(r: Otg, state: &State<'_, M>)
 where
     M: SharedRawMutex,
-    D: DmaMode,
 {
     trace!("irq");
     let ep_count = state.endpoint_count();
 
-    let dma_active = D::ENABLED && state.dma_active.load(Ordering::Acquire);
     let ints = r.gintsts().read();
     if ints.wkupint() || ints.usbsusp() || ints.usbrst() || ints.enumdne() || ints.otgint() || ints.srqint() {
         // Mask interrupts and notify `Bus` to process them
         r.gintmsk().write(|w| {
             w.set_iepint(true);
             w.set_oepint(true);
-            w.set_rxflvlm(!dma_active);
+            w.set_rxflvlm(true);
         });
         state.bus_waker.wake();
 
@@ -63,8 +61,8 @@ where
         state.ep_states[0].out_waker.wake();
     }
 
-    // Handle RX in PIO mode. In DMA mode the core drains the RX FIFO directly to DOEPDMA.
-    while !dma_active && r.gintsts().read().rxflvl() {
+    // Handle RX
+    while r.gintsts().read().rxflvl() {
         let status = r.grxstsp().read();
         trace!("=== status {:08x}", status.0);
         let ep_num = status.epnum() as usize;
@@ -159,10 +157,6 @@ where
                 // clear all
                 r.diepint(ep_num).write_value(ep_ints);
 
-                if ep_ints.ahberr() {
-                    error!("USB OTG DMA AHB error on IN ep={}", ep_num);
-                }
-
                 if ep_ints.xfrc() {
                     state.ep_states[ep_num]
                         .in_done_frame
@@ -200,99 +194,7 @@ where
                 // clear all
                 r.doepint(ep_num).write_value(ep_ints);
 
-                if dma_active {
-                    if ep_ints.ahberr() {
-                        error!("USB OTG DMA AHB error on OUT ep={}", ep_num);
-                    }
-
-                    if ep_num == 0 {
-                        let ep = &state.ep_states[0];
-                        let base = unsafe { *ep.out_buffer.get() };
-                        let ep_mps = state
-                            .ep_alloc_get(Direction::Out, 0)
-                            .map_or(0, |a| usize::from(a.max_packet_size));
-
-                        if ep_ints.xfrc() && !ep_ints.stup() && !ep_ints.stpktrx() {
-                            let rem = r.doeptsiz(0).read().xfrsiz() as usize;
-                            let len = ep_mps.saturating_sub(rem);
-                            if ep.out_size.load(Ordering::Acquire) == EP_OUT_BUFFER_EMPTY {
-                                ep.out_size.store(len as u16, Ordering::Release);
-                            } else {
-                                error!("ep_out buffer overflow index=0");
-                            }
-                            // In Buffer DMA mode the core clears EPENA on XFRC and requires EP0 OUT
-                            // to stay enabled (`EPENA=1`) to DMA the next SETUP packet; keep NAK set
-                            // (`SNAK=1`) so premature OUT data packets are NAKed until `poll_setup`.
-                            r.doepdma(0).write_value(base as u32);
-                            r.doeptsiz(0).modify(|w| {
-                                w.set_rxdpid_stupcnt(3);
-                                w.set_pktcnt(1);
-                                w.set_xfrsiz(ep_mps as u32);
-                            });
-                            r.doepctl(0).modify(|w| {
-                                w.set_epena(true);
-                                w.set_snak(true);
-                            });
-                        }
-
-                        if ep_ints.stpktrx() || ep_ints.stup() {
-                            if r.dieptsiz(0).read().pktcnt() != 0 {
-                                flush_tx_fifo(r, 0);
-                            }
-
-                            let cur_dma = r.doepdma(0).read() as usize;
-                            let base_addr = base as usize;
-                            let max_end = base_addr + ep_mps + 24;
-                            if cur_dma >= base_addr + 8 && cur_dma <= max_end {
-                                let setup_ptr = (cur_dma - 8) as *const u8;
-                                let mut w0 = [0u8; 4];
-                                let mut w1 = [0u8; 4];
-                                unsafe {
-                                    core::ptr::copy_nonoverlapping(setup_ptr, w0.as_mut_ptr(), 4);
-                                    core::ptr::copy_nonoverlapping(setup_ptr.add(4), w1.as_mut_ptr(), 4);
-                                }
-                                state.cp_state.setup_data[0].store(u32::from_ne_bytes(w0), Ordering::Relaxed);
-                                state.cp_state.setup_data[1].store(u32::from_ne_bytes(w1), Ordering::Relaxed);
-                            }
-
-                            if ep_ints.stup() {
-                                state.cp_state.setup_pending.store(true, Ordering::Release);
-                                state.cp_state.setup_ready.store(true, Ordering::Release);
-                                r.doepdma(0).write_value(base as u32);
-                                r.doeptsiz(0).modify(|w| w.set_rxdpid_stupcnt(3));
-                            } else {
-                                state.cp_state.setup_ready.store(false, Ordering::Release);
-                                state.cp_state.setup_pending.store(true, Ordering::Release);
-                            }
-                        }
-                    } else if ep_ints.xfrc() {
-                        let ep = &state.ep_states[ep_num];
-                        let ep_mps = state
-                            .ep_alloc_get(Direction::Out, ep_num)
-                            .map_or(0, |a| usize::from(a.max_packet_size));
-                        let rem = r.doeptsiz(ep_num).read().xfrsiz() as usize;
-                        // SAFETY: `State::mutex` is held.
-                        let handled = state.mutex.lock(|| {
-                            let xfer = unsafe { &mut *ep.out_xfer.get() };
-                            if let Some(xfer) = xfer.as_mut() {
-                                xfer.len = xfer.cap.saturating_sub(rem);
-                                xfer.ended = true;
-                                xfer.done = true;
-                                true
-                            } else {
-                                false
-                            }
-                        });
-                        if !handled {
-                            let len = ep_mps.saturating_sub(rem);
-                            if ep.out_size.load(Ordering::Acquire) == EP_OUT_BUFFER_EMPTY {
-                                ep.out_size.store(len as u16, Ordering::Release);
-                            } else {
-                                error!("ep_out buffer overflow index={}", ep_num);
-                            }
-                        }
-                    }
-                } else if ep_ints.stup() {
+                if ep_ints.stup() {
                     state.cp_state.setup_ready.store(true, Ordering::Release);
                 }
                 state.ep_states[ep_num].out_waker.wake();
@@ -390,237 +292,6 @@ fn read_fifo(r: Otg, buf: &mut [u8]) {
     let rem = chunks.into_remainder();
     if !rem.is_empty() {
         rem.copy_from_slice(&r.fifo(0).read().0.to_ne_bytes()[..rem.len()]);
-    }
-}
-
-mod sealed {
-    use super::{
-        AtomicBool, AtomicU8, AtomicU32, AtomicWaker, Endpoint, EndpointDisabledError, EndpointError, In, Out,
-        SharedRawMutex,
-    };
-
-    #[derive(Clone, Copy)]
-    pub struct InternalDmaEndpointData<'d> {
-        pub dma_active: &'d AtomicBool,
-        pub dma_dummy: &'d AtomicU32,
-        pub unaligned_in_dma_buffer: Option<&'d [AtomicU32]>,
-        pub unaligned_in_dma_busy: &'d AtomicU8,
-        pub unaligned_in_dma_waker: &'d AtomicWaker,
-    }
-
-    pub trait DmaMode {
-        const ENABLED: bool;
-        type EndpointData<'d>: Copy;
-
-        fn make_endpoint_data<'d>(
-            dma_active: &'d AtomicBool,
-            dma_dummy: &'d AtomicU32,
-            unaligned_in_dma_buffer: Option<&'d [AtomicU32]>,
-            unaligned_in_dma_busy: &'d AtomicU8,
-            unaligned_in_dma_waker: &'d AtomicWaker,
-        ) -> Self::EndpointData<'d>;
-
-        fn dma_active<'d>(data: &Self::EndpointData<'d>) -> bool;
-
-        fn internal_data<'d>(data: Self::EndpointData<'d>) -> InternalDmaEndpointData<'d>;
-
-        async fn read_rest<M: SharedRawMutex, D: super::DmaMode>(
-            ep: &mut Endpoint<'_, Out, M, D>,
-            buf: &mut [u8],
-            n: &mut usize,
-            ended: &mut bool,
-        ) -> Result<(), EndpointError>;
-
-        async fn write_non_iso_transfer<M: SharedRawMutex, D: super::DmaMode>(
-            ep: &mut Endpoint<'_, In, M, D>,
-            buf: &[u8],
-            needs_zlp: bool,
-        ) -> Result<(), EndpointDisabledError>;
-
-        async fn write_iso_packet<M: SharedRawMutex, D: super::DmaMode>(
-            ep: &mut Endpoint<'_, In, M, D>,
-            packet: &[u8],
-        ) -> Result<(), EndpointDisabledError>;
-
-        async fn write_packet_inner<M: SharedRawMutex, D: super::DmaMode>(
-            ep: &mut Endpoint<'_, In, M, D>,
-            buf: &[u8],
-        ) -> Result<(), EndpointDisabledError>;
-    }
-}
-
-/// Compile-time transfer mode for Synopsys OTG device drivers.
-#[allow(private_bounds)]
-pub trait DmaMode: sealed::DmaMode {}
-
-/// CPU FIFO (PIO) transfer mode without internal buffer DMA code paths.
-pub enum Pio {}
-
-/// Internal buffer DMA transfer mode (with runtime `Config::dma` and hardware checks).
-pub enum InternalDma {}
-
-impl DmaMode for Pio {}
-impl DmaMode for InternalDma {}
-
-impl sealed::DmaMode for Pio {
-    const ENABLED: bool = false;
-    type EndpointData<'d> = ();
-
-    #[inline(always)]
-    fn make_endpoint_data<'d>(
-        _dma_active: &'d AtomicBool,
-        _dma_dummy: &'d AtomicU32,
-        _unaligned_in_dma_buffer: Option<&'d [AtomicU32]>,
-        _unaligned_in_dma_busy: &'d AtomicU8,
-        _unaligned_in_dma_waker: &'d AtomicWaker,
-    ) {
-    }
-
-    #[inline(always)]
-    fn dma_active<'d>(_data: &()) -> bool {
-        false
-    }
-
-    fn internal_data<'d>(_data: ()) -> sealed::InternalDmaEndpointData<'d> {
-        unreachable!()
-    }
-
-    #[inline(always)]
-    async fn read_rest<M: SharedRawMutex, D: DmaMode>(
-        ep: &mut Endpoint<'_, Out, M, D>,
-        buf: &mut [u8],
-        n: &mut usize,
-        ended: &mut bool,
-    ) -> Result<(), EndpointError> {
-        ep.read_packets_loop(buf, n, ended).await
-    }
-
-    #[inline(always)]
-    async fn write_non_iso_transfer<M: SharedRawMutex, D: DmaMode>(
-        ep: &mut Endpoint<'_, In, M, D>,
-        buf: &[u8],
-        needs_zlp: bool,
-    ) -> Result<(), EndpointDisabledError> {
-        let max_packet_size = usize::from(ep.info.max_packet_size);
-        ep.write_non_iso_pio(buf).await?;
-        if needs_zlp && buf.len().is_multiple_of(max_packet_size) {
-            ep.write_packet_pio(&[]).await?;
-        }
-        Ok(())
-    }
-
-    #[inline(always)]
-    async fn write_iso_packet<M: SharedRawMutex, D: DmaMode>(
-        ep: &mut Endpoint<'_, In, M, D>,
-        packet: &[u8],
-    ) -> Result<(), EndpointDisabledError> {
-        ep.write_iso_packet_pio(packet).await
-    }
-
-    #[inline(always)]
-    async fn write_packet_inner<M: SharedRawMutex, D: DmaMode>(
-        ep: &mut Endpoint<'_, In, M, D>,
-        buf: &[u8],
-    ) -> Result<(), EndpointDisabledError> {
-        ep.write_packet_pio(buf).await
-    }
-}
-
-impl sealed::DmaMode for InternalDma {
-    const ENABLED: bool = true;
-    type EndpointData<'d> = sealed::InternalDmaEndpointData<'d>;
-
-    fn make_endpoint_data<'d>(
-        dma_active: &'d AtomicBool,
-        dma_dummy: &'d AtomicU32,
-        unaligned_in_dma_buffer: Option<&'d [AtomicU32]>,
-        unaligned_in_dma_busy: &'d AtomicU8,
-        unaligned_in_dma_waker: &'d AtomicWaker,
-    ) -> Self::EndpointData<'d> {
-        sealed::InternalDmaEndpointData {
-            dma_active,
-            dma_dummy,
-            unaligned_in_dma_buffer,
-            unaligned_in_dma_busy,
-            unaligned_in_dma_waker,
-        }
-    }
-
-    #[inline(always)]
-    fn dma_active<'d>(data: &Self::EndpointData<'d>) -> bool {
-        data.dma_active.load(Ordering::Acquire)
-    }
-
-    fn internal_data<'d>(data: Self::EndpointData<'d>) -> sealed::InternalDmaEndpointData<'d> {
-        data
-    }
-
-    async fn read_rest<M: SharedRawMutex, D: DmaMode>(
-        ep: &mut Endpoint<'_, Out, M, D>,
-        buf: &mut [u8],
-        n: &mut usize,
-        ended: &mut bool,
-    ) -> Result<(), EndpointError> {
-        let max_packet_size = usize::from(ep.info.max_packet_size);
-        let dma_unaligned = ep.dma_active() && !(buf.as_ptr() as usize + *n).is_multiple_of(4);
-        if dma_unaligned {
-            while !*ended && buf.len() - *n >= max_packet_size {
-                ep.arm_out(1);
-                let received = ep.read_packet_inner(&mut buf[*n..]).await?;
-                *ended = received < max_packet_size;
-                *n += received;
-            }
-            Ok(())
-        } else {
-            ep.read_packets_loop(buf, n, ended).await
-        }
-    }
-
-    async fn write_non_iso_transfer<M: SharedRawMutex, D: DmaMode>(
-        ep: &mut Endpoint<'_, In, M, D>,
-        buf: &[u8],
-        needs_zlp: bool,
-    ) -> Result<(), EndpointDisabledError> {
-        let max_packet_size = usize::from(ep.info.max_packet_size);
-        if ep.dma_active() {
-            ep.write_non_iso_dma(buf).await?;
-        } else {
-            ep.write_non_iso_pio(buf).await?;
-        }
-        if needs_zlp && buf.len().is_multiple_of(max_packet_size) {
-            Self::write_packet_inner(ep, &[]).await?;
-        }
-        Ok(())
-    }
-
-    async fn write_iso_packet<M: SharedRawMutex, D: DmaMode>(
-        ep: &mut Endpoint<'_, In, M, D>,
-        packet: &[u8],
-    ) -> Result<(), EndpointDisabledError> {
-        if ep.dma_active() {
-            ep.write_iso_packet_dma(packet).await
-        } else {
-            ep.write_iso_packet_pio(packet).await
-        }
-    }
-
-    async fn write_packet_inner<M: SharedRawMutex, D: DmaMode>(
-        ep: &mut Endpoint<'_, In, M, D>,
-        buf: &[u8],
-    ) -> Result<(), EndpointDisabledError> {
-        if ep.dma_active() {
-            trace!("write_packet ep={:?} data={:?}", ep.info.addr, Bytes(buf));
-            ep.wait_in_idle().await?;
-            assert!(buf.is_empty(), "write_packet_inner only handles ZLP in DMA mode");
-            let dma_dummy = D::internal_data(ep.dma).dma_dummy;
-            ep.mutex.lock(|| {
-                ep.start_in_dma(dma_dummy.as_ptr() as u32, 0);
-            });
-            trace!("write_packet done ep={:?}", ep.info.addr);
-            Ok(())
-        } else {
-            ep.write_packet_pio(buf).await
-        }
     }
 }
 
@@ -766,56 +437,37 @@ struct EndpointData {
     tx_fifo: u8,
 }
 
-struct StateStorageFields {
-    dma_active: AtomicBool,
-    dma_dummy: AtomicU32,
-    unaligned_in_dma_busy: AtomicU8,
-    unaligned_in_dma_waker: AtomicWaker,
-}
-
-/// Type-erased borrow of [`StateStorage`] passed to [`OtgInstance`], [`Driver`](crate::Driver), [`Bus`](crate::Bus),
+/// Type-erased borrow of [`State`] passed to [`OtgInstance`], [`Driver`](crate::Driver), [`Bus`](crate::Bus),
 /// and [`on_interrupt`].
 ///
-/// Build from [`StateStorage::as_state`].
-pub struct State<'d, M = CriticalSectionRawMutex, D: DmaMode = Pio>
+/// Build from [`State::as_state`].
+pub struct State<'d, M = CriticalSectionRawMutex>
 where
     M: SharedRawMutex,
 {
     cp_state: &'d ControlPipeSetupState,
     ep_states: &'d [EpState],
     bus_waker: &'d AtomicWaker,
-    dma_active: &'d AtomicBool,
-    dma_dummy: &'d AtomicU32,
-    unaligned_in_dma_busy: &'d AtomicU8,
-    unaligned_in_dma_waker: &'d AtomicWaker,
     mutex: M,
-    _dma: PhantomData<fn() -> D>,
 }
 
-impl<'d, M, D> Clone for State<'d, M, D>
+impl<'d, M> Clone for State<'d, M>
 where
     M: SharedRawMutex,
-    D: DmaMode,
 {
     fn clone(&self) -> Self {
         Self {
             cp_state: self.cp_state,
             ep_states: self.ep_states,
             bus_waker: self.bus_waker,
-            dma_active: self.dma_active,
-            dma_dummy: self.dma_dummy,
-            unaligned_in_dma_busy: self.unaligned_in_dma_busy,
-            unaligned_in_dma_waker: self.unaligned_in_dma_waker,
             mutex: self.mutex.share(),
-            _dma: PhantomData,
         }
     }
 }
 
-impl<M, D> State<'_, M, D>
+impl<M> State<'_, M>
 where
     M: SharedRawMutex,
-    D: DmaMode,
 {
     /// Returns the number of device endpoints supported by this state.
     pub fn endpoint_count(&self) -> usize {
@@ -838,10 +490,9 @@ where
     }
 }
 
-impl<'d, M, D> State<'d, M, D>
+impl<'d, M> State<'d, M>
 where
     M: SharedRawMutex,
-    D: DmaMode,
 {
     pub(crate) fn ep_alloc_get(&self, dir: Direction, index: usize) -> Option<&EndpointData> {
         self.ep_states[index].alloc(dir)
@@ -909,22 +560,19 @@ where
 }
 
 /// Storage object for USB OTG driver state.
-pub struct StateStorage<const EP_COUNT: usize, M = CriticalSectionRawMutex, D: DmaMode = Pio>
+pub struct StateStorage<const EP_COUNT: usize, M = CriticalSectionRawMutex>
 where
     M: SharedRawMutex,
 {
     cp_state: ControlPipeSetupState,
     ep_states: [EpState; EP_COUNT],
     bus_waker: AtomicWaker,
-    dma: StateStorageFields,
     mutex: M,
-    _dma: PhantomData<fn() -> D>,
 }
 
-impl<const EP_COUNT: usize, M, D> StateStorage<EP_COUNT, M, D>
+impl<const EP_COUNT: usize, M> StateStorage<EP_COUNT, M>
 where
     M: SharedRawMutex,
-    D: DmaMode,
 {
     /// Create a new StateStorage.
     pub const fn new(mutex: M) -> Self {
@@ -952,29 +600,17 @@ where
                 }
             }; EP_COUNT],
             bus_waker: AtomicWaker::new(),
-            dma: StateStorageFields {
-                dma_active: AtomicBool::new(false),
-                dma_dummy: AtomicU32::new(0),
-                unaligned_in_dma_busy: AtomicU8::new(0),
-                unaligned_in_dma_waker: AtomicWaker::new(),
-            },
             mutex,
-            _dma: PhantomData,
         }
     }
 
     /// Borrow this [`StateStorage`] as a [`State`] for [`OtgInstance`] and the Synopsys [`Driver`](crate::Driver).
-    pub fn as_state(&self) -> State<'_, M, D> {
+    pub fn as_state(&self) -> State<'_, M> {
         State {
             cp_state: &self.cp_state,
             ep_states: self.ep_states.as_slice(),
             bus_waker: &self.bus_waker,
-            dma_active: &self.dma.dma_active,
-            dma_dummy: &self.dma.dma_dummy,
-            unaligned_in_dma_busy: &self.dma.unaligned_in_dma_busy,
-            unaligned_in_dma_waker: &self.dma.unaligned_in_dma_waker,
             mutex: self.mutex.share(),
-            _dma: PhantomData,
         }
     }
 }
@@ -1016,10 +652,6 @@ pub struct Config {
     /// enumerates in FS mode. Some USB Link IP like those in the STM32H7 series support adding this delay to work with
     /// the affected PHYs.
     pub xcvrdly: bool,
-
-    /// Enable the core's internal buffer DMA engine in device mode when [`InternalDma`] is
-    /// selected on [`OtgInstance`] / [`StateStorage`] and supported by the hardware (`GHWCFG2.ARCHITECTURE == 2`).
-    pub dma: bool,
 }
 
 impl Default for Config {
@@ -1028,7 +660,6 @@ impl Default for Config {
             vbus_detection: false,
             vbus_valid_override: false,
             xcvrdly: false,
-            dma: true,
         }
     }
 }
@@ -1062,20 +693,19 @@ pub(crate) fn valid_max_packet_size(ep_type: EndpointType, max_packet_size: u16,
 }
 
 /// USB OTG driver.
-pub struct Driver<'d, M = CriticalSectionRawMutex, D: DmaMode = Pio>
+pub struct Driver<'d, M = CriticalSectionRawMutex>
 where
     M: SharedRawMutex,
 {
     config: Config,
     ep_out_buffer: &'d mut [u8],
     ep_out_buffer_offset: usize,
-    instance: OtgInstance<'d, M, D>,
+    instance: OtgInstance<'d, M>,
 }
 
-impl<'d, M, D> Driver<'d, M, D>
+impl<'d, M> Driver<'d, M>
 where
     M: SharedRawMutex,
-    D: DmaMode,
 {
     /// Initializes the USB OTG peripheral.
     ///
@@ -1088,7 +718,7 @@ where
     /// Endpoint allocation will fail if it is too small.
     /// * `instance` - The USB OTG peripheral instance and its configuration.
     /// * `config` - The USB driver configuration.
-    pub fn new(ep_out_buffer: &'d mut [u8], instance: OtgInstance<'d, M, D>, config: Config) -> Self {
+    pub fn new(ep_out_buffer: &'d mut [u8], instance: OtgInstance<'d, M>, config: Config) -> Self {
         instance.state.reset();
         Self {
             config,
@@ -1105,48 +735,33 @@ where
     }
 
     /// Creates an [`Endpoint`] with the given parameters.
-    fn alloc_endpoint<DIR: Dir>(
+    fn alloc_endpoint<D: Dir>(
         &mut self,
         ep_type: EndpointType,
         ep_addr: Option<EndpointAddress>,
         max_packet_size: u16,
         interval: EndpointInterval,
-    ) -> Result<Endpoint<'d, DIR, M, D>, EndpointAllocError> {
+    ) -> Result<Endpoint<'d, D, M>, EndpointAllocError> {
         trace!(
             "allocating type={:?} mps={:?} interval={:?}, dir={:?}",
             ep_type,
             max_packet_size,
             interval,
-            DIR::dir()
+            D::dir()
         );
 
         if !valid_max_packet_size(ep_type, max_packet_size, self.instance.phy_type.high_speed()) {
             return Err(EndpointAllocError);
         }
 
-        let dma_enabled = D::ENABLED && self.config.dma;
-        let needed_out_len = if ep_type == EndpointType::Control && dma_enabled {
-            usize::from(max_packet_size) + 24
-        } else {
-            usize::from(max_packet_size)
-        };
-        let out_buf_start = if DIR::dir() == Direction::Out {
-            let align_pad = if dma_enabled {
-                self.ep_out_buffer[self.ep_out_buffer_offset..].as_ptr().align_offset(4)
-            } else {
-                0
-            };
-            let start = self.ep_out_buffer_offset + align_pad;
-            if start + needed_out_len > self.ep_out_buffer.len() {
+        if D::dir() == Direction::Out {
+            if self.ep_out_buffer_offset + max_packet_size as usize > self.ep_out_buffer.len() {
                 error!("Not enough endpoint out buffer capacity");
                 return Err(EndpointAllocError);
             }
-            start
-        } else {
-            0
         };
 
-        let fifo_size_words = match DIR::dir() {
+        let fifo_size_words = match D::dir() {
             Direction::Out => (max_packet_size + 3) / 4,
             // Hardware enforces a minimum dedicated TX FIFO size (`INEPTXFD`).
             Direction::In => u16::max((max_packet_size + 3) / 4, self.instance.tx_fifo_min_words),
@@ -1157,7 +772,7 @@ where
             return Err(EndpointAllocError);
         }
 
-        let dir = DIR::dir();
+        let dir = D::dir();
         let st = &self.instance.state;
         let endpoint_count = st.endpoint_count();
         let tx_fifo_count = self.instance.tx_fifo_count;
@@ -1223,12 +838,12 @@ where
         trace!("  index={}", index);
 
         let ep_state = &self.instance.state.ep_states[index];
-        if DIR::dir() == Direction::Out {
+        if D::dir() == Direction::Out {
             // Buffer capacity check was done above, now allocation cannot fail
             unsafe {
-                *ep_state.out_buffer.get() = self.ep_out_buffer.as_mut_ptr().add(out_buf_start);
+                *ep_state.out_buffer.get() = self.ep_out_buffer.as_mut_ptr().offset(self.ep_out_buffer_offset as _);
             }
-            self.ep_out_buffer_offset = out_buf_start + needed_out_len;
+            self.ep_out_buffer_offset += max_packet_size as usize;
         }
 
         Ok(Endpoint {
@@ -1236,15 +851,8 @@ where
             regs: self.instance.regs,
             mutex: self.instance.state.mutex.share(),
             state: ep_state,
-            dma: D::make_endpoint_data(
-                st.dma_active,
-                st.dma_dummy,
-                self.instance.unaligned_in_dma_buffer,
-                st.unaligned_in_dma_busy,
-                st.unaligned_in_dma_waker,
-            ),
             info: EndpointInfo::new(
-                EndpointAddress::from_parts(index, DIR::dir()),
+                EndpointAddress::from_parts(index, D::dir()),
                 ep_type,
                 max_packet_size,
                 interval,
@@ -1253,14 +861,13 @@ where
     }
 }
 
-impl<'d, M, D> embassy_usb_driver::Driver<'d> for Driver<'d, M, D>
+impl<'d, M> embassy_usb_driver::Driver<'d> for Driver<'d, M>
 where
     M: SharedRawMutex + 'd,
-    D: DmaMode + 'd,
 {
-    type EndpointOut = Endpoint<'d, Out, M, D>;
-    type EndpointIn = Endpoint<'d, In, M, D>;
-    type Bus = Bus<'d, M, D>;
+    type EndpointOut = Endpoint<'d, Out, M>;
+    type EndpointIn = Endpoint<'d, In, M>;
+    type Bus = Bus<'d, M>;
 
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, EndpointAllocError> {
         self.alloc_endpoint(config.ep_type, config.addr, config.max_packet_size, config.interval)
@@ -1531,20 +1138,19 @@ fn is_endpoint_stalled(regs: Otg, index: usize, dir: Direction) -> bool {
 }
 
 /// USB bus.
-pub struct Bus<'d, M = CriticalSectionRawMutex, D: DmaMode = Pio>
+pub struct Bus<'d, M = CriticalSectionRawMutex>
 where
     M: SharedRawMutex,
 {
     config: Config,
-    instance: OtgInstance<'d, M, D>,
+    instance: OtgInstance<'d, M>,
     inited: bool,
-    control: ControlPipe<'d, M, D>,
+    control: ControlPipe<'d, M>,
 }
 
-impl<'d, M, D> Bus<'d, M, D>
+impl<'d, M> Bus<'d, M>
 where
     M: SharedRawMutex,
-    D: DmaMode,
 {
     /// Checks for bus events, without a pending SETUP packet.
     fn poll_bus(&mut self, cx: &mut Context<'_>) -> Poll<Event> {
@@ -1660,7 +1266,6 @@ where
     }
 
     fn restore_irqs(&mut self) {
-        let dma_active = self.instance.state.dma_active.load(Ordering::Acquire);
         self.instance.regs.gintmsk().write(|w| {
             w.set_usbrst(true);
             w.set_enumdnem(true);
@@ -1668,7 +1273,7 @@ where
             w.set_wuim(true);
             w.set_iepint(true);
             w.set_oepint(true);
-            w.set_rxflvlm(!dma_active);
+            w.set_rxflvlm(true);
             w.set_srqim(true);
             w.set_otgint(true);
             w.set_iisoixfrm(true);
@@ -1845,8 +1450,6 @@ where
     fn init(&mut self) {
         let r = self.instance.regs;
         let phy_type = self.instance.phy_type;
-        let dma_active = D::ENABLED && self.config.dma && r.hwcfg2().read().architecture() == 2;
-        self.instance.state.dma_active.store(dma_active, Ordering::Release);
 
         self.set_clock_gating(false);
 
@@ -1862,30 +1465,23 @@ where
             }
         });
 
-        // Unmask transfer complete EP interrupt (and AHB error in DMA mode)
+        // Unmask transfer complete EP interrupt
         r.diepmsk().write(|w| {
             w.set_xfrcm(true);
-            w.set_ahberrm(dma_active);
         });
 
-        // Unmask SETUP received EP interrupt (plus XFRC and AHB error in DMA mode)
+        // Unmask SETUP received EP interrupt
         r.doepmsk().write(|w| {
             w.set_stupm(true);
-            w.set_xfrcm(dma_active);
-            w.set_ahberrm(dma_active);
         });
 
         // Unmask and clear core interrupts
         self.restore_irqs();
         r.gintsts().write_value(regs::Gintsts(0xFFFF_FFFF));
 
-        // Unmask global interrupt (and enable internal DMA when active)
+        // Unmask global interrupt
         r.gahbcfg().write(|w| {
             w.set_gint(true); // unmask global interrupt
-            if dma_active {
-                w.set_hbstlen(0b0011); // INCR4
-                w.set_dmaen(true);
-            }
         });
 
         // Connect
@@ -1902,12 +1498,6 @@ where
         // handler COULD interrupt us here and do FIFO operations, so ensure
         // the interrupt does not occur.
         st.mutex.lock(|| {
-            let hw_fifo_depth_words = ((regs.hwcfg3().read() >> 16) & 0xffff) as u16;
-            let fifo_depth_words = if hw_fifo_depth_words > 0 {
-                min(self.instance.fifo_depth_words, hw_fifo_depth_words)
-            } else {
-                self.instance.fifo_depth_words
-            };
             let rx_fifo_size_words = self.instance.extra_rx_fifo_words + st.ep_fifo_size_out();
             trace!("configuring rx fifo size={}", rx_fifo_size_words);
 
@@ -1920,7 +1510,7 @@ where
                 .filter_map(|i| st.ep_alloc_get(Direction::In, i))
                 .filter(|ep| is_bulk_in(ep))
                 .count() as u16;
-            let spare_words = fifo_depth_words.saturating_sub(rx_fifo_size_words + st.ep_fifo_size_in());
+            let spare_words = self.instance.fifo_depth_words - rx_fifo_size_words - st.ep_fifo_size_in();
 
             // Configure TX (USB in direction) fifo size for each endpoint
             let mut fifo_top = rx_fifo_size_words;
@@ -1953,7 +1543,7 @@ where
             }
 
             assert!(
-                fifo_top <= fifo_depth_words,
+                fifo_top <= self.instance.fifo_depth_words,
                 "FIFO allocations exceeded maximum capacity"
             );
 
@@ -2009,7 +1599,6 @@ where
         }
 
         // Configure OUT endpoints
-        let dma_active = D::ENABLED && st.dma_active.load(Ordering::Acquire);
         for index in 0..st.endpoint_count() {
             if let Some(ep) = st.ep_alloc_get(Direction::Out, index) {
                 st.mutex.lock(|| {
@@ -2022,11 +1611,6 @@ where
                             w.set_sd0pid_sevnfrm(true);
                         }
                     });
-
-                    if dma_active {
-                        let buf = unsafe { *st.ep_states[index].out_buffer.get() };
-                        regs.doepdma(index).write_value(buf as u32);
-                    }
 
                     regs.doeptsiz(index).modify(|w| {
                         w.set_xfrsiz(ep.max_packet_size as _);
@@ -2121,10 +1705,9 @@ where
     }
 }
 
-impl<'d, M, D> embassy_usb_driver::Bus for Bus<'d, M, D>
+impl<'d, M> embassy_usb_driver::Bus for Bus<'d, M>
 where
     M: SharedRawMutex,
-    D: DmaMode,
 {
     async fn poll(&mut self) -> Event {
         poll_fn(|cx| match self.poll_bus(cx) {
@@ -2229,10 +1812,6 @@ where
                     // Without this, the endpoint stays idle after reconnect and silently drops data.
                     if enabled && ep_addr.index() != 0 {
                         if let Some(ep) = st.ep_alloc_get(Direction::Out, ep_addr.index()) {
-                            if D::ENABLED && st.dma_active.load(Ordering::Acquire) {
-                                let buf = unsafe { *st.ep_states[ep_addr.index()].out_buffer.get() };
-                                regs.doepdma(ep_addr.index()).write_value(buf as u32);
-                            }
                             regs.doeptsiz(ep_addr.index()).modify(|w| {
                                 w.set_xfrsiz(ep.max_packet_size as _);
                                 w.set_pktcnt(1);
@@ -2363,7 +1942,7 @@ impl Dir for Out {
 }
 
 /// USB endpoint.
-pub struct Endpoint<'d, D, M = CriticalSectionRawMutex, DMA: DmaMode = Pio>
+pub struct Endpoint<'d, D, M = CriticalSectionRawMutex>
 where
     M: SharedRawMutex,
 {
@@ -2371,25 +1950,12 @@ where
     regs: Otg,
     info: EndpointInfo,
     state: &'d EpState,
-    dma: DMA::EndpointData<'d>,
     mutex: M,
 }
 
-impl<'d, D, M, DMA> Endpoint<'d, D, M, DMA>
+impl<'d, M> embassy_usb_driver::Endpoint for Endpoint<'d, In, M>
 where
     M: SharedRawMutex,
-    DMA: DmaMode,
-{
-    #[inline(always)]
-    fn dma_active(&self) -> bool {
-        DMA::dma_active(&self.dma)
-    }
-}
-
-impl<'d, M, DMA> embassy_usb_driver::Endpoint for Endpoint<'d, In, M, DMA>
-where
-    M: SharedRawMutex,
-    DMA: DmaMode,
 {
     fn info(&self) -> EndpointInfo {
         self.info
@@ -2428,10 +1994,9 @@ where
     }
 }
 
-impl<'d, M, DMA> embassy_usb_driver::Endpoint for Endpoint<'d, Out, M, DMA>
+impl<'d, M> embassy_usb_driver::Endpoint for Endpoint<'d, Out, M>
 where
     M: SharedRawMutex,
-    DMA: DmaMode,
 {
     fn info(&self) -> EndpointInfo {
         self.info
@@ -2470,10 +2035,9 @@ where
     }
 }
 
-impl<'d, D, M, DMA> Endpoint<'d, D, M, DMA>
+impl<'d, D, M> Endpoint<'d, D, M>
 where
     M: SharedRawMutex,
-    DMA: DmaMode,
 {
     /// Returns the largest transfer, in whole max-size packets, that the core can do at once.
     fn max_transfer_len(&self) -> usize {
@@ -2498,10 +2062,9 @@ where
     }
 }
 
-impl<'d, M, DMA> Endpoint<'d, Out, M, DMA>
+impl<'d, M> Endpoint<'d, Out, M>
 where
     M: SharedRawMutex,
-    DMA: DmaMode,
 {
     /// Waits for a packet and reads it from `out_buffer`. The endpoint is idle afterwards.
     async fn read_packet_inner(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
@@ -2542,17 +2105,6 @@ where
     fn arm_out(&self, packets: u16) {
         let index = self.info.addr.index();
         self.mutex.lock(|| {
-            if self.dma_active() {
-                // SAFETY: `State::mutex` is held; `out_xfer` points to `buf` during multi-packet DMA,
-                // otherwise DMA uses the aligned `out_buffer`.
-                let dma_addr = unsafe {
-                    (*self.state.out_xfer.get())
-                        .as_ref()
-                        .map_or(*self.state.out_buffer.get() as u32, |xfer| xfer.buf as u32)
-                };
-                self.regs.doepdma(index).write_value(dma_addr);
-            }
-
             self.regs.doeptsiz(index).modify(|w| {
                 w.set_xfrsiz(u32::from(self.info.max_packet_size) * u32::from(packets));
                 w.set_pktcnt(packets);
@@ -2620,29 +2172,13 @@ where
         })
         .await
     }
-
-    async fn read_packets_loop(
-        &mut self,
-        buf: &mut [u8],
-        n: &mut usize,
-        ended: &mut bool,
-    ) -> Result<(), EndpointError> {
-        let max_packet_size = usize::from(self.info.max_packet_size);
-        while !*ended && buf.len() - *n >= max_packet_size {
-            let len = min(buf.len() - *n, self.max_transfer_len()) / max_packet_size * max_packet_size;
-            let received = self.read_packets(&mut buf[*n..][..len]).await?;
-            *ended = received < len;
-            *n += received;
-        }
-        Ok(())
-    }
 }
 
 /// Stops an unfinished [`OutXfer`] when dropped, so that the interrupt handler no longer writes
 /// to its buffer.
-struct OutXferGuard<'a, 'd, M: SharedRawMutex, DMA: DmaMode>(&'a Endpoint<'d, Out, M, DMA>);
+struct OutXferGuard<'a, 'd, M: SharedRawMutex>(&'a Endpoint<'d, Out, M>);
 
-impl<M: SharedRawMutex, DMA: DmaMode> Drop for OutXferGuard<'_, '_, M, DMA> {
+impl<M: SharedRawMutex> Drop for OutXferGuard<'_, '_, M> {
     fn drop(&mut self) {
         let ep = self.0;
         // SAFETY: `State::mutex` is held.
@@ -2665,10 +2201,9 @@ impl<M: SharedRawMutex, DMA: DmaMode> Drop for OutXferGuard<'_, '_, M, DMA> {
     }
 }
 
-impl<'d, M, DMA> embassy_usb_driver::EndpointOut for Endpoint<'d, Out, M, DMA>
+impl<'d, M> embassy_usb_driver::EndpointOut for Endpoint<'d, Out, M>
 where
     M: SharedRawMutex,
-    DMA: DmaMode,
 {
     async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
         let max_packet_size = usize::from(self.info.max_packet_size);
@@ -2685,10 +2220,11 @@ where
         let mut ended = n < max_packet_size;
 
         // Receive the whole packets that fit in the rest of `buf` as multi-packet transfers.
-        // In DMA mode `DOEPDMA` requires 4-byte alignment; unaligned buffers fall back to
-        // packet-by-packet DMA through the aligned `out_buffer`.
-        if !ended && buf.len() - n >= max_packet_size {
-            DMA::read_rest(self, buf, &mut n, &mut ended).await?;
+        while !ended && buf.len() - n >= max_packet_size {
+            let len = min(buf.len() - n, self.max_transfer_len()) / max_packet_size * max_packet_size;
+            let received = self.read_packets(&mut buf[n..][..len]).await?;
+            ended = received < len;
+            n += received;
         }
         self.arm_out(1);
 
@@ -2701,10 +2237,9 @@ where
     }
 }
 
-impl<'d, M, DMA> Endpoint<'d, In, M, DMA>
+impl<'d, M> Endpoint<'d, In, M>
 where
     M: SharedRawMutex,
-    DMA: DmaMode,
 {
     /// Waits for the previous transfer to complete.
     async fn wait_in_idle(&mut self) -> Result<(), EndpointDisabledError> {
@@ -2785,70 +2320,19 @@ where
         });
     }
 
-    /// Sets `DIEPDMA` and starts a DMA IN transfer of `len` bytes.
+    /// Sends one isochronous IN packet at the host's next poll.
     ///
-    /// Call with [`State::mutex`] held.
-    fn start_in_dma(&self, dma_addr: u32, len: usize) {
-        self.regs.diepdma(self.info.addr.index()).write_value(dma_addr);
-        self.start_in_transfer(len);
-    }
-
-    fn select_unaligned_in_dma_buffer(&self) -> (&'d [AtomicU32], u8) {
-        let bounce = DMA::internal_data(self.dma).unaligned_in_dma_buffer.expect(
-            "embassy-usb-synopsys-otg: unaligned IN transfer requires OtgInstance::unaligned_in_dma_buffer when DMA is enabled",
-        );
-        if bounce.len() > 16 {
-            if self.info.addr.index() == 0 {
-                (&bounce[..16], 1 << 0)
-            } else {
-                (&bounce[16..], 1 << 1)
-            }
-        } else {
-            (bounce, 1 << 1)
-        }
-    }
-
-    async fn acquire_unaligned_in_dma_buffer(
-        &self,
-        bounce: &'d [AtomicU32],
-        mask: u8,
-    ) -> Result<(UnalignedInDmaGuard<'d, M>, *mut u8, usize), EndpointDisabledError> {
-        let dma = DMA::internal_data(self.dma);
-        poll_fn(|cx| {
-            dma.unaligned_in_dma_waker.register(cx.waker());
-            self.state.in_waker.register(cx.waker());
-
-            if !self.state.in_enabled.load(Ordering::Acquire) {
-                return Poll::Ready(Err(EndpointDisabledError));
-            }
-
-            let acquired = self.mutex.lock(|| {
-                let busy = dma.unaligned_in_dma_busy.load(Ordering::Relaxed);
-                if (busy & mask) == 0 {
-                    dma.unaligned_in_dma_busy.store(busy | mask, Ordering::Relaxed);
-                    true
-                } else {
-                    false
-                }
-            });
-
-            if acquired {
-                Poll::Ready(Ok(UnalignedInDmaGuard {
-                    busy: dma.unaligned_in_dma_busy,
-                    waker: dma.unaligned_in_dma_waker,
-                    mutex: self.mutex.share(),
-                    mask,
-                }))
-            } else {
-                Poll::Pending
-            }
-        })
-        .await
-        .map(|guard| (guard, bounce.as_ptr() as *mut u8, core::mem::size_of_val(bounce)))
-    }
-
-    /// Computes `(frame_mask, interval)` for isochronous IN scheduling.
-    fn iso_timing(&self) -> (u16, u16) {
+    /// The core sends an isochronous packet only in a frame of the parity that the even/odd frame
+    /// bit names, and the host polls an endpoint with an interval above one frame in one frame of
+    /// each interval. Once a packet has been collected, that frame is known, and the next packet is
+    /// armed for the next poll. Until then, the packet is armed for the frames of one parity for one
+    /// interval, then for the other parity. [`on_interrupt`] discards a packet that was not
+    /// collected by the last frame it was armed for. A packet the host did not collect in any of
+    /// these tries is dropped.
+    ///
+    /// Returns when the host collected the packet, or when it was dropped.
+    async fn write_iso_packet(&mut self, packet: &[u8]) -> Result<(), EndpointDisabledError> {
+        let index = self.info.addr.index();
         let high_speed = self.regs.dsts().read().enumspd() == vals::Dspd::HIGH_SPEED;
         let mask = frame_mask(high_speed);
         let interval = if high_speed {
@@ -2857,93 +2341,7 @@ where
             self.info.interval.frames()
         }
         .clamp(1, u32::from(mask / 2) + 1) as u16;
-        (mask, interval)
-    }
 
-    /// Arms an isochronous IN packet in the next matching frame, returning `(frame, one_frame)`.
-    fn arm_iso_packet(
-        &self,
-        packet: &[u8],
-        dma_addr: Option<u32>,
-        mask: u16,
-        interval: u16,
-        parities_left: &mut usize,
-        missed_parity: Option<u16>,
-    ) -> Option<(u16, bool)> {
-        let index = self.info.addr.index();
-        // ERRATA: see `write_packet_inner`.
-        self.mutex.lock(|| {
-            let now = self.regs.dsts().read().fnsof();
-            let poll = self.state.iso_in_poll_frame.load(Ordering::Relaxed);
-            let (frame, deadline) = if poll != NO_FRAME {
-                let polls = (now.wrapping_sub(poll) & mask) / interval + 1;
-                let frame = poll.wrapping_add(polls * interval) & mask;
-                (frame, frame)
-            } else if *parities_left > 0 {
-                *parities_left -= 1;
-                let mut frame = now.wrapping_add(1) & mask;
-                if missed_parity == Some(frame & 1) {
-                    frame = frame.wrapping_add(1) & mask;
-                }
-                // The last frame of the same parity in one interval.
-                (frame, frame.wrapping_add((interval - 1) & !1) & mask)
-            } else {
-                trace!("write_iso ep={:?}: not collected, dropped", self.info.addr);
-                return None;
-            };
-
-            self.state.iso_in_missed.store(false, Ordering::Relaxed);
-            self.state.iso_in_deadline.store(deadline, Ordering::Release);
-            if let Some(addr) = dma_addr {
-                self.start_in_dma(addr, packet.len());
-            } else {
-                self.start_in_transfer(packet.len());
-            }
-            self.regs.diepctl(index).modify(|w| {
-                if frame & 1 == 1 {
-                    w.set_soddfrm_sd1pid(true);
-                } else {
-                    w.set_sd0pid_sevnfrm(true);
-                }
-            });
-            if dma_addr.is_none() {
-                self.write_fifo(packet);
-            }
-            Some((frame, frame == deadline))
-        })
-    }
-
-    /// Updates `iso_in_poll_frame` after `wait_in_idle()` finishes; returns `true` if sent.
-    fn finish_iso_packet(&self, frame: u16, one_frame: bool, mask: u16, missed_parity: &mut Option<u16>) -> bool {
-        if !self.state.iso_in_missed.load(Ordering::Acquire) {
-            let poll = if one_frame {
-                frame
-            } else {
-                // The interrupt can run in the frame after the one the host polled in.
-                let done = self.state.in_done_frame.load(Ordering::Acquire);
-                if done & 1 == frame & 1 {
-                    done
-                } else {
-                    done.wrapping_sub(1) & mask
-                }
-            };
-            self.state.iso_in_poll_frame.store(poll, Ordering::Relaxed);
-            return true;
-        }
-
-        // The host did not poll where expected: find its frame again.
-        self.state.iso_in_poll_frame.store(NO_FRAME, Ordering::Relaxed);
-        *missed_parity = Some(frame & 1);
-        false
-    }
-
-    /// Sends one isochronous IN packet at the host's next poll.
-    async fn write_iso_packet(&mut self, packet: &[u8]) -> Result<(), EndpointDisabledError> {
-        DMA::write_iso_packet(self, packet).await
-    }
-
-    async fn write_iso_packet_pio(&mut self, packet: &[u8]) -> Result<(), EndpointDisabledError> {
-        let (mask, interval) = self.iso_timing();
         let mut parities_left = 2;
         let mut missed_parity = None;
         loop {
@@ -2951,68 +2349,66 @@ where
             if !packet.is_empty() {
                 self.wait_fifo_space(packet.len()).await?;
             }
-            let Some((frame, one_frame)) =
-                self.arm_iso_packet(packet, None, mask, interval, &mut parities_left, missed_parity)
-            else {
-                return Ok(());
-            };
-            self.wait_in_idle().await?;
-            if self.finish_iso_packet(frame, one_frame, mask, &mut missed_parity) {
-                return Ok(());
-            }
-        }
-    }
 
-    async fn write_iso_packet_dma(&mut self, packet: &[u8]) -> Result<(), EndpointDisabledError> {
-        let index = self.info.addr.index();
-        let (mask, interval) = self.iso_timing();
-        let mut parities_left = 2;
-        let mut missed_parity = None;
-        loop {
-            self.wait_in_idle().await?;
-            let (_bounce_guard, dma_addr) = if packet.is_empty() {
-                (None, DMA::internal_data(self.dma).dma_dummy.as_ptr() as u32)
-            } else if (packet.as_ptr() as usize).is_multiple_of(4) {
-                (None, packet.as_ptr() as u32)
-            } else {
-                let (bounce, bounce_mask) = self.select_unaligned_in_dma_buffer();
-                let (bounce_guard, bounce_ptr, bounce_cap) =
-                    self.acquire_unaligned_in_dma_buffer(bounce, bounce_mask).await?;
-                assert!(
-                    packet.len() <= bounce_cap,
-                    "embassy-usb-synopsys-otg: unaligned_in_dma_buffer smaller than packet"
-                );
-                unsafe {
-                    core::ptr::copy_nonoverlapping(packet.as_ptr(), bounce_ptr, packet.len());
-                }
-                (Some(bounce_guard), bounce_ptr as u32)
-            };
+            // ERRATA: see `write_packet_inner`.
+            let armed = self.mutex.lock(|| {
+                let now = self.regs.dsts().read().fnsof();
+                let poll = self.state.iso_in_poll_frame.load(Ordering::Relaxed);
+                let (frame, deadline) = if poll != NO_FRAME {
+                    let polls = (now.wrapping_sub(poll) & mask) / interval + 1;
+                    let frame = poll.wrapping_add(polls * interval) & mask;
+                    (frame, frame)
+                } else if parities_left > 0 {
+                    parities_left -= 1;
+                    let mut frame = now.wrapping_add(1) & mask;
+                    if missed_parity == Some(frame & 1) {
+                        frame = frame.wrapping_add(1) & mask;
+                    }
+                    // The last frame of the same parity in one interval.
+                    (frame, frame.wrapping_add((interval - 1) & !1) & mask)
+                } else {
+                    trace!("write_iso ep={:?}: not collected, dropped", self.info.addr);
+                    return None;
+                };
 
-            let Some((frame, one_frame)) = self.arm_iso_packet(
-                packet,
-                Some(dma_addr),
-                mask,
-                interval,
-                &mut parities_left,
-                missed_parity,
-            ) else {
+                self.state.iso_in_missed.store(false, Ordering::Relaxed);
+                self.state.iso_in_deadline.store(deadline, Ordering::Release);
+                self.start_in_transfer(packet.len());
+                self.regs.diepctl(index).modify(|w| {
+                    if frame & 1 == 1 {
+                        w.set_soddfrm_sd1pid(true);
+                    } else {
+                        w.set_sd0pid_sevnfrm(true);
+                    }
+                });
+                self.write_fifo(packet);
+                Some((frame, frame == deadline))
+            });
+            let Some((frame, one_frame)) = armed else {
                 return Ok(());
-            };
-
-            // In DMA mode, abort DIEPDMA before `packet` or `_bounce_guard` is dropped.
-            let mut guard = InXferGuard {
-                regs: self.regs,
-                index,
-                in_waker: &self.state.in_waker,
-                active: true,
             };
 
             // Wait until the host collects it, or the interrupt discards it.
             self.wait_in_idle().await?;
-            guard.active = false;
-            if self.finish_iso_packet(frame, one_frame, mask, &mut missed_parity) {
+            if !self.state.iso_in_missed.load(Ordering::Acquire) {
+                let poll = if one_frame {
+                    frame
+                } else {
+                    // The interrupt can run in the frame after the one the host polled in.
+                    let done = self.state.in_done_frame.load(Ordering::Acquire);
+                    if done & 1 == frame & 1 {
+                        done
+                    } else {
+                        done.wrapping_sub(1) & mask
+                    }
+                };
+                self.state.iso_in_poll_frame.store(poll, Ordering::Relaxed);
                 return Ok(());
             }
+
+            // The host did not poll where expected: find its frame again.
+            self.state.iso_in_poll_frame.store(NO_FRAME, Ordering::Relaxed);
+            missed_parity = Some(frame & 1);
         }
     }
 
@@ -3037,25 +2433,8 @@ where
     }
 }
 
-struct UnalignedInDmaGuard<'a, M: SharedRawMutex> {
-    busy: &'a AtomicU8,
-    waker: &'a AtomicWaker,
-    mutex: M,
-    mask: u8,
-}
-
-impl<M: SharedRawMutex> Drop for UnalignedInDmaGuard<'_, M> {
-    fn drop(&mut self) {
-        self.mutex.lock(|| {
-            let busy = self.busy.load(Ordering::Relaxed);
-            self.busy.store(busy & !self.mask, Ordering::Relaxed);
-        });
-        self.waker.wake();
-    }
-}
-
 /// Aborts an IN transfer that `write_transfer` programmed but did not finish copying into the
-/// transmit FIFO (or that is still reading from user/bounce RAM via DMA).
+/// transmit FIFO.
 ///
 /// The core sends only the bytes that are in the FIFO, and it leaves EPENA set until every
 /// programmed packet has been written. Dropping the future between those writes would otherwise
@@ -3084,10 +2463,9 @@ impl Drop for InXferGuard<'_> {
     }
 }
 
-impl<'d, M, DMA> embassy_usb_driver::EndpointIn for Endpoint<'d, In, M, DMA>
+impl<'d, M> embassy_usb_driver::EndpointIn for Endpoint<'d, In, M>
 where
     M: SharedRawMutex,
-    DMA: DmaMode,
 {
     async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
         if self.info.ep_type == EndpointType::Isochronous {
@@ -3102,10 +2480,9 @@ where
     }
 }
 
-impl<'d, M, DMA> Endpoint<'d, In, M, DMA>
+impl<'d, M> Endpoint<'d, In, M>
 where
     M: SharedRawMutex,
-    DMA: DmaMode,
 {
     /// [`write_transfer`](embassy_usb_driver::EndpointIn::write_transfer) for control, bulk and
     /// interrupt endpoints, which can't overflow.
@@ -3113,60 +2490,9 @@ where
         if buf.is_empty() {
             return self.write_packet_inner(&[]).await;
         }
-        DMA::write_non_iso_transfer(self, buf, needs_zlp).await
-    }
 
-    async fn write_non_iso_dma(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
         let max_packet_size = usize::from(self.info.max_packet_size);
-        let index = self.info.addr.index();
-        for transfer in buf.chunks(self.max_transfer_len()) {
-            trace!("write_transfer dma ep={:?} len={}", self.info.addr, transfer.len());
-            if (transfer.as_ptr() as usize).is_multiple_of(4) {
-                self.wait_in_idle().await?;
-                // Wait for DMA to complete while `transfer` remains borrowed, aborting on drop.
-                let mut guard = InXferGuard {
-                    regs: self.regs,
-                    index,
-                    in_waker: &self.state.in_waker,
-                    active: true,
-                };
-                self.mutex
-                    .lock(|| self.start_in_dma(transfer.as_ptr() as u32, transfer.len()));
-                self.wait_in_idle().await?;
-                guard.active = false;
-            } else {
-                let (bounce, bounce_mask) = self.select_unaligned_in_dma_buffer();
-                let bounce_bytes = core::mem::size_of_val(bounce);
-                assert!(
-                    bounce_bytes >= max_packet_size,
-                    "embassy-usb-synopsys-otg: unaligned_in_dma_buffer smaller than max_packet_size"
-                );
-                let max_chunk = (bounce_bytes / max_packet_size) * max_packet_size;
-                for chunk in transfer.chunks(max_chunk) {
-                    self.wait_in_idle().await?;
-                    let (_bounce_guard, bounce_ptr, _) =
-                        self.acquire_unaligned_in_dma_buffer(bounce, bounce_mask).await?;
-                    unsafe {
-                        core::ptr::copy_nonoverlapping(chunk.as_ptr(), bounce_ptr, chunk.len());
-                    }
-                    // Drop `InXferGuard` before `_bounce_guard` so DMA stops before unlocking bounce.
-                    let mut guard = InXferGuard {
-                        regs: self.regs,
-                        index,
-                        in_waker: &self.state.in_waker,
-                        active: true,
-                    };
-                    self.mutex.lock(|| self.start_in_dma(bounce_ptr as u32, chunk.len()));
-                    self.wait_in_idle().await?;
-                    guard.active = false;
-                }
-            }
-        }
-        Ok(())
-    }
 
-    async fn write_non_iso_pio(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
-        let max_packet_size = usize::from(self.info.max_packet_size);
         // The core sends each packet as soon as it is in the FIFO, so the next packets are written
         // while earlier ones go out.
         for transfer in buf.chunks(self.max_transfer_len()) {
@@ -3190,20 +2516,19 @@ where
             // The core finishes sending what is now in the FIFO and clears EPENA on its own.
             guard.active = false;
         }
+
+        if needs_zlp && buf.len().is_multiple_of(max_packet_size) {
+            self.write_packet_inner(&[]).await?;
+        }
         Ok(())
     }
 }
 
-impl<'d, M, DMA> Endpoint<'d, In, M, DMA>
+impl<'d, M> Endpoint<'d, In, M>
 where
     M: SharedRawMutex,
-    DMA: DmaMode,
 {
     async fn write_packet_inner(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
-        DMA::write_packet_inner(self, buf).await
-    }
-
-    async fn write_packet_pio(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
         trace!("write_packet ep={:?} data={:?}", self.info.addr, Bytes(buf));
 
         self.wait_in_idle().await?;
@@ -3227,24 +2552,23 @@ where
 }
 
 /// The control pipe, which `Bus` drives with its `control_*` methods.
-struct ControlPipe<'d, M = CriticalSectionRawMutex, D: DmaMode = Pio>
+struct ControlPipe<'d, M = CriticalSectionRawMutex>
 where
     M: SharedRawMutex,
 {
     max_packet_size: u16,
     regs: Otg,
     setup_state: &'d ControlPipeSetupState,
-    ep_in: Endpoint<'d, In, M, D>,
-    ep_out: Endpoint<'d, Out, M, D>,
+    ep_in: Endpoint<'d, In, M>,
+    ep_out: Endpoint<'d, Out, M>,
     mutex: M,
     /// Whether VBUS removal is reported as `Event::PowerRemoved`.
     power_events: bool,
 }
 
-impl<'d, M, D> ControlPipe<'d, M, D>
+impl<'d, M> ControlPipe<'d, M>
 where
     M: SharedRawMutex,
-    D: DmaMode,
 {
     fn max_packet_size(&self) -> usize {
         usize::from(self.max_packet_size)
@@ -3261,10 +2585,9 @@ where
 
         // Take the SETUP and arm EP0 OUT for its transfer in one critical section, so that the
         // interrupt handler cannot read a newer SETUP from the RX FIFO in between.
-        let dma_active = self.ep_out.dma_active();
         let data = self.mutex.lock(|| {
             // An entry that the interrupt handler did not read yet can be a newer SETUP.
-            if !dma_active && self.regs.gintsts().read().rxflvl() {
+            if self.regs.gintsts().read().rxflvl() {
                 return None;
             }
 
@@ -3289,10 +2612,6 @@ where
             // that arms EP0 OUT for the first packet of a transfer: the status stage does
             // not arm it again.
             let index = self.ep_out.info.addr.index();
-            if dma_active {
-                let buf = unsafe { *self.ep_out.state.out_buffer.get() };
-                self.regs.doepdma(index).write_value(buf as u32);
-            }
             self.regs.doeptsiz(index).modify(|w| {
                 w.set_rxdpid_stupcnt(3);
                 w.set_pktcnt(1);
@@ -3350,7 +2669,7 @@ where
             self.ep_out.state,
             self.power_events,
         );
-        if let Err(err) = abort_on_new_setup_or_reset(
+        abort_on_new_setup_or_reset(
             regs,
             mutex.share(),
             setup_state,
@@ -3358,26 +2677,7 @@ where
             power_events,
             self.ep_in.write_non_iso_transfer(data, needs_zlp),
         )
-        .await
-        {
-            // In DMA mode `write_non_iso_transfer` waits for IN idle; at High Speed the host's
-            // Status OUT ZLP and the next SETUP can both arrive before this task polls again.
-            if D::ENABLED {
-                let status_zlp = mutex.lock(|| {
-                    if ep0_out.out_size.load(Ordering::Acquire) == 0 {
-                        ep0_out.out_size.store(EP_OUT_BUFFER_EMPTY, Ordering::Release);
-                        true
-                    } else {
-                        false
-                    }
-                });
-                if status_zlp {
-                    trace!("control: complete");
-                    return Ok(());
-                }
-            }
-            return Err(err);
-        }
+        .await?;
 
         // Wait for the status ZLP from the host. Check whether it already arrived before
         // checking `setup_pending`: at High Speed the host can send the status ZLP and the next
@@ -3538,14 +2838,14 @@ fn ep0_mpsiz(max_packet_size: u16) -> u16 {
 }
 
 /// Hardware-dependent USB IP configuration.
-pub struct OtgInstance<'d, M = CriticalSectionRawMutex, D: DmaMode = Pio>
+pub struct OtgInstance<'d, M = CriticalSectionRawMutex>
 where
     M: SharedRawMutex,
 {
     /// The USB peripheral.
     pub regs: Otg,
-    /// Shared driver/interrupt state from [`StateStorage::as_state`].
-    pub state: State<'d, M, D>,
+    /// Shared driver/interrupt state from [`State::as_state`].
+    pub state: State<'d, M>,
     /// FIFO depth in words.
     pub fifo_depth_words: u16,
     /// The PHY type.
@@ -3562,16 +2862,13 @@ where
     /// Gate HCLK while the bus is suspended. Only for high-speed cores that can detect a resume or
     /// a reset with HCLK gated.
     pub hclk_gating: bool,
-    /// Optional 4-byte aligned staging buffer used in DMA mode only when transmitting unaligned IN slices.
-    pub unaligned_in_dma_buffer: Option<&'d [AtomicU32]>,
     /// Function to calculate TRDT value based on some internal clock speed.
     pub calculate_trdt_fn: fn(speed: vals::Dspd) -> u8,
 }
 
-impl<'d, M, D> Clone for OtgInstance<'d, M, D>
+impl<'d, M> Clone for OtgInstance<'d, M>
 where
     M: SharedRawMutex,
-    D: DmaMode,
 {
     fn clone(&self) -> Self {
         Self {
@@ -3583,7 +2880,6 @@ where
             tx_fifo_count: self.tx_fifo_count,
             tx_fifo_min_words: self.tx_fifo_min_words,
             hclk_gating: self.hclk_gating,
-            unaligned_in_dma_buffer: self.unaligned_in_dma_buffer,
             calculate_trdt_fn: self.calculate_trdt_fn,
         }
     }
@@ -3595,9 +2891,7 @@ mod tests {
 
     use super::*;
 
-    fn instance<'d, D: DmaMode>(
-        state: State<'d, CriticalSectionRawMutex, D>,
-    ) -> OtgInstance<'d, CriticalSectionRawMutex, D> {
+    fn instance<'d>(state: State<'d>) -> OtgInstance<'d> {
         OtgInstance {
             regs: unsafe { Otg::from_ptr(core::ptr::null_mut()) },
             state,
@@ -3607,7 +2901,6 @@ mod tests {
             tx_fifo_count: 4,
             tx_fifo_min_words: 16,
             hclk_gating: false,
-            unaligned_in_dma_buffer: None,
             calculate_trdt_fn: |_| 0,
         }
     }
@@ -3741,94 +3034,5 @@ mod tests {
                 ))
                 .is_ok()
         );
-    }
-
-    #[test]
-    fn dma_out_buffers_are_word_aligned_and_reserve_setup_headroom() {
-        assert!(Config::default().dma);
-
-        let storage = StateStorage::<4, CriticalSectionRawMutex, InternalDma>::new(CriticalSectionRawMutex::new());
-        let inst = instance(storage.as_state());
-
-        // Unaligned slice forces alignment padding before EP allocations.
-        let mut buf = [0u8; 256];
-        let mut driver = Driver::new(&mut buf[1..200], inst, Config::default());
-        let ep_bulk = driver
-            .alloc_endpoint_out(&EndpointConfig::new(
-                None,
-                EndpointType::Bulk,
-                64,
-                EndpointInterval::NONE,
-            ))
-            .unwrap();
-        let ep_ctrl = driver
-            .alloc_endpoint::<Out>(EndpointType::Control, None, 64, EndpointInterval::NONE)
-            .unwrap();
-
-        let bulk_ptr = unsafe { *ep_bulk.state.out_buffer.get() } as usize;
-        let ctrl_ptr = unsafe { *ep_ctrl.state.out_buffer.get() } as usize;
-        assert!(bulk_ptr.is_multiple_of(4));
-        assert!(ctrl_ptr.is_multiple_of(4));
-        assert!(ctrl_ptr >= bulk_ptr + 64);
-
-        // EP0 reserves MPS + 24 bytes for back-to-back SETUP packets when DMA is enabled.
-        let mut exact_pio_buf = [0u8; 128];
-        let inst_dma = instance(storage.as_state());
-        let mut driver_dma = Driver::new(&mut exact_pio_buf, inst_dma, Config::default());
-        driver_dma
-            .alloc_endpoint_out(&EndpointConfig::new(
-                None,
-                EndpointType::Bulk,
-                64,
-                EndpointInterval::NONE,
-            ))
-            .unwrap();
-        assert!(
-            driver_dma
-                .alloc_endpoint::<Out>(EndpointType::Control, None, 64, EndpointInterval::NONE)
-                .is_err()
-        );
-
-        let inst_pio = instance(storage.as_state());
-        let mut config_pio = Config::default();
-        config_pio.dma = false;
-        let mut driver_pio = Driver::new(&mut exact_pio_buf, inst_pio, config_pio);
-        driver_pio
-            .alloc_endpoint_out(&EndpointConfig::new(
-                None,
-                EndpointType::Bulk,
-                64,
-                EndpointInterval::NONE,
-            ))
-            .unwrap();
-        assert!(
-            driver_pio
-                .alloc_endpoint::<Out>(EndpointType::Control, None, 64, EndpointInterval::NONE)
-                .is_ok()
-        );
-    }
-
-    #[test]
-    fn otg_v1_dma_register_offsets_and_bits() {
-        let base = 0x4004_0000usize as *mut ();
-        let regs = unsafe { Otg::from_ptr(base) };
-        assert_eq!(regs.diepdma(0).as_ptr() as usize, 0x4004_0914);
-        assert_eq!(regs.diepdma(3).as_ptr() as usize, 0x4004_0974);
-        assert_eq!(regs.doepdma(0).as_ptr() as usize, 0x4004_0b14);
-        assert_eq!(regs.doepdma(3).as_ptr() as usize, 0x4004_0b74);
-
-        assert_eq!(regs::Ghwcfg2(2 << 3).architecture(), 2);
-        assert!(regs::Doepint(1 << 15).stpktrx());
-        assert!(regs::Doepint(1 << 5).stsphsrx());
-        assert!(regs::Doepint(1 << 2).ahberr());
-        assert!(regs::Diepint(1 << 2).ahberr());
-        assert!(regs::Doepmsk(1 << 2).ahberrm());
-        assert!(regs::Diepmsk(1 << 2).ahberrm());
-
-        let mut ahb = regs::Gahbcfg(0);
-        ahb.set_dmaen(true);
-        ahb.set_hbstlen(0b0011);
-        assert!(ahb.dmaen());
-        assert_eq!(ahb.hbstlen(), 0b0011);
     }
 }
