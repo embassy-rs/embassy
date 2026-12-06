@@ -644,7 +644,7 @@ macro_rules! impl_adc_pin {
 
 /// ADC instances that can sample the internal temperature sensor.
 #[cfg(temp_sensor)]
-pub trait TempSenseChannel<T: Instance> {
+pub trait TempSenseInstance<T: Instance> {
     /// Channel of the internal temperature sensor on this ADC.
     ///
     /// No external pin is required, the returned channel can be sampled like any other.
@@ -653,7 +653,7 @@ pub trait TempSenseChannel<T: Instance> {
 
 macro_rules! impl_temp_sense_channel {
     ($inst: ident, $ch: expr) => {
-        impl<'d, M: Mode> TempSenseChannel<crate::peripherals::$inst> for Adc<'d, crate::peripherals::$inst, M> {
+        impl<'d, M: Mode> TempSenseInstance<crate::peripherals::$inst> for Adc<'d, crate::peripherals::$inst, M> {
             fn temp_channel(&self) -> BorrowedAdcChannel<'static, crate::peripherals::$inst> {
                 BorrowedAdcChannel {
                     channel: $ch,

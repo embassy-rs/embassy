@@ -10,7 +10,7 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::adc::{self, Adc, Conversion, TempSenseChannel};
+use embassy_mspm0::adc::{self, Adc, Conversion, TempSenseInstance};
 use embassy_mspm0::factoryregion::read_temp_calibration_constant;
 use embassy_mspm0::{bind_interrupts, peripherals};
 use embassy_time::Timer;
