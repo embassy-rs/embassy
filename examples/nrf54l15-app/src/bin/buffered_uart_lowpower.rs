@@ -24,7 +24,7 @@ bind_interrupts!(struct Irqs {
 async fn main(_spawner: Spawner) {
     let mut p = embassy_nrf::init(Default::default());
     let mut config = uarte::Config::default();
-    config.parity = uarte::Parity::Excluded;
+    config.parity = uarte::Parity::ParityNone;
     config.baudrate = 115_200;
 
     let mut tx_buffer = [0u8; 12];

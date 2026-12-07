@@ -22,7 +22,8 @@ use core::task::Poll;
 use embassy_hal_internal::{Peri, PeripheralType};
 use embassy_sync::waitqueue::AtomicWaker;
 // Re-export SVD variants to allow user to directly set values.
-pub use pac::uarte::vals::ConfigParity as Parity;
+#[cfg(not(feature = "nrf52832"))]
+pub use pac::uarte::vals::ConfigStop as StopBits;
 
 use crate::chip::FORCE_COPY_BUFFER_SIZE;
 use crate::gpio::{self, DISCONNECTED, Flex, OutputDrive, PselBits, convert_drive};
@@ -52,13 +53,75 @@ pub struct Config {
     /// support up to 1 Mbaud. On nRF54L, UARTE00 is clocked at the CPU frequency and supports
     /// up to 4 Mbaud.
     pub baudrate: u32,
+    /// Number of stop bits.
+    #[cfg(not(feature = "nrf52832"))]
+    pub stop_bits: StopBits,
+    /// Number of data bits.
+    #[cfg(feature = "_nrf54l")]
+    pub data_bits: DataBits,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            parity: Parity::Excluded,
+            parity: Parity::ParityNone,
             baudrate: 115_200,
+            #[cfg(not(feature = "nrf52832"))]
+            stop_bits: StopBits::One,
+            #[cfg(feature = "_nrf54l")]
+            data_bits: DataBits::Eight,
+        }
+    }
+}
+
+/// Parity bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Parity {
+    /// No parity.
+    ParityNone,
+    /// Even parity.
+    ParityEven,
+    /// Odd parity.
+    #[cfg(any(
+        feature = "nrf52820",
+        feature = "nrf52833",
+        feature = "_nrf5340",
+        feature = "_nrf54l"
+    ))]
+    ParityOdd,
+}
+
+/// Number of data bits in a frame.
+///
+/// FRAMESIZE's 9-bit mode is not supported: it is the UARTE's address (multidrop) mode, and the
+/// driver's byte buffers can't hold a ninth data bit.
+#[cfg(feature = "_nrf54l")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
+pub enum DataBits {
+    /// 4 data bits.
+    Four,
+    /// 5 data bits.
+    Five,
+    /// 6 data bits.
+    Six,
+    /// 7 data bits.
+    Seven,
+    /// 8 data bits.
+    Eight,
+}
+
+#[cfg(feature = "_nrf54l")]
+impl DataBits {
+    fn framesize(self) -> vals::Framesize {
+        match self {
+            Self::Four => vals::Framesize::_4bit,
+            Self::Five => vals::Framesize::_5bit,
+            Self::Six => vals::Framesize::_6bit,
+            Self::Seven => vals::Framesize::_7bit,
+            Self::Eight => vals::Framesize::_8bit,
         }
     }
 }
@@ -501,9 +564,24 @@ pub(crate) fn configure(
 
     r.config().write(|w| {
         w.set_hwfc(hardware_flow_control);
-        w.set_parity(config.parity);
+        w.set_parity(match config.parity {
+            Parity::ParityNone => vals::ConfigParity::Excluded,
+            _ => vals::ConfigParity::Included,
+        });
+        #[cfg(not(feature = "nrf52832"))]
+        w.set_stop(config.stop_bits);
+        #[cfg(any(
+            feature = "nrf52820",
+            feature = "nrf52833",
+            feature = "_nrf5340",
+            feature = "_nrf54l"
+        ))]
+        w.set_paritytype(match config.parity {
+            Parity::ParityOdd => vals::Paritytype::Odd,
+            _ => vals::Paritytype::Even,
+        });
         #[cfg(feature = "_nrf54l")]
-        w.set_framesize(vals::Framesize::_8bit);
+        w.set_framesize(config.data_bits.framesize());
         #[cfg(feature = "_nrf54l")]
         w.set_frametimeout(true);
     });

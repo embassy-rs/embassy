@@ -17,7 +17,7 @@ use panic_probe as _;
 async fn main(_spawner: Spawner) {
     let mut p = embassy_nrf::init(Default::default());
     let mut config = uarte::Config::default();
-    config.parity = uarte::Parity::Excluded;
+    config.parity = uarte::Parity::ParityNone;
     config.baudrate = 1_000_000;
 
     let mut tx_buffer = [0u8; 500];

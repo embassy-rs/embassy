@@ -26,8 +26,6 @@ use core::task::Poll;
 use embassy_hal_internal::Peri;
 use embassy_hal_internal::atomic_ring_buffer::RingBuffer;
 use pac::uarte::vals;
-// Re-export SVD variants to allow user to directly set values.
-pub use pac::uarte::vals::ConfigParity as Parity;
 
 use crate::gpio::Flex;
 use crate::interrupt::InterruptExt;
