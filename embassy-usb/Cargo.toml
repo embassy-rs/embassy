@@ -17,6 +17,7 @@ build = [
     {target = "thumbv6m-none-eabi", features = ["max-interface-count-1"]},
     {target = "thumbv6m-none-eabi", features = ["max-interface-count-8"]},
     {target = "thumbv6m-none-eabi", features = ["max-handler-count-8"]},
+    {target = "thumbv6m-none-eabi", features = ["high-speed"]},
     {target = "thumbv6m-none-eabi", features = ["superspeed"]},
 ]
 
@@ -51,12 +52,15 @@ test-utils = ["host", "device"]
 ## `host` enables it too.
 embassy-time = ["dep:embassy-time"]
 
-## USB 3.x device support: SuperSpeed / SuperSpeedPlus descriptors and the USB 3.x
-## control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). Full- and high-speed
-## devices don't need it and shouldn't pay for it, so it is off by default.
-## Setting `Config::max_speed` to `Super` or `SuperPlus` without this feature
-## panics in `Builder::new`.
-superspeed = []
+## High-speed (480 Mbit/s) device support: the `UsbDeviceSpeed::High` speed, with the
+## descriptors for both full and high speed, `DEVICE_QUALIFIER` and `OTHER_SPEED_CONFIGURATION`.
+## Off by default, so that full-speed devices don't carry the code.
+high-speed = []
+
+## USB 3.x device support: the `UsbDeviceSpeed::Super` speed, with SuperSpeed descriptors
+## and the USB 3.x control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). Off by default.
+## Enables `high-speed`.
+superspeed = ["high-speed"]
 
 #! ### Logging
 

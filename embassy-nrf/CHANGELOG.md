@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- changed: USB: the `usbhs` driver makes a high-speed device. It needs the `high-speed` feature of embassy-usb; without it `embassy_usb::Builder::new` panics.
 - fixed: clear inherited GPIO wake sources in `init()` so unhandled pins do not block async GPIO PORT interrupts.
 - added: support for nrf54lm20b (`nrf54lm20b-app-s` feature). It shares the nrf54lm20a drivers and additionally has the `AXONS` interrupt.
 

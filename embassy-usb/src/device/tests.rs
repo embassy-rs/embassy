@@ -7,12 +7,16 @@ use embassy_futures::block_on;
 use super::*;
 use crate::control::{OutResponse, Recipient};
 use crate::descriptor::{SynchronizationType, UsageType};
+#[cfg(feature = "high-speed")]
+use crate::device::test_utils::TestBus;
 #[cfg(feature = "superspeed")]
 use crate::device::test_utils::TestEndpoint;
-use crate::device::test_utils::{Response, TestBus, TestDriver};
+use crate::device::test_utils::{Response, TestDriver};
 #[cfg(feature = "superspeed")]
 use crate::driver::EndpointAllocError;
-use crate::driver::{Direction, Endpoint, EndpointConfig, EndpointInterval, Speed};
+#[cfg(feature = "high-speed")]
+use crate::driver::EndpointConfig;
+use crate::driver::{Direction, Endpoint, EndpointInterval, Speed};
 use crate::types::InterfaceNumber;
 
 fn with_device_fullspeed(f: impl FnOnce(&mut UsbDevice<'_, TestDriver>)) {
@@ -28,6 +32,18 @@ fn with_config(config: Config<'_>, f: impl FnOnce(&mut UsbDevice<'_, TestDriver>
     with_config_burst(config, 0, f)
 }
 
+/// The driver speed for a test configuration: tests set `Config::max_speed` to the speed the
+/// driver should support.
+fn driver_speed(config: &Config<'_>) -> Speed {
+    match config.max_speed {
+        UsbDeviceSpeed::Full => Speed::Full,
+        #[cfg(feature = "high-speed")]
+        UsbDeviceSpeed::High => Speed::High,
+        #[cfg(feature = "superspeed")]
+        UsbDeviceSpeed::Super => Speed::Super,
+    }
+}
+
 /// Endpoint options with the given SuperSpeed burst.
 fn burst(max_burst: u8) -> EndpointOptions {
     let mut options = EndpointOptions::new();
@@ -41,7 +57,7 @@ fn with_config_burst(config: Config<'_>, max_burst: u8, f: impl FnOnce(&mut UsbD
     let mut bos_descriptor = [0; 64];
     let mut control_buf = [0; 64];
     let mut builder = Builder::new(
-        TestDriver::default(),
+        TestDriver::new(driver_speed(&config)),
         config,
         &mut config_descriptor,
         &mut bos_descriptor,
@@ -426,10 +442,8 @@ fn get_descriptor_rejects_nonzero_index() {
         ));
     });
 
-    let mut config = Config::new(0x1234, 0x5678);
-    config.max_speed = UsbDeviceSpeed::High;
-    config.max_packet_size_0 = 64;
-    with_config(config, |usb| {
+    #[cfg(feature = "high-speed")]
+    with_config(high_speed(), |usb| {
         configure(usb);
         assert_eq!(
             request(
@@ -542,7 +556,7 @@ fn manufacturer_string_descriptor_with_control_buf(manufacturer: &str, control_b
     let mut config_descriptor = [0; 64];
     let mut bos_descriptor = [0; 64];
     let builder = Builder::new(
-        TestDriver::default(),
+        TestDriver::new(driver_speed(&config)),
         config,
         &mut config_descriptor,
         &mut bos_descriptor,
@@ -1103,35 +1117,58 @@ fn routed_handlers_only_see_their_interfaces() {
     assert_eq!(b_alts.get(), 1);
 }
 
-#[test]
-fn test_endpoint_interval_and_other_speed_config() {
-    let mut config_descriptor = [0; 256];
-    let mut other_speed_config_descriptor = [0; 256];
-    let mut bos_descriptor = [0; 64];
-    let mut control_buf = [0; 64];
-
+/// A high-speed device configuration.
+#[cfg(feature = "high-speed")]
+fn high_speed() -> Config<'static> {
     let mut config = Config::new(0x1234, 0x5678);
     config.max_speed = UsbDeviceSpeed::High;
-    config.max_packet_size_0 = 64;
+    config
+}
 
+/// `wMaxPacketSize` and `bInterval` of the endpoint descriptor of `ep_addr` in `desc`.
+#[cfg(feature = "high-speed")]
+fn endpoint_fields(desc: &[u8], ep_addr: u8) -> (u16, u8) {
+    desc.windows(7)
+        .find(|w| w[0] == 7 && w[1] == descriptor_type::ENDPOINT && w[2] == ep_addr)
+        .map(|w| (u16::from_le_bytes([w[4], w[5]]), w[6]))
+        .expect("endpoint not found")
+}
+
+/// The descriptor `GET_DESCRIPTOR` returns for `dtype`, through the whole control request path.
+#[cfg(feature = "high-speed")]
+fn get_descriptor(usb: &mut UsbDevice<'_, TestDriver>, dtype: u8) -> Option<std::vec::Vec<u8>> {
+    match request(usb, 0x80, Request::GET_DESCRIPTOR, u16::from(dtype) << 8, 0, 255) {
+        Response::Data(data) => Some(data),
+        Response::Rejected => None,
+        other => panic!("unexpected response {:?}", other),
+    }
+}
+
+/// Builds a high-speed device with endpoints whose fields differ at full speed, and some that don't.
+#[cfg(feature = "high-speed")]
+fn with_high_speed_endpoints(f: impl FnOnce(&mut UsbDevice<'_, TestDriver>)) {
+    let mut config_descriptor = [0; 256];
+    let mut bos_descriptor = [0; 64];
+    let mut control_buf = [0; 64];
     let mut builder = Builder::new(
-        TestDriver::default(),
-        config,
+        TestDriver::new(driver_speed(&high_speed())),
+        high_speed(),
         &mut config_descriptor,
         &mut bos_descriptor,
         &mut [],
         &mut control_buf,
     );
-    builder.other_speed_config_descriptor(&mut other_speed_config_descriptor);
 
     let mut function = builder.function(0xff, 0, 0);
     let mut interface = function.interface();
     let mut alt = interface.alt_setting(0xff, 0, 0, None);
 
-    // 1. Interrupt IN endpoint with 4 ms (from_ms(4))
+    // 0x81: interrupt IN, 4 ms.
     alt.endpoint_interrupt_in(Some(0x81.into()), 64, 4);
 
-    // 2. High-speed sub-millisecond Isochronous IN endpoint with 250 µs (from_microframes(2))
+    // 0x82: isochronous IN, 250 µs: 2 packets per ms at high speed, so 4 times the data per packet at full speed.
+    let mut options = EndpointOptions::new();
+    options.full_speed_max_packet_size = Some(256);
     alt.endpoint_isochronous_in_interval(
         Some(0x82.into()),
         64,
@@ -1139,10 +1176,10 @@ fn test_endpoint_interval_and_other_speed_config() {
         SynchronizationType::NoSynchronization,
         UsageType::DataEndpoint,
         &[],
-        EndpointOptions::new(),
+        options,
     );
 
-    // 3. Isochronous OUT endpoint with 4 ms (from_ms(4))
+    // 0x03: isochronous OUT, 4 ms: the same packets at both speeds, but a different bInterval.
     alt.endpoint_isochronous_out(
         Some(0x03.into()),
         64,
@@ -1153,11 +1190,11 @@ fn test_endpoint_interval_and_other_speed_config() {
         EndpointOptions::new(),
     );
 
-    // 4. Endpoint described with a raw bInterval of 42, which is written as is.
+    // 0x04: interrupt OUT described with a raw bInterval of 42, the same at both speeds.
     let raw_ep = alt.alloc_endpoint_out(
         EndpointType::Interrupt,
         Some(0x04.into()),
-        64,
+        512,
         EndpointInterval::NONE,
         EndpointOptions::new(),
     );
@@ -1169,14 +1206,15 @@ fn test_endpoint_interval_and_other_speed_config() {
         &[],
     );
 
-    // 5. Endpoint allocated first and described later: the descriptor must come from the
-    // interval it was allocated with (250 µs), not from a lossy copy of it.
+    // 0x85: isochronous IN allocated first and described later, from the interval it was allocated with.
+    let mut options = EndpointOptions::new();
+    options.full_speed_max_packet_size = Some(200);
     let late_ep = alt.alloc_endpoint_in(
         EndpointType::Isochronous,
         Some(0x85.into()),
         64,
         EndpointInterval::from_microframes(2),
-        EndpointOptions::new(),
+        options,
     );
     assert_eq!(late_ep.info().interval, EndpointInterval::from_microframes(2));
     alt.endpoint_descriptor(
@@ -1186,7 +1224,7 @@ fn test_endpoint_interval_and_other_speed_config() {
         &[],
     );
 
-    // 6. Isochronous IN with 3 ms: the driver gets the 4 ms the host polls with.
+    // 0x86: isochronous IN, 3 ms: the driver gets the 4 ms the host polls with.
     let iso_3ms = alt.endpoint_isochronous_in(
         Some(0x86.into()),
         64,
@@ -1198,163 +1236,210 @@ fn test_endpoint_interval_and_other_speed_config() {
     );
     assert_eq!(iso_3ms.info().interval, EndpointInterval::from_ms(4));
 
+    // 0x07 and 0x87: bulk.
+    alt.endpoint_bulk_out(Some(0x07.into()), EndpointOptions::new());
+    alt.endpoint_bulk_in(Some(0x87.into()), EndpointOptions::new());
+
     drop(function);
-    let mut usb = builder.build();
+    f(&mut builder.build());
+}
 
-    // Check High-Speed Configuration Descriptor
-    let hs_desc = usb.inner.config_descriptor;
-    assert_eq!(hs_desc[1], descriptor_type::CONFIGURATION); // 0x02
+#[cfg(feature = "high-speed")]
+const ENDPOINTS: [u8; 8] = [0x81, 0x82, 0x03, 0x04, 0x85, 0x86, 0x07, 0x87];
 
-    // Helper to find bInterval of endpoint address
-    let find_interval = |desc: &[u8], ep_addr: u8| -> u8 {
-        desc.windows(7)
-            .find(|w| w[0] == 7 && w[1] == descriptor_type::ENDPOINT && w[2] == ep_addr)
-            .map(|w| w[6])
-            .expect("endpoint not found")
-    };
+/// The endpoint fields of a configuration from `with_high_speed_endpoints` at high speed.
+#[cfg(feature = "high-speed")]
+const HIGH_SPEED_FIELDS: [(u16, u8); 8] = [
+    (64, 6), // 4 ms = 2^(6-1) microframes
+    (64, 2), // 2 microframes
+    (64, 6), // 4 ms
+    (512, 42),
+    (64, 2),
+    (64, 6),  // 3 ms, rounded up to 4 ms
+    (512, 0), // bulk
+    (512, 0),
+];
 
-    // 1. Interrupt IN: 4 ms -> 2^(bInterval-1) = 32 microframes -> bInterval = 6
-    assert_eq!(find_interval(hs_desc, 0x81), 6);
+/// The endpoint fields of a configuration from `with_high_speed_endpoints` at full speed.
+#[cfg(feature = "high-speed")]
+const FULL_SPEED_FIELDS: [(u16, u8); 8] = [
+    (64, 4),  // 4 ms, linear
+    (256, 1), // one frame
+    (64, 3),  // 4 ms = 2^(3-1) frames
+    (64, 42), // capped at 64, raw bInterval unchanged
+    (200, 1),
+    (64, 3),
+    (64, 0),
+    (64, 0),
+];
 
-    // 2. Isochronous IN: 2 microframes -> 2^(bInterval-1) = 2 microframes -> bInterval = 2
-    assert_eq!(find_interval(hs_desc, 0x82), 2);
+#[cfg(feature = "high-speed")]
+fn all_endpoint_fields(desc: &[u8]) -> [(u16, u8); 8] {
+    ENDPOINTS.map(|addr| endpoint_fields(desc, addr))
+}
 
-    // 3. Isochronous OUT: 4 ms -> 32 microframes -> bInterval = 6
-    assert_eq!(find_interval(hs_desc, 0x03), 6);
+#[cfg(feature = "high-speed")]
+#[test]
+fn high_speed_device_reports_the_descriptors_of_the_current_speed() {
+    with_high_speed_endpoints(|usb| {
+        block_on(usb.inner.handle_bus_event(&mut usb.bus, Event::PowerDetected));
 
-    // 4. Raw Interrupt OUT: 42 -> unchanged
-    assert_eq!(find_interval(hs_desc, 0x04), 42);
+        for (speed, current, other) in [
+            (Speed::High, HIGH_SPEED_FIELDS, FULL_SPEED_FIELDS),
+            (Speed::Full, FULL_SPEED_FIELDS, HIGH_SPEED_FIELDS),
+            (Speed::High, HIGH_SPEED_FIELDS, FULL_SPEED_FIELDS),
+        ] {
+            block_on(usb.inner.handle_bus_event(&mut usb.bus, Event::Reset(speed)));
 
-    // 5. Described after allocation: 2 microframes -> bInterval = 2
-    assert_eq!(find_interval(hs_desc, 0x85), 2);
+            let config = get_descriptor(usb, descriptor_type::CONFIGURATION).unwrap();
+            let other_speed = get_descriptor(usb, descriptor_type::OTHER_SPEED_CONFIGURATION).unwrap();
+            assert_eq!(config[1], descriptor_type::CONFIGURATION);
+            assert_eq!(other_speed[1], descriptor_type::OTHER_SPEED_CONFIGURATION);
+            assert_eq!(all_endpoint_fields(&config), current, "{:?}", speed);
+            assert_eq!(all_endpoint_fields(&other_speed), other, "{:?}", speed);
+            // Everything else is the same.
+            assert_eq!(config.len(), other_speed.len());
 
-    // 6. Isochronous IN: 3 ms -> rounded up to 32 microframes -> bInterval = 6
-    assert_eq!(find_interval(hs_desc, 0x86), 6);
-
-    // Check Other-Speed (Full-Speed) Configuration Descriptor
-    let other_desc = usb
-        .inner
-        .other_speed_config_descriptor
-        .expect("other speed desc present");
-    assert_eq!(other_desc[1], descriptor_type::OTHER_SPEED_CONFIGURATION); // 0x07
-    assert_eq!(other_desc.len(), hs_desc.len());
-
-    // 1. Interrupt IN at FS: 4 ms linear -> bInterval = 4
-    assert_eq!(find_interval(other_desc, 0x81), 4);
-
-    // 2. Isochronous IN at FS: 2 microframes <= 8 microframes -> 1 frame -> 2^(bInterval-1) = 1 frame -> bInterval = 1
-    assert_eq!(find_interval(other_desc, 0x82), 1);
-
-    // 3. Isochronous OUT at FS: 4 ms exponential -> 2^(bInterval-1) = 4 frames -> bInterval = 3
-    assert_eq!(find_interval(other_desc, 0x03), 3);
-
-    // 4. Raw Interrupt OUT at FS: 42 -> unchanged
-    assert_eq!(find_interval(other_desc, 0x04), 42);
-
-    // 5. Described after allocation, at FS: 2 microframes -> 1 frame -> bInterval = 1
-    assert_eq!(find_interval(other_desc, 0x85), 1);
-
-    // 6. Isochronous IN at FS: 3 ms -> rounded up to 4 frames -> bInterval = 3
-    assert_eq!(find_interval(other_desc, 0x86), 3);
-
-    // Test GET_DESCRIPTOR for OTHER_SPEED_CONFIGURATION via control transfer
-    let mut buf = [0u8; 256];
-    let req = Request {
-        direction: Direction::In,
-        request_type: RequestType::Standard,
-        recipient: Recipient::Device,
-        request: Request::GET_DESCRIPTOR,
-        value: ((descriptor_type::OTHER_SPEED_CONFIGURATION as u16) << 8) | 0,
-        index: 0,
-        length: 256,
-    };
-    match block_on(usb.inner.handle_control_in(&mut usb.bus, req, &mut buf)) {
-        InResponse::Accepted(data) => {
-            assert_eq!(data[1], descriptor_type::OTHER_SPEED_CONFIGURATION);
-            assert_eq!(data.len(), other_desc.len());
+            // The configuration descriptor is the current speed's again after an OTHER_SPEED_CONFIGURATION reply.
+            let again = get_descriptor(usb, descriptor_type::CONFIGURATION).unwrap();
+            assert_eq!(again, config);
         }
-        _ => panic!("GET_DESCRIPTOR(OTHER_SPEED_CONFIGURATION) should be accepted"),
-    }
+    });
+}
 
-    // Index != 0 should be rejected
-    let req_invalid_idx = Request {
-        direction: Direction::In,
-        request_type: RequestType::Standard,
-        recipient: Recipient::Device,
-        request: Request::GET_DESCRIPTOR,
-        value: ((descriptor_type::OTHER_SPEED_CONFIGURATION as u16) << 8) | 1,
-        index: 0,
-        length: 256,
-    };
-    assert!(matches!(
-        block_on(usb.inner.handle_control_in(&mut usb.bus, req_invalid_idx, &mut buf)),
-        InResponse::Rejected
-    ));
+#[cfg(feature = "high-speed")]
+#[test]
+fn high_speed_device_endpoint_configs() {
+    with_high_speed_endpoints(|usb| {
+        let sizes = allocated(usb, ENDPOINTS).map(|c| (c.max_packet_size, c.full_speed_max_packet_size));
+        assert_eq!(
+            sizes,
+            [
+                (64, 64),
+                (64, 256),
+                (64, 64),
+                (512, 64),
+                (64, 200),
+                (64, 64),
+                (512, 64),
+                (512, 64)
+            ]
+        );
+    });
+}
+
+#[cfg(feature = "high-speed")]
+#[test]
+fn high_speed_device_buffer_usage_includes_other_speed_fields() {
+    with_high_speed_endpoints(|usb| {
+        // Every endpoint has a field that differs.
+        let fields = ENDPOINTS.len() * crate::descriptor::OTHER_SPEED_FIELDS_LEN;
+        assert_eq!(
+            usb.buffer_usage().config_descriptor_used,
+            usb.inner.config_descriptor.len() + fields
+        );
+    });
+}
+
+#[cfg(feature = "high-speed")]
+#[test]
+fn device_qualifier() {
+    with_config(high_speed(), |usb| {
+        configure(usb);
+        assert_eq!(
+            get_descriptor(usb, descriptor_type::DEVICE_QUALIFIER).unwrap(),
+            [
+                10,
+                descriptor_type::DEVICE_QUALIFIER,
+                0x10,
+                0x02,
+                0xef,
+                0x02,
+                0x01,
+                64,
+                1,
+                0
+            ]
+        );
+        assert_eq!(
+            request(
+                usb,
+                0x80,
+                Request::GET_DESCRIPTOR,
+                u16::from(descriptor_type::OTHER_SPEED_CONFIGURATION) << 8 | 1,
+                0,
+                255
+            ),
+            Response::Rejected
+        );
+    });
 }
 
 #[test]
-fn test_other_speed_config_rejected_on_full_speed_or_missing_buffer() {
-    let mut config_descriptor = [0; 256];
-    let mut bos_descriptor = [0; 64];
-    let mut control_buf = [0; 64];
+fn full_speed_device_has_no_other_speed() {
+    with_device_fullspeed(|usb| {
+        configure(usb);
+        for dtype in [
+            descriptor_type::DEVICE_QUALIFIER,
+            descriptor_type::OTHER_SPEED_CONFIGURATION,
+        ] {
+            assert_eq!(
+                request(usb, 0x80, Request::GET_DESCRIPTOR, u16::from(dtype) << 8, 0, 255),
+                Response::Rejected
+            );
+        }
+    });
+}
 
-    // High speed but no other_speed buffer
-    let mut config = Config::new(0x1234, 0x5678);
-    config.max_speed = UsbDeviceSpeed::High;
-    config.max_packet_size_0 = 64;
-
-    let builder = Builder::new(
-        TestDriver::default(),
-        config,
+#[cfg(feature = "high-speed")]
+#[test]
+#[should_panic(expected = "needs `EndpointOptions::full_speed_max_packet_size`")]
+fn high_speed_isochronous_endpoint_needs_full_speed_size() {
+    let (mut config_descriptor, mut bos_descriptor, mut control_buf) = ([0; 128], [0; 64], [0; 64]);
+    let mut builder = Builder::new(
+        TestDriver::new(driver_speed(&high_speed())),
+        high_speed(),
         &mut config_descriptor,
         &mut bos_descriptor,
         &mut [],
         &mut control_buf,
     );
-    let mut usb = builder.build();
-
-    let mut buf = [0u8; 256];
-    let req = Request {
-        direction: Direction::In,
-        request_type: RequestType::Standard,
-        recipient: Recipient::Device,
-        request: Request::GET_DESCRIPTOR,
-        value: ((descriptor_type::OTHER_SPEED_CONFIGURATION as u16) << 8) | 0,
-        index: 0,
-        length: 256,
-    };
-    assert!(matches!(
-        block_on(usb.inner.handle_control_in(&mut usb.bus, req, &mut buf)),
-        InResponse::Rejected
-    ));
-
-    // Full speed device
-    let mut config_descriptor_fs = [0; 256];
-    let mut bos_descriptor_fs = [0; 64];
-    let mut control_buf_fs = [0; 64];
-    let mut other_speed_buf_fs = [0; 256];
-
-    let mut config_fs = Config::new(0x1234, 0x5678);
-    config_fs.max_speed = UsbDeviceSpeed::Full;
-
-    let mut builder_fs = Builder::new(
-        TestDriver::default(),
-        config_fs,
-        &mut config_descriptor_fs,
-        &mut bos_descriptor_fs,
-        &mut [],
-        &mut control_buf_fs,
+    let mut function = builder.function(0xff, 0, 0);
+    let mut interface = function.interface();
+    let mut alt = interface.alt_setting(0xff, 0, 0, None);
+    alt.endpoint_isochronous_in_interval(
+        None,
+        64,
+        EndpointInterval::NONE,
+        SynchronizationType::NoSynchronization,
+        UsageType::DataEndpoint,
+        &[],
+        EndpointOptions::new(),
     );
-    builder_fs.other_speed_config_descriptor(&mut other_speed_buf_fs);
-    let mut usb_fs = builder_fs.build();
-
-    assert!(matches!(
-        block_on(usb_fs.inner.handle_control_in(&mut usb_fs.bus, req, &mut buf)),
-        InResponse::Rejected
-    ));
 }
 
-#[cfg(feature = "superspeed")]
+#[cfg(feature = "high-speed")]
+#[test]
+#[should_panic(expected = "Descriptor buffer full")]
+fn other_speed_fields_share_the_descriptor_buffer() {
+    // The configuration descriptor (9) and interface descriptor (9) leave room for one endpoint
+    // descriptor (7), but not for its 5 bytes of full-speed fields.
+    let (mut config_descriptor, mut bos_descriptor, mut control_buf) = ([0; 9 + 9 + 7], [0; 64], [0; 64]);
+    let mut builder = Builder::new(
+        TestDriver::new(driver_speed(&high_speed())),
+        high_speed(),
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut [],
+        &mut control_buf,
+    );
+    let mut function = builder.function(0xff, 0, 0);
+    let mut interface = function.interface();
+    let mut alt = interface.alt_setting(0xff, 0, 0, None);
+    alt.endpoint_bulk_in(None, EndpointOptions::new());
+}
+
+#[cfg(feature = "high-speed")]
 #[test]
 fn test_manual_raw_descriptor_opt_out() {
     let mut config_descriptor = [0; 256];
@@ -1366,7 +1451,7 @@ fn test_manual_raw_descriptor_opt_out() {
     config.max_packet_size_0 = 64;
 
     let mut builder = Builder::new(
-        TestDriver::default(),
+        TestDriver::new(driver_speed(&config)),
         config,
         &mut config_descriptor,
         &mut bos_descriptor,
@@ -1387,7 +1472,7 @@ fn test_manual_raw_descriptor_opt_out() {
     drop(function);
     let usb = builder.build();
 
-    let desc = usb.inner.config_descriptor;
+    let desc = &*usb.inner.config_descriptor;
     let find_interval = |desc: &[u8], ep_addr: u8| -> u8 {
         desc.windows(7)
             .find(|w| w[0] == 7 && w[1] == descriptor_type::ENDPOINT && w[2] == ep_addr)
@@ -1422,20 +1507,11 @@ fn test_superspeed_descriptors() {
         0xff, 0x07, // wU2DevExitLat
     ];
     // SuperSpeedPlus USB Device Capability
-    const SSP_CAP: [u8; 20] = [
-        20, 0x10, 0x0a, // bLength, bDescriptorType, bDevCapabilityType
-        0,    // bReserved
-        0x01, 0, 0, 0, // bmAttributes: 2 sublink speed attributes
-        0x00, 0x11, // wFunctionalitySupport: 1 RX and 1 TX lane
-        0, 0, // wReserved
-        0x30, 0x40, 0x0a, 0, // bmSublinkSpeedAttr[0]: RX, 10 Gb/s
-        0xb0, 0x40, 0x0a, 0, // bmSublinkSpeedAttr[1]: TX, 10 Gb/s
-    ];
 
     with_device_superspeed(|usb| {
         let (d, c, b) = (
             &usb.inner.device_descriptor,
-            usb.inner.config_descriptor,
+            &*usb.inner.config_descriptor,
             usb.inner.bos_descriptor,
         );
         // Device: bcdUSB = 3.2, bMaxPacketSize0 = 9; the driver is started with 512.
@@ -1471,15 +1547,6 @@ fn test_superspeed_descriptors() {
             [(15, 0), (15, 0), (0, 64), (0, 64)]
         );
     });
-
-    with_config(superspeed(UsbDeviceSpeed::SuperPlus, UsbVersion::ThreeOne), |usb| {
-        let b = usb.inner.bos_descriptor;
-        // BOS: wTotalLength = 42, bNumDeviceCaps = 3; SS then SSP capability.
-        assert_eq!(
-            (&b[2..5], &b[12..22], &b[22..]),
-            (&[42, 0, 3][..], &SS_CAP[..], &SSP_CAP[..])
-        );
-    });
 }
 
 #[cfg(feature = "superspeed")]
@@ -1506,6 +1573,7 @@ fn test_superspeed_requests() {
     });
 }
 
+#[cfg(feature = "high-speed")]
 fn allocated<'d, D: Driver<'d, Bus = TestBus>, const N: usize>(
     usb: &UsbDevice<'d, D>,
     endpoints: [u8; N],
@@ -1552,7 +1620,7 @@ fn test_superspeed_endpoint_config() {
     for max_burst in [0, 7] {
         let (mut config_descriptor, mut bos_descriptor, mut control_buf) = ([0; 128], [0; 64], [0; 64]);
         let mut builder = Builder::new(
-            TestDriver::default(),
+            TestDriver::new(driver_speed(&superspeed(UsbDeviceSpeed::Super, UsbVersion::Three))),
             superspeed(UsbDeviceSpeed::Super, UsbVersion::Three),
             &mut config_descriptor,
             &mut bos_descriptor,
@@ -1579,7 +1647,7 @@ fn test_superspeed_endpoint_config() {
         );
         drop(function);
         let usb = builder.build();
-        assert_eq!(companion_bursts(usb.inner.config_descriptor), [max_burst; 3]);
+        assert_eq!(companion_bursts(&usb.inner.config_descriptor), [max_burst; 3]);
         assert_eq!(superspeed_fields(&usb, [0x01, 0x81, 0x02]), [(max_burst, 0); 3]);
     }
 }
@@ -1589,7 +1657,7 @@ fn test_superspeed_endpoint_config() {
 fn test_endpoint_options() {
     let (mut config_descriptor, mut bos_descriptor, mut control_buf) = ([0; 256], [0; 64], [0; 64]);
     let mut builder = Builder::new(
-        TestDriver::default(),
+        TestDriver::new(driver_speed(&superspeed(UsbDeviceSpeed::Super, UsbVersion::Three))),
         superspeed(UsbDeviceSpeed::Super, UsbVersion::Three),
         &mut config_descriptor,
         &mut bos_descriptor,
@@ -1625,7 +1693,7 @@ fn test_endpoint_options() {
         allocated(&usb, [0x01, 0x81, 0x82, 0x83, 0x84]).map(|config| (config.buffers, config.max_burst)),
         [(2, 3), (4, 15), (1, 0), (1, 0), (2, 0)]
     );
-    assert_eq!(companion_bursts(usb.inner.config_descriptor), [3, 15, 0, 0, 0]);
+    assert_eq!(companion_bursts(&usb.inner.config_descriptor), [3, 15, 0, 0, 0]);
 }
 
 #[cfg(feature = "superspeed")]
@@ -1648,7 +1716,7 @@ fn test_bulk_max_packet_size() {
         config.max_packet_size_0 = max_packet_size_0;
         config.max_power = 100;
         let mut builder = Builder::new(
-            TestDriver::default(),
+            TestDriver::new(driver_speed(&config)),
             config,
             &mut config_descriptor,
             &mut bos_descriptor,
@@ -1670,6 +1738,7 @@ fn test_bulk_max_packet_size() {
     }
 }
 
+#[cfg(feature = "high-speed")]
 #[test]
 #[should_panic(expected = "bulk endpoints require a max_packet_size of 512")]
 fn test_bulk_max_packet_size_high_speed() {
@@ -1677,7 +1746,7 @@ fn test_bulk_max_packet_size_high_speed() {
     let mut config = Config::new(0x1234, 0x5678);
     config.max_speed = UsbDeviceSpeed::High;
     let mut builder = Builder::new(
-        TestDriver::default(),
+        TestDriver::new(driver_speed(&config)),
         config,
         &mut config_descriptor,
         &mut bos_descriptor,
@@ -1744,7 +1813,7 @@ fn test_endpoint_burst_limited_by_driver() {
     alt.endpoint_bulk_in(Some(0x81.into()), burst(2));
     drop(function);
     let usb = builder.build();
-    assert_eq!(companion_bursts(usb.inner.config_descriptor), [3, 2]);
+    assert_eq!(companion_bursts(&usb.inner.config_descriptor), [3, 2]);
 }
 
 #[cfg(feature = "superspeed")]
@@ -1752,13 +1821,6 @@ fn test_endpoint_burst_limited_by_driver() {
 #[should_panic(expected = "SuperSpeed USB requires bcd_usb")]
 fn test_superspeed_requires_usb3() {
     with_config(superspeed(UsbDeviceSpeed::Super, UsbVersion::TwoOne), |_| {});
-}
-
-#[cfg(feature = "superspeed")]
-#[test]
-#[should_panic(expected = "SuperSpeedPlus USB requires bcd_usb")]
-fn test_superspeed_plus_requires_usb31() {
-    with_config(superspeed(UsbDeviceSpeed::SuperPlus, UsbVersion::Three), |_| {});
 }
 
 #[cfg(feature = "superspeed")]
@@ -1833,7 +1895,7 @@ fn test_superspeed_callbacks() {
     let mut config = superspeed(UsbDeviceSpeed::Super, UsbVersion::Three);
     config.ltm_capable = true;
     let mut builder = Builder::new(
-        TestDriver::default(),
+        TestDriver::new(driver_speed(&config)),
         config,
         &mut config_descriptor,
         &mut bos_descriptor,
@@ -1968,7 +2030,7 @@ fn build_midi_with_packet_size(max_speed: UsbDeviceSpeed, max_packet_size: u16) 
     let mut config = Config::new(0x1234, 0x5678);
     config.max_speed = max_speed;
     let mut builder = Builder::new(
-        TestDriver::default(),
+        TestDriver::new(driver_speed(&config)),
         config,
         &mut config_descriptor,
         &mut bos_descriptor,
@@ -1986,9 +2048,11 @@ fn build_midi_with_packet_size(max_speed: UsbDeviceSpeed, max_packet_size: u16) 
 fn midi_bulk_packet_size_follows_the_device_speed() {
     build_midi_with_packet_size(UsbDeviceSpeed::Full, 64);
     build_midi_with_packet_size(UsbDeviceSpeed::Full, 8);
+    #[cfg(feature = "high-speed")]
     build_midi_with_packet_size(UsbDeviceSpeed::High, 512);
 }
 
+#[cfg(feature = "high-speed")]
 #[test]
 #[should_panic(expected = "bulk endpoints require a max_packet_size of 512")]
 fn midi_default_packet_size_is_refused_at_high_speed() {
@@ -2040,7 +2104,7 @@ fn test_midi2_device_enumeration_and_control() {
     config.max_packet_size_0 = 64;
 
     let mut builder = Builder::new(
-        TestDriver::default(),
+        TestDriver::new(driver_speed(&config)),
         config,
         &mut config_descriptor,
         &mut bos_descriptor,
@@ -2066,7 +2130,8 @@ fn test_midi2_device_enumeration_and_control() {
     // Both alternate settings must reference the same bulk endpoints. The
     // MIDI 2.0 spec expects Alt 1 to reuse Alt 0's endpoints, and a second
     // pair would waste scarce endpoint hardware on most MCUs.
-    let desc = usb.inner.config_descriptor;
+    let desc = usb.inner.config_descriptor.to_vec();
+    let desc = &desc[..];
     let mut endpoints_by_alt = [[None; 2]; 2];
     let mut current_alt = None;
     let mut midi2_endpoint_blocks = heapless::Vec::<&[u8], 2>::new();
@@ -2266,7 +2331,7 @@ fn midi2_output_only_omits_the_unused_endpoint() {
         },
     );
     let usb = builder.build();
-    let desc = usb.inner.config_descriptor;
+    let desc = &*usb.inner.config_descriptor;
 
     let mut alt1_endpoints = heapless::Vec::<(u8, usize), 4>::new();
     let mut on_alt1 = false;
@@ -2291,10 +2356,12 @@ fn midi2_output_only_omits_the_unused_endpoint() {
     assert_eq!(alt1_endpoints.as_slice(), &[(0x81, 7)]);
 }
 
+#[cfg(feature = "high-speed")]
 #[test]
 fn test_high_speed_additional_transactions_descriptor() {
     let mut options = EndpointOptions::new();
     options.additional_transactions = 2;
+    options.full_speed_max_packet_size = Some(1023);
 
     let build = |speed, bcd_usb| {
         let (mut config_descriptor, mut bos_descriptor, mut control_buf) = ([0; 128], [0; 64], [0; 64]);
@@ -2303,7 +2370,7 @@ fn test_high_speed_additional_transactions_descriptor() {
         config.bcd_usb = bcd_usb;
         config.max_packet_size_0 = 64;
         let mut builder = Builder::new(
-            TestDriver::default(),
+            TestDriver::new(driver_speed(&config)),
             config,
             &mut config_descriptor,
             &mut bos_descriptor,
@@ -2328,7 +2395,7 @@ fn test_high_speed_additional_transactions_descriptor() {
 
         let mut eps = heapless::Vec::<(u8, u16), 4>::new();
         let mut pos = 0;
-        let desc = usb.inner.config_descriptor;
+        let desc = &*usb.inner.config_descriptor;
         while pos < desc.len() {
             if desc[pos + 1] == descriptor_type::ENDPOINT {
                 let w_mps = u16::from_le_bytes([desc[pos + 4], desc[pos + 5]]);
@@ -2373,4 +2440,46 @@ fn negotiated_speed_updates_on_reset() {
         block_on(usb.disable());
         assert_eq!(usb.speed(), None);
     });
+}
+
+/// Builds a device whose driver supports up to `speed`, and returns its speed.
+fn device_speed_for_driver(speed: Speed) -> UsbDeviceSpeed {
+    let (mut config_descriptor, mut bos_descriptor, mut control_buf) = ([0; 64], [0; 64], [0; 64]);
+    let mut config = Config::new(0x1234, 0x5678);
+    if speed == Speed::Super {
+        config.max_packet_size_0 = 9;
+        config.bcd_usb = UsbVersion::Three;
+    }
+    let builder = Builder::new(
+        TestDriver::new(speed),
+        config,
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut [],
+        &mut control_buf,
+    );
+    builder.max_speed()
+}
+
+#[test]
+fn device_speed_follows_the_driver() {
+    assert_eq!(device_speed_for_driver(Speed::Full), UsbDeviceSpeed::Full);
+    #[cfg(feature = "high-speed")]
+    assert_eq!(device_speed_for_driver(Speed::High), UsbDeviceSpeed::High);
+    #[cfg(feature = "superspeed")]
+    assert_eq!(device_speed_for_driver(Speed::Super), UsbDeviceSpeed::Super);
+}
+
+#[cfg(not(feature = "high-speed"))]
+#[test]
+#[should_panic(expected = "needs the `high-speed` feature")]
+fn high_speed_driver_needs_the_high_speed_feature() {
+    device_speed_for_driver(Speed::High);
+}
+
+#[cfg(not(feature = "superspeed"))]
+#[test]
+#[should_panic(expected = "needs the `superspeed` feature")]
+fn superspeed_driver_needs_the_superspeed_feature() {
+    device_speed_for_driver(Speed::Super);
 }

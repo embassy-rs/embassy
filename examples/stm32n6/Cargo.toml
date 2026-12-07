@@ -12,7 +12,7 @@ embassy-sync = { version = "0.8.0", path = "../../embassy-sync", features = ["de
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "defmt"] }
 embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-32_768"] }
 embassy-net = { version = "0.9.1", path = "../../embassy-net", features = ["defmt", "tcp", "tcp-listener", "dhcpv4", "medium-ethernet", "ipv6", "icmp-ping-reply"] }
-embassy-usb = { version = "0.6.0", path = "../../embassy-usb", features = ["defmt"] }
+embassy-usb = { version = "0.6.0", path = "../../embassy-usb", features = ["defmt", "high-speed"] }
 embassy-futures = { version = "0.1.2", path = "../../embassy-futures" }
 embassy-stm32-neochrom = { version = "0.1.0", path = "../../embassy-stm32-neochrom", default-features = false, features = ["defmt", "stm32n657x0", "embedded-graphics"] }
 stm32-bindings = { version = "0.3.1", default-features = false, features = ["neochrom-m55"] }

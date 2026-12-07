@@ -18,6 +18,8 @@ use crate::driver::{
 #[derive(Default)]
 pub struct TestDriver {
     bus: TestBus,
+    /// The speed `max_speed()` reports, or full speed if `None`.
+    max_speed: Option<Speed>,
 }
 
 pub struct TestEndpoint {
@@ -32,7 +34,7 @@ impl<'d> Driver<'d> for TestDriver {
     type Bus = TestBus;
 
     fn max_speed(&self) -> Speed {
-        Speed::Full
+        self.max_speed.unwrap_or(Speed::Full)
     }
 
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<TestEndpoint, EndpointAllocError> {
@@ -141,6 +143,7 @@ impl TestBus {
     ) -> Result<TestEndpoint, EndpointAllocError> {
         let info = {
             let mut info = EndpointInfo::new(addr, config.ep_type, config.max_packet_size, config.interval);
+            info.full_speed_max_packet_size = config.full_speed_max_packet_size;
             info.max_burst = config.max_burst;
             info.additional_transactions = config.additional_transactions;
             info
@@ -199,12 +202,11 @@ impl Bus for TestBus {
     }
 
     async fn control_data_in(&mut self, data: &[u8], _needs_zlp: bool) -> Result<(), EndpointDisabledError> {
-        let status = match data {
-            [b] => u16::from(*b),
-            [lo, hi] => u16::from_le_bytes([*lo, *hi]),
-            _ => panic!("control IN test response must be 1 or 2 bytes, got {}", data.len()),
-        };
-        self.response = Some(Response::Status(status));
+        self.response = Some(match data {
+            [b] => Response::Status(u16::from(*b)),
+            [lo, hi] => Response::Status(u16::from_le_bytes([*lo, *hi])),
+            _ => Response::Data(data.to_vec()),
+        });
         Ok(())
     }
 
@@ -249,11 +251,22 @@ impl Bus for TestBus {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Response {
     Accepted,
+    /// A 1 or 2 byte control IN reply.
     Status(u16),
+    /// A longer control IN reply.
+    Data(Vec<u8>),
     Rejected,
 }
 
 impl TestDriver {
+    /// A driver that supports up to `max_speed`.
+    pub fn new(max_speed: Speed) -> Self {
+        Self {
+            max_speed: Some(max_speed),
+            ..Self::default()
+        }
+    }
+
     /// Shared endpoint state.
     pub fn io(&self) -> TestIo {
         self.bus.io.clone()

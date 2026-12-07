@@ -22,8 +22,8 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::descriptor::{SynchronizationType, UsageType};
-use embassy_usb::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointOut};
-use embassy_usb::{Builder, EndpointOptions, Handler, UsbDevice, UsbDeviceSpeed};
+use embassy_usb::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointOut, Speed};
+use embassy_usb::{Builder, EndpointOptions, Handler, UsbDevice};
 use proto::*;
 
 /// Creates the HAL's USB driver.
@@ -72,8 +72,9 @@ pub async fn run<F: DriverFactory>(factory: &mut F, caps: &Caps) {
     // Most tests run in one session, with the usual control endpoint max packet size. Once with
     // one buffer per endpoint, and once with two, which drivers that support it implement with
     // a different code path.
+    let mut driver_speed = Speed::Full;
     for buffers in [1, 2] {
-        session(factory, caps, 64, buffers, Layout::Bulk, async |s| {
+        driver_speed = session(factory, caps, 64, buffers, Layout::Bulk, async |s| {
             test_descriptors(s, caps, 64).await;
             test_control(s, 64).await;
             test_bulk(s).await;
@@ -107,9 +108,10 @@ pub async fn run<F: DriverFactory>(factory: &mut F, caps: &Caps) {
         }
     }
 
-    // The other control endpoint max packet sizes. Each one is a new driver, so this also tests
-    // dropping the driver and creating it again.
-    if !caps.high_speed {
+    // The other control endpoint max packet sizes, which only a device that can't run at high
+    // speed may use. Each one is a new driver, so this also tests dropping the driver and
+    // creating it again.
+    if driver_speed == Speed::Full {
         for mps0 in [8, 16, 32] {
             session(factory, caps, mps0, 1, Layout::Bulk, async |s| {
                 test_descriptors(s, caps, mps0).await;
@@ -194,11 +196,6 @@ fn build<'a, D: Driver<'a>>(
     config.product = Some("embassy-usb test");
     config.serial_number = Some(caps.name);
     config.max_packet_size_0 = mps0;
-    config.max_speed = if caps.high_speed {
-        UsbDeviceSpeed::High
-    } else {
-        UsbDeviceSpeed::Full
-    };
 
     let mut builder = Builder::new(driver, config, config_descriptor, bos_descriptor, &mut [], control_buf);
     let mut options = EndpointOptions::new();
@@ -269,13 +266,15 @@ async fn session<F: DriverFactory>(
     buffers: u8,
     layout: Layout,
     tests: impl for<'a, 'b> AsyncFnOnce(&'b mut Session<'a, F::Driver<'a>>),
-) {
+) -> Speed {
     info!(
         "=== enumerating, control max packet size {}, {} buffers per endpoint",
         mps0, buffers
     );
     let mut storage = Storage::new();
-    let (mut device, mut s) = build(factory.create(), &mut storage, caps, mps0, buffers, layout);
+    let driver = factory.create();
+    let driver_speed = driver.max_speed();
+    let (mut device, mut s) = build(driver, &mut storage, caps, mps0, buffers, layout);
     let tests = async {
         tests(&mut s).await;
         s.host.op_ok("done", Op::new(OpKind::Done)).await;
@@ -287,6 +286,7 @@ async fn session<F: DriverFactory>(
         Either::Second(()) => {}
     }
     device.disable().await;
+    driver_speed
 }
 
 // ===== Talking to the server

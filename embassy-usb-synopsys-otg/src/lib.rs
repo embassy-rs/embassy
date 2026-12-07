@@ -409,6 +409,9 @@ struct EpState {
     /// unreadable without VBUS power — such a read hangs the whole chip.
     in_enabled: AtomicBool,
     out_enabled: AtomicBool,
+    /// The max packet size of the IN and OUT endpoints at the speed of the last bus reset.
+    in_max_packet_size: AtomicU16,
+    out_max_packet_size: AtomicU16,
     /// Set by [`on_interrupt`] when it discards an isochronous IN packet that the host did not
     /// collect in its frame.
     iso_in_missed: AtomicBool,
@@ -486,8 +489,21 @@ struct ControlPipeSetupState {
 struct EndpointData {
     ep_type: EndpointType,
     max_packet_size: u16,
+    /// The max packet size while the bus runs at full speed.
+    full_speed_max_packet_size: u16,
     fifo_size_words: u16,
     tx_fifo: u8,
+}
+
+impl EndpointData {
+    /// The max packet size at full speed (`true`) or high speed.
+    fn max_packet_size_at(&self, full_speed: bool) -> u16 {
+        if full_speed {
+            self.full_speed_max_packet_size
+        } else {
+            self.max_packet_size
+        }
+    }
 }
 
 /// Type-erased borrow of [`State`] passed to [`OtgInstance`], [`Driver`](crate::Driver), [`Bus`](crate::Bus),
@@ -681,6 +697,8 @@ where
                     out_alloc: UnsafeCell::new(None),
                     in_enabled: AtomicBool::new(false),
                     out_enabled: AtomicBool::new(false),
+                    in_max_packet_size: AtomicU16::new(0),
+                    out_max_packet_size: AtomicU16::new(0),
                     iso_in_missed: AtomicBool::new(false),
                     iso_in_deadline: AtomicU16::new(0),
                     iso_in_rearms: AtomicU16::new(0),
@@ -808,27 +826,32 @@ where
         ep_type: EndpointType,
         ep_addr: Option<EndpointAddress>,
         max_packet_size: u16,
+        full_speed_max_packet_size: u16,
         interval: EndpointInterval,
     ) -> Result<Endpoint<'d, D, M>, EndpointAllocError> {
         trace!(
-            "allocating type={:?} mps={:?} interval={:?}, dir={:?}",
+            "allocating type={:?} mps={:?} fs mps={:?} interval={:?}, dir={:?}",
             ep_type,
             max_packet_size,
+            full_speed_max_packet_size,
             interval,
             D::dir()
         );
 
+        // The packet memory holds the largest packet at either speed.
+        let buffer_size = max_packet_size.max(full_speed_max_packet_size);
+
         if D::dir() == Direction::Out {
-            if self.ep_out_buffer_offset + max_packet_size as usize > self.ep_out_buffer.len() {
+            if self.ep_out_buffer_offset + buffer_size as usize > self.ep_out_buffer.len() {
                 error!("Not enough endpoint out buffer capacity");
                 return Err(EndpointAllocError);
             }
         };
 
         let fifo_size_words = match D::dir() {
-            Direction::Out => (max_packet_size + 3) / 4,
+            Direction::Out => (buffer_size + 3) / 4,
             // INEPTXFD requires minimum size of 16 words
-            Direction::In => u16::max((max_packet_size + 3) / 4, 16),
+            Direction::In => u16::max((buffer_size + 3) / 4, 16),
         };
 
         if self.needed_fifo_words(Some((D::dir(), ep_type, fifo_size_words))) > self.instance.fifo_depth_words {
@@ -893,6 +916,7 @@ where
                 EndpointData {
                     ep_type,
                     max_packet_size,
+                    full_speed_max_packet_size,
                     fifo_size_words,
                     tx_fifo,
                 },
@@ -902,25 +926,29 @@ where
         trace!("  index={}", index);
 
         let ep_state = &self.instance.state.ep_states[index];
+        ep_state.set_max_packet_size(dir, max_packet_size);
         if D::dir() == Direction::Out {
             // Buffer capacity check was done above, now allocation cannot fail
             unsafe {
                 *ep_state.out_buffer.get() = self.ep_out_buffer.as_mut_ptr().offset(self.ep_out_buffer_offset as _);
             }
-            self.ep_out_buffer_offset += max_packet_size as usize;
+            self.ep_out_buffer_offset += buffer_size as usize;
         }
+
+        let mut info = EndpointInfo::new(
+            EndpointAddress::from_parts(index, D::dir()),
+            ep_type,
+            max_packet_size,
+            interval,
+        );
+        info.full_speed_max_packet_size = full_speed_max_packet_size;
 
         Ok(Endpoint {
             _phantom: PhantomData,
             regs: self.instance.regs,
             mutex: self.instance.state.mutex.share(),
             state: ep_state,
-            info: EndpointInfo::new(
-                EndpointAddress::from_parts(index, D::dir()),
-                ep_type,
-                max_packet_size,
-                interval,
-            ),
+            info,
         })
     }
 }
@@ -942,11 +970,23 @@ where
     }
 
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, EndpointAllocError> {
-        self.alloc_endpoint(config.ep_type, config.addr, config.max_packet_size, config.interval)
+        self.alloc_endpoint(
+            config.ep_type,
+            config.addr,
+            config.max_packet_size,
+            config.full_speed_max_packet_size,
+            config.interval,
+        )
     }
 
     fn alloc_endpoint_out(&mut self, config: &EndpointConfig) -> Result<Self::EndpointOut, EndpointAllocError> {
-        self.alloc_endpoint(config.ep_type, config.addr, config.max_packet_size, config.interval)
+        self.alloc_endpoint(
+            config.ep_type,
+            config.addr,
+            config.max_packet_size,
+            config.full_speed_max_packet_size,
+            config.interval,
+        )
     }
 
     fn start(mut self, control_max_packet_size: u16) -> Self::Bus {
@@ -955,6 +995,7 @@ where
                 EndpointType::Control,
                 None,
                 control_max_packet_size,
+                control_max_packet_size,
                 EndpointInterval::NONE,
             )
             .unwrap();
@@ -962,6 +1003,7 @@ where
             .alloc_endpoint(
                 EndpointType::Control,
                 None,
+                control_max_packet_size,
                 control_max_packet_size,
                 EndpointInterval::NONE,
             )
@@ -1140,6 +1182,21 @@ fn has_data_toggle(ep_type: EndpointType) -> bool {
 
 impl EpState {
     /// The allocation of this endpoint in the given direction, if any.
+    /// The max packet size of the endpoint in `dir` at the speed of the last bus reset.
+    fn max_packet_size(&self, dir: Direction) -> u16 {
+        match dir {
+            Direction::In => self.in_max_packet_size.load(Ordering::Relaxed),
+            Direction::Out => self.out_max_packet_size.load(Ordering::Relaxed),
+        }
+    }
+
+    fn set_max_packet_size(&self, dir: Direction, max_packet_size: u16) {
+        match dir {
+            Direction::In => self.in_max_packet_size.store(max_packet_size, Ordering::Relaxed),
+            Direction::Out => self.out_max_packet_size.store(max_packet_size, Ordering::Relaxed),
+        }
+    }
+
     fn alloc(&self, dir: Direction) -> Option<&EndpointData> {
         unsafe {
             match dir {
@@ -1311,6 +1368,7 @@ where
                 vals::Dspd::FULL_SPEED_EXTERNAL | vals::Dspd::FULL_SPEED_INTERNAL => Speed::Full,
                 vals::Dspd::LOW_SPEED => Speed::Low,
             };
+            self.set_endpoint_speed(usb_speed != Speed::High);
 
             // Clear a suspend that is no longer applicable here also. An earlier poll can
             // process the reset. The core can set USBSUSP again after that poll.
@@ -1631,6 +1689,31 @@ where
         });
     }
 
+    /// Switches the endpoints to their max packet size at full speed (`true`) or high speed.
+    ///
+    /// A bus reset disables them, so they get the new size before they are enabled.
+    fn set_endpoint_speed(&mut self, full_speed: bool) {
+        let regs = self.instance.regs;
+        let st = &self.instance.state;
+        for index in 1..st.endpoint_count() {
+            let ep_state = &st.ep_states[index];
+            if let Some(ep) = st.ep_alloc_get(Direction::In, index) {
+                let max_packet_size = ep.max_packet_size_at(full_speed);
+                ep_state.set_max_packet_size(Direction::In, max_packet_size);
+                st.mutex
+                    .lock(|| regs.diepctl(index).modify(|w| w.set_mpsiz(max_packet_size)));
+            }
+            if let Some(ep) = st.ep_alloc_get(Direction::Out, index) {
+                let max_packet_size = ep.max_packet_size_at(full_speed);
+                ep_state.set_max_packet_size(Direction::Out, max_packet_size);
+                st.mutex.lock(|| {
+                    regs.doepctl(index).modify(|w| w.set_mpsiz(max_packet_size));
+                    regs.doeptsiz(index).modify(|w| w.set_xfrsiz(max_packet_size as _));
+                });
+            }
+        }
+    }
+
     fn configure_endpoints(&mut self) {
         trace!("configure_endpoints");
 
@@ -1663,7 +1746,7 @@ where
                         if index == 0 {
                             w.set_mpsiz(ep0_mpsiz(ep.max_packet_size));
                         } else {
-                            w.set_mpsiz(ep.max_packet_size);
+                            w.set_mpsiz(st.ep_states[index].max_packet_size(Direction::In));
                             w.set_eptyp(to_eptyp(ep.ep_type));
                             w.set_sd0pid_sevnfrm(true);
                             w.set_txfnum(ep.tx_fifo);
@@ -1680,18 +1763,19 @@ where
         for index in 0..st.endpoint_count() {
             if let Some(ep) = st.ep_alloc_get(Direction::Out, index) {
                 st.mutex.lock(|| {
+                    let max_packet_size = st.ep_states[index].max_packet_size(Direction::Out);
                     regs.doepctl(index).write(|w| {
                         if index == 0 {
                             w.set_mpsiz(ep0_mpsiz(ep.max_packet_size));
                         } else {
-                            w.set_mpsiz(ep.max_packet_size);
+                            w.set_mpsiz(max_packet_size);
                             w.set_eptyp(to_eptyp(ep.ep_type));
                             w.set_sd0pid_sevnfrm(true);
                         }
                     });
 
                     regs.doeptsiz(index).modify(|w| {
-                        w.set_xfrsiz(ep.max_packet_size as _);
+                        w.set_xfrsiz(max_packet_size as _);
                         if index == 0 {
                             w.set_rxdpid_stupcnt(3);
                         } else {
@@ -1889,9 +1973,10 @@ where
                     // When re-enabling a non-EP0 OUT endpoint, prime it to receive a packet.
                     // Without this, the endpoint stays idle after reconnect and silently drops data.
                     if enabled && ep_addr.index() != 0 {
-                        if let Some(ep) = st.ep_alloc_get(Direction::Out, ep_addr.index()) {
+                        if st.ep_alloc_get(Direction::Out, ep_addr.index()).is_some() {
+                            let max_packet_size = st.ep_states[ep_addr.index()].max_packet_size(Direction::Out);
                             regs.doeptsiz(ep_addr.index()).modify(|w| {
-                                w.set_xfrsiz(ep.max_packet_size as _);
+                                w.set_xfrsiz(max_packet_size as _);
                                 w.set_pktcnt(1);
                             });
                             regs.doepctl(ep_addr.index()).modify(|w| {
@@ -2036,7 +2121,9 @@ where
     M: SharedRawMutex,
 {
     fn info(&self) -> EndpointInfo {
-        self.info
+        let mut info = self.info;
+        info.max_packet_size = self.max_packet_size();
+        info
     }
 
     async fn wait_enabled(&mut self) {
@@ -2077,7 +2164,9 @@ where
     M: SharedRawMutex,
 {
     fn info(&self) -> EndpointInfo {
-        self.info
+        let mut info = self.info;
+        info.max_packet_size = self.max_packet_size();
+        info
     }
 
     async fn wait_enabled(&mut self) {
@@ -2117,9 +2206,14 @@ impl<'d, D, M> Endpoint<'d, D, M>
 where
     M: SharedRawMutex,
 {
+    /// The max packet size at the speed of the last bus reset.
+    fn max_packet_size(&self) -> u16 {
+        self.state.max_packet_size(self.info.addr.direction())
+    }
+
     /// Returns the largest transfer, in whole max-size packets, that the core can do at once.
     fn max_transfer_len(&self) -> usize {
-        let max_packet_size = usize::from(self.info.max_packet_size);
+        let max_packet_size = usize::from(self.max_packet_size());
         if self.info.ep_type == EndpointType::Isochronous {
             // One packet per transfer, so that each packet gets its own frame parity.
             return max_packet_size;
@@ -2184,7 +2278,7 @@ where
         let index = self.info.addr.index();
         self.mutex.lock(|| {
             self.regs.doeptsiz(index).modify(|w| {
-                w.set_xfrsiz(u32::from(self.info.max_packet_size) * u32::from(packets));
+                w.set_xfrsiz(u32::from(self.max_packet_size()) * u32::from(packets));
                 w.set_pktcnt(packets);
             });
 
@@ -2216,7 +2310,7 @@ where
     /// Receives `buf.len()` bytes, a whole number of max-size packets, straight into `buf`. A short
     /// packet ends the transfer early. The endpoint must be idle, and is idle afterwards.
     async fn read_packets(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        let max_packet_size = usize::from(self.info.max_packet_size);
+        let max_packet_size = usize::from(self.max_packet_size());
         let xfer = OutXfer {
             buf: buf.as_mut_ptr(),
             cap: buf.len(),
@@ -2284,7 +2378,7 @@ where
     M: SharedRawMutex,
 {
     async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        let max_packet_size = usize::from(self.info.max_packet_size);
+        let max_packet_size = usize::from(self.max_packet_size());
 
         // The endpoint is already armed for one packet, by `read_transfer` or when it was enabled.
         let mut n = self.read_packet_inner(buf).await?;
@@ -2384,7 +2478,7 @@ where
     /// Call with [`State::mutex`] held.
     fn start_in_transfer(&self, len: usize) {
         let index = self.info.addr.index();
-        let packets = len.div_ceil(usize::from(self.info.max_packet_size)).max(1);
+        let packets = len.div_ceil(usize::from(self.max_packet_size())).max(1);
         self.regs.dieptsiz(index).write(|w| {
             w.set_mcnt(1);
             w.set_pktcnt(packets as u16);
@@ -2540,7 +2634,7 @@ where
     async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
         if self.info.ep_type == EndpointType::Isochronous {
             // One packet per service interval, which `buf` must fit in. `needs_zlp` doesn't apply.
-            if buf.len() > usize::from(self.info.max_packet_size) {
+            if buf.len() > usize::from(self.max_packet_size()) {
                 return Err(EndpointError::BufferOverflow);
             }
             return Ok(self.write_iso_packet(buf).await?);
@@ -2561,7 +2655,7 @@ where
             return self.write_packet_inner(&[]).await;
         }
 
-        let max_packet_size = usize::from(self.info.max_packet_size);
+        let max_packet_size = usize::from(self.max_packet_size());
 
         // The core sends each packet as soon as it is in the FIFO, so the next packets are written
         // while earlier ones go out.
@@ -2980,10 +3074,22 @@ mod tests {
             let mut buf = [0; 256];
             let mut driver = Driver::new(&mut buf, instance(storage.as_state()), Config::default());
             let ep_out = driver
-                .alloc_endpoint::<Out>(EndpointType::Control, None, max_packet_size, EndpointInterval::NONE)
+                .alloc_endpoint::<Out>(
+                    EndpointType::Control,
+                    None,
+                    max_packet_size,
+                    max_packet_size,
+                    EndpointInterval::NONE,
+                )
                 .unwrap();
             let ep_in = driver
-                .alloc_endpoint::<In>(EndpointType::Control, None, max_packet_size, EndpointInterval::NONE)
+                .alloc_endpoint::<In>(
+                    EndpointType::Control,
+                    None,
+                    max_packet_size,
+                    max_packet_size,
+                    EndpointInterval::NONE,
+                )
                 .unwrap();
             assert_eq!(ep_in.info.addr.index(), 0);
             assert_eq!(ep_in.max_transfer_len(), usize::from(max_packet_size));
@@ -3016,10 +3122,10 @@ mod tests {
                 driver.alloc_endpoint_in(&config).unwrap();
             }
             driver
-                .alloc_endpoint::<Out>(EndpointType::Control, None, 64, EndpointInterval::NONE)
+                .alloc_endpoint::<Out>(EndpointType::Control, None, 64, 64, EndpointInterval::NONE)
                 .unwrap();
             driver
-                .alloc_endpoint::<In>(EndpointType::Control, None, 64, EndpointInterval::NONE)
+                .alloc_endpoint::<In>(EndpointType::Control, None, 64, 64, EndpointInterval::NONE)
                 .unwrap();
             state.rx_fifo_packet_words(phy_type.high_speed(), None)
         };

@@ -12,7 +12,7 @@ embassy-sync = { version = "0.8.0", path = "../../embassy-sync", features = ["de
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "executor-interrupt", "defmt"] }
 embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-32_768"] }
 embassy-net = { version = "0.9.1", path = "../../embassy-net", features = ["defmt", "udp", "medium-ethernet", "medium-ip", "ipv4", "icmp-ping-reply"] }
-embassy-usb = { version = "0.6.0", path = "../../embassy-usb", features = ["defmt"] }
+embassy-usb = { version = "0.6.0", path = "../../embassy-usb", features = ["defmt", "high-speed"] }
 embassy-futures = { version = "0.1.2", path = "../../embassy-futures" }
 
 defmt = "1.0.1"
@@ -32,7 +32,7 @@ codegen-units = 1
 debug = 2
 debug-assertions = true # <-
 incremental = false
-opt-level = 3 # <-
+opt-level = "s" # <-
 overflow-checks = true # <-
 
 # cargo test
@@ -41,7 +41,7 @@ codegen-units = 1
 debug = 2
 debug-assertions = true # <-
 incremental = false
-opt-level = 3 # <-
+opt-level = "s" # <-
 overflow-checks = true # <-
 
 # cargo build/run --release
@@ -51,7 +51,7 @@ debug = 2
 debug-assertions = false # <-
 incremental = false
 lto = 'fat'
-opt-level = 3 # <-
+opt-level = "s" # <-
 overflow-checks = false # <-
 
 # cargo test --release
@@ -61,7 +61,7 @@ debug = 2
 debug-assertions = false # <-
 incremental = false
 lto = 'fat'
-opt-level = 3 # <-
+opt-level = "s" # <-
 overflow-checks = false # <-
 
 [package.metadata.embassy]

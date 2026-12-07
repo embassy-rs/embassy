@@ -78,7 +78,6 @@ async fn main(_spawner: Spawner) {
     config.manufacturer = Some("Embassy");
     config.product = Some("UAC2 loopback");
     config.serial_number = Some("12345678");
-    config.max_speed = SPEED;
 
     let mut config_descriptor = [0; 512];
     let mut bos_descriptor = [0; 256];
