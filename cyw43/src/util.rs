@@ -122,3 +122,76 @@ impl ops::IndexMut<ops::RangeTo<usize>> for WriteBuffer {
         unsafe { &mut *(&mut self.buf[range] as *mut Aligned<A4, [u8]> as *mut [u8] as *mut WriteBuffer) }
     }
 }
+
+// nvram text processing
+
+const fn is_ws(b: u8) -> bool {
+    // NOTE: str::trim_end() trims Unicode whitespace; this trims ASCII only.
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+/// Exact length of render(input). Must implement the same pipeline.
+pub const fn nvram_output_len(input: &[u8]) -> usize {
+    let mut len = 0;
+    let mut i = 0;
+    while i < input.len() {
+        let mut j = i;
+        while j < input.len() && input[j] != b'\n' {
+            j += 1;
+        }
+
+        let mut k = i; // strip after '#'
+        while k < j && input[k] != b'#' {
+            k += 1;
+        }
+
+        let mut end = k; // trim trailing whitespace
+        while end > i && is_ws(input[end - 1]) {
+            end -= 1;
+        }
+
+        if end > i {
+            len += (end - i) + 1;
+        } // + NUL terminator
+        i = if j < input.len() { j + 1 } else { j };
+    }
+    len + 2 // double-NUL terminator
+}
+
+/// Build the blob. N must equal output_len(input).
+pub const fn nvram_render<const N: usize>(input: &[u8]) -> [u8; N] {
+    let mut out = [0u8; N];
+    let mut n = 0;
+    let mut i = 0;
+    while i < input.len() {
+        let mut j = i;
+        while j < input.len() && input[j] != b'\n' {
+            j += 1;
+        }
+
+        let mut k = i;
+        while k < j && input[k] != b'#' {
+            k += 1;
+        }
+
+        let mut end = k;
+        while end > i && is_ws(input[end - 1]) {
+            end -= 1;
+        }
+
+        if end > i {
+            let mut m = i;
+            while m < end {
+                out[n] = input[m];
+                n += 1;
+                m += 1;
+            }
+            out[n] = 0;
+            n += 1;
+        }
+        i = if j < input.len() { j + 1 } else { j };
+    }
+    out[n] = 0;
+    out[n + 1] = 0;
+    out
+}

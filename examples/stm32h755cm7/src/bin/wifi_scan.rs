@@ -75,7 +75,7 @@ async fn main(spawner: Spawner) {
 
     let fw = aligned_bytes!("../../../../cyw43-firmware/4373A0.bin");
     let clm = aligned_bytes!("../../../../cyw43-firmware/4373A0_clm.bin");
-    let nvram = aligned_bytes!("../../../../cyw43-firmware/nvram_murata_2bc.bin");
+    let nvram = cyw43::nvram_bytes!("../../../../cyw43-firmware/nvram_murata_2bc.txt");
     info!(
         "CYW43 debug pair: module=MURATA-2BC chip=CYW4373 fw=4373A0.bin({} B) clm=4373A0_clm.bin({} B) nvram=nvram_murata_2bc.bin({} B)",
         fw.len(),
