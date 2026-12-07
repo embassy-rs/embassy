@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.7.0 - 2026-12-07
+
 USB host support, high-speed and SuperSpeed devices, and many new classes.
 
 - Breaking: require `embassy-usb-driver` 0.3. ([#7472](https://github.com/embassy-rs/embassy/pull/7472), [#7543](https://github.com/embassy-rs/embassy/pull/7543), [#7544](https://github.com/embassy-rs/embassy/pull/7544), [#7558](https://github.com/embassy-rs/embassy/pull/7558), [#7598](https://github.com/embassy-rs/embassy/pull/7598))

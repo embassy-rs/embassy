@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.5.2 - 2026-12-07
+
 This release adds panic-free variants of the timer, ticker, timeout and delay functions, a time driver for the ARM CMSDK timer, and tickers that fire immediately.
 
 - `Timer::after`, `Ticker::every`, `Ticker::reset_after`, `with_timeout` and `WithTimeout::with_timeout` take `impl Into<Duration>` instead of `Duration`. Where the argument's type was inferred from the parameter, as in `Timer::after(d.try_into().unwrap())`, name the type: `Timer::after(Duration::try_from(d).unwrap())`. ([#6192](https://github.com/embassy-rs/embassy/pull/6192), [#6157](https://github.com/embassy-rs/embassy/pull/6157))

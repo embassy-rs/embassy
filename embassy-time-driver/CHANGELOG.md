@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.2.3 - 2026-12-07
+
 Just adding some more tick rates.
 
 - Add the 24.576 MHz, 25.6 MHz, 27 MHz, 38.4 MHz and 62.5 MHz tick rates (`tick-hz-24_576_000`, `tick-hz-25_600_000`, `tick-hz-27_000_000`, `tick-hz-38_400_000`, `tick-hz-62_500_000`). ([#6064](https://github.com/embassy-rs/embassy/pull/6064), [#6547](https://github.com/embassy-rs/embassy/pull/6547), [#7259](https://github.com/embassy-rs/embassy/pull/7259))

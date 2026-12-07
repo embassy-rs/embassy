@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.3.0 - 2026-12-07
+
 Significantly reworked driver traits, and high speed and SuperSpeed support.
 
 - Breaking: remove the `embedded_io_async::Error` implementations for `EndpointError`, and the `embedded-io-async` dependency. ([#7598](https://github.com/embassy-rs/embassy/pull/7598))

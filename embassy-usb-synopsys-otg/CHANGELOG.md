@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.5.0 - 2026-12-07
+
 `embassy-usb-driver` 0.3 support, and many device and host fixes.
 
 - Breaking: implement `embassy-usb-driver` 0.3. ([#7236](https://github.com/embassy-rs/embassy/pull/7236), [#7507](https://github.com/embassy-rs/embassy/pull/7507), [#7543](https://github.com/embassy-rs/embassy/pull/7543), [#7558](https://github.com/embassy-rs/embassy/pull/7558), [#7561](https://github.com/embassy-rs/embassy/pull/7561), [#7575](https://github.com/embassy-rs/embassy/pull/7575), [#7598](https://github.com/embassy-rs/embassy/pull/7598), [#7704](https://github.com/embassy-rs/embassy/pull/7704), [#7770](https://github.com/embassy-rs/embassy/pull/7770))

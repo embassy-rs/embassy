@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.5.0 - 2026-12-07
+
 Moved to the `xarxa-driver` trait, and hardware multicast filter support.
 
 - Breaking: `Device` implements the `xarxa-driver` 0.2 `Driver` trait instead of `embassy-net-driver`'s, and `driver` re-exports `xarxa-driver`. The `MTU` const generic of `State`, `Runner`, `RxRunner`, `TxRunner` and `Device` is gone: pass the MTU to `new()`. Runners receive by taking an empty buffer with `rx_buf()`, filling it and pushing it with `rx()`, and transmit the packets they get from `tx()`; `rx_done()`, `tx_buf()` and `tx_done()` and their `try_`/`poll_` variants are removed. Packets come from the stack's packet pool, so `State` no longer holds a packet buffer per queue slot. ([#6860](https://github.com/embassy-rs/embassy/pull/6860), [#7164](https://github.com/embassy-rs/embassy/pull/7164), [#7627](https://github.com/embassy-rs/embassy/pull/7627), [#7725](https://github.com/embassy-rs/embassy/pull/7725))

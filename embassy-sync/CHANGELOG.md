@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+## 0.9.0 - 2026-12-07
+
 New mutex trait, `AtomicWaker` is lock-free, and there is a new `RpcService` primitive.
 
 - Breaking: the raw mutexes implement `ScopedRawMutex` and `ConstInit` from `mutex-traits` 1.x, re-exported in `blocking_mutex::raw`. `RawMutex` is now a marker trait implemented for every type that implements both, so `M: RawMutex` bounds keep working; implement `ScopedRawMutex` and `ConstInit` for your own raw mutexes instead of `RawMutex`. ([#7634](https://github.com/embassy-rs/embassy/pull/7634))
