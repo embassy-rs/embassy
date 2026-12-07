@@ -298,7 +298,7 @@ impl<'d, H: Instance> Hrtim<'d, H> {
             }),
             #[cfg(hrtim_g5)]
             6..=7 => H::regs().fltinr5().modify(|w| {
-                let n = n - 8;
+                let n = n - 6;
                 w.set_flte(n, true);
                 w.set_fltf(n, cfg.filter.into());
                 w.set_fltp(n, cfg.polarity == OutputPolarity::ActiveHigh);
@@ -310,15 +310,15 @@ impl<'d, H: Instance> Hrtim<'d, H> {
 
         #[cfg(not(hrtim_v1))]
         match n {
-            0..=4 => H::regs().fltinr3().modify(|w| {
+            0..=3 => H::regs().fltinr3().modify(|w| {
                 w.set_fltblke(n, cfg.blanking_source.is_some());
                 if let Some(src) = cfg.blanking_source {
                     w.set_fltblks(n, src == FaultBlankingSource::MovingWindow);
                 }
                 w.set_fltrstm(n, false);
             }),
-            5..=FAULT_COUNT => H::regs().fltinr4().modify(|w| {
-                let n = n - 5;
+            4..FAULT_COUNT => H::regs().fltinr4().modify(|w| {
+                let n = n - 4;
                 w.set_fltblke(n, cfg.blanking_source.is_some());
                 if let Some(src) = cfg.blanking_source {
                     w.set_fltblks(n, src == FaultBlankingSource::MovingWindow);
