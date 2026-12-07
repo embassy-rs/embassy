@@ -90,3 +90,6 @@ mod ed25519;
 
 #[cfg(feature = "embassy-crypto-ml-kem-768")]
 mod ml_kem;
+
+#[cfg(feature = "embassy-crypto-ml-dsa-65")]
+mod ml_dsa;
