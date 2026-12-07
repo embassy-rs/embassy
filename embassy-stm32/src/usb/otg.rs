@@ -17,7 +17,7 @@ use crate::exti::ExtiInput;
 use crate::gpio::{AfType, OutputType, Speed};
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::Async;
-use crate::rcc::{self, RccPeripheral};
+use crate::rcc::{self, MaybeWakeGuard, PowerMode, RccPeripheral};
 use crate::{Peri, interrupt};
 
 /// Interrupt handler.
@@ -460,7 +460,7 @@ impl<'d, T: Instance, V: VbusDetect + 'd> embassy_usb_driver::Driver<'d> for Dri
             inited: false,
             vbus: self.vbus,
             power_present: false,
-            active_wake_guard: crate::rcc::WakeGuard::no_stop().into(),
+            active_wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
         }
     }
 }

@@ -14,6 +14,7 @@ use stm32_metapac::i2c::vals::{Addmode, Oamsk};
 use super::*;
 use crate::atomic::{AtomicModify, InterruptRegister};
 use crate::pac::i2c;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::wait::try_until_timeout;
 
 /// Bytes a slave transmits when it is read but has nothing to send.
@@ -109,11 +110,6 @@ pub(crate) unsafe fn on_interrupt<T: Instance>() {
     }
 
     critical_section::with(|_| {
-        // Pair with `listen_low_power`'s `enable_stop_clock`.
-        #[cfg(feature = "low-power")]
-        if cr1.wupen() {
-            T::info().rcc.disable_stop_clock();
-        }
         regs.cr1().modify(|w| {
             w.set_addrie(false);
             w.set_stopie(false);
@@ -1679,7 +1675,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
     /// Write.
     pub async fn write(&mut self, address: impl Into<Address>, write: &[u8]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let address = address.into();
         let timeout = self.timeout();
         if write.is_empty() {
@@ -1695,7 +1691,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
     ///
     /// The buffers are concatenated in a single write transaction.
     pub async fn write_vectored(&mut self, address: Address, write: &[&[u8]]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let timeout = self.timeout();
 
         if write.is_empty() {
@@ -1727,7 +1723,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
     /// Read.
     pub async fn read(&mut self, address: impl Into<Address>, buffer: &mut [u8]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let address = address.into();
         let timeout = self.timeout();
 
@@ -1746,7 +1742,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         write: &[u8],
         read: &mut [u8],
     ) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let address = address.into();
         let timeout = self.timeout();
 
@@ -1777,7 +1773,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         addr: impl Into<Address>,
         operations: &mut [Operation<'_>],
     ) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         let address = addr.into();
         let timeout = self.timeout();
@@ -2137,8 +2133,6 @@ impl<'d, M: Mode> I2c<'d, M, Master> {
             info: self.info,
             state: self.state,
             kernel_clock: self.kernel_clock,
-            #[cfg(feature = "low-power")]
-            kernel_clock_survives_stop: self.kernel_clock_survives_stop,
             tx_dma: self.tx_dma,
             rx_dma: self.rx_dma,
             #[cfg(feature = "time")]
@@ -2523,7 +2517,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     ///
     /// The listen method is an asynchronous method but it does not require DMA to be asynchronous.
     pub async fn listen(&mut self) -> Result<SlaveCommand, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let state = self.state;
         self.info.regs.cr1().set_bits(|reg| {
             reg.set_addrie(true);
@@ -2554,16 +2548,12 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     #[cfg(feature = "low-power")]
     pub async fn listen_low_power(&mut self) -> Result<SlaveCommand, Error> {
         let state = self.state;
+        let mode = self.info.rcc.active_mode();
         assert!(
-            (self.kernel_clock_survives_stop)(),
-            "I2C wake from Stop requires a kernel clock that survives Stop (use HSI)"
+            mode != PowerMode::Sleep,
+            "this I2C instance can't wake the chip from Stop with its current kernel clock (use HSI)"
         );
-        debug_assert!(
-            self.info.rcc.has_stop_clock(),
-            "this I2C instance has no Stop-mode clock enable"
-        );
-        // Keep the peripheral clock available in Stop so the address match can wake us.
-        self.info.rcc.enable_stop_clock();
+        let _wake_guard = WakeGuard::new(mode);
         self.info.regs.cr1().set_bits(|reg| {
             reg.set_wupen(true);
             reg.set_addrie(true);
@@ -2575,14 +2565,13 @@ impl<'d> I2c<'d, Async, MultiMaster> {
             "this I2C instance does not support wakeup from Stop mode"
         );
 
-        // Release the Stop clock if the future is dropped before the address match.
+        // Disarm the wake-up if the future is dropped before the address match.
         let info = self.info;
         let _on_drop = DropGuard::new((), move |()| {
             info.regs.cr1().modify(|w| {
                 w.set_wupen(false);
                 w.set_addrie(false);
             });
-            info.rcc.disable_stop_clock();
         });
 
         poll_fn(|cx| {
@@ -2610,7 +2599,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     ///
     /// Returns the number of bytes actually stored in `buffer`.
     pub async fn respond_to_write(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let timeout = self.timeout();
         timeout.with(self.read_dma_internal_slave(buffer, timeout)).await
     }
@@ -2622,7 +2611,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     /// sends [`SLAVE_READ_FILLER`] and reports [`SendStatus::Done`]. See that constant for
     /// why the filler is `0xFF`.
     pub async fn respond_to_read(&mut self, write: &[u8]) -> Result<SendStatus, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let timeout = self.timeout();
         if write.is_empty() {
             // Untransmitted filler is not something the caller can act on, so normalise

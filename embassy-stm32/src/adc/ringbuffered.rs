@@ -9,7 +9,7 @@ use crate::adc::{Instance, RxDma};
 use crate::dma::{Channel, RingBufferTableSlot};
 #[allow(unused_imports)]
 use crate::dma::{ReadableRingBuffer, TransferOptions};
-use crate::rcc::{MaybeWakeGuard, RccInfo};
+use crate::rcc::{MaybeWakeGuard, PowerMode, RccInfo};
 
 /// The DMA ring buffer was not read fast enough and samples were lost.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -48,7 +48,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         Self {
             regs: T::regs(),
             info: T::RCC_INFO,
-            wake_guard: T::RCC_INFO.wake_guard().into(),
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             ring_buf,
         }
     }

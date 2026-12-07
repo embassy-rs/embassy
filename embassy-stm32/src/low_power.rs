@@ -1,31 +1,24 @@
 //! Low-power support.
 //!
-//! The STM32 line of microcontrollers support various deep-sleep modes which exploit clock-gating
-//! to reduce power consumption. The `embassy-stm32` HAL provides a `sleep()` function which
-//! can use knowledge of which peripherals are currently blocked upon to transparently and safely
-//! enter such low-power modes including `STOP1` and `STOP2` when possible.
-//! To archive lower power consumption consider enabling the `gpio-init-analog` feature, in
-//! order to start with all GPIOs set to analog input as recommended by STs low-power guidance
-//! AN4899 chapter 7.1
+//! [`sleep()`] puts the chip in the deepest [`PowerMode`] allowed right now, instead of plain
+//! `WFI` (Sleep mode). The `embassy-stm32` executor (`executor-thread` or `executor-interrupt`
+//! features) calls it when there's nothing to run; prefer it over calling `sleep()` directly.
 //!
-//! `sleep()` determines which peripherals are active by their RCC state; consequently,
-//! low-power states can only be entered if peripherals which block stop have been `drop`'d and if
-//! peripherals that do not block stop are busy. Peripherals which never block stop include:
+//! The allowed sleep/stop modes are determined from which peripherals are in use:
 //!
-//!  * `GPIO`
-//!  * `RTC`
+//! - Active drivers (e.g, during a transfer) usually prevent entering stop, except in
+//!   particular cases where the peripheral supports it and the kernel clock keeps running
+//!   in Stop.
+//! - Idle drivers (e.g. driver is created but not currently in a transfer) allow Stop modes
+//!   as long as the peripheral registers are retained.
+//! - You can manually create [`WakeGuard`](crate::rcc::WakeGuard)s to prevent stop deeper than
+//!   a given level.
 //!
-//! Other peripherals which block stop when busy include (this list may be stale):
+//! Entering and leaving Stop takes time, so `sleep()` only enters Stop when the next timer event
+//! is at least [`config.min_stop_pause`](crate::Config::min_stop_pause) in the future.
 //!
-//!  * `I2C`
-//!  * `USART`
-//!
-//! Since entering and leaving low-power modes typically incurs a significant latency, `sleep()`
-//! will only attempt to enter when the next timer event is at least [`config.min_stop_pause`] in the future.
-//!
-//! `embassy-stm32` also provides an `embassy-executor` platform implementation that integrates `sleep()` into the main loop. It is available
-//! in the `embassy_stm32::executor` module, and is enabled by the `executor-thread` or `executor-interrupt` features. This stm32-specific
-//! executor is the preferred way to lower power consumption if you're using `async`, instead of calling `sleep()` directly.
+//! To get the lowest consumption, also enable the `gpio-init-analog` feature: it sets all GPIOs to
+//! analog mode at startup, as recommended by ST's AN4899 §7.1.
 
 // Fail loudly on families that have no low-power implementation.
 //
@@ -34,23 +27,21 @@
 // enabling `low-power` would still set `SLEEPDEEP` and execute `WFI`, but with PWR left at its
 // reset value. The consequences are silent and severe:
 //
-//   * the mode actually entered is whatever `PWR` defaults to, not the mode `rcc::get_stop_mode()`
-//     reports to callers and tests;
+//   * the mode actually entered is whatever `PWR` defaults to, not the mode
+//     `rcc::allowed_power_mode()` reports to callers and tests;
 //   * the wake-up flags are not cleared before entry, so entry can be silently ignored;
 //   * `exit_stop` has no branch for these families, so the system clock is not restored
 //     after wake-up.
 //
 // Negative list `not(any(...))` rather than an explicit deny-list so that a newly added family
-// fails here until it is implemented deliberately. See `docs/low-power/00-hardware-survey.md`
-// §6.1 for the full analysis.
+// fails here until it is implemented deliberately.
 #[cfg(not(any(
     stm32f3, stm32f4, stm32f7, stm32g0, stm32g4, stm32l0, stm32l1, stm32l4, stm32l5, stm32u0, stm32u3, stm32u5,
     stm32h5, stm32wb, stm32wba, stm32wl
 )))]
 compile_error!(
     "the `low-power` feature is not implemented for this STM32 family. \
-     Implemented families: f3, f4, f7, g0, g4, l0, l1, l4, l5, u0, u3, u5, h5, wb, wba, wl. \
-     See embassy-stm32/src/low_power.rs and docs/low-power/00-hardware-survey.md."
+     Implemented families: f3, f4, f7, g0, g4, l0, l1, l4, l5, u0, u3, u5, h5, wb, wba, wl."
 );
 
 // The time spent in Stop is measured with the RTC subsecond counter, which Cat.1 devices lack (RM0038 20.6.11).
@@ -67,8 +58,7 @@ use critical_section::CriticalSection;
 
 #[cfg(all(feature = "rt", not(feature = "_lp-time-driver")))]
 use crate::interrupt;
-pub use crate::rcc::StopMode;
-use crate::rcc::get_stop_mode;
+use crate::rcc::{PowerMode, allowed_power_mode};
 use crate::time_driver::{LPTimeDriver, get_driver};
 
 #[cfg(all(feature = "rt", not(feature = "_lp-time-driver")))]
@@ -81,29 +71,8 @@ foreach_interrupt! {
     };
 }
 
-#[cfg(any(stm32l4, stm32l5, stm32u5, stm32u3, stm32wba, stm32wb, stm32wl, stm32u0))]
-use crate::pac::pwr::vals::Lpms;
-
-#[cfg(any(stm32l4, stm32l5, stm32u5, stm32u3, stm32wba, stm32wb, stm32wl, stm32u0))]
-impl Into<Lpms> for StopMode {
-    fn into(self) -> Lpms {
-        match self {
-            #[cfg(power_stop1)]
-            StopMode::Stop1 => Lpms::Stop1,
-            #[cfg(not(power_stop1))]
-            StopMode::Stop1 => Lpms::Stop0,
-            #[cfg(power_stop2)]
-            StopMode::Standby | StopMode::Stop2 => Lpms::Stop2,
-            #[cfg(all(not(power_stop2), power_stop1))]
-            StopMode::Standby | StopMode::Stop2 => Lpms::Stop1,
-            #[cfg(not(any(power_stop2, power_stop1)))]
-            StopMode::Standby | StopMode::Stop2 => Lpms::Stop0,
-        }
-    }
-}
-
-/// Enter stop mode
-fn enter_stop(stop_mode: StopMode) -> Result<(), ()> {
+/// Select `mode` for the next deep sleep. `mode` is a Stop mode.
+fn enter_stop(mode: PowerMode) -> Result<(), ()> {
     #[cfg(stm32wb)]
     let mutex = {
         use crate::hsem::get_hsem;
@@ -142,69 +111,43 @@ fn enter_stop(stop_mode: StopMode) -> Result<(), ()> {
         sem3_mutex
     };
 
-    #[cfg(any(stm32l4, stm32l5, stm32u5, stm32u3, stm32u0, stm32wb, stm32wba, stm32wl))]
-    {
-        #[cfg(not(feature = "_core-cm0p"))]
-        crate::pac::PWR.cr1().modify(|m| m.set_lpms(stop_mode.into()));
-        #[cfg(feature = "_core-cm0p")]
-        crate::pac::PWR.c2cr1().modify(|m| m.set_lpms(stop_mode.into()));
-    }
-    #[cfg(stm32h5)]
-    crate::pac::PWR.pmcr().modify(|v| {
-        use crate::pac::pwr::vals;
-        v.set_lpms(vals::Lpms::Stop);
-        v.set_svos(vals::Svos::Scale3);
-    });
-
-    #[cfg(any(stm32l0, stm32l1))]
-    crate::pac::PWR.cr().modify(|w| {
-        w.set_pdds(crate::pac::pwr::vals::Pdds::StopMode);
-        w.set_lpsdsr(true);
-    });
-
-    #[cfg(any(stm32f4, stm32f7))]
-    crate::pac::PWR.cr1().modify(|w| {
-        w.set_pdds(crate::pac::pwr::vals::Pdds::StopMode);
-        w.set_lpds(true);
-    });
-
-    #[cfg(stm32f3)]
-    crate::pac::PWR.cr().modify(|w| {
-        w.set_pdds(crate::pac::pwr::vals::Pdds::StopMode);
-        w.set_lpds(true);
-    });
-
-    // Stop 0 and Stop 1 have the same peripherals and wake-up sources (RM0444 4.3), Stop 1
-    // only turns the main regulator off.
-    #[cfg(stm32g0)]
-    crate::pac::PWR
-        .cr1()
-        .modify(|w| w.set_lpms(crate::pac::pwr::vals::Lpms::Stop1));
-
-    #[cfg(stm32g4)]
-    {
-        // G4's stop modes are numbered the opposite way round from the L4/U5 families, and
-        // there is no Stop 2 at all: RM0440 §6.3.6/§6.3.7 define "Stop 0" as the main
-        // regulator staying on (fastest wake, higher current) and "Stop 1" as the main
-        // regulator being off with only the low-power regulator running (lowest current,
-        // slower wake). Table 41 in the RM uses a single merged "Stop 0/1" column, i.e. the
-        // two modes have *identical* peripheral availability and wake-up sources - the only
-        // difference is regulator current versus latency.
-        //
-        // Therefore every stop request maps to LPMS = 0b001 (G4 "Stop 1"), the lowest-current
-        // stop available: there is nothing to gain from the shallower G4 "Stop 0" here.
-        // LPMS = 0b011 is Standby and 0b1xx is Shutdown; neither is ever entered from here
-        // because both lose program state (see `rcc::get_stop_mode`).
-        crate::pac::PWR
-            .cr1()
-            .modify(|w| w.set_lpms(crate::pac::pwr::vals::Lpms::Stop1));
-        let _ = stop_mode;
+    cfg_select! {
+        all(stm32wl, feature = "_core-cm0p") => {
+            crate::pac::PWR.c2cr1().modify(|w| w.set_lpms(mode.lpms()));
+        }
+        any(
+            stm32l4, stm32l5, stm32u5, stm32u3, stm32u0, stm32wb, stm32wba, stm32wl, stm32g0, stm32g4
+        ) => {
+            crate::pac::PWR.cr1().modify(|w| w.set_lpms(mode.lpms()));
+        }
+        stm32h5 => {
+            crate::pac::PWR.pmcr().modify(|w| {
+                w.set_lpms(mode.lpms());
+                w.set_svos(crate::pac::pwr::vals::Svos::Scale3);
+            });
+        }
+        any(stm32l0, stm32l1) => {
+            crate::pac::PWR.cr().modify(|w| {
+                w.set_pdds(crate::pac::pwr::vals::Pdds::StopMode);
+                w.set_lpsdsr(mode == PowerMode::StopLp);
+            });
+        }
+        any(stm32f4, stm32f7) => {
+            crate::pac::PWR.cr1().modify(|w| {
+                w.set_pdds(crate::pac::pwr::vals::Pdds::StopMode);
+                w.set_lpds(mode == PowerMode::StopLp);
+            });
+        }
+        stm32f3 => {
+            crate::pac::PWR.cr().modify(|w| {
+                w.set_pdds(crate::pac::pwr::vals::Pdds::StopMode);
+                w.set_lpds(mode == PowerMode::StopLp);
+            });
+        }
     }
 
     #[cfg(stm32wb)]
     drop(mutex);
-
-    let _ = stop_mode;
 
     Ok(())
 }
@@ -323,17 +266,12 @@ fn exit_stop(cs: CriticalSection) {
             }
         };
 
-        #[cfg(all(stm32wba, power_stop2))]
+        #[cfg(stm32wba)]
         match (es.stopf(), es.stop2f()) {
             (true, true) => debug!("low power: WBA woke from STOP2"),
             (true, false) => debug!("low power: WBA woke from STOP0/1"),
             _ => {}
         };
-
-        #[cfg(all(stm32wba, not(power_stop2)))]
-        if es.stopf() {
-            debug!("low power: WBA woke from STOP0/1");
-        }
 
         #[cfg(stm32wl)]
         match (es.c1stopf(), es.c1stop2f()) {
@@ -386,42 +324,22 @@ fn configure_pwr(cs: CriticalSection) -> bool {
 
     compiler_fence(Ordering::Acquire);
 
-    let Some(stop_mode) = get_stop_mode(cs) else {
+    let mode = allowed_power_mode(cs);
+    if mode == PowerMode::Sleep {
         return false;
-    };
-
-    #[cfg(not(power_stop2))]
-    let stop_mode = match stop_mode {
-        StopMode::Standby | StopMode::Stop2 => StopMode::Stop1,
-        other => other,
-    };
+    }
 
     #[cfg(stm32wba)]
-    let stop_mode = {
-        let Some(radio_max) = crate::rcc::radio_max_stop_mode(cs) else {
-            trace!("low_power: radio busy, using WFI");
-            return false;
-        };
-        let capped = if stop_mode.at_least(radio_max) {
-            radio_max
-        } else {
-            stop_mode
-        };
-        // `Into<Lpms>` enters Stop 1 (`power_stop1`) or Stop 2 (`power_stop2`),
-        // both of which put the 2.4 GHz radio into deep sleep.
-        let deep_stop = cfg!(any(power_stop1, power_stop2));
-        if crate::rcc::radio_before_stop(cs, deep_stop).is_err() {
-            trace!("low_power: radio vetoed stop, using WFI");
-            return false;
-        }
-        capped
-    };
+    if crate::rcc::radio_before_stop(cs).is_err() {
+        trace!("low_power: radio vetoed stop, using WFI");
+        return false;
+    }
 
     if get_driver().pause_time(cs).is_err() {
         trace!("low_power: failed to pause time, not entering stop");
 
         false
-    } else if enter_stop(stop_mode).is_err() {
+    } else if enter_stop(mode).is_err() {
         trace!("low_power: failed to enter stop");
 
         false
@@ -431,7 +349,7 @@ fn configure_pwr(cs: CriticalSection) -> bool {
         #[cfg(any(stm32l0, stm32f4))]
         trace!("low power: enter stop");
         #[cfg(not(any(stm32l0, stm32f4)))]
-        trace!("low power: enter stop: {:?}", stop_mode);
+        trace!("low power: enter stop: {:?}", mode);
 
         scb.set_sleepdeep();
 
@@ -502,7 +420,7 @@ pub unsafe fn sleep(cs: CriticalSection) {
     }
 
     #[cfg(stm32wba)]
-    crate::rcc::radio_after_wfi(cs, stop);
+    crate::rcc::radio_after_wfi(cs);
 }
 
 #[cfg(all(stm32wba, icache))]

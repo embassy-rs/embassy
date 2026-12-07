@@ -11,7 +11,7 @@ use super::{CaptureCompareInterruptHandler, Channel, GeneralInstance4Channel, Ti
 pub use super::{Ch1, Ch2, Ch3, Ch4};
 use crate::gpio::{AfType, Flex, Pull};
 use crate::interrupt::typelevel::{Binding, Interrupt};
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 use crate::timer::{TimerChannel, TimerInputTrigger};
 use crate::{Peri, dma};
@@ -114,7 +114,7 @@ impl<'d, T: GeneralInstance4Channel> InputCapture<'d, T> {
             _ch2,
             _ch3,
             _ch4,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         this.inner.set_counting_mode(counting_mode);

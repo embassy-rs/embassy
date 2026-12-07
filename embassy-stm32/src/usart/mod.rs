@@ -27,7 +27,7 @@ use crate::pac::usart::Lpuart as Regs;
 #[cfg(any(usart_v1, usart_v2))]
 use crate::pac::usart::Usart as Regs;
 use crate::pac::usart::{regs, vals};
-use crate::rcc::{RccInfo, SealedRccPeripheral, WakeGuard};
+use crate::rcc::{PowerMode, RccInfo, SealedRccPeripheral, WakeGuard};
 use crate::time::Hertz;
 
 /// Interrupt handler.
@@ -649,7 +649,7 @@ impl<'d> UartTx<'d, Async> {
     async fn write_helper<W: UsartWord>(&mut self, buffer: &[W]) -> Result<(), Error> {
         // Some instances work in Stop, but only with UESM set and a kernel clock that runs in
         // Stop. The driver sets up neither, so a transfer keeps the chip out of Stop.
-        let _scoped_wake_guard = WakeGuard::no_stop();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         let r = self.info.regs;
         let half_duplex = r.cr3().read().hdsel();
@@ -722,7 +722,7 @@ impl<'d> UartTx<'d, Async> {
 
     /// Wait until transmission complete
     pub async fn flush(&mut self) -> Result<(), Error> {
-        let _scoped_wake_guard = WakeGuard::no_stop();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         flush(self.info, self.state).await
     }
@@ -1083,20 +1083,9 @@ impl<'d> UartRx<'d, Async> {
         )
     }
 
-    fn can_stop(&self) -> bool {
-        #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
-        {
-            (self.info.kernel_clock_survives_stop)() && self.info.rcc.has_stop_clock()
-        }
-        #[cfg(not(all(feature = "low-power", any(usart_v3, usart_v4))))]
-        {
-            false
-        }
-    }
-
     /// Initiate an asynchronous UART read
     pub async fn read(&mut self, buffer: &mut [u8]) -> Result<(), Error> {
-        let _scoped_wake_guard = (!self.can_stop()).then(WakeGuard::no_stop);
+        let _scoped_wake_guard = WakeGuard::new(stop_wake_mode(self.info));
 
         self.inner_read(buffer, false).await?;
 
@@ -1108,7 +1097,7 @@ impl<'d> UartRx<'d, Async> {
     /// Requires [`DataBits::DataBits9`]; with a narrower word size the high-order
     /// bits of each received word are zero.
     pub async fn read_u16(&mut self, buffer: &mut [u16]) -> Result<(), Error> {
-        let _scoped_wake_guard = (!self.can_stop()).then(WakeGuard::no_stop);
+        let _scoped_wake_guard = WakeGuard::new(stop_wake_mode(self.info));
 
         self.inner_read(buffer, false).await?;
 
@@ -1120,7 +1109,7 @@ impl<'d> UartRx<'d, Async> {
     /// **WARNING:** In synchronous mode, idle detection does not work, and this behaves
     /// as if you had called [`read(buffer)`](Self::read) instead!
     pub async fn read_until_idle(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
-        let _scoped_wake_guard = (!self.can_stop()).then(WakeGuard::no_stop);
+        let _scoped_wake_guard = WakeGuard::new(stop_wake_mode(self.info));
 
         self.inner_read(buffer, true).await
     }
@@ -1135,7 +1124,7 @@ impl<'d> UartRx<'d, Async> {
     /// Requires [`DataBits::DataBits9`]; with a narrower word size the high-order
     /// bits of each received word are zero.
     pub async fn read_until_idle_u16(&mut self, buffer: &mut [u16]) -> Result<usize, Error> {
-        let _scoped_wake_guard = (!self.can_stop()).then(WakeGuard::no_stop);
+        let _scoped_wake_guard = WakeGuard::new(stop_wake_mode(self.info));
 
         self.inner_read(buffer, true).await
     }
@@ -1217,7 +1206,7 @@ impl<'d> UartRx<'d, Async> {
         #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
         let mut _burst_wake_guard = None;
         #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
-        if self.can_stop() {
+        if stop_wake_mode(self.info) != PowerMode::Sleep {
             let cur_sr = sr(r).read();
             let has_err = cur_sr.pe() || cur_sr.fe() || cur_sr.ne() || cur_sr.ore();
             if taken == 0 && !idle_pending && !has_err {
@@ -1228,10 +1217,6 @@ impl<'d> UartRx<'d, Async> {
                     w.set_eie(true);
                     w.set_wufie(true);
                 });
-                // Keep the peripheral clock available in Stop so WUF/RXNE can wake us.
-                let info = self.info;
-                let _stop_clock_guard = DropGuard::new((), move |()| info.rcc.disable_stop_clock());
-                self.info.rcc.enable_stop_clock();
                 r.cr1().set_bits(|w| {
                     w.set_uesm(true);
                     w.set_rxneie(true);
@@ -1266,7 +1251,7 @@ impl<'d> UartRx<'d, Async> {
                     w.set_wufie(false);
                 });
 
-                _burst_wake_guard = Some(WakeGuard::no_stop());
+                _burst_wake_guard = Some(WakeGuard::new(PowerMode::Sleep));
                 let idle_after_wake = enable_idle_line_detection && sr(r).read().idle();
                 taken = take_received(r, buffer, !self.detect_previous_overrun);
                 if taken == buffer_len {
@@ -1276,7 +1261,7 @@ impl<'d> UartRx<'d, Async> {
                     return Ok(ReadCompletionEvent::Idle(taken));
                 }
             } else {
-                _burst_wake_guard = Some(WakeGuard::no_stop());
+                _burst_wake_guard = Some(WakeGuard::new(PowerMode::Sleep));
             }
         }
 
@@ -3213,8 +3198,18 @@ struct Info {
     rcc: RccInfo,
     interrupt: Interrupt,
     kind: Kind,
+}
+
+/// The deepest power mode the USART keeps receiving in, waking the chip from Stop on a start
+/// bit (UESM). `Sleep` if it can't.
+fn stop_wake_mode(info: &Info) -> PowerMode {
     #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
-    kernel_clock_survives_stop: fn() -> bool,
+    return info.rcc.active_mode();
+    #[cfg(not(all(feature = "low-power", any(usart_v3, usart_v4))))]
+    {
+        let _ = info;
+        PowerMode::Sleep
+    }
 }
 
 #[allow(private_interfaces)]
@@ -3251,8 +3246,6 @@ macro_rules! impl_usart {
                     rcc: crate::peripherals::$inst::RCC_INFO,
                     interrupt: crate::interrupt::typelevel::$irq::IRQ,
                     kind: $kind,
-                    #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
-                    kernel_clock_survives_stop: crate::peripherals::$inst::kernel_clock_survives_stop,
                 };
                 &INFO
             }

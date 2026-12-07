@@ -15,7 +15,7 @@ use crate::gpio::{AfType, Flex, OutputType, Pull, Speed};
 use crate::interrupt::typelevel::{Binding, Interrupt};
 use crate::mode::{Async, Blocking, Mode as PeriMode};
 use crate::pac::quadspi::Quadspi as Regs;
-use crate::rcc::{self, RccPeripheral};
+use crate::rcc::{self, PowerMode, RccPeripheral, WakeGuard};
 use crate::{Peri, interrupt};
 
 /// QSPI transfer configuration.
@@ -766,7 +766,7 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
 
     /// Async read data, using DMA.
     pub async fn read_dma(&mut self, buf: &mut [u8], transaction: TransferConfig) {
-        let _scoped_wake_guard = T::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let transfer = self.start_read_transfer(transaction, buf);
         transfer.await;
     }
@@ -802,7 +802,7 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
 
     /// Async write data, using DMA.
     pub async fn write_dma(&mut self, buf: &[u8], transaction: TransferConfig) {
-        let _scoped_wake_guard = T::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let transfer = self.start_write_transfer(transaction, buf);
         transfer.await;
     }

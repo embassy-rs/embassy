@@ -271,39 +271,14 @@ impl RtcDriver {
                 crate::pac::EXTI.imr(0).modify(|w| w.set_line(F4_F7_EXTI_LINE, true));
             }
 
-            // U5/U3: the LP timer used as time driver must remain functional in
-            // STOP mode so it can wake the CPU. Two RCC bits are required:
-            //  - SRDAMR.*amen: autonomous mode enable, so the peripheral can
-            //    request its kernel clock (LSE/LSI) while in STOP.
-            //  - APB3SMENR.*smen: keep the APB bus clock available in STOP so
-            //    the NVIC interrupt reaches the CPU.
-            // Without these, the LPTIM keeps its registers but its interrupt
-            // cannot wake the core from STOP, hanging the executor.
+            // U5: autonomous mode, so the LPTIM can request its kernel clock (LSE/LSI) in Stop.
             #[cfg(stm32u5)]
             {
                 #[cfg(time_driver_lptim1)]
-                {
-                    crate::pac::RCC.srdamr().modify(|w| w.set_lptim1amen(true));
-                    crate::pac::RCC.apb3smenr().modify(|w| w.set_lptim1smen(true));
-                }
+                crate::pac::RCC.srdamr().modify(|w| w.set_lptim1amen(true));
                 #[cfg(time_driver_lptim3)]
-                {
-                    crate::pac::RCC.srdamr().modify(|w| w.set_lptim3amen(true));
-                    crate::pac::RCC.apb3smenr().modify(|w| w.set_lptim3smen(true));
-                }
+                crate::pac::RCC.srdamr().modify(|w| w.set_lptim3amen(true));
             }
-            // U3 has no autonomous mode register; APB3STPENR keeps the clock in STOP.
-            #[cfg(stm32u3)]
-            {
-                #[cfg(time_driver_lptim1)]
-                crate::pac::RCC.apb3stpenr().modify(|w| w.set_lptim1stpen(true));
-                #[cfg(time_driver_lptim3)]
-                crate::pac::RCC.apb3stpenr().modify(|w| w.set_lptim3stpen(true));
-            }
-            // WBA has no autonomous-mode bit, but the LPTIM APB*SMENR bit must
-            // be set for its interrupt to wake the core from Stop.
-            #[cfg(stm32wba)]
-            T::RCC_INFO.enable_stop_clock();
         }
     }
 
@@ -341,10 +316,10 @@ impl RtcDriver {
                     Select a clock that survives Stop for the LPTIM in `config.rcc.mux`.",
                     time_driver_clock::name()
                 );
-                rcc::increment_stop_refcount(_cs, rcc::StopMode::Stop1);
+                rcc::increment_power_mode_refcount(_cs, rcc::PowerMode::Sleep);
                 self.stop_blocked.store(true, Ordering::Relaxed);
             } else if runs_in_stop && blocked {
-                rcc::decrement_stop_refcount(_cs, rcc::StopMode::Stop1);
+                rcc::decrement_power_mode_refcount(_cs, rcc::PowerMode::Sleep);
                 self.stop_blocked.store(false, Ordering::Relaxed);
             }
         }

@@ -21,6 +21,7 @@ use embassy_sync::waitqueue::AtomicWaker;
 use super::common::CipherAuthenticated;
 use super::common::{self, Cipher, CipherSized, Context, Direction, Error, IVSized, SealedInstance};
 use crate::interrupt::typelevel::Interrupt;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::{interrupt, pac, peripherals, rcc};
 
 // A single AES instance exists per chip, so one waker suffices.
@@ -240,7 +241,7 @@ impl<'d, T: InterruptableInstance> Aes<'d, T> {
     where
         C: Cipher<'c> + CipherSized + IVSized,
     {
-        let wake_guard = crate::rcc::WakeGuard::no_stop();
+        let wake_guard = WakeGuard::new(PowerMode::Sleep);
         let p = T::regs();
         let is_gcm_ccm = common::setup(p, cipher, dir);
 
