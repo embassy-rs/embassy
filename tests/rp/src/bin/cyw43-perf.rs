@@ -2,7 +2,7 @@
 #![no_main]
 teleprobe_meta::target!(b"rpi-pico");
 
-use cyw43::{A4, Aligned, JoinOptions, SpiBus, aligned_bytes};
+use cyw43::{A4, Aligned, JoinOptions, SpiBus, nvram_bytes};
 use cyw43_pio::{DEFAULT_CLOCK_DIVIDER, PioSpi};
 use defmt::{panic, *};
 use defmt_rtt as _;
@@ -77,8 +77,7 @@ async fn main(spawner: Spawner) {
     }
     let fw = flash_bytes!("CYW43_FW", ".cyw43_fw", "../../../../cyw43-firmware/43439A0.bin");
     let clm = flash_bytes!("CYW43_CLM", ".cyw43_clm", "../../../../cyw43-firmware/43439A0_clm.bin");
-
-    let nvram = aligned_bytes!("../../../../cyw43-firmware/nvram_rp2040.bin");
+    let nvram = nvram_bytes!("../../../../cyw43-firmware/nvram_rp2040.txt");
 
     let pwr = Output::new(p.PIN_23, Level::Low);
     let cs = Output::new(p.PIN_25, Level::High);
