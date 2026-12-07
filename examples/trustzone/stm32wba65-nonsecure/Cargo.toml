@@ -6,12 +6,13 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-cortex-m = { version = "0.7.9", features = ["inline-asm"] }
+cortex-m = { version = "0.7.9" }
 cortex-m-rt = "0.7.0"
 cortex-m-semihosting = "0.5"
 
 [profile.release]
 debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

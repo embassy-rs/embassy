@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 embassy-sync = { version = "0.8.0", path = "../../../../embassy-sync" }
-embassy-executor = { version = "0.10.0", path = "../../../../embassy-executor", features = ["platform-cortex-m", "executor-thread"] }
+embassy-executor = { version = "0.10.0", path = "../../../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
 embassy-time = { version = "0.5.1", path = "../../../../embassy-time", features = [] }
 embassy-rp = { version = "0.10.0", path = "../../../../embassy-rp", features = ["time-driver", "rp2040"] }
 embassy-boot-rp = { version = "0.10.0", path = "../../../../embassy-boot-rp", features = [] }
@@ -16,7 +16,7 @@ defmt = "1.0.1"
 defmt-rtt = "1.0.0"
 panic-probe = { version = "1.0.0", features = ["print-defmt"], optional = true }
 
-cortex-m = { version = "0.7.6", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.0"
 embedded-storage = "0.3.1"
 
@@ -30,7 +30,8 @@ debug = [
 skip-include = []
 
 [profile.release]
-debug = true
+debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

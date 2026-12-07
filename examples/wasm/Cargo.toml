@@ -19,6 +19,7 @@ log = "0.4.11"
 
 [profile.release]
 debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

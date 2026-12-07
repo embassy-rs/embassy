@@ -10,7 +10,7 @@ embassy-stm32 = { version = "0.6.0", path = "../../../embassy-stm32", features =
 embassy-boot-stm32 = { version = "0.8.0", path = "../../../embassy-boot-stm32" }
 embassy-sync = { version = "0.8.0", path = "../../../embassy-sync" }
 
-cortex-m = { version = "0.7.7", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.5", features = ["set-sp"] }
 embedded-storage = "0.3.1"
 
