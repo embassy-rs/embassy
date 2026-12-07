@@ -21,6 +21,7 @@ semihosting = "0.1.25"
 
 [profile.release]
 debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

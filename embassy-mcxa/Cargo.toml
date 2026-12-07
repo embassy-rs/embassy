@@ -116,7 +116,7 @@ flavors = [
 
 [dependencies]
 bbqueue = { version = "0.7.0", features = ["disable-cache-padding"] }
-cortex-m = { version = "0.7", features = ["critical-section-single-core", "inline-asm"] }
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 # If you would like "device" to be an optional feature, please open an issue.
 cortex-m-rt = { version = "0.7", features = ["device"] }
 critical-section = "1.2.0"

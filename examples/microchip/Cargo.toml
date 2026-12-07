@@ -6,7 +6,7 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-cortex-m = { version = "0.7", features = ["critical-section-single-core", "inline-asm"] }
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7", features = ["set-vtor"] }
 defmt = "1.0"
 defmt-rtt = "1.0"
@@ -14,6 +14,10 @@ embassy-executor = { version = "0.10.0", path = "../../embassy-executor", featur
 embassy-microchip = { version = "0.1.0", path = "../../embassy-microchip", features = ["mec1723n_b0_sz", "rt", "defmt", "unstable-pac"] }
 embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime"] }
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+
+[profile.release]
+debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

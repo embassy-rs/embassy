@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[profile.release]
+debug = 2
+opt-level = "s"
+
 [package.metadata.embassy]
 build = [
   { target = "thumbv7em-none-eabihf", artifact-dir = "out/examples/ambiq/sparkfun-artemis" }

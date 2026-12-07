@@ -19,6 +19,7 @@ panic = "abort"
 
 [profile.release]
 debug = 2
+opt-level = "s"
 panic = "abort"
 
 [package.metadata.embassy]

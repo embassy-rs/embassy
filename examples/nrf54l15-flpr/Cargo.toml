@@ -13,6 +13,10 @@ embedded-hal = "1.0"
 riscv = { version = "0.16.0", features = ["critical-section-single-hart"] }
 riscv-rt = { version = "0.18.0", features = ["single-hart"] }
 
+[profile.release]
+debug = 2
+opt-level = "s"
+
 [package.metadata.embassy]
 build = [
     {group = "nightly", target = "riscv32emc-unknown-none-elf", "build-std" = ["core", "compiler_builtins"], artifact-dir = "out/examples/nrf54l15-flpr"}

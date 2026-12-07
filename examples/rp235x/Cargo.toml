@@ -40,7 +40,7 @@ assign-resources = { git = "https://github.com/adamgreig/assign-resources", rev 
 tb6612fng = "1.0.0"
 
 #cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
-cortex-m = { version = "0.7.6", features = ["inline-asm"] }
+cortex-m = { version = "0.7.6" }
 cortex-m-rt = "0.7.0"
 critical-section = "1.1"
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
@@ -59,8 +59,8 @@ log = "0.4"
 embedded-sdmmc = "0.10.0"
 
 [profile.release]
-# Enable generation of debug symbols even on release builds
-debug = true
+debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

@@ -13,7 +13,7 @@ critical-section = "1.2.0"
 defmt = "1.0"
 defmt-rtt = "1.0"
 embassy-embedded-hal = { version = "0.6.0", path = "../../embassy-embedded-hal" }
-embassy-executor = { version = "0.10.0", path = "../../embassy-executor", default-features = false, features = ["platform-cortex-m", "executor-thread", "defmt"] }
+embassy-executor = { version = "0.10.0", path = "../../embassy-executor", default-features = false, features = ["platform-cortex-m", "executor-thread", "executor-interrupt", "defmt"] }
 embassy-futures = { version = "0.1.2", path = "../../embassy-futures"}
 embassy-mcxa = { version = "0.1.0", path = "../../embassy-mcxa", features = ["defmt", "unstable-pac", "mcxa266", "embedded-mcu-hal"] }
 embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime"] }
@@ -43,8 +43,8 @@ path = "src/bin/time-driver-lptmr.rs"
 required-features = ["time-driver-lptmr"]
 
 [profile.release]
-lto = true # better optimizations
-debug = 2  # enough information for defmt/rtt locations
+debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

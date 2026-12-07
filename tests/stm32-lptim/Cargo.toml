@@ -42,13 +42,8 @@ opt-level = 's'
 overflow-checks = true
 
 [profile.release]
-codegen-units = 1
 debug = 2
-debug-assertions = false
-incremental = false
-lto = "fat"
-opt-level = 's'
-overflow-checks = false
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [
