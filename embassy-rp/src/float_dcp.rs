@@ -234,6 +234,13 @@ core::arch::global_asm!(
             "  bx lr",
         ),
         dcp_func!(
+            "__aeabi_f2d",
+            "  mcrr p4, #1, r0, r0, c2",    // WXYU r0, r0
+            "  cdp p4, #8, c0, c0, c0, #1", // NRDD
+            "  mrrc p4, #11, r0, r1, c0",   // RDDG r0, r1
+            "  bx lr",
+        ),
+        dcp_func!(
             "__aeabi_i2d",
             "  mcrr p4, #7, r0, r0, c0",    // WXIC r0, r0
             "  cdp p4, #0, c0, c0, c1, #0", // ADD0

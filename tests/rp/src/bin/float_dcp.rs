@@ -68,6 +68,7 @@ const CMP: [[bool; 6]; N] = const_map!(
     [false; 6]
 );
 const TO_F32: [f32; N] = const_map!(|a, _b| a as f32, f32, 0.0);
+const F32_TO_F64: [f64; N] = const_map!(|a, _b| a as f32 as f64, f64, 0.0);
 const TO_I32: [i32; N] = const_map!(|a, _b| a as i32, i32, 0);
 const TO_U32: [u32; N] = const_map!(|a, _b| a as u32, u32, 0);
 
@@ -96,6 +97,7 @@ fn check_all() {
             "d2f {}",
             i
         );
+        assert!(same(black_box(f) as f64, F32_TO_F64[i]), "f2d {}", i);
         assert_eq!(a as i32, TO_I32[i], "d2i {}", i);
         assert_eq!(a as u32, TO_U32[i], "d2u {}", i);
     }
