@@ -305,6 +305,11 @@ path = "src/bin/timer.rs"
 required-features = []
 
 [[bin]]
+name = "uart_baudrate"
+path = "src/bin/uart_baudrate.rs"
+required-features = [ "easydma",]
+
+[[bin]]
 name = "uart_halves"
 path = "src/bin/uart_halves.rs"
 required-features = [ "two-uarts",]

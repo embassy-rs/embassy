@@ -347,16 +347,8 @@ impl Instance for crate::peripherals::USBHS {
     type Interrupt = crate::interrupt::typelevel::USBHS;
 }
 
-fn current_hclk() -> u32 {
-    match pac::OSCILLATORS.pll().currentfreq().read().currentfreq() {
-        pac::oscillators::vals::Currentfreq::Ck128m => 128_000_000,
-        pac::oscillators::vals::Currentfreq::Ck64m => 64_000_000,
-        _ => unreachable!(),
-    }
-}
-
 fn calculate_trdt(speed: Dspd) -> u8 {
-    let ahb_freq = current_hclk();
+    let ahb_freq = crate::util::mcu_frequency();
     match speed {
         Dspd::HIGH_SPEED => {
             assert!(ahb_freq >= 30_000_000, "AHB frequency is too low for USBHS");
@@ -387,7 +379,7 @@ fn busy_wait_us(us: u32) {
     {
         // `asm::delay()` is a conservative lower-bound in CPU cycles, which is good enough for
         // minimum hardware settle times when a real-time driver is unavailable.
-        let cycles = (current_hclk() / 1_000_000).saturating_mul(us);
+        let cycles = (crate::util::mcu_frequency() / 1_000_000).saturating_mul(us);
         cortex_m::asm::delay(cycles);
     }
 }

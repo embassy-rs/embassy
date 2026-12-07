@@ -18,7 +18,7 @@ async fn main(_spawner: Spawner) {
     let mut p = embassy_nrf::init(Default::default());
     let mut config = uarte::Config::default();
     config.parity = uarte::Parity::Excluded;
-    config.baudrate = uarte::Baudrate::Baud1m;
+    config.baudrate = 1_000_000;
 
     let mut tx_buffer = [0u8; 1024];
     let mut rx_buffer = [0u8; 1024];
@@ -33,7 +33,8 @@ async fn main(_spawner: Spawner) {
             irqs!(UART1_BUFFERED),
             &mut tx_buffer,
             config.clone(),
-        );
+        )
+        .unwrap();
 
         let mut rx = buffered_uarte_rx_new!(p, peri!(p, PIN_B).reborrow(), config.clone(), &mut rx_buffer);
 
