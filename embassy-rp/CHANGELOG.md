@@ -9,6 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased - ReleaseDate
 - `SpinlockRawMutex` implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, for the new embassy-sync mutex trait.
+- UART: fix baud rates whose divisor fraction rounded up to 64, which does not fit in UARTFBRD and was written as 0.
 - PAC types no longer implement `Debug` by default.
 - Add `pac-defmt` and `pac-debug` Cargo features, which implement `defmt::Format` and `Debug` for PAC types.
 - USB host: isochronous pipes transfer one packet per request, once per service interval, instead of several packets per request as fast as possible. `request_out` no longer sends a zero-length packet on them.
