@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Implement `Clone` for `RwLockReadGuard`
+
 ## 0.9.0 - 2026-12-07
 
 New mutex trait, `AtomicWaker` is lock-free, and there is a new `RpcService` primitive.
