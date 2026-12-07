@@ -63,6 +63,9 @@ pub struct Config {
     pub faults_enabled: [bool; FAULT_COUNT],
     /// Lock fault configuration for this timing unit
     pub fault_lock: bool,
+
+    /// Deadtime
+    pub deadtime: Option<DeadtimeConfig>,
 }
 
 impl Default for Config {
@@ -81,6 +84,7 @@ impl Default for Config {
             fault_polarity_out2: FaultPolarity::NoAction,
             faults_enabled: [false; _],
             fault_lock: true,
+            deadtime: None,
         }
     }
 }
@@ -170,6 +174,13 @@ pub enum OutputState {
     Run,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct DeadtimeConfig {
+    // TODO: Do falling, rising and signs etc
+    pub ticks: u16,
+}
+
 /// Advanced timing unit
 pub struct TimingUnit<'d, H: Instance> {
     _inner: PhantomData<&'d H>,
@@ -201,6 +212,7 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
             w.set_fault(1, config.fault_polarity_out2.into());
             w.set_idles(0, config.idle_polarity_out1 == OutputPolarity::ActiveLow);
             w.set_idles(1, config.idle_polarity_out2 == OutputPolarity::ActiveLow);
+            w.set_dten(config.deadtime.is_some());
         });
 
         H::regs().tim(T::INDEX as _).flt().modify(|w| {
@@ -232,6 +244,10 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
             w.set_pshpll(config.enable_push_pull_mode);
             w.set_cont(config.operating_mode == OperatingMode::Continuous);
         });
+
+        if let Some(dt) = config.deadtime {
+            s.set_dead_time(dt.ticks);
+        }
 
         #[cfg(not(hrtim_v1))]
         H::regs().tim(s.index()).cr2().modify(|w| {
