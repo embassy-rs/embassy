@@ -5,7 +5,6 @@ use embassy_hal_internal::PeripheralType;
 mod bridge_converter;
 mod fullbridge;
 mod hrtim;
-pub mod low_level;
 mod resonant_converter;
 #[cfg(feature = "stm32-hrtim")]
 /// provides an adapter for the stm32-hrtim crate
@@ -84,7 +83,7 @@ pub enum Output {
 ///
 /// A timer output can listen to one or several of these
 #[derive(Clone, Copy)]
-pub enum TriggerSource {
+pub enum CrossbarTriggerSource {
     /// Period event
     Period,
     /// Compare match 1
@@ -95,6 +94,42 @@ pub enum TriggerSource {
     Cmp3,
     /// Compare match 4
     Cmp4,
+    /// Mater timing unit period event
+    MasterPeriod,
+    /// Mater timing unit compare match 1
+    MasterCmp1,
+    /// Mater timing unit compare match 2
+    MasterCmp2,
+    /// Mater timing unit compare match 3
+    MasterCmp3,
+    /// Mater timing unit compare match 4
+    MasterCmp4,
+    // TODO: Add all the outer trigger sources
+}
+
+/// Timer counter trigger source
+///
+/// A timer output can listen to one or several of these
+#[derive(Clone, Copy)]
+pub enum CounterTriggerSource {
+    /// Compare match 1
+    Cmp1,
+    /// Compare match 2
+    Cmp2,
+    /// Compare match 3
+    Cmp3,
+    /// Compare match 4
+    Cmp4,
+    /// Mater timing unit period event
+    MasterPeriod,
+    /// Mater timing unit compare match 1
+    MasterCmp1,
+    /// Mater timing unit compare match 2
+    MasterCmp2,
+    /// Mater timing unit compare match 3
+    MasterCmp3,
+    /// Mater timing unit compare match 4
+    MasterCmp4,
     // TODO: Add all the outer trigger sources
 }
 

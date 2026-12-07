@@ -6,9 +6,9 @@ use embassy_hal_internal::Peri;
 
 #[cfg(any(hrtim_v2, hrtim_g5))]
 use super::TimF;
-use super::low_level::HrTimer;
 use super::{Instance, TimA, TimB, TimC, TimD, TimE};
 use crate::hrtim::{Master, SubTimer};
+use crate::rcc;
 use crate::timer::low_level::OutputPolarity;
 
 #[cfg(hrtim_v1)]
@@ -224,7 +224,9 @@ impl<'d, H: Instance> Hrtim<'d, H> {
     /// Create a new HRTIM driver with configuration.
     ///
     /// This splits the HRTIM into its constituent parts, which you can then use individually.
-    pub fn new_with_config(tim: Peri<'d, H>, config: Config) -> Self {
+    pub fn new_with_config(_: Peri<'d, H>, config: Config) -> Self {
+        rcc::enable_and_reset::<H>();
+
         #[cfg(not(stm32h7))]
         critical_section::with(|_| {
             crate::pac::DBGMCU
@@ -240,7 +242,17 @@ impl<'d, H: Instance> Hrtim<'d, H> {
 
         // Unused on H7, which has no DLL to calibrate
         #[allow(unused_mut, unused_variables)]
-        let mut tim = HrTimer::new(tim);
+        let mut tim = Self {
+            common: Common { _p: PhantomData },
+            master: SubTimer { _p: PhantomData },
+            tima: SubTimer { _p: PhantomData },
+            timb: SubTimer { _p: PhantomData },
+            timc: SubTimer { _p: PhantomData },
+            timd: SubTimer { _p: PhantomData },
+            time: SubTimer { _p: PhantomData },
+            #[cfg(any(hrtim_v2, hrtim_g5))]
+            timf: SubTimer { _p: PhantomData },
+        };
 
         #[cfg(stm32f334)]
         if crate::pac::RCC.cfgr3().read().hrtim1sw() == crate::pac::rcc::vals::Timsw::Pll1PMul2 {
@@ -261,17 +273,41 @@ impl<'d, H: Instance> Hrtim<'d, H> {
             }
         }
 
-        Self {
-            common: Common { _p: PhantomData },
-            master: SubTimer { _p: PhantomData },
-            tima: SubTimer { _p: PhantomData },
-            timb: SubTimer { _p: PhantomData },
-            timc: SubTimer { _p: PhantomData },
-            timd: SubTimer { _p: PhantomData },
-            time: SubTimer { _p: PhantomData },
-            #[cfg(any(hrtim_v2, hrtim_g5))]
-            timf: SubTimer { _p: PhantomData },
-        }
+        tim
+    }
+
+    /// Calibrate the HRTIM DLL
+    #[cfg(not(stm32h7))]
+    pub fn calibrate(&mut self) {
+        let regs = H::regs();
+
+        // Enable and and stabilize the DLL
+        regs.dllcr().modify(|w| {
+            w.set_cal(true);
+        });
+
+        trace!("hrtim: wait for dll calibration");
+        while !regs.isr().read().dllrdy() {}
+
+        trace!("hrtim: dll calibration complete");
+
+        self.set_periodic_calibration();
+    }
+
+    /// Enable and set periodic calibration
+    #[cfg(not(stm32h7))]
+    pub fn set_periodic_calibration(&mut self) {
+        let regs = H::regs();
+
+        // Cal must be disabled before we can enable it
+        regs.dllcr().modify(|w| {
+            w.set_cal(false);
+        });
+
+        regs.dllcr().modify(|w| {
+            w.set_calen(true);
+            w.set_calrte(crate::pac::hrtim::vals::Calrte::Cycles2048);
+        });
     }
 
     fn setup_fault(n: usize, cfg: FaultConfig) {
