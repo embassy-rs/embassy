@@ -12,7 +12,7 @@ documentation = "https://docs.embassy.dev/embassy-net-enc28j60"
 [dependencies]
 embedded-hal = { version = "1.0" }
 xarxa-driver = { version = "0.2.0", features = ["async"] }
-embassy-time = { version = "0.5.1", path = "../embassy-time" }
+embassy-time = { version = "0.5.2", path = "../embassy-time" }
 
 defmt = { version = "1.0.1", optional = true }
 log = { version = "0.4.14", optional = true }

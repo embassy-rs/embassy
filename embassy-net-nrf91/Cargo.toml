@@ -26,9 +26,9 @@ log = { version = "0.4.14", optional = true }
 nrf-pac = { git = "https://github.com/embassy-rs/nrf-pac", rev = "1a98ef999ca8dc8bc681090c2ca1248f4f4a6790" }
 cortex-m = "0.7.7"
 
-embassy-time = { version = "0.5.1", path = "../embassy-time" }
-embassy-sync = { version = "0.8.0", path = "../embassy-sync" }
-embassy-net-driver-channel = { version = "0.4.0", path = "../embassy-net-driver-channel" }
+embassy-time = { version = "0.5.2", path = "../embassy-time" }
+embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
+embassy-net-driver-channel = { version = "0.5.0", path = "../embassy-net-driver-channel" }
 
 heapless = "0.9"
 at-commands = "0.5.4"

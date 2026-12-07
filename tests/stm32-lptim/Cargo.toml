@@ -25,7 +25,7 @@ stm32wl55jc = ["embassy-stm32/stm32wl55jc-cm4"]
 teleprobe-meta = "1"
 
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["defmt"] }
-embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "tick-hz-32_768"] }
+embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt", "tick-hz-32_768"] }
 embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = ["defmt", "unstable-pac", "memory-x", "time-driver-lptim1", "low-power", "executor-thread"] }
 
 defmt = "1.1.1"

@@ -214,9 +214,9 @@ features = ["defmt", "unstable-pac", "time-driver-any", "time", "stm32h755zi-cm7
 rustdoc-args = ["--cfg", "docsrs"]
 
 [dependencies]
-embassy-sync = { version = "0.8.0", path = "../embassy-sync" }
-embassy-time = { version = "0.5.1", path = "../embassy-time", optional = true }
-embassy-time-driver = { version = "0.2.2", path = "../embassy-time-driver", optional = true }
+embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
+embassy-time = { version = "0.5.2", path = "../embassy-time", optional = true }
+embassy-time-driver = { version = "0.2.3", path = "../embassy-time-driver", optional = true }
 embassy-time-queue-utils = { version = "0.3.2", path = "../embassy-time-queue-utils", optional = true }
 embassy-futures = { version = "0.1.2", path = "../embassy-futures" }
 embassy-hal-internal = { version = "0.5.0", path = "../embassy-hal-internal", features = ["cortex-m", "prio-bits-4"] }
@@ -226,7 +226,7 @@ embassy-crypto = { version = "0.1.0", path = "../embassy-crypto", features = ["l
 crypto-bigint = { version = "0.7.5", default-features = false, optional = true }
 embassy-ptp-driver = { version = "0.1.0", path = "../embassy-ptp-driver", optional = true }
 embassy-usb-driver = { version = "0.3.0", path = "../embassy-usb-driver" }
-embassy-usb-synopsys-otg = { version = "0.4.0", path = "../embassy-usb-synopsys-otg" }
+embassy-usb-synopsys-otg = { version = "0.5.0", path = "../embassy-usb-synopsys-otg" }
 embassy-executor = { version = "0.10.0", path = "../embassy-executor", optional = true }
 
 embedded-hal-02 = { package = "embedded-hal", version = "0.2.7", features = ["unproven"] }

@@ -27,10 +27,10 @@ firmware-logs = []
 host-auth = ["dep:embassy-crypto"]
 
 [dependencies]
-embassy-time = { version = "0.5.1", path = "../embassy-time"}
-embassy-sync = { version = "0.8.0", path = "../embassy-sync"}
+embassy-time = { version = "0.5.2", path = "../embassy-time"}
+embassy-sync = { version = "0.9.0", path = "../embassy-sync"}
 embassy-futures = { version = "0.1.2", path = "../embassy-futures"}
-embassy-net-driver-channel = { version = "0.4.0", path = "../embassy-net-driver-channel" }
+embassy-net-driver-channel = { version = "0.5.0", path = "../embassy-net-driver-channel" }
 
 defmt = { version = "1.0.1", optional = true }
 log = { version = "0.4.17", optional = true }
@@ -59,7 +59,7 @@ embassy-crypto-rand = { version = "0.1.0", path = "../embassy-crypto-rand" }
 # reference: a critical-section impl and a time driver. Unconditional so
 # `cargo test` links on every host OS, not just linux/macos.
 critical-section = { version = "1.1", features = ["std"] }
-embassy-time = { version = "0.5.1", path = "../embassy-time", features = ["std", "generic-queue-8"] }
+embassy-time = { version = "0.5.2", path = "../embassy-time", features = ["std", "generic-queue-8"] }
 
 [package.metadata.embassy]
 build = [
