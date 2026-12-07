@@ -413,33 +413,6 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
 
         (mode(en1, dis1), mode(en2, dis2))
     }
-
-    /// Disable update events generation temporarily on this timer
-    ///
-    /// This allows to temporarily disable the transfer from preload to
-    /// active registers, whatever the selected update event. This allows
-    /// to modify several registers in multiple timers. The register
-    /// update event takes place once on the first update event after
-    /// [Self::reenable_update_events] has been called.
-    pub fn disable_update_events(&mut self, _common: &mut Common<'d, H>) {
-        H::regs().cr1().modify(|w| {
-            w.set_tudis(self.index(), true);
-        });
-    }
-
-    /// Re-enable update events generation temporarily on this timer
-    ///
-    /// See [Self::disable_update_events]
-    pub fn reenable_update_events(&mut self, _common: &mut Common<'d, H>) {
-        H::regs().cr1().modify(|w| {
-            w.set_tudis(self.index(), true);
-        });
-    }
-
-    /// Force transfer from preload registers to active registers *now*
-    pub fn force_update_event(&mut self, _common: &mut Common<'d, H>) {
-        H::regs().cr2().modify(|w| w.set_tswu(self.index(), true));
-    }
 }
 
 fn compute_min_prescaler<H: Instance>(psc_min: u32) -> Prescaler {

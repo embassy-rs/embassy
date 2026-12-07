@@ -20,6 +20,12 @@ pub(crate) const FAULT_COUNT: usize = 6;
 #[cfg(hrtim_g5)]
 pub(crate) const FAULT_COUNT: usize = 8;
 
+#[cfg(hrtim_v1)]
+const TIMER_COUNT: usize = 5;
+
+#[cfg(not(hrtim_v1))]
+const TIMER_COUNT: usize = 6;
+
 /// Fault sampling div
 ///
 /// Division ratio between the timer clock frequency (fHRTIM) and the fault
@@ -347,6 +353,18 @@ bitflags::bitflags! {
 
         const SYSFAULT = 1 << 15;
     }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub struct TimerIds: u8 {
+        const TIMA = 1 << 0;
+        const TIMB = 1 << 1;
+        const TIMC = 1 << 2;
+        const TIMD = 1 << 3;
+        const TIME = 1 << 4;
+        #[cfg(not(hrtim_v1))]
+        const TIMF = 1 << 5;
+    }
+
 }
 
 impl Faults {
@@ -354,6 +372,14 @@ impl Faults {
     fn from_fault_idx(idx: usize) -> Self {
         assert!(idx < FAULT_COUNT);
         Faults::from_bits_retain(1 << idx)
+    }
+}
+
+impl TimerIds {
+    /// 0: TIMA
+    fn from_idx(idx: usize) -> Self {
+        assert!(idx < TIMER_COUNT);
+        TimerIds::from_bits_retain(1 << idx)
     }
 }
 
@@ -424,6 +450,47 @@ impl<'d, H: Instance> Common<'d, H> {
 
             if faults_to_disable.contains(Faults::SYSFAULT) {
                 w.set_sysflt(false);
+            }
+        });
+    }
+
+    /// Disable update events generation temporarily on selected timers
+    ///
+    /// This allows to temporarily disable the transfer from preload to
+    /// active registers, whatever the selected update event. This allows
+    /// to modify several registers in multiple timers. The register
+    /// update event takes place once on the first update event after
+    /// [Self::reenable_update_events] has been called.
+    pub fn disable_update_events(&mut self, timers: TimerIds) {
+        H::regs().cr1().modify(|w| {
+            for n in 0..TIMER_COUNT {
+                if timers.contains(TimerIds::from_idx(n)) {
+                    w.set_tudis(n, true);
+                }
+            }
+        });
+    }
+
+    /// Re-enable update events generation on selected timers
+    ///
+    /// See [Self::disable_update_events]
+    pub fn reenable_update_events(&mut self, timers: TimerIds) {
+        H::regs().cr1().modify(|w| {
+            for n in 0..TIMER_COUNT {
+                if timers.contains(TimerIds::from_idx(n)) {
+                    w.set_tudis(n, false);
+                }
+            }
+        });
+    }
+
+    /// Force transfer from preload registers to active registers *now* on selected timers
+    pub fn force_update_event(&mut self, timers: TimerIds) {
+        H::regs().cr2().modify(|w| {
+            for n in 0..TIMER_COUNT {
+                if timers.contains(TimerIds::from_idx(n)) {
+                    w.set_tswu(n, true)
+                }
             }
         });
     }
