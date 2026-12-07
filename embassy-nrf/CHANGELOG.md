@@ -17,6 +17,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - fixed: `uarte`, `buffered_uarte`: on nRF54L, UARTE00 now runs at the configured baud rate when the CPU is at 64 or 128 MHz (#6214).
 - fixed: `timer`: on nRF54L, TIMER00 now runs at the set frequency when the CPU is at 64 MHz. Its input frequency is read from `PLL.CURRENTFREQ` instead of being fixed at 128 MHz (#7630).
 - changed: `timer`: `set_frequency()` now also panics in release builds if the desired frequency for the timer's input clock cannot be reached by dividing by 2^N, where N is from [0, 9]
+- added: `uarte`, `buffered_uarte`: `Config` fields `stop_bits` for two stop bits (all chips except nRF52832) and `data_bits` for 4 to 8 data bits (nRF54L).
+- changed: `uarte`, `buffered_uarte`: `uarte::Parity` is an enum with `ParityNone`, `ParityEven` and `ParityOdd` (nRF52820, nRF52833, nRF5340, nRF54L) instead of the PAC's `ConfigParity`: `Excluded` is now `ParityNone` and `Included` is `ParityEven`. `buffered_uarte::Parity` is removed, use `uarte::Parity`.
 - fixed: `buffered_uarte`: RX no longer hangs if interrupts are delayed while both halves of the RX buffer fill up (nRF52, nRF53, nRF91).
 - fixed: USB: clearing the halt of a bulk or interrupt endpoint that wasn't halted now resets its data toggle, so the next packet isn't lost.
 - fixed: USB: isochronous OUT endpoints now receive data. Before, selecting an alternate setting with one panicked, and reads never returned.

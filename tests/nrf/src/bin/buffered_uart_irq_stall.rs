@@ -81,7 +81,7 @@ async fn main(_spawner: Spawner) {
         cp.DWT.enable_cycle_counter();
 
         let mut config = uarte::Config::default();
-        config.parity = uarte::Parity::Excluded;
+        config.parity = uarte::Parity::ParityNone;
         config.baudrate = 115_200;
 
         let mut rx_buffer = [0u8; 1024];
