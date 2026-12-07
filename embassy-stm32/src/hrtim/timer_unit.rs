@@ -17,7 +17,6 @@ use crate::timer::low_level::OutputPolarity;
 #[derive(Clone, Copy)]
 pub struct Config {
     /// Counting mode
-    #[cfg(not(hrtim_v1))]
     pub counting_mode: CountingMode,
     /// Timer operating mode
     pub operating_mode: OperatingMode,
@@ -69,7 +68,6 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
-            #[cfg(not(hrtim_v1))]
             counting_mode: CountingMode::Up,
             operating_mode: OperatingMode::Continuous,
             update_source: UpdateSource::RepetitionCounter,
@@ -88,13 +86,13 @@ impl Default for Config {
 }
 
 /// Timer counting mode
-#[cfg(not(hrtim_v1))]
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum CountingMode {
     /// Up counting mode aka left aligned
     Up,
     /// Up-down counting mode aka center aligned
+    #[cfg(not(hrtim_v1))]
     UpDown {
         /// Roll-over mode for register update
         ///
