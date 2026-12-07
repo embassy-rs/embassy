@@ -5,7 +5,6 @@ use embassy_hal_internal::PeripheralType;
 mod bridge_converter;
 mod fullbridge;
 mod hrtim;
-pub mod low_level;
 mod resonant_converter;
 #[cfg(feature = "stm32-hrtim")]
 /// provides an adapter for the stm32-hrtim crate
