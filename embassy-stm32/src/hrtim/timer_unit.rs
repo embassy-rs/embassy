@@ -216,8 +216,8 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
 
         #[cfg(not(hrtim_v1))]
         H::regs().tim(s.index()).cr2().modify(|w| {
+            w.set_udm(matches!(config.counting_mode, CountingMode::UpDown { .. }));
             if let CountingMode::UpDown { roll_over_mode } = config.counting_mode {
-                w.set_udm(true);
                 w.set_rom(roll_over_mode.into());
             }
         });
