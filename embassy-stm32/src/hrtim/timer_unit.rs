@@ -4,10 +4,9 @@ use core::marker::PhantomData;
 
 use super::{Instance, Prescaler};
 use crate::gpio::Flex;
-use crate::hrtim::hrtim::FAULT_COUNT;
+use crate::hrtim::hrtim::{Common, FAULT_COUNT};
 use crate::hrtim::{
-    Common, CompareRegister, FaultPolarity, HrPin1, HrPin2, Output, SubTimer, TimerId, TimingUnitInstance,
-    TriggerSource,
+    CompareRegister, FaultPolarity, HrPin1, HrPin2, Output, SubTimer, TimerId, TimingUnitInstance, TriggerSource,
 };
 use crate::time::Hertz;
 use crate::timer::low_level::OutputPolarity;
@@ -313,7 +312,7 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
     /// Start timer
     ///
     /// NOTE: prescaler can not be changes once the timer has been started
-    pub fn start(&mut self, _common: &mut Common) {
+    pub fn start(&mut self, _common: &mut Common<'d, H>) {
         H::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
     }
 

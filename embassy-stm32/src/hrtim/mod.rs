@@ -126,12 +126,6 @@ pub struct SubTimer<'d, H, T> {
     _p: PhantomData<&'d (H, T)>,
 }
 
-/// Common token
-///
-/// Needed when starting/stopping timers etc
-#[non_exhaustive]
-pub struct Common;
-
 /// Timer unit trait.
 #[allow(private_bounds)]
 pub trait TimingUnitInstance: SealedTimingUnitInstance {
