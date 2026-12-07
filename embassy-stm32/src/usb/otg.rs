@@ -69,7 +69,11 @@ macro_rules! config_ulpi_pins {
     };
 }
 
-/// Margin words reserved in the RX FIFO is provided per-instance via `T::RX_FIFO_MARGIN_WORDS`.
+// From `synopsys-usb-otg` crate:
+// This calculation doesn't correspond to one in a Reference Manual.
+// In fact, the required number of words is higher than indicated in RM.
+// The following numbers are pessimistic and were figured out empirically.
+const RX_FIFO_EXTRA_SIZE_WORDS: u16 = 30;
 
 /// VBUS detection strategy for [`Driver`].
 ///
@@ -255,8 +259,8 @@ impl<'d, T: Instance> Driver<'d, T, ()> {
             regs: T::regs(),
             state: T::state(),
             fifo_depth_words: T::FIFO_DEPTH_WORDS,
-            tx_fifo_count: T::TX_FIFO_COUNT,
-            extra_rx_fifo_words: T::RX_FIFO_MARGIN_WORDS,
+            tx_fifo_count: T::state().endpoint_count() as u8,
+            extra_rx_fifo_words: RX_FIFO_EXTRA_SIZE_WORDS,
             phy_type,
             hclk_gating: true,
             calculate_trdt_fn: calculate_trdt::<T>,
@@ -757,8 +761,6 @@ impl<'d, T: Instance, V: VbusDetect> Drop for Bus<'d, T, V> {
 pub(super) trait SealedInstance {
     const HIGH_SPEED: bool;
     const FIFO_DEPTH_WORDS: u16;
-    const TX_FIFO_COUNT: u8;
-    const RX_FIFO_MARGIN_WORDS: u16;
 
     fn regs() -> Otg;
     fn state() -> State<'static>;
@@ -843,51 +845,270 @@ pin_trait!(UlpiD5Pin, Instance);
 pin_trait!(UlpiD6Pin, Instance);
 pin_trait!(UlpiD7Pin, Instance);
 
-macro_rules! impl_otg_instance {
-    ($inst:ident, $irq:ident $(, phy_init: $phy_init:block)?) => {
-        impl SealedInstance for crate::peripherals::$inst {
-            const HIGH_SPEED: bool = crate::peripherals::$inst::HIGH_SPEED;
-            const FIFO_DEPTH_WORDS: u16 = crate::peripherals::$inst::FIFO_DEPTH_WORDS;
-            const TX_FIFO_COUNT: u8 = crate::peripherals::$inst::TX_FIFO_COUNT;
-            const RX_FIFO_MARGIN_WORDS: u16 = crate::peripherals::$inst::RX_FIFO_MARGIN_WORDS;
+foreach_interrupt!(
+    (USB_OTG_FS, otg, $block:ident, GLOBAL, $irq:ident) => {
+        impl crate::peripherals::USB_OTG_FS {
+            cfg_select! {
+                any(
+                    stm32f1,
+                    stm32f2,
+                    stm32f401,
+                    stm32f405,
+                    stm32f407,
+                    stm32f411,
+                    stm32f415,
+                    stm32f417,
+                    stm32f427,
+                    stm32f429,
+                    stm32f437,
+                    stm32f439,
+                ) => {
+                    const ENDPOINT_COUNT: usize = 4;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 8;
+                }
+                any(
+                    stm32f412,
+                    stm32f413,
+                    stm32f423,
+                    stm32f446,
+                    stm32f469,
+                    stm32f479,
+                    stm32f7,
+                    stm32l4,
+                    stm32u5,
+                    stm32wba,
+                    stm32h7rs,
+                    // RM0517 Rev 1, §66.2.3: EP0 + 5 IN + 5 OUT.
+                    stm32h5ef,
+                ) => {
+                    const ENDPOINT_COUNT: usize = 6;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 12;
+                }
+                stm32g0x1 => {
+                    const ENDPOINT_COUNT: usize = 8;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 8;
+                }
+                stm32h7 => {
+                    const ENDPOINT_COUNT: usize = 9;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
+                }
+                _ => {
+                    compile_error!("USB_OTG_FS peripheral is not supported by this chip.");
+                }
+            }
+        }
+
+        impl SealedInstance for crate::peripherals::USB_OTG_FS {
+            const HIGH_SPEED: bool = false;
+
+            cfg_select! {
+                any(
+                    stm32f1,
+                    stm32f2,
+                    stm32f401,
+                    stm32f405,
+                    stm32f407,
+                    stm32f411,
+                    stm32f415,
+                    stm32f417,
+                    stm32f427,
+                    stm32f429,
+                    stm32f437,
+                    stm32f439,
+                    stm32f412,
+                    stm32f413,
+                    stm32f423,
+                    stm32f446,
+                    stm32f469,
+                    stm32f479,
+                    stm32f7,
+                    stm32l4,
+                    stm32u5,
+                    stm32wba,
+                    stm32h7rs,
+                    // RM0517 Rev 1, §66.2.4: 1.25 KB of dedicated FIFO RAM.
+                    stm32h5ef,
+                ) => {
+                    const FIFO_DEPTH_WORDS: u16 = 320;
+                }
+                stm32g0x1 => {
+                    const FIFO_DEPTH_WORDS: u16 = 512;
+                }
+                stm32h7 => {
+                    const FIFO_DEPTH_WORDS: u16 = 1024;
+                }
+                _ => {
+                    compile_error!("USB_OTG_FS peripheral is not supported by this chip.");
+                }
+            }
 
             fn regs() -> Otg {
-                unsafe { Otg::from_ptr(crate::pac::$inst.as_ptr()) }
+                unsafe { Otg::from_ptr(crate::pac::USB_OTG_FS.as_ptr()) }
             }
 
             fn state() -> State<'static> {
-                use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
                 use embassy_usb_synopsys_otg::StateStorage;
+                use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 
-                const EP_COUNT: usize = crate::peripherals::$inst::ENDPOINT_COUNT;
+                const EP_COUNT: usize = crate::peripherals::USB_OTG_FS::ENDPOINT_COUNT;
+                static STATE: StateStorage<EP_COUNT> = StateStorage::new(CriticalSectionRawMutex::new());
+                STATE.as_state()
+            }
+        }
+
+        impl Instance for crate::peripherals::USB_OTG_FS {
+            type Interrupt = crate::interrupt::typelevel::$irq;
+        }
+    };
+
+    (USB_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
+        impl crate::peripherals::USB_OTG_HS {
+            cfg_select! {
+                any(
+                    stm32f2,
+                    stm32f405,
+                    stm32f407,
+                    stm32f415,
+                    stm32f417,
+                    stm32f427,
+                    stm32f429,
+                    stm32f437,
+                    stm32f439,
+                ) => {
+                    const ENDPOINT_COUNT: usize = 6;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 12;
+                }
+                any(
+                    stm32f446,
+                    stm32f469,
+                    stm32f479,
+                    stm32f7,
+                    stm32h7, stm32h7rs,
+                ) => {
+                    const ENDPOINT_COUNT: usize = 9;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
+                }
+                any(stm32u5, stm32wba) => {
+                    const ENDPOINT_COUNT: usize = 9;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
+                }
+                // RM0517 Rev 1, §67.2.3: EP0 + 8 IN + 8 OUT.
+                stm32h5ef => {
+                    const ENDPOINT_COUNT: usize = 9;
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
+                }
+                _ => {
+                    compile_error!("USB_OTG_HS peripheral is not supported by this chip.");
+                }
+            }
+        }
+
+        impl SealedInstance for crate::peripherals::USB_OTG_HS {
+            const HIGH_SPEED: bool = true;
+
+            cfg_select! {
+                any(
+                    stm32f2,
+                    stm32f405,
+                    stm32f407,
+                    stm32f415,
+                    stm32f417,
+                    stm32f427,
+                    stm32f429,
+                    stm32f437,
+                    stm32f439,
+                ) => {
+                    const FIFO_DEPTH_WORDS: u16 = 1024;
+                }
+                any(
+                    stm32f446,
+                    stm32f469,
+                    stm32f479,
+                    stm32f7,
+                    stm32h7, stm32h7rs,
+                ) => {
+                    const FIFO_DEPTH_WORDS: u16 = 1024;
+                }
+                any(stm32u5, stm32wba) => {
+                    const FIFO_DEPTH_WORDS: u16 = 1024;
+                }
+                // RM0517 Rev 1, §67.2.4: 4 KB of dedicated FIFO RAM.
+                stm32h5ef => {
+                    const FIFO_DEPTH_WORDS: u16 = 1024;
+                }
+                _ => {
+                    compile_error!("USB_OTG_HS peripheral is not supported by this chip.");
+                }
+            }
+
+            fn regs() -> Otg {
+                // OTG HS registers are a superset of FS registers
+                unsafe { Otg::from_ptr(crate::pac::USB_OTG_HS.as_ptr()) }
+            }
+
+            fn state() -> State<'static> {
+                use embassy_usb_synopsys_otg::StateStorage;
+                use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+                const EP_COUNT: usize = crate::peripherals::USB_OTG_HS::ENDPOINT_COUNT;
+                static STATE: StateStorage<EP_COUNT> = StateStorage::new(CriticalSectionRawMutex::new());
+                STATE.as_state()
+            }
+        }
+
+        impl Instance for crate::peripherals::USB_OTG_HS {
+            type Interrupt = crate::interrupt::typelevel::$irq;
+        }
+    };
+
+    (USB1_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
+        impl crate::peripherals::USB1_OTG_HS {
+            cfg_select! {
+                stm32n6 => {
+                    // RM0486 Rev 4, §73.3 Table 736, p. 3762: 9 bidirectional device
+                    // endpoints including EP0, and 4 KB of dedicated SRAM = 1024 words.
+                    const ENDPOINT_COUNT: usize = 9;
+                }
+                _ => {
+                    compile_error!("USB1_OTG_HS peripheral is not supported by this chip.");
+                }
+            }
+        }
+
+        impl SealedInstance for crate::peripherals::USB1_OTG_HS {
+            const HIGH_SPEED: bool = true;
+
+            cfg_select! {
+                stm32n6 => {
+                    const FIFO_DEPTH_WORDS: u16 = 1024;
+                }
+                _ => {
+                    compile_error!("USB1_OTG_HS peripheral is not supported by this chip.");
+                }
+            }
+
+            fn regs() -> Otg {
+                unsafe { Otg::from_ptr(crate::pac::USB1_OTG_HS.as_ptr()) }
+            }
+
+            fn state() -> State<'static> {
+                use embassy_usb_synopsys_otg::StateStorage;
+                use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+                const EP_COUNT: usize = crate::peripherals::USB1_OTG_HS::ENDPOINT_COUNT;
                 static STATE: StateStorage<EP_COUNT> = StateStorage::new(CriticalSectionRawMutex::new());
                 STATE.as_state()
             }
 
-            $(
-                fn phy_init() $phy_init
-            )?
-        }
-
-        impl Instance for crate::peripherals::$inst {
-            type Interrupt = crate::interrupt::typelevel::$irq;
-        }
-    };
-}
-
-foreach_interrupt!(
-    (USB_OTG_FS, otg, $block:ident, GLOBAL, $irq:ident) => {
-        impl_otg_instance!(USB_OTG_FS, $irq);
-    };
-
-    (USB_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
-        impl_otg_instance!(USB_OTG_HS, $irq);
-    };
-
-    (USB1_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
-        impl_otg_instance!(USB1_OTG_HS, $irq, phy_init: {
-            #[cfg(stm32n6)]
-            {
+            fn phy_init() {
                 let fsel = fsel_from_freq(<Self as crate::rcc::SealedRccPeripheral>::frequency());
                 let rcc = crate::pac::RCC;
 
@@ -925,13 +1146,53 @@ foreach_interrupt!(
                 crate::wait::block_for_us(1000);
                 rcc.ahb5rstcr().write(|w| w.set_otg1rstc(true));
             }
-        });
+        }
+
+        impl Instance for crate::peripherals::USB1_OTG_HS {
+            type Interrupt = crate::interrupt::typelevel::$irq;
+        }
     };
 
     (USB2_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
-        impl_otg_instance!(USB2_OTG_HS, $irq, phy_init: {
-            #[cfg(stm32n6)]
-            {
+        impl crate::peripherals::USB2_OTG_HS {
+            cfg_select! {
+                stm32n6 => {
+                    // Second instance, identical to the first — RM0486 Rev 4,
+                    // §73.3 Table 736, p. 3762.
+                    const ENDPOINT_COUNT: usize = 9;
+                }
+                _ => {
+                    compile_error!("USB2_OTG_HS peripheral is not supported by this chip.");
+                }
+            }
+        }
+
+        impl SealedInstance for crate::peripherals::USB2_OTG_HS {
+            const HIGH_SPEED: bool = true;
+
+            cfg_select! {
+                stm32n6 => {
+                    const FIFO_DEPTH_WORDS: u16 = 1024;
+                }
+                _ => {
+                    compile_error!("USB2_OTG_HS peripheral is not supported by this chip.");
+                }
+            }
+
+            fn regs() -> Otg {
+                unsafe { Otg::from_ptr(crate::pac::USB2_OTG_HS.as_ptr()) }
+            }
+
+            fn state() -> State<'static> {
+                use embassy_usb_synopsys_otg::StateStorage;
+                use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+                const EP_COUNT: usize = crate::peripherals::USB2_OTG_HS::ENDPOINT_COUNT;
+                static STATE: StateStorage<EP_COUNT> = StateStorage::new(CriticalSectionRawMutex::new());
+                STATE.as_state()
+            }
+
+            fn phy_init() {
                 // Same sequence as USB1_OTG_HS above, on PHY2.
                 let fsel = fsel_from_freq(<Self as crate::rcc::SealedRccPeripheral>::frequency());
                 let rcc = crate::pac::RCC;
@@ -952,7 +1213,11 @@ foreach_interrupt!(
                 crate::wait::block_for_us(1000);
                 rcc.ahb5rstcr().write(|w| w.set_otg2rstc(true));
             }
-        });
+        }
+
+        impl Instance for crate::peripherals::USB2_OTG_HS {
+            type Interrupt = crate::interrupt::typelevel::$irq;
+        }
     };
 );
 
@@ -975,33 +1240,30 @@ mod host_impl {
         fn host_state() -> HostState<'static>;
     }
 
-    macro_rules! impl_otg_host_instance {
-        ($inst:ident) => {
-            impl SealedHostInstance for crate::peripherals::$inst {
+    foreach_interrupt!(
+        (USB_OTG_FS, otg, $block:ident, GLOBAL, $irq:ident) => {
+            impl SealedHostInstance for crate::peripherals::USB_OTG_FS {
                 fn host_state() -> HostState<'static> {
-                    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
                     use embassy_usb_synopsys_otg::host::HostStateStorage;
+                    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 
-                    const CH_COUNT: usize = crate::peripherals::$inst::HOST_CHANNEL_COUNT;
+                    const CH_COUNT: usize = crate::peripherals::USB_OTG_FS::HOST_CHANNEL_COUNT;
                     static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
                     STATE.as_host_state()
                 }
             }
         };
-    }
-
-    foreach_interrupt!(
-        (USB_OTG_FS, otg, $block:ident, GLOBAL, $irq:ident) => {
-            impl_otg_host_instance!(USB_OTG_FS);
-        };
         (USB_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
-            impl_otg_host_instance!(USB_OTG_HS);
-        };
-        (USB1_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
-            impl_otg_host_instance!(USB1_OTG_HS);
-        };
-        (USB2_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
-            impl_otg_host_instance!(USB2_OTG_HS);
+            impl SealedHostInstance for crate::peripherals::USB_OTG_HS {
+                fn host_state() -> HostState<'static> {
+                    use embassy_usb_synopsys_otg::host::HostStateStorage;
+                    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+                    const CH_COUNT: usize = crate::peripherals::USB_OTG_HS::HOST_CHANNEL_COUNT;
+                    static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
+                    STATE.as_host_state()
+                }
+            }
         };
     );
 
