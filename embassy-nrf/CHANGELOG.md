@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - added: nRF54L (secure): `config.grtc_reset_interrupts` clears GRTC compare interrupt enables and events at init, so compare interrupts left by the previous firmware (the GRTC survives a soft reset) cannot fire forever.
 - changed: `uarte`, `buffered_uarte`: `Config::baudrate` is a `u32` in bits per second, and the `Baudrate` enum is removed. Any baud rate up to 1 Mbaud can be used, and up to 4 Mbaud on nRF54L UARTE00. The constructors of `Uarte`, `UarteTx`, `UarteRx`, `BufferedUarte`, `BufferedUarteTx` and `BufferedUarteRx` return `Result<Self, uarte::ConfigError>`, and `set_baudrate` takes a `u32` and returns `Result<(), uarte::ConfigError>`.
 - fixed: `uarte`, `buffered_uarte`: on nRF54L, UARTE00 now runs at the configured baud rate when the CPU is at 64 or 128 MHz (#6214).
+- fixed: `timer`: on nRF54L, TIMER00 now runs at the set frequency when the CPU is at 64 MHz. Its input frequency is read from `PLL.CURRENTFREQ` instead of being fixed at 128 MHz (#7630).
 - fixed: `buffered_uarte`: RX no longer hangs if interrupts are delayed while both halves of the RX buffer fill up (nRF52, nRF53, nRF91).
 - fixed: USB: clearing the halt of a bulk or interrupt endpoint that wasn't halted now resets its data toggle, so the next packet isn't lost.
 - fixed: USB: isochronous OUT endpoints now receive data. Before, selecting an alternate setting with one panicked, and reads never returned.

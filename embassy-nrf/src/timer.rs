@@ -17,7 +17,7 @@ use crate::ppi::{Event, Task};
 pub(crate) trait SealedInstance {
     /// The number of CC registers this instance has.
     const CCS: usize;
-    const INPUT_FREQUENCY: Frequency;
+    fn input_frequency() -> Frequency;
     fn regs() -> pac::timer::Timer;
 }
 
@@ -32,13 +32,17 @@ pub trait Instance: SealedInstance + PeripheralType + 'static + Send {
 pub trait ExtendedInstance: Instance {}
 
 macro_rules! impl_timer {
-    (
-        $type:ident, $pac_type:ident, $irq:ident,
-        $ccs:literal, $freq:ident
-    ) => {
+    ($type:ident, $pac_type:ident, $irq:ident, $ccs:literal, $freq:ident) => {
+        impl_timer!($type, $pac_type, $irq, $ccs, crate::timer::Frequency::$freq);
+    };
+
+    ($type:ident, $pac_type:ident, $irq:ident, $ccs:literal, $freq:expr) => {
         impl crate::timer::SealedInstance for peripherals::$type {
             const CCS: usize = $ccs;
-            const INPUT_FREQUENCY: crate::timer::Frequency = crate::timer::Frequency::$freq;
+
+            fn input_frequency() -> crate::timer::Frequency {
+                $freq
+            }
 
             fn regs() -> pac::timer::Timer {
                 unsafe { pac::timer::Timer::from_ptr(pac::$pac_type.as_ptr()) }
@@ -62,6 +66,16 @@ macro_rules! impl_timer {
         impl_timer!($type, $pac_type, $irq, 6);
         impl crate::timer::ExtendedInstance for peripherals::$type {}
     };
+}
+
+/// The input frequency of a timer clocked from the MCU power domain, see [`crate::util::mcu_frequency`].
+#[cfg(feature = "_nrf54l")]
+pub(crate) fn mcu_frequency() -> Frequency {
+    match crate::util::mcu_frequency() {
+        128_000_000 => Frequency::F128MHz,
+        64_000_000 => Frequency::F64MHz,
+        _ => unreachable!(),
+    }
 }
 
 /// Timer frequency
@@ -148,7 +162,7 @@ impl<'d> Timer<'d> {
         let this = Self {
             r: regs,
             ccs: T::CCS,
-            input_frequency: T::INPUT_FREQUENCY as u8,
+            input_frequency: T::input_frequency() as u8,
             _p: PhantomData,
         };
 
