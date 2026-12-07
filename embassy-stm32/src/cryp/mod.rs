@@ -13,6 +13,7 @@ use crate::mode::{Async, Blocking, Mode};
 #[cfg(not(cryp_v1))]
 use crate::pac::cryp::vals::GcmCcmph;
 use crate::pac::cryp::vals::{Algodir, Algomode, Datatype, Keysize};
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::{interrupt, pac, peripherals, rcc};
 
 #[cfg(not(cryp_v4))]
@@ -663,7 +664,7 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
             header_processed: false,
             aad_buffer: Aligned([0; 16]),
             aad_buffer_len: 0,
-            _wake_guard: crate::rcc::WakeGuard::no_stop(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         T::regs().cr().modify(|w| w.set_crypen(false));
@@ -1231,7 +1232,7 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
             header_processed: false,
             aad_buffer: Aligned([0; 16]),
             aad_buffer_len: 0,
-            _wake_guard: crate::rcc::WakeGuard::no_stop(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         T::regs().cr().modify(|w| w.set_crypen(false));

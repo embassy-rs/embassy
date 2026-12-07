@@ -14,13 +14,14 @@ use super::DePin;
 use super::{
     Config, ConfigError, CtsPin, Duplex, Error, HalfDuplexReadback, Info, Instance, Regs, RtsPin, RxPin, TxPin,
     clear_interrupt_flags, configure, half_duplex_set_rx_tx_before_write, rdr, reconfigure, send_break, set_baudrate,
-    sr, tdr,
+    sr, stop_wake_mode, tdr,
 };
 use crate::atomic::AtomicModify;
 use crate::gpio::{AfType, Flex, Pull};
 use crate::interrupt::{self, InterruptExt};
 #[cfg(usart_v4)]
 use crate::pac::usart::vals;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 
 /// Interrupt handler.
@@ -205,18 +206,6 @@ fn commit_tx(state: &State, tx_writer: &mut Writer<'_>, n: usize) {
     });
 }
 
-fn can_stop(info: &Info) -> bool {
-    #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
-    {
-        (info.kernel_clock_survives_stop)() && info.rcc.has_stop_clock()
-    }
-    #[cfg(not(all(feature = "low-power", any(usart_v3, usart_v4))))]
-    {
-        let _ = info;
-        false
-    }
-}
-
 fn reenable_rx_interrupts(info: &Info, state: &State) {
     let _stop_wake = state.stop_wake_enabled();
     #[cfg(not(usart_v4))]
@@ -249,9 +238,6 @@ fn configure_rx_interrupts(info: &Info, state: &State) {
     info.regs.cr3().modify(|w| w.set_rxftie(true));
     #[cfg(any(usart_v3, usart_v4))]
     if _stop_wake {
-        // Keep the peripheral clock available in Stop so WUF/RXNE can wake us.
-        #[cfg(feature = "low-power")]
-        info.rcc.enable_stop_clock();
         info.regs.icr().write(|w| w.set_wuf(true));
         info.regs.cr3().modify(|w| w.set_wufie(true));
     }
@@ -320,7 +306,7 @@ impl State {
         #[cfg(feature = "low-power")]
         if !self.tx_no_stop.load(Ordering::Relaxed) {
             self.tx_no_stop.store(true, Ordering::Relaxed);
-            crate::rcc::increment_stop_refcount(cs, crate::rcc::StopMode::Stop1);
+            crate::rcc::increment_power_mode_refcount(cs, PowerMode::Sleep);
         }
         #[cfg(not(feature = "low-power"))]
         let _ = cs;
@@ -331,7 +317,7 @@ impl State {
         critical_section::with(|cs| {
             if self.tx_no_stop.load(Ordering::Relaxed) {
                 self.tx_no_stop.store(false, Ordering::Relaxed);
-                crate::rcc::decrement_stop_refcount(cs, crate::rcc::StopMode::Stop1);
+                crate::rcc::decrement_power_mode_refcount(cs, PowerMode::Sleep);
             }
         });
     }
@@ -341,7 +327,7 @@ impl State {
         critical_section::with(|cs| {
             if self.stop_wake.load(Ordering::Relaxed) && !self.rx_no_stop.load(Ordering::Relaxed) {
                 self.rx_no_stop.store(true, Ordering::Relaxed);
-                crate::rcc::increment_stop_refcount(cs, crate::rcc::StopMode::Stop1);
+                crate::rcc::increment_power_mode_refcount(cs, PowerMode::Sleep);
             }
         });
     }
@@ -351,7 +337,7 @@ impl State {
         critical_section::with(|cs| {
             if self.rx_no_stop.load(Ordering::Relaxed) {
                 self.rx_no_stop.store(false, Ordering::Relaxed);
-                crate::rcc::decrement_stop_refcount(cs, crate::rcc::StopMode::Stop1);
+                crate::rcc::decrement_power_mode_refcount(cs, PowerMode::Sleep);
             }
         });
     }
@@ -386,7 +372,7 @@ pub struct BufferedUartRx<'d> {
     rx: Option<Flex<'d>>,
     rts: Option<Flex<'d>>,
     is_borrowed: bool,
-    _wake_guard: Option<crate::rcc::WakeGuard>,
+    _wake_guard: Option<WakeGuard>,
 }
 
 impl<'d> SetConfig for BufferedUart<'d> {
@@ -637,8 +623,8 @@ impl<'d> BufferedUart<'d> {
             Ordering::Relaxed,
         );
 
-        let can_stop = can_stop(info);
-        state.set_stop_wake(can_stop);
+        let stop_wake_mode = stop_wake_mode(info);
+        state.set_stop_wake(stop_wake_mode != PowerMode::Sleep);
 
         let mut this = Self {
             rx: BufferedUartRx {
@@ -648,7 +634,7 @@ impl<'d> BufferedUart<'d> {
                 rx,
                 rts,
                 is_borrowed: false,
-                _wake_guard: (!can_stop).then(crate::rcc::WakeGuard::no_stop),
+                _wake_guard: Some(WakeGuard::new(stop_wake_mode)),
             },
             tx: BufferedUartTx {
                 info,
@@ -1164,8 +1150,6 @@ fn drop_tx_rx(info: &Info, state: &State) {
         #[cfg(any(usart_v3, usart_v4))]
         clear_interrupt_flags(info.regs, sr(info.regs).read());
         info.interrupt.unpend();
-        #[cfg(feature = "low-power")]
-        info.rcc.disable_stop_clock();
         info.rcc.disable();
     }
 }

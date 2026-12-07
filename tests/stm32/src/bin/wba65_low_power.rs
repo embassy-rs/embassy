@@ -15,7 +15,7 @@ use common::*;
 use defmt::assert;
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
-use embassy_stm32::rcc::{LsConfig, StopMode, get_stop_mode, mux};
+use embassy_stm32::rcc::{LsConfig, PowerMode, allowed_power_mode, mux};
 use embassy_stm32::spi::{self, Spi};
 use embassy_stm32::{bind_interrupts, peripherals};
 use embassy_time::{Instant, Timer};
@@ -27,7 +27,7 @@ bind_interrupts!(struct Irqs {
 });
 
 fn stop2_ready() -> bool {
-    critical_section::with(|cs| get_stop_mode(cs) == Some(StopMode::Stop2))
+    critical_section::with(|cs| allowed_power_mode(cs) == PowerMode::Stop2)
 }
 
 macro_rules! suite {
@@ -84,17 +84,13 @@ async fn main(_spawner: Spawner) {
     assert!(before != after, "RNG did not reinitialize after Stop");
     assert!(stop2_ready(), "RNG reinit left Stop blocked");
 
-    // SPI3 RX-only slave on HSI. read_low_power sets SPI3SMEN and waits for
-    // the RX interrupt; the chip can enter Stop2 while waiting.
+    // SPI3 RX-only slave on HSI. read_low_power waits for the RX interrupt;
+    // the chip can enter Stop2 while waiting.
     let spi_config = spi::Config::default();
     let mut spi = Spi::new_rxonly_slave_low_power(p.SPI3, p.PA0, p.PB8, spi_config);
     let mut buf = [0u8; 1];
     let checker = async {
         Timer::after_millis(100).await;
-        assert!(
-            embassy_stm32::pac::RCC.apb7smenr().read().spi3smen(),
-            "SPI3SMEN not set while read_low_power is waiting"
-        );
         assert!(stop2_ready(), "SPI3 read_low_power should allow Stop2");
     };
     match select(spi.read_low_power::<peripherals::SPI3, u8>(Irqs, &mut buf), checker).await {
@@ -104,10 +100,6 @@ async fn main(_spawner: Spawner) {
         }
         Either::Second(()) => info!("SPI3 RX timed out (no master attached)"),
     }
-    assert!(
-        !embassy_stm32::pac::RCC.apb7smenr().read().spi3smen(),
-        "SPI3SMEN not cleared after read_low_power"
-    );
     assert!(stop2_ready(), "SPI3 read_low_power left Stop2 blocked");
 
     info!("WBA65 low-power self-test OK");

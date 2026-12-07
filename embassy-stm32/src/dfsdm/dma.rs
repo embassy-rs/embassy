@@ -4,7 +4,7 @@
 use super::*;
 use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, RingBufferTableSlot};
 use crate::interrupt::typelevel::Binding;
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 
 // =============================================================================
 // DMA ring buffer read path
@@ -118,7 +118,7 @@ where
         RingBufferedFilter {
             _dma_marker: PhantomData,
             filter,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             ring_buf,
         }
     }

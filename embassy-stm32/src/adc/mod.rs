@@ -37,6 +37,7 @@ use embassy_sync::waitqueue::AtomicWaker;
 use crate::dma::RingBufferTableSlot;
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 use crate::{Peri, interrupt, peripherals, rcc};
 
@@ -818,7 +819,7 @@ impl<'d, T: Instance> Adc<'d, T, Async> {
         use core::sync::atomic::{Ordering, compiler_fence};
         use core::task::Poll;
 
-        let _scoped_wake_guard = <T as rcc::SealedRccPeripheral>::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let channel = channel.reborrow_adc();
 
         let r = T::regs();
@@ -992,7 +993,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         trigger: Option<RegularAdcTrigger<T>>,
         readings: &mut [u16],
     ) {
-        let _scoped_wake_guard = <T as rcc::SealedRccPeripheral>::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         check_dma_len::<T>(sequence.len(), Some(readings.len()));
 

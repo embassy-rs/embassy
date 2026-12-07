@@ -210,17 +210,7 @@ impl Rtc<'_> {
             }
         }
         #[cfg(stm32u5)]
-        {
-            use crate::pac::RCC;
-            RCC.srdamr().modify(|w| w.set_rtcapbamen(true));
-            RCC.apb3smenr().modify(|w| w.set_rtcapbsmen(true));
-        }
-        #[cfg(stm32wba)]
-        {
-            use crate::pac::RCC;
-            // RCC.srdamr().modify(|w| w.set_rtcapbamen(true));
-            RCC.apb7smenr().modify(|w| w.set_rtcapbsmen(true));
-        }
+        crate::pac::RCC.srdamr().modify(|w| w.set_rtcapbamen(true));
     }
 }
 

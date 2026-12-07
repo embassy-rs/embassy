@@ -21,6 +21,7 @@ use crate::interrupt::typelevel::Interrupt;
 use crate::mode::Async;
 use crate::mode::{Blocking, Mode};
 use crate::peripherals::HASH;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::suspend::SealedSuspendablePeripheral;
 use crate::{Peri, interrupt, pac, peripherals, rcc};
 
@@ -527,7 +528,7 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
             cr: 0,
             csr: H::Csr::new(),
             key: H::key(hmac_key),
-            _wake_guard: crate::rcc::WakeGuard::no_stop(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         // Configure HMAC mode with the normalized key.

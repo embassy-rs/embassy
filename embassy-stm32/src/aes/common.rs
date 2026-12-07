@@ -18,6 +18,7 @@ pub use crate::crypto::*;
 use crate::pac::aes::vals::{Chmod, Datatype, Mode};
 #[cfg(not(aes_v1))]
 use crate::pac::aes::vals::{Gcmph, Keysize};
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::{pac, peripherals};
 
 // Register primitives — the only points where aes_v1/aes_v2/aes_f7 and aes_v3a/aes_v3b diverge.
@@ -307,7 +308,7 @@ where
         clear_ccf(p);
     }
 
-    make_context(p, cipher, dir, is_gcm_ccm, crate::rcc::WakeGuard::no_stop())
+    make_context(p, cipher, dir, is_gcm_ccm, WakeGuard::new(PowerMode::Sleep))
 }
 
 /// Process authenticated additional data (AAD) for GCM/CCM modes (blocking).

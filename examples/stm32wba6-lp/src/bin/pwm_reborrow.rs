@@ -108,7 +108,7 @@ async fn main(_spawner: Spawner) {
                 CountingMode::EdgeAlignedUp,
             );
             // blocking STOP mode entry ... why is this needed?
-            // let _stay_awake = WakeGuard::new(StopMode::Stop1);
+            // let _stay_awake = WakeGuard::new(PowerMode::Sleep);
 
             power_rail.set_high();
             led_pwm.ch1().enable();

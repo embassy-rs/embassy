@@ -121,6 +121,7 @@ pub use crate::crypto::{
 use crate::dma::ChannelAndRequest;
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::{interrupt, pac, peripherals, rcc};
 
 static SAES_WAKER: AtomicWaker = AtomicWaker::new();
@@ -563,7 +564,7 @@ impl<'d, T: Instance, M: Mode> Saes<'d, T, M> {
             cr: p.cr().read().0,
             iv: [p.ivr(0).read(), p.ivr(1).read(), p.ivr(2).read(), p.ivr(3).read()],
             suspr: [0; 8],
-            _wake_guard: crate::rcc::WakeGuard::no_stop(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         }
     }
 

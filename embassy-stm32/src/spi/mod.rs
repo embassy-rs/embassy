@@ -29,6 +29,7 @@ use crate::gpio::{AfType, ExtiPin, Flex, OutputType, Pull, Speed};
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode as PeriMode};
 use crate::pac::spi::{Spi as Regs, regs, vals};
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 
 /// SPI configuration error.
@@ -390,9 +391,6 @@ impl<'d> CsPinType<'d> {
 pub struct Spi<'d, M: PeriMode, CM: CommunicationMode> {
     pub(crate) info: &'static Info,
     kernel_clock: Hertz,
-    #[cfg(feature = "low-power")]
-    #[allow(dead_code)]
-    kernel_clock_survives_stop: fn() -> bool,
     _sck: Option<Flex<'d>>,
     _mosi: Option<Flex<'d>>,
     _miso: Option<Flex<'d>>,
@@ -424,8 +422,6 @@ impl<'d, M: PeriMode, CM: CommunicationMode> Spi<'d, M, CM> {
         let mut this = Self {
             info: T::info(),
             kernel_clock: T::frequency(),
-            #[cfg(feature = "low-power")]
-            kernel_clock_survives_stop: T::kernel_clock_survives_stop,
             _sck: sck,
             _mosi: mosi,
             _miso: miso,
@@ -1230,20 +1226,18 @@ impl<'d> Spi<'d, Async, Slave> {
         buf: &mut [W],
     ) -> Result<usize, Error> {
         assert!(!buf.is_empty(), "read_low_power needs a non-empty buffer");
+        let mode = self.info.rcc.active_mode();
         assert!(
-            (self.kernel_clock_survives_stop)(),
-            "SPI wake from Stop requires a kernel clock that survives Stop (use HSI)"
+            mode != PowerMode::Sleep,
+            "this SPI instance can't work in Stop with its current kernel clock (use HSI)"
         );
+        let _wake_guard = WakeGuard::new(mode);
 
         self.set_word_size(W::CONFIG);
         self.info.regs.cr1().modify(|w| w.set_spe(true));
         flush_rx_fifo(self.info.regs);
-        self.info.rcc.enable_stop_clock();
 
-        let _guard = LowPowerGuard {
-            info: self.info,
-            kernel_clock_survives_stop: self.kernel_clock_survives_stop,
-        };
+        let _guard = LowPowerGuard { info: self.info };
 
         T::Interrupt::unpend();
         unsafe { T::Interrupt::enable() };
@@ -1286,7 +1280,6 @@ static RX_WAKER: AtomicWaker = AtomicWaker::new();
 #[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
 struct LowPowerGuard<'a> {
     info: &'a Info,
-    kernel_clock_survives_stop: fn() -> bool,
 }
 
 #[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
@@ -1296,9 +1289,6 @@ impl Drop for LowPowerGuard<'_> {
             w.set_rxpie(false);
             w.set_ovrie(false);
         });
-        if (self.kernel_clock_survives_stop)() {
-            self.info.rcc.disable_stop_clock();
-        }
     }
 }
 
@@ -1548,7 +1538,7 @@ impl<'d> Spi<'d, Async, Master> {
 impl<'d> Spi<'d, Async, Master> {
     /// SPI write, using DMA.
     pub async fn write<W: Word>(&mut self, data: &[W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if data.is_empty() {
             return Ok(());
         }
@@ -1589,7 +1579,7 @@ impl<'d> Spi<'d, Async, Master> {
     /// SPI read, using DMA.
     #[cfg(any(spi_v4, spi_v5, spi_v6))]
     pub async fn read<W: Word>(&mut self, data: &mut [W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if data.is_empty() {
             return Ok(());
         }
@@ -1685,7 +1675,7 @@ impl<'d> Spi<'d, Async, Master> {
     /// SPI read, using DMA.
     #[cfg(any(spi_v1, spi_v2, spi_v3))]
     pub async fn read<W: Word>(&mut self, data: &mut [W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if data.is_empty() {
             return Ok(());
         }
@@ -1750,7 +1740,7 @@ impl<'d> Spi<'d, Async, Master> {
     }
 
     async fn transfer_inner<W: Word>(&mut self, read: *mut [W], write: *const [W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         assert_eq!(read.len(), write.len());
         if read.len() == 0 {
             return Ok(());
@@ -1811,7 +1801,7 @@ impl<'d> Spi<'d, Async, Master> {
     /// The transfer runs for `max(read.len(), write.len())` bytes. If `read` is shorter extra bytes are ignored.
     /// If `write` is shorter it is padded with zero bytes.
     pub async fn transfer<W: Word>(&mut self, read: &mut [W], write: &[W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         self.transfer_inner(read, write).await
     }
@@ -1820,7 +1810,7 @@ impl<'d> Spi<'d, Async, Master> {
     ///
     /// This writes the contents of `data` on MOSI, and puts the received data on MISO in `data`, at the same time.
     pub async fn transfer_in_place<W: Word>(&mut self, data: &mut [W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         self.transfer_inner(data, data).await
     }
@@ -1845,7 +1835,7 @@ impl<'d> Spi<'d, Async, Slave> {
         read: *mut [W],
         write: *const [W],
     ) -> Result<(usize, usize), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         assert!(!read.is_empty() && !write.is_empty());
 
         let regs = self.info.regs;
@@ -1953,7 +1943,7 @@ impl<'d> Spi<'d, Async, Slave> {
     /// Without an EXTI channel on NSS the deselect can't be seen, so the read
     /// returns as soon as `data` is full.
     pub async fn read<W: Word>(&mut self, data: &mut [W]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if data.is_empty() {
             return Ok(0);
         }
@@ -2060,7 +2050,7 @@ impl<'d> Spi<'d, Async, Slave> {
     /// `data` is fully sent, the number of bytes sent so far is returned, like
     /// `embassy-nrf`'s `Spis`.
     pub async fn write<W: Word>(&mut self, data: &[W]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if data.is_empty() {
             return Ok(0);
         }
@@ -2148,7 +2138,7 @@ impl<'d> Spi<'d, Async, Slave> {
     /// an EXTI channel on NSS the deselect can't be seen, so the transfer returns
     /// as soon as the longest buffer is exhausted.
     pub async fn transfer<W: Word>(&mut self, read: &mut [W], write: &[W]) -> Result<(usize, usize), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         if write.is_empty() {
             return self.read(read).await.map(|n| (n, 0));
@@ -2168,7 +2158,7 @@ impl<'d> Spi<'d, Async, Slave> {
     /// like `embassy-nrf`'s `Spis`. Without an EXTI channel on NSS it returns as
     /// soon as `data` is exhausted.
     pub async fn transfer_in_place<W: Word>(&mut self, data: &mut [W]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         self.slave_transfer_inner(data, data).await.map(|n| n.0)
     }

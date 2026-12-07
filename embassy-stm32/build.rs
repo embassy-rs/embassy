@@ -9,71 +9,12 @@ use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
 use stm32_metapac::metadata::ir::{BitOffset, BlockItemInner};
 use stm32_metapac::metadata::{
-    ALL_CHIPS, ALL_PERIPHERAL_VERSIONS, METADATA, MemoryRegion, MemoryRegionKind, Peripheral, PeripheralRccKernelClock,
-    PeripheralRccMux, PeripheralRccRegister, PeripheralRegisters, PowerModeKind, TempCalibration, UsbKind, UsbSpeed,
+    ALL_CHIPS, ALL_PERIPHERAL_VERSIONS, METADATA, MemoryRegion, MemoryRegionKind, Peripheral, PeripheralPower,
+    PeripheralRccKernelClock, PeripheralRccMux, PeripheralRccRegister, PeripheralRegisters, PowerMode, TempCalibration,
 };
 
-fn single_digit(s: &str, prefix: &str) -> bool {
-    s.strip_prefix(prefix)
-        .is_some_and(|rest| rest.len() == 1 && rest.as_bytes()[0].is_ascii_digit())
-}
-
-/// Preserve legacy `crate::rcc::StopMode` assignments on `main` until the
-/// capability-driven low-power engine (`#7647` / `#7213`) lands.
-fn legacy_stop_mode(chip_name: &str, peri_name: &str) -> Ident {
-    let variant = if peri_name == "RTC" {
-        "Standby"
-    } else if chip_name.starts_with("stm32wb55") {
-        match peri_name {
-            "LPTIM1" | "LPUART1" | "I2C3" => "Standby",
-            "USART1" | "I2C1" => "Stop2",
-            _ if peri_name.starts_with("LP") => "Stop2",
-            _ => "Stop1",
-        }
-    } else if chip_name.starts_with("stm32wle5") {
-        match peri_name {
-            "LPUART1" | "I2C3" | "LPTIM1" => "Standby",
-            "I2C1" | "I2C2" | "SUBGHZSPI" | "ADC1" => "Stop2",
-            _ if peri_name.starts_with("LP") => "Stop2",
-            _ => "Stop1",
-        }
-    } else if chip_name.starts_with("stm32wl55") {
-        match peri_name {
-            "LPUART1" | "I2C3" | "LPTIM1" | "IPCC" => "Standby",
-            "I2C1" | "I2C2" | "SUBGHZSPI" | "ADC1" | "HSEM" => "Stop2",
-            _ if peri_name.starts_with("LP") => "Stop2",
-            _ => "Stop1",
-        }
-    } else if chip_name.starts_with("stm32wba") {
-        if matches!(peri_name, "LPUART1" | "LPTIM1" | "I2C3" | "SPI3") {
-            "Standby"
-        } else if peri_name == "ADC4"
-            || single_digit(peri_name, "USART")
-            || single_digit(peri_name, "I2C")
-            || single_digit(peri_name, "SPI")
-            || single_digit(peri_name, "COMP")
-            || peri_name.starts_with("LP")
-        {
-            "Stop2"
-        } else {
-            "Stop1"
-        }
-    } else if chip_name.starts_with("stm32u3") || chip_name.starts_with("stm32u5") {
-        if peri_name.starts_with("LPDMA") {
-            "Standby"
-        } else if peri_name.starts_with("GPDMA") || peri_name.starts_with("LP") {
-            "Stop2"
-        } else {
-            "Stop1"
-        }
-    } else if chip_name.starts_with("stm32u0") && single_digit(peri_name, "LPTIM") {
-        "Standby"
-    } else if peri_name.starts_with("LP") {
-        "Stop2"
-    } else {
-        "Stop1"
-    };
-    format_ident!("{variant}")
+fn power_mode_ident(mode: PowerMode) -> Ident {
+    format_ident!("{}", format!("{mode:?}"))
 }
 
 #[path = "./build_common.rs"]
@@ -1063,25 +1004,6 @@ fn main() {
             }
         }
 
-        fn gen_kernel_survives_stop(&self, kernel_clock: &PeripheralRccKernelClock) -> TokenStream {
-            match kernel_clock {
-                PeripheralRccKernelClock::Clock(clock) => {
-                    let survives = Self::is_stop_clock(clock);
-                    quote! { #survives }
-                }
-                PeripheralRccKernelClock::Mux(mux) => {
-                    if let (Some(register), Some(field)) = (mux.register, mux.field) {
-                        self.gen_mux_survives_stop(&PeripheralRccRegister { register, field })
-                    } else if let Some(clock) = mux.clock {
-                        let survives = Self::is_stop_clock(clock);
-                        quote! { #survives }
-                    } else {
-                        quote! { false }
-                    }
-                }
-            }
-        }
-
         /// Wrap a kernel clock expression in a runtime read of its prescaler field,
         /// dividing/multiplying accordingly (e.g. F1 `CFGR/ADCPRE`, C5
         /// `CCIPR2/ADCDACPRE`).
@@ -1207,13 +1129,6 @@ fn main() {
                 None => quote! { None },
             };
             let enable_offset_and_bit = get_offset_and_bit(en_reg);
-            let stop_enable_offset_and_bit = match rcc.stop_enable.as_ref() {
-                Some(stop_en) => {
-                    let offset_and_bit = get_offset_and_bit(stop_en);
-                    quote! { Some(#offset_and_bit) }
-                }
-                None => quote! { None },
-            };
 
             let needs_refcount = *rcc_field_count.get(&(en_reg.register, en_reg.field)).unwrap() > 1;
             let refcount_idx = if needs_refcount {
@@ -1231,26 +1146,32 @@ fn main() {
             };
 
             let bus_clock_frequency = clock_gen.gen_clock(p.name, rcc.bus_clock);
-            let kernel_survives_stop_impl = if p.name.contains("UART")
-                || p.name.contains("USART")
-                || p.name.contains("I2C")
-                || p.name.starts_with("SPI")
-            {
-                let survives = clock_gen.gen_kernel_survives_stop(&rcc.kernel_clock);
-                quote! {
-                    #[cfg(feature = "low-power")]
-                    fn kernel_clock_survives_stop() -> bool {
-                        #survives
+            // Without power data (only on chips with no low-power support) the peripheral blocks
+            // every Stop mode.
+            let power = p.power.unwrap_or(PeripheralPower {
+                active_deepest_mode: PowerMode::Sleep,
+                idle_deepest_mode: PowerMode::Sleep,
+            });
+            let idle_mode = power_mode_ident(power.idle_deepest_mode);
+            let active_mode = power_mode_ident(power.active_deepest_mode);
+            // `active_deepest_mode` assumes a kernel clock that runs in Stop: check the mux at runtime.
+            let active_mode = match &rcc.kernel_clock {
+                PeripheralRccKernelClock::Mux(PeripheralRccMux {
+                    register: Some(register),
+                    field: Some(field),
+                    ..
+                }) if power.active_deepest_mode != PowerMode::Sleep => {
+                    let survives = clock_gen.gen_mux_survives_stop(&PeripheralRccRegister { register, field });
+                    quote! {
+                        || if #survives {
+                            crate::rcc::PowerMode::#active_mode
+                        } else {
+                            crate::rcc::PowerMode::Sleep
+                        }
                     }
                 }
-            } else {
-                quote!()
+                _ => quote! { || crate::rcc::PowerMode::#active_mode },
             };
-
-            // A refcount leak can result if the same field is shared by peripherals with different stop modes
-            // This condition should be checked in stm32-data
-            let stop_mode = legacy_stop_mode(&chip_name, p.name);
-            let stop_mode = quote! { crate::rcc::StopMode::#stop_mode };
 
             g.extend(quote! {
                 impl crate::rcc::SealedRccPeripheral for peripherals::#pname {
@@ -1260,7 +1181,6 @@ fn main() {
                     fn bus_frequency() -> crate::time::Hertz {
                         #bus_clock_frequency
                     }
-                    #kernel_survives_stop_impl
 
                     const RCC_INFO: crate::rcc::RccInfo = unsafe {
                         crate::rcc::RccInfo::new(
@@ -1268,9 +1188,9 @@ fn main() {
                             #enable_offset_and_bit,
                             #refcount_idx,
                             #[cfg(feature = "low-power")]
-                            #stop_enable_offset_and_bit,
+                            crate::rcc::PowerMode::#idle_mode,
                             #[cfg(feature = "low-power")]
-                            #stop_mode,
+                            #active_mode,
                         )
                     };
                 }
@@ -2258,7 +2178,6 @@ fn main() {
     // On some families the USB DM/DP signals are present as alternate functions,
     // on other as additional functions where GPIO should be left in Analog mode.
     cfgs.declare("usb_alternate_function");
-    cfgs.declare("usb_double_buffer");
 
     for (p, regs) in &peripheral_list {
         let mut adc_pairs: BTreeMap<u8, (Option<Ident>, Option<Ident>)> = BTreeMap::new();
@@ -3215,91 +3134,78 @@ fn main() {
         }
     }
 
-    cfgs.declare_all(&[
-        "power_stop0",
-        "power_stop1",
-        "power_stop2",
-        "power_stop3",
-        "power_stop_mr",
-        "power_stop_lp",
-        "power_stop",
-        "power_deepstop",
-        "power_ultra_deepstop",
-    ]);
-    if let Some(power) = &METADATA.power {
-        for m in power.modes {
-            // Keep the numbered cfgs enabled for the existing low-power code, and
-            // expose the real mode names so family-specific handling can use them.
-            match m.kind {
-                PowerModeKind::Stop0 => cfgs.enable("power_stop0"),
-                PowerModeKind::Stop1 => cfgs.enable("power_stop1"),
-                PowerModeKind::Stop2 => cfgs.enable("power_stop2"),
-                PowerModeKind::Stop3 => cfgs.enable("power_stop3"),
-                PowerModeKind::StopMr => cfgs.enable_all(&["power_stop_mr", "power_stop0"]),
-                PowerModeKind::StopLp => cfgs.enable_all(&["power_stop_lp", "power_stop1"]),
-                PowerModeKind::Stop => cfgs.enable_all(&["power_stop", "power_stop0"]),
-                PowerModeKind::Deepstop => cfgs.enable_all(&["power_deepstop", "power_stop1"]),
-                PowerModeKind::UltraDeepstop => cfgs.enable_all(&["power_ultra_deepstop", "power_stop2"]),
+    // ========
+    // Generate the power modes
+
+    let power_modes: &[PowerMode] = match &METADATA.power {
+        Some(power) => power.modes,
+        None => &[PowerMode::Sleep],
+    };
+    let power_mode_variants: Vec<_> = power_modes.iter().map(|&m| power_mode_ident(m)).collect();
+    let power_mode_docs = power_modes.iter().map(|m| match m {
+        PowerMode::Sleep => "Sleep mode: the CPU clock is stopped, everything else keeps running.",
+        PowerMode::Stop0 => "Stop 0 mode.",
+        PowerMode::Stop1 => "Stop 1 mode.",
+        PowerMode::Stop2 => "Stop 2 mode.",
+        PowerMode::StopMr => "Stop mode with the main regulator on (STOP MR).",
+        PowerMode::StopLp => "Stop mode with the regulator in low-power mode (STOP LP).",
+        PowerMode::Stop => "Stop mode.",
+        PowerMode::Deepstop => "Deepstop mode.",
+        PowerMode::UltraDeepstop => "Ultra Deepstop mode.",
+    });
+    let power_mode_count = power_modes.len();
+    let deepest_power_mode = power_mode_variants.last().unwrap();
+
+    // On chips that select the Stop mode with a `LPMS` field, its values are named like the modes.
+    let pwr_lpms = peripheral_list
+        .iter()
+        .find(|(p, _)| p.name == "PWR")
+        .and_then(|(_, regs)| regs.ir.enums.iter().find(|e| e.name == "Lpms"));
+    let lpms_fn = match pwr_lpms {
+        Some(lpms) if power_modes.len() > 1 => {
+            let arms = power_mode_variants[1..].iter().map(|m| {
+                assert!(
+                    lpms.variants.iter().any(|v| v.name == m.to_string()),
+                    "PWR LPMS has no value for {m}"
+                );
+                quote!(Self::#m => crate::pac::pwr::vals::Lpms::#m,)
+            });
+            quote! {
+                /// The `LPMS` value that selects this mode. Not for `Sleep`, which `LPMS` doesn't select.
+                #[cfg(feature = "low-power")]
+                pub(crate) fn lpms(self) -> crate::pac::pwr::vals::Lpms {
+                    match self {
+                        Self::Sleep => unreachable!(),
+                        #(#arms)*
+                    }
+                }
             }
         }
-    }
+        _ => quote!(),
+    };
 
-    for (p, _) in &peripheral_list {
-        let Some(usb) = &p.usb else {
-            continue;
-        };
-        let pname = format_ident!("{}", p.name);
-        let endpoint_count = usb.device_endpoints as usize;
-        let host_channel_count = usb.host_channels as usize;
+    g.extend(quote! {
+        /// A power mode the chip can sleep in, named as in the reference manual.
+        ///
+        /// Only the modes this chip has and can resume from with program, peripheral-register and I/O
+        /// state kept.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub enum PowerMode {
+            #(
+                #[doc = #power_mode_docs]
+                #power_mode_variants,
+            )*
+        }
 
-        let kind_consts = match &usb.kind {
-            UsbKind::Otg(otg) => {
-                let high_speed = matches!(usb.speed, UsbSpeed::High);
-                let fifo_depth_words = otg.ram_words;
-                let tx_fifo_count = otg.tx_fifo_count;
-                let tx_fifo_min_words = otg.tx_fifo_min_words;
-                let rx_fifo_margin_words = otg.rx_fifo_margin_words;
-                quote! {
-                    #[allow(dead_code)]
-                    pub(crate) const HIGH_SPEED: bool = #high_speed;
-                    #[allow(dead_code)]
-                    pub(crate) const FIFO_DEPTH_WORDS: u16 = #fifo_depth_words;
-                    #[allow(dead_code)]
-                    pub(crate) const TX_FIFO_COUNT: u8 = #tx_fifo_count;
-                    #[allow(dead_code)]
-                    pub(crate) const TX_FIFO_MIN_WORDS: u16 = #tx_fifo_min_words;
-                    #[allow(dead_code)]
-                    pub(crate) const RX_FIFO_MARGIN_WORDS: u16 = #rx_fifo_margin_words;
-                }
-            }
-            UsbKind::Pma(pma) => {
-                let usbram_size = pma.ram_bytes as usize;
-                let usbram_align = pma.granularity as usize;
-                let double_buffer = pma.double_buffer;
-                if double_buffer {
-                    cfgs.enable("usb_double_buffer");
-                }
-                quote! {
-                    #[allow(dead_code)]
-                    pub(crate) const USBRAM_SIZE: usize = #usbram_size;
-                    #[allow(dead_code)]
-                    pub(crate) const USBRAM_ALIGN: usize = #usbram_align;
-                    #[allow(dead_code)]
-                    pub(crate) const DOUBLE_BUFFER: bool = #double_buffer;
-                }
-            }
-        };
-
-        g.extend(quote! {
-            impl peripherals::#pname {
-                #[allow(dead_code)]
-                pub(crate) const ENDPOINT_COUNT: usize = #endpoint_count;
-                #[allow(dead_code)]
-                pub(crate) const HOST_CHANNEL_COUNT: usize = #host_channel_count;
-                #kind_consts
-            }
-        });
-    }
+        impl PowerMode {
+            #[cfg(feature = "low-power")]
+            pub(crate) const ALL: [PowerMode; #power_mode_count] = [#(PowerMode::#power_mode_variants),*];
+            /// The deepest mode.
+            pub const DEEPEST: PowerMode = PowerMode::#deepest_power_mode;
+            #lpms_fn
+        }
+    });
 
     g.extend(dfsdm_codegen::gen_shapes());
 
@@ -3351,12 +3257,6 @@ fn main() {
 
     for ch in METADATA.dma_channels.iter() {
         let (dma_peri, _) = peripheral_map.get(ch.dma).unwrap();
-        let stop_mode = dma_peri
-            .rcc
-            .as_ref()
-            .map(|_| legacy_stop_mode(&chip_name, dma_peri.name))
-            .unwrap_or_else(|| format_ident!("Stop1"));
-
         let name = format_ident!("{}", ch.name);
 
         // Get the interrupt type for this DMA channel
@@ -3425,8 +3325,6 @@ fn main() {
                 #supports_2d_field
                 #[cfg(any(feature = "_dual-core", feature = "low-power"))]
                 irq: #irq_pac,
-                #[cfg(feature = "low-power")]
-                stop_mode: crate::rcc::StopMode::#stop_mode,
                 #dmamux
             },
         });

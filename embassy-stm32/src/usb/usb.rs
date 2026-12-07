@@ -3,19 +3,19 @@
 #[cfg(usb_v4)]
 mod usb_host;
 
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 mod double_buffer;
 
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 use core::cell::RefCell;
 use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::task::{Context, Poll};
 
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 use critical_section::Mutex;
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 use double_buffer::{RxQueue, TxQueue};
 use embassy_hal_internal::PeripheralType;
 use embassy_sync::waitqueue::AtomicWaker;
@@ -107,7 +107,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
             let mut epr = regs.epr(index).read();
             // EP_KIND means DBL_BUF only for bulk endpoints, not EP0 STATUS_OUT
             // or isochronous endpoints. Normal transfers never borrow the queue.
-            #[cfg(usb_double_buffer)]
+            #[cfg(any(usb_v1, usb_v3, usb_v4))]
             if epr.ep_type() == EpType::Bulk && epr.ep_kind() {
                 critical_section::with(|cs| {
                     let mut states = DOUBLE_BUFFERED.borrow(cs).borrow_mut();
@@ -173,14 +173,24 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
     }
 }
 
-const EP_COUNT: usize = crate::peripherals::USB::ENDPOINT_COUNT;
-const USBRAM_SIZE: usize = crate::peripherals::USB::USBRAM_SIZE;
-const USBRAM_ALIGN: usize = crate::peripherals::USB::USBRAM_ALIGN;
+const EP_COUNT: usize = 8;
+
+#[cfg(usbram_16x1_512)]
+const USBRAM_SIZE: usize = 512;
+#[cfg(any(usbram_16x2_1024, usbram_32_1024))]
+const USBRAM_SIZE: usize = 1024;
+#[cfg(usbram_32_2048)]
+const USBRAM_SIZE: usize = 2048;
+
+#[cfg(not(any(usbram_32_2048, usbram_32_1024)))]
+const USBRAM_ALIGN: usize = 2;
+#[cfg(any(usbram_32_2048, usbram_32_1024))]
+const USBRAM_ALIGN: usize = 4;
 
 static BUS_WAKER: AtomicWaker = AtomicWaker::new();
 static EP0_SETUP: AtomicBool = AtomicBool::new(false);
 
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 #[derive(Clone, Copy)]
 enum DoubleState {
     In(TxQueue),
@@ -188,7 +198,7 @@ enum DoubleState {
 }
 
 // Shared by allocation, Bus, endpoints and the CTR interrupt handler.
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 static DOUBLE_BUFFERED: Mutex<RefCell<[Option<DoubleState>; EP_COUNT]>> = Mutex::new(RefCell::new([None; EP_COUNT]));
 
 /// Isochronous IN endpoints: the packet buffers that hold a packet the host hasn't collected yet.
@@ -229,7 +239,7 @@ fn invariant(mut r: regs::Epr) -> regs::Epr {
 // VALID by itself. Toggling STAT in that same write would turn it back into
 // NAK. After reset_* there is no such conflict NAK, so STAT must be set
 // explicitly.
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 fn release_bulk_in<T: Instance>(index: usize) {
     let reg = T::regs().epr(index);
     let mut w = invariant(reg.read());
@@ -245,7 +255,7 @@ fn release_bulk_in<T: Instance>(index: usize) {
 
 // Discard queued packets and reset DATA0 / buffer 0. Disable transfers first
 // so the peripheral cannot change DTOG while software resets ownership.
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 fn reset_bulk_in<T: Instance>(index: usize, stat: Stat, queue: &mut TxQueue) {
     let reg = T::regs().epr(index);
     loop {
@@ -268,7 +278,7 @@ fn reset_bulk_in<T: Instance>(index: usize, stat: Stat, queue: &mut TxQueue) {
     *queue = TxQueue::new();
 }
 
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 fn release_bulk_out<T: Instance>(index: usize) {
     let reg = T::regs().epr(index);
     let mut w = invariant(reg.read());
@@ -282,7 +292,7 @@ fn release_bulk_out<T: Instance>(index: usize) {
     }
 }
 
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 fn reset_bulk_out<T: Instance>(index: usize, stat: Stat, queue: &mut RxQueue) {
     let reg = T::regs().epr(index);
     loop {
@@ -310,7 +320,7 @@ fn reset_bulk_out<T: Instance>(index: usize, stat: Stat, queue: &mut RxQueue) {
 // Set or clear the STALL handshake of an endpoint. Shared by `Bus::endpoint_set_stalled`
 // and `Endpoint::set_stalled`, so a class driver can halt its own endpoint.
 fn set_endpoint_stalled<T: Instance>(ep_addr: EndpointAddress, double_buffered: bool, stalled: bool) {
-    #[cfg(usb_double_buffer)]
+    #[cfg(any(usb_v1, usb_v3, usb_v4))]
     {
         let index = ep_addr.index();
         if double_buffered
@@ -337,7 +347,7 @@ fn set_endpoint_stalled<T: Instance>(ep_addr: EndpointAddress, double_buffered: 
             return;
         }
     }
-    #[cfg(not(usb_double_buffer))]
+    #[cfg(not(any(usb_v1, usb_v3, usb_v4)))]
     let _ = double_buffered;
     // This can race, so do a retry loop.
     //
@@ -465,7 +475,7 @@ mod btable {
         USBRAM.mem(index * 4 + 1).write_value(max_len_bits);
     }
 
-    #[cfg(usb_double_buffer)]
+    #[cfg(any(usb_v1, usb_v3, usb_v4))]
     pub(super) fn reset_out_len(index: usize, buffer: usize) {
         let count = USBRAM.mem(index * 4 + buffer * 2 + 1);
         // Allocation bits persist in PMA; only the received byte count changes.
@@ -608,7 +618,7 @@ struct EndpointData {
 pub struct Driver<'d, T: Instance> {
     phantom: PhantomData<&'d mut T>,
     alloc: [EndpointData; EP_COUNT],
-    #[cfg(usb_double_buffer)]
+    #[cfg(any(usb_v1, usb_v3, usb_v4))]
     double_buffered: u16,
     ep_mem_free: u16, // first free address in EP mem, in bytes.
     vbus: Option<ExtiInput<'d, Async>>,
@@ -721,7 +731,7 @@ impl<'d, T: Instance> Driver<'d, T> {
                 used_in: false,
                 used_out: false,
             }; EP_COUNT],
-            #[cfg(usb_double_buffer)]
+            #[cfg(any(usb_v1, usb_v3, usb_v4))]
             double_buffered: 0,
             ep_mem_free: EP_COUNT as u16 * 8, // for each EP, 4 regs, so 8 bytes
             vbus: None,
@@ -764,7 +774,7 @@ impl<'d, T: Instance> Driver<'d, T> {
         !used || (ep.ep_type == ep_type && !used_dir)
     }
 
-    #[cfg(usb_double_buffer)]
+    #[cfg(any(usb_v1, usb_v3, usb_v4))]
     fn alloc_double_buffered<D: Dir>(
         &mut self,
         ep_addr: Option<EndpointAddress>,
@@ -836,7 +846,7 @@ impl<'d, T: Instance> Driver<'d, T> {
         config: &EndpointConfig,
     ) -> Result<Endpoint<'d, T, D>, driver::EndpointAllocError> {
         // Double buffering is only a hint: fall back to an ordinary endpoint if it isn't possible.
-        #[cfg(usb_double_buffer)]
+        #[cfg(any(usb_v1, usb_v3, usb_v4))]
         if config.ep_type == EndpointType::Bulk && config.buffers >= 2 {
             if let Ok(ep) = self.alloc_double_buffered(config.addr, config.max_packet_size) {
                 return Ok(ep);
@@ -949,7 +959,7 @@ impl<'d, T: Instance> Driver<'d, T> {
                 interval,
             ),
             buf,
-            #[cfg(usb_double_buffer)]
+            #[cfg(any(usb_v1, usb_v3, usb_v4))]
             double_buffered: false,
         })
     }
@@ -1022,7 +1032,7 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
         Bus {
             phantom: PhantomData,
             ep_types,
-            #[cfg(usb_double_buffer)]
+            #[cfg(any(usb_v1, usb_v3, usb_v4))]
             double_buffered: self.double_buffered,
             inited: false,
             vbus: self.vbus,
@@ -1041,7 +1051,7 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
 pub struct Bus<'d, T: Instance> {
     phantom: PhantomData<&'d mut T>,
     ep_types: [EpType; EP_COUNT - 1],
-    #[cfg(usb_double_buffer)]
+    #[cfg(any(usb_v1, usb_v3, usb_v4))]
     double_buffered: u16,
     inited: bool,
     control: ControlPipe<'d, T>,
@@ -1052,9 +1062,9 @@ pub struct Bus<'d, T: Instance> {
 impl<'d, T: Instance> Bus<'d, T> {
     fn set_endpoint_enabled_internal(&mut self, ep_addr: EndpointAddress, enabled: bool) {
         trace!("set_enabled {:?} {}", ep_addr, enabled);
-        #[cfg(usb_double_buffer)]
+        #[cfg(any(usb_v1, usb_v3, usb_v4))]
         let index = ep_addr.index();
-        #[cfg(usb_double_buffer)]
+        #[cfg(any(usb_v1, usb_v3, usb_v4))]
         if self.double_buffered & (1 << index) != 0
             && critical_section::with(|cs| {
                 let mut states = DOUBLE_BUFFERED.borrow(cs).borrow_mut();
@@ -1237,7 +1247,7 @@ impl<'d, T: Instance> Bus<'d, T> {
                     w.set_ep_type(self.ep_types[i - 1]);
                 });
             }
-            #[cfg(usb_double_buffer)]
+            #[cfg(any(usb_v1, usb_v3, usb_v4))]
             if self.double_buffered != 0 {
                 critical_section::with(|cs| {
                     let mut states = DOUBLE_BUFFERED.borrow(cs).borrow_mut();
@@ -1317,9 +1327,9 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
     }
 
     async fn endpoint_set_stalled(&mut self, ep_addr: EndpointAddress, stalled: bool) {
-        #[cfg(usb_double_buffer)]
+        #[cfg(any(usb_v1, usb_v3, usb_v4))]
         let double_buffered = self.double_buffered & (1 << ep_addr.index()) != 0;
-        #[cfg(not(usb_double_buffer))]
+        #[cfg(not(any(usb_v1, usb_v3, usb_v4)))]
         let double_buffered = false;
         set_endpoint_stalled::<T>(ep_addr, double_buffered, stalled);
     }
@@ -1405,7 +1415,7 @@ pub struct Endpoint<'d, T: Instance, D> {
     info: EndpointInfo,
     buf: EndpointBuffer<T>,
     /// Double-buffered bulk endpoint, see `alloc_double_buffered`.
-    #[cfg(usb_double_buffer)]
+    #[cfg(any(usb_v1, usb_v3, usb_v4))]
     double_buffered: bool,
 }
 
@@ -1413,14 +1423,14 @@ impl<'d, T: Instance, D> Endpoint<'d, T, D> {
     /// Whether this is a double-buffered bulk endpoint. Only some USB peripherals
     /// have the double-buffering hardware, so it is always `false` elsewhere.
     fn double_buffered_flag(&self) -> bool {
-        #[cfg(usb_double_buffer)]
+        #[cfg(any(usb_v1, usb_v3, usb_v4))]
         return self.double_buffered;
-        #[cfg(not(usb_double_buffer))]
+        #[cfg(not(any(usb_v1, usb_v3, usb_v4)))]
         return false;
     }
 }
 
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 impl<'d, T: Instance> Endpoint<'d, T, In> {
     async fn write_double_buffered(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
         let index = self.info.addr.index();
@@ -1550,7 +1560,7 @@ impl<'d, T: Instance> driver::Endpoint for Endpoint<'d, T, Out> {
     }
 }
 
-#[cfg(usb_double_buffer)]
+#[cfg(any(usb_v1, usb_v3, usb_v4))]
 impl<'d, T: Instance> Endpoint<'d, T, Out> {
     async fn read_double_buffered(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
         let index = self.info.addr.index();
@@ -1591,7 +1601,7 @@ impl<'d, T: Instance> Endpoint<'d, T, Out> {
 
 impl<'d, T: Instance> Endpoint<'d, T, Out> {
     async fn read_packet_internal(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        #[cfg(usb_double_buffer)]
+        #[cfg(any(usb_v1, usb_v3, usb_v4))]
         if self.double_buffered {
             return self.read_double_buffered(buf).await;
         }
@@ -1701,7 +1711,7 @@ impl<'d, T: Instance> driver::EndpointOut for Endpoint<'d, T, Out> {
 
 impl<'d, T: Instance> Endpoint<'d, T, In> {
     async fn write_packet_internal(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
-        #[cfg(usb_double_buffer)]
+        #[cfg(any(usb_v1, usb_v3, usb_v4))]
         if self.double_buffered {
             return self.write_double_buffered(buf).await;
         }
