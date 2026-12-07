@@ -6,49 +6,60 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 <!-- next-header -->
-
 ## Unreleased - ReleaseDate
 
-- `Driver::max_speed()` reports high speed when the driver uses a high-speed PHY.
-- Fixed: a high-speed device's endpoints use their full-speed max packet size (`EndpointConfig::full_speed_max_packet_size`) while the bus runs at full speed.
-- Fixed: a device's control IN transfers hung after the host abandoned one.
-- Fixed: 2 ms full-speed frames on hosts with a 16-bit UTMI+ PHY interface.
-- Fixed: device endpoint allocation failing with "Not enough FIFO capacity" on cores with a small FIFO.
-- Fixed: a new isochronous IN stream missed the host's first polls when the endpoint's interval is longer than one (micro)frame.
-- Fixed: an isochronous IN packet that the host collected late in its frame could be sent twice.
-- Fixed: host `request_out()` sends a ZLP after a full-packet OUT transfer when `ensure_transaction_end` is set. Isochronous pipes ignore it.
-- Fixed: USB host pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
-- Fixed: host control requests without a data stage have an IN status stage, whatever their direction. Before, a control IN request with `wLength` 0 hung.
-- Fixed: the host data toggle after an IN transfer that ends with a zero-length packet. The next transfer failed with `DataToggleError`.
-- Fixed: dropping a host transfer before it completes stops it. Before, the channel kept polling and took the data of the next transfer, the interrupt handler could write into the dropped buffer, and the data toggle could get out of sync with the device.
-- Fixed: host transfers on several pipes at once could hang when the controller's request queue was full.
-- Fixed: a host IN transfer fails with `BufferOverflow` when a packet doesn't fit in the buffer, instead of returning the truncated data.
-- Fixed: host transactions are retried up to three times on transaction errors, instead of failing the transfer with `BadResponse` on the first one.
-- Fixed: host isochronous pipes transfer once per service interval, instead of in every frame, and always use DATA0.
-- Added: host control pipes fail with `Timeout` after the time set with `set_timeout()`.
+`embassy-usb-driver` 0.3 support, and many device and host fixes.
 
+- Breaking: implement `embassy-usb-driver` 0.3. ([#7236](https://github.com/embassy-rs/embassy/pull/7236), [#7507](https://github.com/embassy-rs/embassy/pull/7507), [#7543](https://github.com/embassy-rs/embassy/pull/7543), [#7558](https://github.com/embassy-rs/embassy/pull/7558), [#7561](https://github.com/embassy-rs/embassy/pull/7561), [#7575](https://github.com/embassy-rs/embassy/pull/7575), [#7598](https://github.com/embassy-rs/embassy/pull/7598), [#7704](https://github.com/embassy-rs/embassy/pull/7704), [#7770](https://github.com/embassy-rs/embassy/pull/7770))
 
-- Fixed: the host waits for a connection to be stable for 100 ms before it resets the port (USB 2.0 §7.1.7.3). Before, it reset on the first connect event, so a device that bounced while plugged in could be reset mid-bounce. A device that goes away during that 100 ms is reported as disconnected, so transfers in flight are woken.
-- Fixed: control transfers longer than 127 bytes. The size registers of EP0 are only 7 bits wide, so a 128 byte IN data stage was sent as 0 bytes, and a longer OUT data stage did not complete. EP0 now does one packet per transfer.
-- **Breaking:** `ControlPipe` is no longer public, the control pipe is part of `Bus`, and `Driver::start()` returns just the `Bus`. A control transfer stage now also ends when the bus is suspended, or VBUS is removed with VBUS detection enabled.
-- **Breaking:** Add `tx_fifo_count` to `OtgInstance`. This is the number of TX FIFOs. If there is no free TX FIFO, allocation of an IN endpoint fails. The TX FIFO number is not the endpoint number.
-- Changed: `embassy-time` is now an optional feature for device mode. Remote wakeup is now supported via `embassy-time`.
-- **Breaking:** The driver types are generic over a `SharedRawMutex`: `CriticalSectionRawMutex` by default, or a reference to any `embassy_sync` raw mutex. `State`, `HostState`, `OtgInstance`, `OtgHostInstance` and `OtgHostAllocator` implement `Clone` instead of `Copy`.
-- Fixed: Clearing an endpoint halt now resets the data toggle to DATA0, as does enabling an endpoint for a new configuration or alternate setting.
-- Fixed: Stalling an IN endpoint with a transfer in flight no longer leaves it permanently unusable.
-- Fixed: Disabling an endpoint now waits for the core to acknowledge, and OUT endpoints are disabled under global OUT NAK.
-- Fixed: A suspend latched before a bus reset no longer wedges enumeration.
-- Fixed: A bus reset now wakes endpoint futures so they observe the endpoint being disabled, and discards data received before the reset.
-- Fixed: Periodic IN transfer future can no longer park forever.
-- Fixed: Later events no longer override earlier ones.
-- Fixed: Correctly work with low-speed devices over high-speed hubs.
-- Fixed: A driver created after a previous one was dropped no longer panics at start.
-- Fixed: An isochronous IN packet is sent at the host's next poll, also at high speed, and dropped if the host doesn't poll for it. Before, a packet the host did not poll for in its frame stayed in the FIFO with the frame parity flipped, which left the FIFO and the core out of step on some cores, and the writer could wait for room in the FIFO forever.
-- Changed: `write_transfer` on an isochronous IN endpoint returns once the host has collected the packet, or it was dropped.
-- Changed: on isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`.
-- Fixed: An isochronous OUT endpoint receives packets in any frame. Before, it only took them in frames of the parity it was armed for, so with a service interval of an even number of frames it stopped after the first packet, and with one frame the first packet was lost half of the time.
-- Fixed: A bus reset or a new SETUP during a control transfer no longer leaves the device unresponsive.
-- Fixed: The status stage of a control transfer no longer clears NAK on EP0 OUT while the next SETUP is in the RX FIFO, which made the interrupt handler panic.
+General:
+- Breaking: the driver types are generic over a `SharedRawMutex`: `CriticalSectionRawMutex` by default, or a reference to any `embassy_sync` raw mutex, so the driver doesn't have to take a global critical section. `StateStorage::new()` and `HostStateStorage::new()` take the mutex, and `State`, `HostState`, `OtgInstance`, `OtgHostInstance` and `OtgHostAllocator` implement `Clone` instead of `Copy`. ([#6691](https://github.com/embassy-rs/embassy/pull/6691), [#7634](https://github.com/embassy-rs/embassy/pull/7634), [#7636](https://github.com/embassy-rs/embassy/pull/7636))
+- Breaking: add `OtgInstance::tx_fifo_count`, the number of TX FIFOs of the core. Allocating an IN endpoint fails when none is free. ([#6843](https://github.com/embassy-rs/embassy/pull/6843))
+- Breaking: add `OtgInstance::hclk_gating`. Set it to `true` only on high-speed cores that can detect a resume or a reset with HCLK gated, to also gate HCLK while the bus is suspended. ([#7656](https://github.com/embassy-rs/embassy/pull/7656), [#7724](https://github.com/embassy-rs/embassy/pull/7724))
+- Breaking: `embassy-time` is an optional dependency, enabled by the new `embassy-time` feature and by `host`. Without it `Bus::remote_wakeup()` returns `Unsupported`, so enable `embassy-time` if you use remote wakeup. ([#6689](https://github.com/embassy-rs/embassy/pull/6689))
+- Update to `embassy-sync` 0.9.
+
+Device:
+- Add `Config::vbus_valid_override`, to drive the VBUS-valid signal from the application, for VBUS detection without the chip's VBUS sensing circuit. ([#6889](https://github.com/embassy-rs/embassy/pull/6889))
+- Stop the PHY clock while the bus is suspended, which lowers the suspend current. ([#7656](https://github.com/embassy-rs/embassy/pull/7656))
+- `Bus::disable()` detaches the device from the bus and makes pending endpoint operations fail with `EndpointError::Disabled`, and `Bus::enable()` initializes the core again. ([#6817](https://github.com/embassy-rs/embassy/pull/6817), [#7701](https://github.com/embassy-rs/embassy/pull/7701))
+- `write_transfer()` on an isochronous IN endpoint returns once the host has collected the data or it was dropped. ([#7696](https://github.com/embassy-rs/embassy/pull/7696))
+- Fix the device becoming unresponsive until power was removed when a bus reset or a new SETUP arrived during a control transfer. ([#7442](https://github.com/embassy-rs/embassy/pull/7442))
+- Fix control IN transfers hanging after the host abandoned one with a new SETUP. ([#7739](https://github.com/embassy-rs/embassy/pull/7739))
+- Fix back-to-back control transfers when the USB task runs late, which made the interrupt handler panic or the host give up on the device. ([#7539](https://github.com/embassy-rs/embassy/pull/7539))
+- Fix the device not enumerating again after it was disconnected during a control IN transfer. ([#6687](https://github.com/embassy-rs/embassy/pull/6687))
+- Fix enumeration getting stuck when a suspend was latched before a bus reset. ([#6687](https://github.com/embassy-rs/embassy/pull/6687))
+- Fix the host dropping the first packets after a clear-halt, `SET_CONFIGURATION` or `SET_INTERFACE` as retransmissions. ([#6687](https://github.com/embassy-rs/embassy/pull/6687))
+- Fix stalling an IN endpoint with a transfer in flight leaving it permanently unusable. ([#6687](https://github.com/embassy-rs/embassy/pull/6687))
+- Fix endpoint reads and writes not returning `EndpointError::Disabled` on a bus reset, and OUT data received before the reset being returned after it. ([#6687](https://github.com/embassy-rs/embassy/pull/6687))
+- Fix a panic at start when a `Driver` is created again after the previous one was dropped, for example to restart USB after a low-power period. ([#7381](https://github.com/embassy-rs/embassy/pull/7381))
+- Fix a panic when using the eighth IN endpoint on cores with 9 endpoints, such as STM32H7. ([#6492](https://github.com/embassy-rs/embassy/pull/6492))
+- Fix endpoint allocation failing with "Not enough FIFO capacity" on cores with a small FIFO.
+- Fix isochronous IN data that the host doesn't collect right away: it is sent at the host's next poll, and dropped if the host doesn't poll within a service interval. Before, writes could hang forever on some cores, such as STM32WBA. ([#7423](https://github.com/embassy-rs/embassy/pull/7423), [#7696](https://github.com/embassy-rs/embassy/pull/7696), [#7730](https://github.com/embassy-rs/embassy/pull/7730))
+- Fix isochronous IN endpoints going silent while an isochronous OUT endpoint was streaming, e.g. a microphone while a speaker plays. ([#6798](https://github.com/embassy-rs/embassy/pull/6798))
+- Fix isochronous OUT endpoints stopping after the first packet when the service interval is an even number of frames, and losing the first packet half of the time otherwise. ([#7701](https://github.com/embassy-rs/embassy/pull/7701))
+- Fix OUT endpoints stopping after the first packet on nRF54LM20, and the chip hanging when endpoints were used without VBUS. ([#6450](https://github.com/embassy-rs/embassy/pull/6450))
+
+Host:
+- Fix host transfers failing with `PipeError::Disconnected`, or missing their completion, when the controller reported several channel events before the transfer handled them. ([#6416](https://github.com/embassy-rs/embassy/pull/6416))
+- Fix host interrupt and isochronous IN transfers that could hang forever after the device NAKed. ([#6416](https://github.com/embassy-rs/embassy/pull/6416))
+- Fix talking to low-speed devices behind a full-speed hub. Behind a hub on a high-speed root port, allocating a pipe for a full- or low-speed device fails with an error, since split transactions are not supported. ([#6601](https://github.com/embassy-rs/embassy/pull/6601))
+- Fix host mode not starting on cores that take longer than 50 ms to switch to it, such as STM32F429 OTG_HS. ([#7325](https://github.com/embassy-rs/embassy/pull/7325))
+- Fix host OUT transfers larger than the TX FIFO, and OUT transfers that the device NAKed partway, which restarted from the beginning. ([#7325](https://github.com/embassy-rs/embassy/pull/7325))
+- Fix host IN transfers that the device NAKed partway losing the packets already received. ([#7325](https://github.com/embassy-rs/embassy/pull/7325))
+- Fix a late channel-halt event stopping the next transfer on the same pipe. ([#7325](https://github.com/embassy-rs/embassy/pull/7325))
+- Fix the host resetting a device that was still bouncing while being plugged in: it waits for the connection to be stable for 100 ms first. ([#7596](https://github.com/embassy-rs/embassy/pull/7596))
+- Fix host transfers to a device that was removed from a hub waiting forever; they fail with `PipeError::Disconnected`. ([#7638](https://github.com/embassy-rs/embassy/pull/7638))
+- Fix host control requests to a device that never answers hanging forever; they fail with `PipeError::Timeout` after the time set with `set_timeout()`. ([#7731](https://github.com/embassy-rs/embassy/pull/7731))
+- Fix host control IN requests with `wLength` 0 hanging. ([#7731](https://github.com/embassy-rs/embassy/pull/7731))
+- Fix host `request_out()` not sending a zero-length packet after a transfer that ends with a full packet when `ensure_transaction_end` is set, so the device didn't see the end of the transfer. ([#7718](https://github.com/embassy-rs/embassy/pull/7718), [#7731](https://github.com/embassy-rs/embassy/pull/7731))
+- Fix the next host transfer failing with `PipeError::DataToggleError` after an IN transfer that ended with a zero-length packet. ([#7731](https://github.com/embassy-rs/embassy/pull/7731))
+- Fix dropping a host transfer before it completes corrupting the next transfer on the same pipe, and writing into the dropped buffer. ([#7731](https://github.com/embassy-rs/embassy/pull/7731))
+- Fix host transfers on several pipes at once hanging when the controller's request queue was full. ([#7731](https://github.com/embassy-rs/embassy/pull/7731))
+- Fix host IN transfers returning truncated data when a packet doesn't fit in the buffer; they fail with `PipeError::BufferOverflow`. ([#7731](https://github.com/embassy-rs/embassy/pull/7731))
+- Fix host transfers failing with `PipeError::BadResponse` on the first transaction error; they are retried up to three times. ([#7731](https://github.com/embassy-rs/embassy/pull/7731))
+- Fix host isochronous pipes transferring in every frame instead of once per service interval. ([#7731](https://github.com/embassy-rs/embassy/pull/7731))
+- Fix 2 ms full-speed frames on hosts with a 16-bit UTMI+ PHY interface, which ran interrupt and isochronous pipes at half rate. ([#7738](https://github.com/embassy-rs/embassy/pull/7738))
 
 ## 0.4.0 - 2026-05-28
 

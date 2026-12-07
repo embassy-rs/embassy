@@ -9,7 +9,7 @@ publish = false
 embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = ["defmt", "stm32wba65ri", "time-driver-any", "memory-x", "unstable-pac", "low-power", "executor-thread", "embassy-crypto-aes128-ecb", "embassy-crypto-aes128-ccm", "embassy-crypto-p256-arith", "embassy-crypto-aes128-cmac", "embassy-crypto-rng"] }
 embassy-stm32-wpan = { version = "0.1.0", path = "../../embassy-stm32-wpan", features = ["defmt", "stm32wba65ri", "bt-hci", "wb-hci"], optional = true }
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["defmt"] }
-embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-32_768"] }
+embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-32_768"] }
 embassy-usb = { path = "../../embassy-usb", features = ["high-speed"] }
 embedded-io = {version = "0.7.1", features = ["defmt"]}
 embedded-io-async = "0.7.0"

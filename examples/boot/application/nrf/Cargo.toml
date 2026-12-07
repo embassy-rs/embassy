@@ -6,9 +6,9 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-embassy-sync = { version = "0.8.0", path = "../../../../embassy-sync" }
+embassy-sync = { version = "0.9.0", path = "../../../../embassy-sync" }
 embassy-executor = { version = "0.10.0", path = "../../../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "executor-interrupt", "platform-cortex-m", "executor-thread"] }
-embassy-time = { version = "0.5.1", path = "../../../../embassy-time", features = [] }
+embassy-time = { version = "0.5.2", path = "../../../../embassy-time", features = [] }
 embassy-nrf = { version = "0.11.0", path = "../../../../embassy-nrf", features = [] }
 embassy-boot = { version = "0.7.0", path = "../../../../embassy-boot", features = [] }
 embassy-boot-nrf = { version = "0.12.0", path = "../../../../embassy-boot-nrf", features = [] }
