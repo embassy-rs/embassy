@@ -318,7 +318,10 @@ impl InputFuture {
             w.set_edge_high(pin_group, true);
             w.set_edge_low(pin_group, true);
         });
-
+        
+        //Check if the input is inverted. If it is, we need to invert the trigger level.
+        let inverted = pin.gpio().ctrl().read().inover() == pac::io::vals::Inover::Invert;
+        
         // Each INTR register is divided into 8 groups, one group for each
         // pin, and each group consists of LEVEL_LOW, LEVEL_HIGH, EDGE_LOW,
         // and EDGE_HIGH.
@@ -326,16 +329,32 @@ impl InputFuture {
             .inte((pin.pin() / 8) as usize)
             .write_set(|w| match level {
                 InterruptTrigger::LevelHigh => {
-                    w.set_level_high(pin_group, true);
+                    if inverted {
+                        w.set_level_low(pin_group, true);
+                    } else {
+                        w.set_level_high(pin_group, true);
+                    }
                 }
                 InterruptTrigger::LevelLow => {
-                    w.set_level_low(pin_group, true);
+                    if inverted {
+                        w.set_level_high(pin_group, true);
+                    } else {
+                        w.set_level_low(pin_group, true);
+                    }
                 }
                 InterruptTrigger::EdgeHigh => {
-                    w.set_edge_high(pin_group, true);
+                    if inverted {
+                        w.set_edge_low(pin_group, true);
+                    } else {
+                        w.set_edge_high(pin_group, true);
+                    }
                 }
                 InterruptTrigger::EdgeLow => {
-                    w.set_edge_low(pin_group, true);
+                    if inverted {
+                        w.set_edge_high(pin_group, true);
+                    } else {
+                        w.set_edge_low(pin_group, true);
+                    }
                 }
                 InterruptTrigger::AnyEdge => {
                     w.set_edge_high(pin_group, true);
@@ -735,37 +754,25 @@ impl<'d> Flex<'d, Async> {
     /// Wait until the pin is high. If it is already high, return immediately.
     #[inline]
     pub async fn wait_for_high(&mut self) {
-        match self.is_input_inverted() {
-            true => InputFuture::new(self.pin, self.waker, InterruptTrigger::LevelLow).await,
-            false => InputFuture::new(self.pin, self.waker, InterruptTrigger::LevelHigh).await,
-        }
+        InputFuture::new(self.pin, self.waker, InterruptTrigger::LevelHigh).await;
     }
 
     /// Wait until the pin is low. If it is already low, return immediately.
     #[inline]
     pub async fn wait_for_low(&mut self) {
-        match self.is_input_inverted() {
-            true => InputFuture::new(self.pin, self.waker, InterruptTrigger::LevelHigh).await,
-            false => InputFuture::new(self.pin, self.waker, InterruptTrigger::LevelLow).await,
-        }
+        InputFuture::new(self.pin, self.waker, InterruptTrigger::LevelLow).await;
     }
 
     /// Wait for the pin to undergo a transition from low to high.
     #[inline]
     pub async fn wait_for_rising_edge(&mut self) {
-        match self.is_input_inverted() {
-            true => InputFuture::new(self.pin, self.waker, InterruptTrigger::EdgeLow).await,
-            false => InputFuture::new(self.pin, self.waker, InterruptTrigger::EdgeHigh).await,
-        }
+        InputFuture::new(self.pin, self.waker, InterruptTrigger::EdgeHigh).await;
     }
 
     /// Wait for the pin to undergo a transition from high to low.
     #[inline]
     pub async fn wait_for_falling_edge(&mut self) {
-        match self.is_input_inverted() {
-            true => InputFuture::new(self.pin, self.waker, InterruptTrigger::EdgeHigh).await,
-            false => InputFuture::new(self.pin, self.waker, InterruptTrigger::EdgeLow).await,
-        }
+        InputFuture::new(self.pin, self.waker, InterruptTrigger::EdgeLow).await;
     }
 
     /// Wait for the pin to undergo any transition, i.e low to high OR high to low.
