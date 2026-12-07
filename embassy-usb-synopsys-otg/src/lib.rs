@@ -933,6 +933,14 @@ where
     type EndpointIn = Endpoint<'d, In, M>;
     type Bus = Bus<'d, M>;
 
+    fn max_speed(&self) -> Speed {
+        if self.instance.phy_type.high_speed() {
+            Speed::High
+        } else {
+            Speed::Full
+        }
+    }
+
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, EndpointAllocError> {
         self.alloc_endpoint(config.ep_type, config.addr, config.max_packet_size, config.interval)
     }

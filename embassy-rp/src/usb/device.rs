@@ -858,6 +858,10 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
     type EndpointIn = Endpoint<'d, T, In>;
     type Bus = Bus<'d, T>;
 
+    fn max_speed(&self) -> Speed {
+        Speed::Full
+    }
+
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, driver::EndpointAllocError> {
         self.alloc_endpoint(
             config.ep_type,

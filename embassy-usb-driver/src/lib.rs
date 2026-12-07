@@ -253,6 +253,11 @@ pub trait Driver<'a> {
     /// Type for bus control for this driver.
     type Bus: Bus + 'a;
 
+    /// The fastest speed the peripheral can run at, with the PHY it uses.
+    ///
+    /// The device stack builds the device for this speed.
+    fn max_speed(&self) -> Speed;
+
     /// Allocates an OUT endpoint.
     ///
     /// This method is called by the USB stack to allocate endpoints.

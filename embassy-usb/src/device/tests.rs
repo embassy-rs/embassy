@@ -1703,6 +1703,10 @@ impl<'d> Driver<'d> for BurstLimitDriver {
     type EndpointIn = TestEndpoint;
     type Bus = TestBus;
 
+    fn max_speed(&self) -> Speed {
+        Speed::Super
+    }
+
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<TestEndpoint, EndpointAllocError> {
         let mut config = *config;
         config.max_burst = config.max_burst.min(3);

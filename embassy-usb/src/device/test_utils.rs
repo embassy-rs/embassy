@@ -12,7 +12,7 @@ use std::vec::Vec;
 
 use crate::driver::{
     Bus, Direction, Driver, Endpoint, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError,
-    EndpointError, EndpointIn, EndpointInfo, EndpointInterval, EndpointOut, EndpointType, Event, Unsupported,
+    EndpointError, EndpointIn, EndpointInfo, EndpointInterval, EndpointOut, EndpointType, Event, Speed, Unsupported,
 };
 
 #[derive(Default)]
@@ -30,6 +30,10 @@ impl<'d> Driver<'d> for TestDriver {
     type EndpointOut = TestEndpoint;
     type EndpointIn = TestEndpoint;
     type Bus = TestBus;
+
+    fn max_speed(&self) -> Speed {
+        Speed::Full
+    }
 
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<TestEndpoint, EndpointAllocError> {
         let addr = config.addr.unwrap_or_else(|| {
