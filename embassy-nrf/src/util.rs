@@ -108,3 +108,15 @@ unsafe fn bounce_chunks_inout(
         done += n;
     }
 }
+
+/// The frequency of the MCU power domain in Hz, which includes the CPU and the peripherals
+/// clocked from it (UARTE00, SPIM00, USBHS). It is set by `PLL.FREQ`, see [`crate::config::ClockSpeed`].
+#[cfg(feature = "_nrf54l")]
+pub(crate) fn mcu_frequency() -> u32 {
+    use crate::pac::oscillators::vals::Currentfreq;
+    match crate::pac::OSCILLATORS.pll().currentfreq().read().currentfreq() {
+        Currentfreq::Ck128m => 128_000_000,
+        Currentfreq::Ck64m => 64_000_000,
+        _ => unreachable!(),
+    }
+}

@@ -16,9 +16,9 @@ async fn main(_spawner: Spawner) {
     let p = embassy_nrf::init(Default::default());
     let mut config = uarte::Config::default();
     config.parity = uarte::Parity::Excluded;
-    config.baudrate = uarte::Baudrate::Baud115200;
+    config.baudrate = 115_200;
 
-    let mut uart = uarte::Uarte::new(p.UARTE0, p.P0_06, p.P0_08, Irqs, config);
+    let mut uart = uarte::Uarte::new(p.UARTE0, p.P0_06, p.P0_08, Irqs, config).unwrap();
 
     info!("uarte initialized!");
 

@@ -18,8 +18,8 @@ use core::task::Poll;
 use embassy_hal_internal::Peri;
 use embassy_hal_internal::atomic_ring_buffer::RingBuffer;
 use pac::uarte::vals;
-// Re-export SVD variants to allow user to directly set values
-pub use pac::uarte::vals::{Baudrate, ConfigParity as Parity};
+// Re-export SVD variants to allow user to directly set values.
+pub use pac::uarte::vals::ConfigParity as Parity;
 
 use crate::gpio::Flex;
 use crate::interrupt::InterruptExt;
@@ -27,8 +27,8 @@ use crate::interrupt::typelevel::Interrupt;
 use crate::ppi::{self, ChannelNumber, ConfigurableChannel, Event, Group, GroupNumber, Ppi, PpiGroup, Task};
 use crate::timer::{Instance as TimerInstance, Timer};
 use crate::uarte::{
-    Config, CtsPin, DMA_SIZE, Instance as UarteInstance, RtsPin, RxPin, TxPin, configure, configure_rx_pins,
-    configure_tx_pins, drop_tx_rx,
+    Config, ConfigError, CtsPin, DMA_SIZE, Instance as UarteInstance, RtsPin, RxPin, TxPin, configure,
+    configure_rx_pins, configure_tx_pins, drop_tx_rx, set_baudrate,
 };
 use crate::{interrupt, pac};
 
@@ -310,7 +310,7 @@ impl<'d> BufferedUarte<'d> {
         tx_buffer: &'d mut [u8],
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         Self::new_inner(
             uarte,
             Flex::new(txd),
@@ -347,7 +347,7 @@ impl<'d> BufferedUarte<'d> {
         tx_buffer: &'d mut [u8],
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         Self::new_inner(
             uarte,
             Flex::new(txd),
@@ -378,14 +378,15 @@ impl<'d> BufferedUarte<'d> {
         tx_buffer: &'d mut [u8],
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let r = U::regs();
         let irq = U::Interrupt::IRQ;
         let state = U::state();
 
-        configure(r, config, cts.is_some());
+        let clk = U::clk();
+        configure(r, config, cts.is_some(), clk)?;
 
-        let tx = BufferedUarteTx::new_innerer(unsafe { peri.clone_unchecked() }, txd, cts, tx_buffer);
+        let tx = BufferedUarteTx::new_innerer(unsafe { peri.clone_unchecked() }, txd, cts, tx_buffer, clk);
         let rx = BufferedUarteRx::new_innerer(peri, rxd, rts, timer, ppi_ch1, ppi_ch2, ppi_group, rx_buffer);
 
         r.enable().write(|w| w.set_enable(vals::Enable::Enabled));
@@ -394,12 +395,12 @@ impl<'d> BufferedUarte<'d> {
 
         state.tx_rx_refcount.store(2, Ordering::Relaxed);
 
-        Self { tx, rx }
+        Ok(Self { tx, rx })
     }
 
     /// Adjust the baud rate to the provided value.
-    pub fn set_baudrate(&mut self, baudrate: Baudrate) {
-        self.tx.set_baudrate(baudrate);
+    pub fn set_baudrate(&mut self, baudrate: u32) -> Result<(), ConfigError> {
+        self.tx.set_baudrate(baudrate)
     }
 
     /// Split the UART in writer and reader parts.
@@ -420,6 +421,7 @@ impl<'d> BufferedUarte<'d> {
                 _irq: self.tx._irq,
                 state: self.tx.state,
                 buffered_state: self.tx.buffered_state,
+                clk: self.tx.clk,
                 is_borrowed: true,
                 _p: PhantomData,
             },
@@ -478,6 +480,7 @@ pub struct BufferedUarteTx<'d> {
     _irq: interrupt::Interrupt,
     state: &'static crate::uarte::State,
     buffered_state: &'static State,
+    clk: u32,
     /// Whether this half was borrowed via `split_ref`, in which case dropping it must not tear down the peripheral.
     is_borrowed: bool,
     _p: PhantomData<&'d ()>,
@@ -491,7 +494,7 @@ impl<'d> BufferedUarteTx<'d> {
         _irq: impl interrupt::typelevel::Binding<U::Interrupt, InterruptHandler<U>> + 'd,
         tx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         Self::new_inner(uarte, Flex::new(txd), None, tx_buffer, config)
     }
 
@@ -503,7 +506,7 @@ impl<'d> BufferedUarteTx<'d> {
         _irq: impl interrupt::typelevel::Binding<U::Interrupt, InterruptHandler<U>> + 'd,
         tx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         Self::new_inner(uarte, Flex::new(txd), Some(Flex::new(cts)), tx_buffer, config)
     }
 
@@ -513,15 +516,16 @@ impl<'d> BufferedUarteTx<'d> {
         cts: Option<Flex<'d>>,
         tx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let r = U::regs();
         let irq = U::Interrupt::IRQ;
         let state = U::state();
         let _buffered_state = U::buffered_state();
 
-        configure(r, config, cts.is_some());
+        let clk = U::clk();
+        configure(r, config, cts.is_some(), clk)?;
 
-        let this = Self::new_innerer(peri, txd, cts, tx_buffer);
+        let this = Self::new_innerer(peri, txd, cts, tx_buffer, clk);
 
         r.enable().write(|w| w.set_enable(vals::Enable::Enabled));
         irq.pend();
@@ -529,7 +533,7 @@ impl<'d> BufferedUarteTx<'d> {
 
         state.tx_rx_refcount.store(1, Ordering::Relaxed);
 
-        this
+        Ok(this)
     }
 
     fn new_innerer<U: UarteInstance>(
@@ -537,6 +541,7 @@ impl<'d> BufferedUarteTx<'d> {
         txd: Flex<'d>,
         cts: Option<Flex<'d>>,
         tx_buffer: &'d mut [u8],
+        clk: u32,
     ) -> Self {
         let r = U::regs();
         let irq = U::Interrupt::IRQ;
@@ -562,6 +567,7 @@ impl<'d> BufferedUarteTx<'d> {
             _irq: irq,
             state,
             buffered_state,
+            clk,
             is_borrowed: false,
             _p: PhantomData,
         }
@@ -635,8 +641,8 @@ impl<'d> BufferedUarteTx<'d> {
     }
 
     /// Adjust the baud rate to the provided value.
-    pub fn set_baudrate(&mut self, baudrate: Baudrate) {
-        self.r.baudrate().write(|w| w.set_baudrate(baudrate));
+    pub fn set_baudrate(&mut self, baudrate: u32) -> Result<(), ConfigError> {
+        set_baudrate(self.r, baudrate, self.clk)
     }
 }
 
@@ -702,7 +708,7 @@ impl<'d> BufferedUarteRx<'d> {
         _irq: impl interrupt::typelevel::Binding<U::Interrupt, InterruptHandler<U>> + 'd,
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         Self::new_inner(
             uarte,
             Flex::new(rxd),
@@ -733,7 +739,7 @@ impl<'d> BufferedUarteRx<'d> {
         _irq: impl interrupt::typelevel::Binding<U::Interrupt, InterruptHandler<U>> + 'd,
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         Self::new_inner(
             uarte,
             Flex::new(rxd),
@@ -758,13 +764,13 @@ impl<'d> BufferedUarteRx<'d> {
         ppi_group: GroupNumber,
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let r = U::regs();
         let irq = U::Interrupt::IRQ;
         let state = U::state();
         let _buffered_state = U::buffered_state();
 
-        configure(r, config, rts.is_some());
+        configure(r, config, rts.is_some(), U::clk())?;
 
         let this = Self::new_innerer(peri, rxd, rts, timer, ppi_ch1, ppi_ch2, ppi_group, rx_buffer);
 
@@ -774,7 +780,7 @@ impl<'d> BufferedUarteRx<'d> {
 
         state.tx_rx_refcount.store(1, Ordering::Relaxed);
 
-        this
+        Ok(this)
     }
 
     #[allow(clippy::too_many_arguments)]

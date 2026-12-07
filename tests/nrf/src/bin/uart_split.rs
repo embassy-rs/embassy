@@ -19,7 +19,7 @@ async fn main(_spawner: Spawner) {
     let mut p = embassy_nrf::init(Default::default());
     let mut config = uarte::Config::default();
     config.parity = uarte::Parity::Excluded;
-    config.baudrate = uarte::Baudrate::Baud9600;
+    config.baudrate = 9600;
 
     let uarte = Uarte::new(
         peri!(p, UART0).reborrow(),
@@ -27,7 +27,8 @@ async fn main(_spawner: Spawner) {
         peri!(p, PIN_A).reborrow(),
         irqs!(UART0),
         config.clone(),
-    );
+    )
+    .unwrap();
     let (mut tx, mut rx) = uarte.split();
 
     let data = [

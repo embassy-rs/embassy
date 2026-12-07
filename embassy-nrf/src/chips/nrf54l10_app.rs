@@ -706,28 +706,7 @@ impl_pwm!(PWM20, PWM20, PWM20);
 impl_pwm!(PWM21, PWM21, PWM21);
 impl_pwm!(PWM22, PWM22, PWM22);
 
-#[cfg(feature = "_s")]
-impl_spim!(
-    SERIAL00,
-    SPIM00,
-    SERIAL00,
-    match pac::OSCILLATORS_S.pll().currentfreq().read().currentfreq() {
-        pac::oscillators::vals::Currentfreq::Ck128m => 128_000_000,
-        pac::oscillators::vals::Currentfreq::Ck64m => 64_000_000,
-        _ => unreachable!(),
-    }
-);
-#[cfg(feature = "_ns")]
-impl_spim!(
-    SERIAL00,
-    SPIM00,
-    SERIAL00,
-    match pac::OSCILLATORS_NS.pll().currentfreq().read().currentfreq() {
-        pac::oscillators::vals::Currentfreq::Ck128m => 128_000_000,
-        pac::oscillators::vals::Currentfreq::Ck64m => 64_000_000,
-        _ => unreachable!(),
-    }
-);
+impl_spim!(SERIAL00, SPIM00, SERIAL00, crate::util::mcu_frequency());
 impl_spim!(SERIAL20, SPIM20, SERIAL20, 16_000_000);
 impl_spim!(SERIAL21, SPIM21, SERIAL21, 16_000_000);
 impl_spim!(SERIAL22, SPIM22, SERIAL22, 16_000_000);
@@ -739,7 +718,7 @@ impl_spis!(SERIAL21, SPIS21, SERIAL21);
 impl_spis!(SERIAL22, SPIS22, SERIAL22);
 impl_spis!(SERIAL30, SPIS30, SERIAL30);
 
-impl_uarte!(SERIAL00, UARTE00, SERIAL00);
+impl_uarte!(SERIAL00, UARTE00, SERIAL00, crate::util::mcu_frequency());
 impl_uarte!(SERIAL20, UARTE20, SERIAL20);
 impl_uarte!(SERIAL21, UARTE21, SERIAL21);
 impl_uarte!(SERIAL22, UARTE22, SERIAL22);
