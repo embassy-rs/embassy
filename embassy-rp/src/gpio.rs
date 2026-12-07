@@ -318,10 +318,10 @@ impl InputFuture {
             w.set_edge_high(pin_group, true);
             w.set_edge_low(pin_group, true);
         });
-        
+
         //Check if the input is inverted. If it is, we need to invert the trigger level.
         let inverted = pin.gpio().ctrl().read().inover() == pac::io::vals::Inover::Invert;
-        
+
         // Each INTR register is divided into 8 groups, one group for each
         // pin, and each group consists of LEVEL_LOW, LEVEL_HIGH, EDGE_LOW,
         // and EDGE_HIGH.
