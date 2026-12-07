@@ -65,7 +65,6 @@ async fn main(_spawner: Spawner) {
     config.serial_number = Some(uid_hex());
     config.max_power = 100;
     config.max_packet_size_0 = 64;
-    config.max_speed = SPEED;
 
     let mut config_descriptor = [0; 512];
     let mut bos_descriptor = [0; 256];

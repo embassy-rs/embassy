@@ -15,7 +15,7 @@ use embassy_time::Timer;
 use embassy_usb::class::hid::device::{HidReaderWriter, RequestHandler, State};
 use embassy_usb::class::hid::{HidBootProtocol, HidProtocolMode, HidSubclass, MouseReport, ReportId};
 use embassy_usb::control::OutResponse;
-use embassy_usb::{Builder, Config, Handler, UsbDeviceSpeed};
+use embassy_usb::{Builder, Config, Handler};
 use panic_probe as _;
 use static_cell::StaticCell;
 
@@ -42,7 +42,6 @@ async fn main(_spawner: Spawner) {
     config.serial_number = Some("mouse-demo");
     config.max_power = 100;
     config.max_packet_size_0 = 64;
-    config.max_speed = UsbDeviceSpeed::High;
     config.composite_with_iads = false;
     config.device_class = 0;
     config.device_sub_class = 0;

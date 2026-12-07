@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased - ReleaseDate
 
+- `Driver::max_speed()` reports high speed when the driver uses a high-speed PHY.
+- Fixed: a high-speed device's endpoints use their full-speed max packet size (`EndpointConfig::full_speed_max_packet_size`) while the bus runs at full speed.
 - Fixed: a device's control IN transfers hung after the host abandoned one.
 - Fixed: 2 ms full-speed frames on hosts with a 16-bit UTMI+ PHY interface.
 - Fixed: device endpoint allocation failing with "Not enough FIFO capacity" on cores with a small FIFO.

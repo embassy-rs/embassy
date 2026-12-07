@@ -435,6 +435,10 @@ impl<'d, T: Instance, V: VbusDetect + 'd> embassy_usb_driver::Driver<'d> for Dri
     type EndpointIn = Endpoint<'d, In>;
     type Bus = Bus<'d, T, V>;
 
+    fn max_speed(&self) -> embassy_usb_driver::Speed {
+        self.inner.max_speed()
+    }
+
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, EndpointAllocError> {
         self.inner.alloc_endpoint_in(config)
     }

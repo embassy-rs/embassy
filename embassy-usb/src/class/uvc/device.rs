@@ -145,6 +145,30 @@ const MAX_PACKET_SIZE_HIGH_SPEED: u16 = 1024;
 const MAX_BULK_PACKET_SIZE_FULL_SPEED: u16 = 64;
 const MAX_BULK_PACKET_SIZE_HIGH_SPEED: u16 = 512;
 
+/// The options of the isochronous VideoStreaming endpoint: one packet per frame of up to 1023 bytes
+/// while a high-speed device runs at full speed.
+#[allow(unused_variables)]
+fn iso_options(max_packet_size: u16) -> EndpointOptions {
+    #[allow(unused_mut)]
+    let mut options = EndpointOptions::new();
+    #[cfg(feature = "high-speed")]
+    {
+        options.full_speed_max_packet_size = Some(max_packet_size.min(MAX_PACKET_SIZE_FULL_SPEED));
+    }
+    options
+}
+
+/// The largest VideoStreaming packet size for `transport` at `speed`.
+const fn speed_max_packet_size(transport: StreamTransport, speed: UsbDeviceSpeed) -> u16 {
+    let full_speed = matches!(speed, UsbDeviceSpeed::Full);
+    match (transport, full_speed) {
+        (StreamTransport::Isochronous, true) => MAX_PACKET_SIZE_FULL_SPEED,
+        (StreamTransport::Isochronous, false) => MAX_PACKET_SIZE_HIGH_SPEED,
+        (StreamTransport::Bulk, true) => MAX_BULK_PACKET_SIZE_FULL_SPEED,
+        (StreamTransport::Bulk, false) => MAX_BULK_PACKET_SIZE_HIGH_SPEED,
+    }
+}
+
 /// Transport endpoint type used for the VideoStreaming interface.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -704,12 +728,7 @@ impl<'d> Config<'d> {
     pub const fn with_transport(formats: &'d [Format<'d>], transport: StreamTransport, speed: UsbDeviceSpeed) -> Self {
         Self {
             formats,
-            max_packet_size: match (transport, speed) {
-                (StreamTransport::Isochronous, UsbDeviceSpeed::Full) => MAX_PACKET_SIZE_FULL_SPEED,
-                (StreamTransport::Isochronous, _) => MAX_PACKET_SIZE_HIGH_SPEED,
-                (StreamTransport::Bulk, UsbDeviceSpeed::Full) => MAX_BULK_PACKET_SIZE_FULL_SPEED,
-                (StreamTransport::Bulk, _) => MAX_BULK_PACKET_SIZE_HIGH_SPEED,
-            },
+            max_packet_size: speed_max_packet_size(transport, speed),
             transport,
             processing_controls: ProcessingControls::none(),
             camera_controls: CameraControls::none(),
@@ -1693,12 +1712,7 @@ impl<'d, D: Driver<'d>> Camera<'d, D> {
                 assert!(f.width != 0 && f.height != 0, "still frame size must not be zero");
             }
         }
-        let speed_limit = match (transport, builder.max_speed()) {
-            (StreamTransport::Isochronous, UsbDeviceSpeed::Full) => MAX_PACKET_SIZE_FULL_SPEED,
-            (StreamTransport::Isochronous, _) => MAX_PACKET_SIZE_HIGH_SPEED,
-            (StreamTransport::Bulk, UsbDeviceSpeed::Full) => MAX_BULK_PACKET_SIZE_FULL_SPEED,
-            (StreamTransport::Bulk, _) => MAX_BULK_PACKET_SIZE_HIGH_SPEED,
-        };
+        let speed_limit = speed_max_packet_size(transport, builder.max_speed());
         assert!(
             (PAYLOAD_HEADER_LEN_PTS_SCR as u16 + 1..=speed_limit).contains(&max_packet_size),
             "the packet size must hold the 12-byte payload header and at most {} bytes at this speed",
@@ -1755,7 +1769,7 @@ impl<'d, D: Driver<'d>> Camera<'d, D> {
                 None,
                 max_packet_size,
                 EndpointInterval::NONE,
-                EndpointOptions::new(),
+                iso_options(max_packet_size),
             ),
             StreamTransport::Bulk => alt0.endpoint_bulk_in(None, EndpointOptions::new()),
         };
@@ -1971,12 +1985,20 @@ impl<'d, D: Driver<'d>> Camera<'d, D> {
         packet[0] = header_len as u8;
         packet[1] = flags;
 
+        // A high-speed device's isochronous packets are smaller while it runs at full speed.
+        let max_packet_size = match self.transport {
+            StreamTransport::Isochronous => self
+                .max_packet_size
+                .min(usize::from(self.endpoint.info().max_packet_size)),
+            StreamTransport::Bulk => self.max_packet_size,
+        };
+
         FrameWriter {
             endpoint: &mut self.endpoint,
             packet,
             header_len,
             filled: header_len,
-            max_packet_size: self.max_packet_size,
+            max_packet_size,
             is_bulk: self.transport == StreamTransport::Bulk,
         }
     }

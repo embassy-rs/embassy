@@ -6,7 +6,7 @@ use super::{
 };
 use crate::config::MAX_HANDLER_COUNT;
 use crate::descriptor::{self, BosWriter, DescriptorWriter, SynchronizationType, UsageType};
-use crate::driver::{Driver, Endpoint, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType};
+use crate::driver::{Driver, Endpoint, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType, Speed};
 use crate::msos::{DeviceLevelDescriptor, FunctionLevelDescriptor, MsOsDescriptorWriter};
 use crate::types::{InterfaceNumber, StringIndex};
 
@@ -29,16 +29,23 @@ pub enum UsbVersion {
 
 #[derive(Debug, Copy, Clone, Eq, PartialEq, PartialOrd)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-/// The fastest speed the device configuration supports.
+/// The fastest speed a device runs at: the fastest one its driver supports.
+///
+/// See [`Builder::max_speed`].
 pub enum UsbDeviceSpeed {
-    /// Full-speed only.
+    /// Full speed (12 Mbit/s) only.
     Full,
-    /// Build a high-speed configuration descriptor.
+    /// High speed (480 Mbit/s). The device also works at full speed: it reports the descriptors
+    /// of whichever speed the bus runs at, and the other one as `OTHER_SPEED_CONFIGURATION`.
+    ///
+    /// Requires the `high-speed` feature.
+    #[cfg(feature = "high-speed")]
     High,
-    /// Build a SuperSpeed configuration descriptor.
+    /// SuperSpeed (5 Gbit/s).
+    ///
+    /// Requires the `superspeed` feature.
+    #[cfg(feature = "superspeed")]
     Super,
-    /// Build a SuperSpeedPlus configuration descriptor.
-    SuperPlus,
 }
 
 /// Endpoint settings chosen by the user rather than by the class.
@@ -82,6 +89,21 @@ pub struct EndpointOptions {
     /// Default: 0
     /// Max: 2
     pub additional_transactions: u8,
+
+    /// Max packet size of an interrupt or isochronous endpoint of a high-speed device while the
+    /// device runs at full speed, or `None` to derive it from the high-speed one:
+    /// - interrupt: the high-speed max packet size, capped at 64.
+    /// - isochronous: the high-speed max packet size, if the endpoint moves at most one packet per
+    ///   millisecond: its interval is at least 1 ms and it has no additional transactions. Other
+    ///   isochronous endpoints must set it, since at full speed the same data rate needs larger
+    ///   packets.
+    ///
+    /// At most 64 for interrupt endpoints and 1023 for isochronous ones. Bulk endpoints are always
+    /// 64 bytes at full speed. Ignored on devices that aren't high-speed.
+    ///
+    /// Default: `None`
+    #[cfg(feature = "high-speed")]
+    pub full_speed_max_packet_size: Option<u16>,
 }
 
 impl EndpointOptions {
@@ -92,6 +114,8 @@ impl EndpointOptions {
             buffers: 1,
             max_burst: 0,
             additional_transactions: 0,
+            #[cfg(feature = "high-speed")]
+            full_speed_max_packet_size: None,
         }
     }
 
@@ -109,6 +133,19 @@ impl Default for EndpointOptions {
     fn default() -> Self {
         Self::new()
     }
+}
+
+/// The max packet size of a bulk endpoint at a speed that has only `size`.
+#[cfg(feature = "high-speed")]
+fn fixed_bulk_max_packet_size(options: EndpointOptions, size: u16) -> u16 {
+    if let Some(requested) = options.max_packet_size {
+        assert!(
+            requested == size,
+            "bulk endpoints require a max_packet_size of {} at this speed",
+            size
+        );
+    }
+    size
 }
 
 #[derive(Debug, Copy, Clone)]
@@ -159,10 +196,8 @@ pub struct Config<'a> {
     /// Default: 64 bytes
     pub max_packet_size_0: u8,
 
-    /// The fastest speed the device can enumerate at.
-    ///
-    /// Default: [`UsbDeviceSpeed::Full`]
-    pub max_speed: UsbDeviceSpeed,
+    /// The fastest speed the device runs at, from [`Driver::max_speed`].
+    pub(crate) max_speed: UsbDeviceSpeed,
 
     /// Whether the device can send Latency Tolerance Messages at SuperSpeed.
     ///
@@ -248,12 +283,6 @@ impl<'a> Config<'a> {
     }
 }
 
-#[derive(Copy, Clone, Debug, PartialEq, Eq)]
-pub(crate) struct OtherSpeedPatch {
-    pub offset: u16,
-    pub interval: u8,
-}
-
 /// [`UsbDevice`] builder.
 pub struct Builder<'d, D: Driver<'d>> {
     config: Config<'d>,
@@ -265,8 +294,6 @@ pub struct Builder<'d, D: Driver<'d>> {
     next_string_index: u8,
 
     config_descriptor: DescriptorWriter<'d>,
-    other_speed_config_descriptor_buf: Option<&'d mut [u8]>,
-    other_speed_patches: Vec<OtherSpeedPatch, 32>,
     bos_descriptor: BosWriter<'d>,
 
     msos_descriptor: MsOsDescriptorWriter<'d>,
@@ -278,9 +305,14 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
     /// `control_buf` is a buffer used for USB control request data. It should be sized
     /// large enough for the length of the largest control request (in or out)
     /// anticipated by any class added to the device.
+    ///
+    /// # Panics
+    ///
+    /// If the driver supports high speed and embassy-usb was built without the `high-speed`
+    /// feature, or SuperSpeed without the `superspeed` feature, or if it only supports low speed.
     pub fn new(
         driver: D,
-        config: Config<'d>,
+        mut config: Config<'d>,
         config_descriptor_buf: &'d mut [u8],
         bos_descriptor_buf: &'d mut [u8],
         msos_descriptor_buf: &'d mut [u8],
@@ -295,34 +327,52 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
             );
         }
 
-        // USB 3.x descriptors and control requests are only compiled in with the
-        // `superspeed` feature. Without it the check below is a constant `false`, so the
-        // SuperSpeed paths are removed at compile time instead of being a runtime branch.
-        #[cfg(not(feature = "superspeed"))]
-        assert!(
-            config.max_speed < UsbDeviceSpeed::Super,
-            "`Config::max_speed` is Super or SuperSpeedPlus, but embassy-usb was built without the `superspeed` feature"
-        );
+        config.max_speed = match driver.max_speed() {
+            Speed::Full => UsbDeviceSpeed::Full,
+            #[cfg(feature = "high-speed")]
+            Speed::High => UsbDeviceSpeed::High,
+            #[cfg(feature = "superspeed")]
+            Speed::Super | Speed::SuperPlus => UsbDeviceSpeed::Super,
+            #[cfg(not(feature = "high-speed"))]
+            Speed::High => {
+                panic!("the USB driver supports high speed, which needs the `high-speed` feature of embassy-usb")
+            }
+            #[cfg(not(feature = "superspeed"))]
+            Speed::Super | Speed::SuperPlus => {
+                panic!("the USB driver supports SuperSpeed, which needs the `superspeed` feature of embassy-usb")
+            }
+            _ => panic!("low-speed USB devices are not supported"),
+        };
+
         #[cfg(feature = "superspeed")]
-        let superspeed = config.max_speed >= UsbDeviceSpeed::Super;
+        let superspeed = config.max_speed == UsbDeviceSpeed::Super;
         #[cfg(not(feature = "superspeed"))]
         let superspeed = false;
 
+        #[cfg(feature = "high-speed")]
+        if config.max_speed == UsbDeviceSpeed::High {
+            assert!(
+                config.max_packet_size_0 == 64,
+                "high-speed USB requires max_packet_size_0 = 64"
+            );
+            // DEVICE_QUALIFIER is written into the control buffer.
+            assert!(
+                control_buf.len() >= descriptor::DEVICE_QUALIFIER_LEN,
+                "high-speed devices need a control buffer of at least 10 bytes"
+            );
+        }
+
         if superspeed {
-            assert!(
-                config.max_power <= 900,
-                "The maximum allowed value for `max_power` is 900mA at SuperSpeed"
-            );
-            assert!(
-                config.max_packet_size_0 == 9,
-                "SuperSpeed USB requires max_packet_size_0 = 9"
-            );
-            if config.max_speed == UsbDeviceSpeed::SuperPlus {
+            #[cfg(feature = "superspeed")]
+            {
                 assert!(
-                    config.bcd_usb as u16 >= UsbVersion::ThreeOne as u16,
-                    "SuperSpeedPlus USB requires bcd_usb = UsbVersion::ThreeOne or later"
+                    config.max_power <= 900,
+                    "The maximum allowed value for `max_power` is 900mA at SuperSpeed"
                 );
-            } else {
+                assert!(
+                    config.max_packet_size_0 == 9,
+                    "SuperSpeed USB requires max_packet_size_0 = 9"
+                );
                 assert!(
                     config.bcd_usb as u16 >= UsbVersion::Three as u16,
                     "SuperSpeed USB requires bcd_usb = UsbVersion::Three or later"
@@ -345,6 +395,7 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
 
         config_descriptor.configuration(&config);
         bos_descriptor.bos();
+        #[cfg(feature = "superspeed")]
         if superspeed {
             bos_descriptor.superspeed_capabilities(&config);
         }
@@ -358,24 +409,10 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
             next_string_index: STRING_INDEX_CUSTOM_START,
 
             config_descriptor,
-            other_speed_config_descriptor_buf: None,
-            other_speed_patches: Vec::new(),
             bos_descriptor,
 
             msos_descriptor: MsOsDescriptorWriter::new(msos_descriptor_buf),
         }
-    }
-
-    /// Sets a buffer for the OTHER_SPEED_CONFIGURATION descriptor.
-    ///
-    /// When [`Config::max_speed`] is [`UsbDeviceSpeed::High`], this buffer will be populated
-    /// with the Full-Speed configuration descriptor and served in response to
-    /// `GET_DESCRIPTOR` for `OTHER_SPEED_CONFIGURATION`.
-    ///
-    /// The buffer must be at least as large as the configuration descriptor.
-    pub fn other_speed_config_descriptor(&mut self, buf: &'d mut [u8]) -> &mut Self {
-        self.other_speed_config_descriptor_buf = Some(buf);
-        self
     }
 
     /// Creates the [`UsbDevice`] instance with the configuration in this builder.
@@ -390,49 +427,23 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
             mut config_descriptor,
             mut bos_descriptor,
             msos_descriptor,
-            other_speed_config_descriptor_buf,
-            other_speed_patches,
         } = self;
 
         let msos_descriptor = msos_descriptor.build(&mut bos_descriptor);
 
         config_descriptor.end_configuration();
+        #[cfg(feature = "high-speed")]
+        let (config_descriptor, other_speed_fields) = config_descriptor.into_parts();
+        #[cfg(not(feature = "high-speed"))]
         let config_descriptor = config_descriptor.into_buf();
 
         bos_descriptor.end_bos();
         let bos_descriptor = bos_descriptor.writer.into_buf();
 
-        let other_speed_config_descriptor: Option<&'d [u8]> = if let Some(buf) = other_speed_config_descriptor_buf {
-            if config.max_speed == UsbDeviceSpeed::High {
-                assert!(
-                    buf.len() >= config_descriptor.len(),
-                    "other_speed_config_descriptor buffer too small: required {}, provided {}",
-                    config_descriptor.len(),
-                    buf.len()
-                );
-                let slice = &mut buf[..config_descriptor.len()];
-                slice.copy_from_slice(config_descriptor);
-                slice[1] = descriptor::descriptor_type::OTHER_SPEED_CONFIGURATION;
-                for patch in &other_speed_patches {
-                    slice[patch.offset as usize] = patch.interval;
-                }
-                Some(&*slice)
-            } else {
-                None
-            }
-        } else {
-            None
-        };
-
-        if config.max_speed == UsbDeviceSpeed::High {
-            assert!(
-                config.max_packet_size_0 == 64,
-                "high-speed USB requires max_packet_size_0 = 64"
-            );
-        }
-
         // Log the number of allocator bytes actually used in descriptor buffers
         trace!("USB: config_descriptor used: {}", config_descriptor.len());
+        #[cfg(feature = "high-speed")]
+        trace!("USB: other-speed fields used: {}", other_speed_fields.len());
         trace!("USB: bos_descriptor used: {}", bos_descriptor.len());
         trace!("USB: msos_descriptor used: {}", msos_descriptor.len());
         trace!("USB: control_buf size: {}", control_buf.len());
@@ -441,7 +452,6 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
         // This prevent further allocation by consuming the driver.
         let bus = driver.start(descriptor::control_max_packet_size(&config));
         let device_descriptor = descriptor::device_descriptor(&config);
-        let device_qualifier_descriptor = descriptor::device_qualifier_descriptor(&config);
 
         UsbDevice {
             control_buf,
@@ -449,9 +459,11 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
             inner: Inner {
                 config,
                 device_descriptor,
-                device_qualifier_descriptor,
                 config_descriptor,
-                other_speed_config_descriptor,
+                #[cfg(feature = "high-speed")]
+                other_speed_fields,
+                #[cfg(feature = "high-speed")]
+                full_speed_fields: false,
                 bos_descriptor,
                 msos_descriptor,
 
@@ -480,36 +492,40 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
         self.control_buf.len()
     }
 
-    /// Returns the fastest speed the configuration descriptor is built for, so that classes can
-    /// size their endpoints for it.
+    /// Returns the fastest speed the device runs at, the fastest one the driver supports
+    /// ([`Driver::max_speed`]), so that classes can size their endpoints for it.
+    ///
+    /// The configuration descriptor is built for this speed. A high-speed device also works at
+    /// full speed.
     pub fn max_speed(&self) -> UsbDeviceSpeed {
         self.config.max_speed
     }
 
-    /// The max packet size of a bulk endpoint with `options` at [`Config::max_speed`].
+    /// The max packet size of a bulk endpoint with `options` at the device speed.
     pub(crate) fn bulk_max_packet_size(&self, options: EndpointOptions) -> u16 {
-        let max = match self.config.max_speed {
-            UsbDeviceSpeed::Full => 64,
-            UsbDeviceSpeed::High => 512,
-            UsbDeviceSpeed::Super | UsbDeviceSpeed::SuperPlus => 1024,
-        };
-        match options.max_packet_size {
-            None => max,
-            Some(size) if self.config.max_speed == UsbDeviceSpeed::Full => {
+        match self.config.max_speed {
+            UsbDeviceSpeed::Full => {
+                let size = options.max_packet_size.unwrap_or(64);
                 assert!(
                     matches!(size, 8 | 16 | 32 | 64),
                     "full-speed bulk endpoints require a max_packet_size of 8, 16, 32 or 64"
                 );
                 size
             }
-            Some(size) => {
-                assert!(
-                    size == max,
-                    "bulk endpoints require a max_packet_size of {} at this speed",
-                    max
-                );
-                size
-            }
+            #[cfg(feature = "high-speed")]
+            UsbDeviceSpeed::High => fixed_bulk_max_packet_size(options, 512),
+            #[cfg(feature = "superspeed")]
+            UsbDeviceSpeed::Super => fixed_bulk_max_packet_size(options, 1024),
+        }
+    }
+
+    /// Records the full-speed fields of the endpoint descriptor that was just written at `offset`,
+    /// for a high-speed device.
+    #[cfg(feature = "high-speed")]
+    fn full_speed_endpoint_fields(&mut self, offset: usize, endpoint: &EndpointInfo, b_interval: u8) {
+        if self.config.max_speed == UsbDeviceSpeed::High {
+            self.config_descriptor
+                .other_speed_fields(offset, endpoint.full_speed_max_packet_size, b_interval);
         }
     }
 
@@ -791,16 +807,17 @@ impl<'a, 'd, D: Driver<'d>> InterfaceAltBuilder<'a, 'd, D> {
         usage_type: UsageType,
         extra_fields: &[u8],
     ) {
-        let max_speed = self.builder.config.max_speed;
-        let b_interval = match max_speed {
+        let b_interval = match self.builder.config.max_speed {
             UsbDeviceSpeed::Full => interval.full_speed_b_interval(endpoint.ep_type),
+            #[cfg(feature = "high-speed")]
+            UsbDeviceSpeed::High => interval.high_speed_b_interval(endpoint.ep_type),
             // SuperSpeed periodic endpoints use the high-speed `bInterval` encoding, in 125 us bus intervals.
-            UsbDeviceSpeed::High | UsbDeviceSpeed::Super | UsbDeviceSpeed::SuperPlus => {
-                interval.high_speed_b_interval(endpoint.ep_type)
-            }
+            #[cfg(feature = "superspeed")]
+            UsbDeviceSpeed::Super => interval.high_speed_b_interval(endpoint.ep_type),
         };
 
-        let interval_offset = (self.builder.config_descriptor.position() + 6) as u16;
+        #[cfg(feature = "high-speed")]
+        let offset = self.builder.config_descriptor.position();
 
         self.builder.config_descriptor.endpoint_raw(
             endpoint,
@@ -810,21 +827,16 @@ impl<'a, 'd, D: Driver<'d>> InterfaceAltBuilder<'a, 'd, D> {
             extra_fields,
         );
 
-        if max_speed == UsbDeviceSpeed::High {
-            let fs_interval = interval.full_speed_b_interval(endpoint.ep_type);
-            if fs_interval != b_interval {
-                let _ = self.builder.other_speed_patches.push(OtherSpeedPatch {
-                    offset: interval_offset,
-                    interval: fs_interval,
-                });
-            }
-        }
+        #[cfg(feature = "high-speed")]
+        self.builder
+            .full_speed_endpoint_fields(offset, endpoint, interval.full_speed_b_interval(endpoint.ep_type));
     }
 
     /// Write a custom endpoint descriptor with a raw `bInterval` byte.
     ///
-    /// The `bInterval` byte is written directly to the descriptor and will NOT be modified
-    /// by full-speed or high-speed rewriting passes.
+    /// The `bInterval` byte is written to the descriptor as is, and is the same at every speed.
+    /// The max packet size is still [`EndpointInfo::full_speed_max_packet_size`] while a
+    /// high-speed device runs at full speed.
     pub fn endpoint_descriptor_raw(
         &mut self,
         endpoint: &EndpointInfo,
@@ -833,6 +845,9 @@ impl<'a, 'd, D: Driver<'d>> InterfaceAltBuilder<'a, 'd, D> {
         usage_type: UsageType,
         extra_fields: &[u8],
     ) {
+        #[cfg(feature = "high-speed")]
+        let offset = self.builder.config_descriptor.position();
+
         self.builder.config_descriptor.endpoint_raw(
             endpoint,
             b_interval,
@@ -840,6 +855,9 @@ impl<'a, 'd, D: Driver<'d>> InterfaceAltBuilder<'a, 'd, D> {
             usage_type,
             extra_fields,
         );
+
+        #[cfg(feature = "high-speed")]
+        self.builder.full_speed_endpoint_fields(offset, endpoint, b_interval);
     }
 
     /// Allocate an IN endpoint, without writing its descriptor.

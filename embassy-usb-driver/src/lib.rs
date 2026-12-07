@@ -139,8 +139,14 @@ pub struct EndpointInfo {
     pub addr: EndpointAddress,
     /// Endpoint's type.
     pub ep_type: EndpointType,
-    /// Max packet size per transaction, in bytes (0..=1024).
+    /// Max packet size per transaction, in bytes (0..=1024), at the speed the bus currently runs at.
+    ///
+    /// Before the first bus reset this is the max packet size the endpoint was allocated with.
     pub max_packet_size: u16,
+    /// Max packet size per transaction while the bus runs at full speed, in bytes (0..=1023).
+    ///
+    /// The endpoint was allocated with [`EndpointConfig::full_speed_max_packet_size`].
+    pub full_speed_max_packet_size: u16,
     /// Polling interval.
     pub interval: EndpointInterval,
     /// SuperSpeed `bMaxBurst`: the endpoint bursts up to `max_burst + 1` packets. 0 below
@@ -152,7 +158,8 @@ pub struct EndpointInfo {
 }
 
 impl EndpointInfo {
-    /// An endpoint with `max_burst` and `additional_transactions` 0.
+    /// An endpoint with `max_burst` and `additional_transactions` 0, and the same max packet size
+    /// at every speed.
     pub const fn new(
         addr: EndpointAddress,
         ep_type: EndpointType,
@@ -163,6 +170,7 @@ impl EndpointInfo {
             addr,
             ep_type,
             max_packet_size,
+            full_speed_max_packet_size: max_packet_size,
             interval,
             max_burst: 0,
             additional_transactions: 0,
@@ -188,6 +196,21 @@ pub struct EndpointConfig {
     pub ep_type: EndpointType,
     /// Max packet size per transaction, in bytes (0..=1024).
     pub max_packet_size: u16,
+    /// Max packet size per transaction while the bus runs at full speed, in bytes (0..=1023).
+    ///
+    /// It differs from `max_packet_size` only on an endpoint of a high-speed device, which
+    /// is allocated with its high-speed max packet size. Drivers that support high speed must:
+    /// - use `full_speed_max_packet_size`, with no additional transactions, after a bus reset
+    ///   that negotiates full speed, and `max_packet_size` after one that negotiates high speed;
+    /// - report the value in use in [`EndpointInfo::max_packet_size`], and this field in
+    ///   [`EndpointInfo::full_speed_max_packet_size`].
+    ///
+    /// It can be larger than `max_packet_size`: at full speed an isochronous endpoint moves at most
+    /// one packet per millisecond, so it may need larger packets for the same data rate. Drivers
+    /// that support high speed size the endpoint's packet memory for the larger of the two.
+    ///
+    /// Drivers that only support full speed can ignore it.
+    pub full_speed_max_packet_size: u16,
     /// Polling interval.
     pub interval: EndpointInterval,
     /// Number of packets the hardware may buffer for the endpoint.
@@ -220,7 +243,8 @@ pub struct EndpointConfig {
 }
 
 impl EndpointConfig {
-    /// An endpoint with one buffer and all SuperSpeed/high-bandwidth fields 0.
+    /// An endpoint with one buffer, all SuperSpeed/high-bandwidth fields 0, and the same max
+    /// packet size at every speed.
     pub const fn new(
         addr: Option<EndpointAddress>,
         ep_type: EndpointType,
@@ -231,6 +255,7 @@ impl EndpointConfig {
             addr,
             ep_type,
             max_packet_size,
+            full_speed_max_packet_size: max_packet_size,
             interval,
             buffers: 1,
             max_burst: 0,
@@ -252,6 +277,12 @@ pub trait Driver<'a> {
     type EndpointIn: EndpointIn + 'a;
     /// Type for bus control for this driver.
     type Bus: Bus + 'a;
+
+    /// The fastest speed the peripheral can run at, with the PHY it uses.
+    ///
+    /// The device stack builds the device for this speed. A high-speed device also works at full
+    /// speed, see [`EndpointConfig::full_speed_max_packet_size`].
+    fn max_speed(&self) -> Speed;
 
     /// Allocates an OUT endpoint.
     ///
