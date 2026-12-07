@@ -6,7 +6,8 @@ use super::{Instance, Prescaler};
 use crate::gpio::Flex;
 use crate::hrtim::hrtim::{Common, FAULT_COUNT};
 use crate::hrtim::{
-    CompareRegister, FaultPolarity, HrPin1, HrPin2, Output, SubTimer, TimerId, TimingUnitInstance, TriggerSource,
+    CompareRegister, CounterTriggerSource, CrossbarTriggerSource, FaultPolarity, HrPin1, HrPin2, Output, SubTimer,
+    TimerId, TimingUnitInstance,
 };
 use crate::time::Hertz;
 use crate::timer::low_level::OutputPolarity;
@@ -304,26 +305,53 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
     /// Enable set source for output
     ///
     /// The output will be set to active level if the source triggers
-    pub fn enable_set_src(&mut self, output: Output, src: TriggerSource) {
+    pub fn enable_set_src(&mut self, output: Output, src: CrossbarTriggerSource) {
         H::regs().tim(self.index()).setr(output as usize).modify(|w| match src {
-            TriggerSource::Period => w.set_per(true),
-            TriggerSource::Cmp1 => w.set_cmp(0, true),
-            TriggerSource::Cmp2 => w.set_cmp(1, true),
-            TriggerSource::Cmp3 => w.set_cmp(2, true),
-            TriggerSource::Cmp4 => w.set_cmp(3, true),
+            CrossbarTriggerSource::Period => w.set_per(true),
+            CrossbarTriggerSource::Cmp1 => w.set_cmp(0, true),
+            CrossbarTriggerSource::Cmp2 => w.set_cmp(1, true),
+            CrossbarTriggerSource::Cmp3 => w.set_cmp(2, true),
+            CrossbarTriggerSource::Cmp4 => w.set_cmp(3, true),
+            CrossbarTriggerSource::MasterPeriod => w.set_mstper(true),
+            CrossbarTriggerSource::MasterCmp1 => w.set_mstcmp(0, true),
+            CrossbarTriggerSource::MasterCmp2 => w.set_mstcmp(1, true),
+            CrossbarTriggerSource::MasterCmp3 => w.set_mstcmp(2, true),
+            CrossbarTriggerSource::MasterCmp4 => w.set_mstcmp(3, true),
         });
     }
 
     /// Enable reset source for output
     ///
     /// The output will be set to inactive level if the source triggers
-    pub fn enable_rst_src(&mut self, output: Output, src: TriggerSource) {
+    pub fn enable_rst_src(&mut self, output: Output, src: CrossbarTriggerSource) {
         H::regs().tim(self.index()).rstr(output as usize).modify(|w| match src {
-            TriggerSource::Period => w.set_per(true),
-            TriggerSource::Cmp1 => w.set_cmp(0, true),
-            TriggerSource::Cmp2 => w.set_cmp(1, true),
-            TriggerSource::Cmp3 => w.set_cmp(2, true),
-            TriggerSource::Cmp4 => w.set_cmp(3, true),
+            CrossbarTriggerSource::Period => w.set_per(true),
+            CrossbarTriggerSource::Cmp1 => w.set_cmp(0, true),
+            CrossbarTriggerSource::Cmp2 => w.set_cmp(1, true),
+            CrossbarTriggerSource::Cmp3 => w.set_cmp(2, true),
+            CrossbarTriggerSource::Cmp4 => w.set_cmp(3, true),
+            CrossbarTriggerSource::MasterPeriod => w.set_mstper(true),
+            CrossbarTriggerSource::MasterCmp1 => w.set_mstcmp(0, true),
+            CrossbarTriggerSource::MasterCmp2 => w.set_mstcmp(1, true),
+            CrossbarTriggerSource::MasterCmp3 => w.set_mstcmp(2, true),
+            CrossbarTriggerSource::MasterCmp4 => w.set_mstcmp(3, true),
+        });
+    }
+
+    /// Enable reset source counter
+    ///
+    /// Reset the counter to 0 if the source triggers
+    pub fn enable_counter_reset_src(&mut self, src: CounterTriggerSource) {
+        H::regs().tim(self.index()).rst().modify(|w| match src {
+            CounterTriggerSource::Cmp1 => w.set_cmp(0, true),
+            CounterTriggerSource::Cmp2 => w.set_cmp(1, true),
+            CounterTriggerSource::Cmp3 => w.set_cmp(2, true),
+            CounterTriggerSource::Cmp4 => w.set_cmp(3, true),
+            CounterTriggerSource::MasterPeriod => w.set_mstper(true),
+            CounterTriggerSource::MasterCmp1 => w.set_mstcmp(0, true),
+            CounterTriggerSource::MasterCmp2 => w.set_mstcmp(1, true),
+            CounterTriggerSource::MasterCmp3 => w.set_mstcmp(2, true),
+            CounterTriggerSource::MasterCmp4 => w.set_mstcmp(3, true),
         });
     }
 
