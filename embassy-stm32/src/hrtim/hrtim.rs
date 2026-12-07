@@ -8,7 +8,7 @@ use embassy_hal_internal::Peri;
 use super::TimF;
 use super::low_level::HrTimer;
 use super::{Instance, TimA, TimB, TimC, TimD, TimE};
-use crate::hrtim::{Common, Master, SubTimer};
+use crate::hrtim::{Master, SubTimer};
 use crate::timer::low_level::OutputPolarity;
 
 #[cfg(hrtim_v1)]
@@ -19,6 +19,12 @@ pub(crate) const FAULT_COUNT: usize = 6;
 
 #[cfg(hrtim_g5)]
 pub(crate) const FAULT_COUNT: usize = 8;
+
+#[cfg(hrtim_v1)]
+const TIMER_COUNT: usize = 5;
+
+#[cfg(not(hrtim_v1))]
+const TIMER_COUNT: usize = 6;
 
 /// Fault sampling div
 ///
@@ -185,10 +191,10 @@ pub enum FaultBlankingSource {
 
 /// Struct used to divide a high resolution timer into multiple timing units
 pub struct Hrtim<'d, H: Instance> {
-    /// Common token
+    /// Common resources
     ///
     /// Needed when starting/stopping timers etc
-    pub common: Common,
+    pub common: Common<'d, H>,
     /// Master timer
     pub master: SubTimer<'d, H, Master>,
     /// Timer A
@@ -256,7 +262,7 @@ impl<'d, H: Instance> Hrtim<'d, H> {
         }
 
         Self {
-            common: Common,
+            common: Common { _p: PhantomData },
             master: SubTimer { _p: PhantomData },
             tima: SubTimer { _p: PhantomData },
             timb: SubTimer { _p: PhantomData },
@@ -298,7 +304,7 @@ impl<'d, H: Instance> Hrtim<'d, H> {
             }),
             #[cfg(hrtim_g5)]
             6..=7 => H::regs().fltinr5().modify(|w| {
-                let n = n - 8;
+                let n = n - 6;
                 w.set_flte(n, true);
                 w.set_fltf(n, cfg.filter.into());
                 w.set_fltp(n, cfg.polarity == OutputPolarity::ActiveHigh);
@@ -310,15 +316,15 @@ impl<'d, H: Instance> Hrtim<'d, H> {
 
         #[cfg(not(hrtim_v1))]
         match n {
-            0..=4 => H::regs().fltinr3().modify(|w| {
+            0..=3 => H::regs().fltinr3().modify(|w| {
                 w.set_fltblke(n, cfg.blanking_source.is_some());
                 if let Some(src) = cfg.blanking_source {
                     w.set_fltblks(n, src == FaultBlankingSource::MovingWindow);
                 }
                 w.set_fltrstm(n, false);
             }),
-            5..=FAULT_COUNT => H::regs().fltinr4().modify(|w| {
-                let n = n - 5;
+            4..FAULT_COUNT => H::regs().fltinr4().modify(|w| {
+                let n = n - 4;
                 w.set_fltblke(n, cfg.blanking_source.is_some());
                 if let Some(src) = cfg.blanking_source {
                     w.set_fltblks(n, src == FaultBlankingSource::MovingWindow);
@@ -327,5 +333,165 @@ impl<'d, H: Instance> Hrtim<'d, H> {
             }),
             _ => unreachable!(),
         }
+    }
+}
+
+bitflags::bitflags! {
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub struct Faults: u16 {
+        const FAULT1 = 1 << 0;
+        const FAULT2 = 1 << 1;
+        const FAULT3 = 1 << 2;
+        const FAULT4 = 1 << 3;
+        const FAULT5 = 1 << 4;
+        #[cfg(not(hrtim_v1))]
+        const FAULT6 = 1 << 5;
+        #[cfg(hrtim_g5)]
+        const FAULT7 = 1 << 6;
+        #[cfg(hrtim_g5)]
+        const FAULT8 = 1 << 7;
+
+        const SYSFAULT = 1 << 15;
+    }
+
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub struct TimerIds: u8 {
+        const TIMA = 1 << 0;
+        const TIMB = 1 << 1;
+        const TIMC = 1 << 2;
+        const TIMD = 1 << 3;
+        const TIME = 1 << 4;
+        #[cfg(not(hrtim_v1))]
+        const TIMF = 1 << 5;
+    }
+
+}
+
+impl Faults {
+    /// 0: Fault1
+    fn from_fault_idx(idx: usize) -> Self {
+        assert!(idx < FAULT_COUNT);
+        Faults::from_bits_retain(1 << idx)
+    }
+}
+
+impl TimerIds {
+    /// 0: TIMA
+    fn from_idx(idx: usize) -> Self {
+        assert!(idx < TIMER_COUNT);
+        TimerIds::from_bits_retain(1 << idx)
+    }
+}
+
+/// Common token
+///
+/// Needed when starting/stopping timers etc
+#[non_exhaustive]
+pub struct Common<'d, H: Instance> {
+    _p: PhantomData<&'d H>,
+}
+
+impl<'d, H: Instance> Common<'d, H> {
+    pub fn get_fault_flags(&self) -> Faults {
+        let isr = H::regs().isr().read();
+
+        let mut faults = Faults::empty();
+        for n in 0..FAULT_COUNT {
+            if isr.flt(n) {
+                faults.insert(Faults::from_fault_idx(n));
+            }
+        }
+
+        if isr.sysflt() {
+            faults.insert(Faults::SYSFAULT);
+        }
+
+        faults
+    }
+
+    /// Clear fault flag
+    ///
+    /// NOTE: This does *not* re-enable the faulted outputs.
+    pub fn clear_fault_flags(&self, faults_to_clear: Faults) {
+        // Write only register
+        H::regs().icr().write(|w| {
+            for n in 0..FAULT_COUNT {
+                let should_clear = faults_to_clear.contains(Faults::from_fault_idx(n));
+                w.set_flt(n, should_clear);
+            }
+
+            w.set_sysflt(faults_to_clear.contains(Faults::SYSFAULT));
+        });
+    }
+
+    /// Enable fault interrupts
+    pub fn enable_fault_interrupts(&mut self, faults_to_enable: Faults) {
+        H::regs().ier().modify(|w| {
+            for n in 0..FAULT_COUNT {
+                if faults_to_enable.contains(Faults::from_fault_idx(n)) {
+                    w.set_flt(n, true);
+                }
+            }
+
+            if faults_to_enable.contains(Faults::SYSFAULT) {
+                w.set_sysflt(true);
+            }
+        });
+    }
+
+    /// Disable fault interrupts
+    pub fn disable_fault_interrupts(&mut self, faults_to_disable: Faults) {
+        H::regs().ier().modify(|w| {
+            for n in 0..FAULT_COUNT {
+                if faults_to_disable.contains(Faults::from_fault_idx(n)) {
+                    w.set_flt(n, false);
+                }
+            }
+
+            if faults_to_disable.contains(Faults::SYSFAULT) {
+                w.set_sysflt(false);
+            }
+        });
+    }
+
+    /// Disable update events generation temporarily on selected timers
+    ///
+    /// This allows to temporarily disable the transfer from preload to
+    /// active registers, whatever the selected update event. This allows
+    /// to modify several registers in multiple timers. The register
+    /// update event takes place once on the first update event after
+    /// [Self::reenable_update_events] has been called.
+    pub fn disable_update_events(&mut self, timers: TimerIds) {
+        H::regs().cr1().modify(|w| {
+            for n in 0..TIMER_COUNT {
+                if timers.contains(TimerIds::from_idx(n)) {
+                    w.set_tudis(n, true);
+                }
+            }
+        });
+    }
+
+    /// Re-enable update events generation on selected timers
+    ///
+    /// See [Self::disable_update_events]
+    pub fn reenable_update_events(&mut self, timers: TimerIds) {
+        H::regs().cr1().modify(|w| {
+            for n in 0..TIMER_COUNT {
+                if timers.contains(TimerIds::from_idx(n)) {
+                    w.set_tudis(n, false);
+                }
+            }
+        });
+    }
+
+    /// Force transfer from preload registers to active registers *now* on selected timers
+    pub fn force_update_event(&mut self, timers: TimerIds) {
+        H::regs().cr2().modify(|w| {
+            for n in 0..TIMER_COUNT {
+                if timers.contains(TimerIds::from_idx(n)) {
+                    w.set_tswu(n, true)
+                }
+            }
+        });
     }
 }

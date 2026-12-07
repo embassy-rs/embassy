@@ -4,10 +4,9 @@ use core::marker::PhantomData;
 
 use super::{Instance, Prescaler};
 use crate::gpio::Flex;
-use crate::hrtim::hrtim::FAULT_COUNT;
+use crate::hrtim::hrtim::{Common, FAULT_COUNT};
 use crate::hrtim::{
-    Common, CompareRegister, FaultPolarity, HrPin1, HrPin2, Output, SubTimer, TimerId, TimingUnitInstance,
-    TriggerSource,
+    CompareRegister, FaultPolarity, HrPin1, HrPin2, Output, SubTimer, TimerId, TimingUnitInstance, TriggerSource,
 };
 use crate::time::Hertz;
 use crate::timer::low_level::OutputPolarity;
@@ -91,7 +90,37 @@ pub enum CountingMode {
     /// Up counting mode aka left aligned
     Up,
     /// Up-down counting mode aka center aligned
-    UpDown,
+    UpDown {
+        /// Roll-over mode for register update
+        ///
+        /// Register content update trigger (transfer from preload to active)
+        roll_over_mode: RollOverMode,
+    },
+}
+
+/// Only relevant in UpDown counting mode
+#[cfg(not(hrtim_v1))]
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum RollOverMode {
+    /// Event generated when the counter is equal to 0 or to the period value
+    ZeroOrPeriod,
+    /// Event generated when the counter is equal to 0
+    Zero,
+    /// Event generated when the counter is equal to the period value
+    Period,
+}
+
+#[cfg(not(hrtim_v1))]
+impl From<RollOverMode> for stm32_metapac::hrtim::vals::Rom {
+    fn from(value: RollOverMode) -> Self {
+        use stm32_metapac::hrtim::vals::Rom;
+        match value {
+            RollOverMode::Zero => Rom::Zero,
+            RollOverMode::Period => Rom::Period,
+            RollOverMode::ZeroOrPeriod => Rom::ZeroOrPeriod,
+        }
+    }
 }
 
 /// Timer operating mode
@@ -187,7 +216,10 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
 
         #[cfg(not(hrtim_v1))]
         H::regs().tim(s.index()).cr2().modify(|w| {
-            w.set_udm(config.counting_mode == CountingMode::UpDown);
+            w.set_udm(matches!(config.counting_mode, CountingMode::UpDown { .. }));
+            if let CountingMode::UpDown { roll_over_mode } = config.counting_mode {
+                w.set_rom(roll_over_mode.into());
+            }
         });
 
         s
@@ -313,7 +345,7 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
     /// Start timer
     ///
     /// NOTE: prescaler can not be changes once the timer has been started
-    pub fn start(&mut self, _common: &mut Common) {
+    pub fn start(&mut self, _common: &mut Common<'d, H>) {
         H::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
     }
 
