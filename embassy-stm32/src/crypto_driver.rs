@@ -71,13 +71,14 @@ use crate::suspend::ResumablePeripheral;
 type Inst = crate::peripherals::CRYP;
 #[cfg(all(not(cryp), feature = "embassy-crypto-saes"))]
 type Inst = crate::peripherals::SAES;
-// The AES instance is `AES2` on STM32WB10 and STM32WB15, `AES` elsewhere.
-#[cfg(all(not(cryp), not(feature = "embassy-crypto-saes")))]
-foreach_peripheral!(
-    (aes, $inst:ident) => {
-        type Inst = crate::peripherals::$inst;
-    };
-);
+#[cfg(all(not(cryp), not(feature = "embassy-crypto-saes"), peri_aes))]
+type Inst = crate::peripherals::AES;
+// STM32WB names the instances AES1 and AES2. CPU2 (the wireless stack) can lock
+// AES2 for itself, so AES1 is used where the chip has it.
+#[cfg(all(not(cryp), not(feature = "embassy-crypto-saes"), peri_aes1))]
+type Inst = crate::peripherals::AES1;
+#[cfg(all(not(cryp), not(feature = "embassy-crypto-saes"), peri_aes2, not(peri_aes1)))]
+type Inst = crate::peripherals::AES2;
 
 #[cfg(cryp)]
 type Hw = crate::cryp::Cryp<'static, Inst, Blocking>;

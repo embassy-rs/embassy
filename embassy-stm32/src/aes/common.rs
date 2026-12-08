@@ -106,6 +106,9 @@ fn set_chmod(p: pac::aes::Aes, bits: u8) {
 
 pub(crate) trait SealedInstance {
     fn regs() -> pac::aes::Aes;
+    /// Woken by the instance's interrupt handler in the async API.
+    #[cfg(any(aes_v1, aes_v2, aes_f7))]
+    fn waker() -> &'static embassy_sync::waitqueue::AtomicWaker;
 }
 
 foreach_peripheral!(
@@ -113,6 +116,11 @@ foreach_peripheral!(
         impl SealedInstance for peripherals::$inst {
             fn regs() -> pac::aes::Aes {
                 pac::$inst
+            }
+            #[cfg(any(aes_v1, aes_v2, aes_f7))]
+            fn waker() -> &'static embassy_sync::waitqueue::AtomicWaker {
+                static WAKER: embassy_sync::waitqueue::AtomicWaker = embassy_sync::waitqueue::AtomicWaker::new();
+                &WAKER
             }
         }
     };

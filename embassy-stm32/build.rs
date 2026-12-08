@@ -221,6 +221,7 @@ fn main() {
             || r.kind == "otg"
             || r.kind == "octospi"
             || r.kind == "xspi"
+            || r.kind == "aes"
         {
             // TODO: should we emit this for all peripherals? if so, we will need a list of all
             // possible peripherals across all chips, so that we can declare the configs
@@ -299,6 +300,9 @@ fn main() {
         "peri_usb2_otg_hs",
         "peri_octospi2",
         "peri_xspi2",
+        "peri_aes",
+        "peri_aes1",
+        "peri_aes2",
     ]);
     cfgs.declare_all(&["mco", "mco1", "mco2"]);
 
