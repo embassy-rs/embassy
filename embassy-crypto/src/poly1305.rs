@@ -48,6 +48,7 @@ impl Poly1305 {
     ///
     /// The key must not be used to authenticate any other message; see the
     /// [module documentation](self).
+    #[inline]
     pub fn new(key: &[u8; 32]) -> Self {
         Self {
             ctx: driver::Poly1305Impl::init(key),
@@ -57,6 +58,7 @@ impl Poly1305 {
     /// Absorb `data`.
     ///
     /// Data of any length is accepted, in any number of calls.
+    #[inline]
     pub fn update(&mut self, data: &[u8]) {
         driver::Poly1305Impl::update(&mut self.ctx, data);
     }
@@ -64,6 +66,7 @@ impl Poly1305 {
     /// Finish the computation and return the tag.
     ///
     /// This consumes the context: the one-time key cannot be used again.
+    #[inline]
     pub fn finalize(self) -> [u8; 16] {
         let mut out = [0u8; 16];
         driver::Poly1305Impl::finalize(self.ctx, &mut out);
@@ -75,6 +78,7 @@ impl Poly1305 {
     /// Returns [`Error::InvalidSignature`](crate::Error::InvalidSignature) on
     /// mismatch. The full tag is always compared; unlike HMAC, truncated tags
     /// are not supported.
+    #[inline]
     pub fn verify(self, tag: &[u8; 16]) -> Result<(), crate::Error> {
         let out = self.finalize();
         if !crate::ct::eq(&out, tag) {
@@ -84,6 +88,7 @@ impl Poly1305 {
     }
 
     /// Compute the tag of `data` under the one-time `key` in one call.
+    #[inline]
     pub fn mac(key: &[u8; 32], data: &[u8]) -> [u8; 16] {
         let mut m = Self::new(key);
         m.update(data);
@@ -92,6 +97,7 @@ impl Poly1305 {
 }
 
 impl core::fmt::Debug for Poly1305 {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("Poly1305").finish_non_exhaustive()
     }
