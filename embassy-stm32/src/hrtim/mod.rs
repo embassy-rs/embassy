@@ -6,7 +6,7 @@ mod bridge_converter;
 mod fullbridge;
 mod hrtim;
 mod resonant_converter;
-mod timer_unit;
+pub mod timing_unit;
 
 use core::marker::PhantomData;
 
@@ -15,7 +15,7 @@ use embassy_hal_internal::Peri;
 pub use fullbridge::FullBridgeConverter;
 pub use hrtim::Hrtim;
 pub use resonant_converter::ResonantConverter;
-pub use timer_unit::{Config, TimingUnit};
+pub use timing_unit::{Config, TimingUnit};
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::rcc::RccPeripheral;

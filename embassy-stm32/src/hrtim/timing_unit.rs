@@ -174,10 +174,12 @@ pub enum OutputState {
     Run,
 }
 
+/// Deadtime configuration
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct DeadtimeConfig {
     // TODO: Do falling, rising and signs etc
+    /// Period ticks worth of deadtime
     pub ticks: u16,
 }
 
