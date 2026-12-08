@@ -323,6 +323,7 @@ npu-nn = ["dep:embedded-nn"]
 
 ## Enable USB host mode support
 usb-host = ["embassy-usb-synopsys-otg/host"]
+usb-double-buffer = []
 
 ## Register the hardware driver for one `embassy-crypto` operation, served by
 ## the HASH, AES or CRYP peripheral. See the `embassy-crypto` documentation.
