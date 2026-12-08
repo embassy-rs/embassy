@@ -142,7 +142,7 @@ impl AdcRegs for Regs {
         self.cr().modify(|w| w.set_adcaldif(false));
         self.cr().modify(|w| w.set_adcal(true));
         while self.cr().read().adcal() {}
-        block_for_us(4_000_000u64.div_ceil(clock.0 as u64).max(1));
+        block_for_us(4_000_000u32.div_ceil(clock.0).max(1) as u64);
 
         self.enable();
 

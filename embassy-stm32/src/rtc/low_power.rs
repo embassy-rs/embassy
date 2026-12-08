@@ -39,7 +39,11 @@ fn subsecond_hz() -> u32 {
 /// Stop time is reconstructed from the RTC calendar, so a Stop shorter than one tick cannot
 /// be measured, and can be accounted as an arbitrary span.
 pub(crate) fn subsecond_period() -> Duration {
-    Duration::from_ticks((TICK_HZ / subsecond_hz() as u64).max(1))
+    debug_assert!(TICK_HZ <= u32::MAX as u64);
+
+    // TICK_HZ is at most 1 GHz, so it fits a u32; dividing in 32 bits avoids a
+    // 64-bit division by the (runtime) prescaler value.
+    Duration::from_ticks(u64::from(TICK_HZ as u32 / subsecond_hz()).max(1))
 }
 
 /// The current time of day, in RTC subsecond ticks.
@@ -61,9 +65,30 @@ fn time_of_day(subsecond_hz: u32) -> u32 {
 /// The embassy-time ticks from time of day `from` to time of day `to`, both in RTC subsecond
 /// ticks, assuming less than a day passed between them.
 fn ticks_between(from: u32, to: u32, subsecond_hz: u32) -> u64 {
-    let ticks_per_day = SECONDS_PER_DAY as u64 * subsecond_hz as u64;
-    let rtc_ticks = (to as u64 + ticks_per_day - from as u64) % ticks_per_day;
-    rtc_ticks * TICK_HZ / subsecond_hz as u64
+    debug_assert!(
+        subsecond_hz <= u32::MAX / SECONDS_PER_DAY,
+        "a day of subsecond ticks must fit in u32" // ~49_710 max
+    );
+
+    // PREDIV_S is a 15-bit field, so a day of subsecond ticks fits in a u32.
+    let ticks_per_day = SECONDS_PER_DAY * subsecond_hz;
+    // (to - from) mod ticks_per_day, without ever leaving the u32 range:
+    // both ends are < ticks_per_day.
+    let rtc_ticks = if to >= from {
+        to - from
+    } else {
+        to + (ticks_per_day - from)
+    };
+
+    // rtc_ticks * TICK_HZ / subsecond_hz, reduced so that only the remainder
+    // terms are divided in 32 bits:
+    //   rtc_ticks = q * h + r  =>  q * TICK_HZ + r * TICK_HZ / h
+    //   TICK_HZ   = q2 * h + r2 =>  r * q2 + r * r2 / h
+    // `r * r2 < h^2 <= 32768^2`, so it fits a u32.
+    let tick_hz = TICK_HZ as u32;
+    let (q, r) = (rtc_ticks / subsecond_hz, rtc_ticks % subsecond_hz);
+    let (q2, r2) = (tick_hz / subsecond_hz, tick_hz % subsecond_hz);
+    u64::from(q) * u64::from(tick_hz) + u64::from(r) * u64::from(q2) + u64::from(r * r2 / subsecond_hz)
 }
 
 fn wucksel_compute_min(val: u32, rtc_hz: u32) -> (Wucksel, u32) {

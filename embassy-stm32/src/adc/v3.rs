@@ -851,22 +851,22 @@ fn set_oversampling(regs: Regs, oversampling: Option<Oversampling>) {
 /// STM32N6 reference manual 32.4.8: software procedure to calibrate the ADC.
 #[cfg(adc_v3_n6)]
 fn calibrate_n6(regs: Regs) {
-    const ADC_MIDPOINT: u64 = 0x7ff;
+    const ADC_MIDPOINT: u32 = 0x7ff;
     // Steps 4 to 8
-    let sample_and_average = || -> u64 {
-        let mut data = [0u64; 8];
+    let sample_and_average = || -> u32 {
+        let mut data = [0u32; 8];
         for reading in &mut data {
             // 4. Set the ADSTART bit in the ADC_CR register.
             regs.cr().modify(|w| w.set_adstart(true));
             // 5. Wait until the ADSTART bit is cleared or the EOC flag is set.
             while regs.cr().read().adstart() && !regs.isr().read().eoc() {}
             // 6. Read the ADC_DR register, then copy the converted data to the memory.
-            *reading = regs.dr().read().rdata() as u64;
+            *reading = regs.dr().read().rdata() as u32;
             // 7. Repeat from step 4 several times (for example eight times).
         }
         // 8. Average the data stored in memory by dividing the accumulated data by the
-        // number of the conversions
-        data.iter().sum::<u64>() / data.len() as u64
+        // number of the conversions. Eight 16-bit readings always fit in a u32.
+        data.iter().sum::<u32>() / data.len() as u32
     };
     // 1. Ensure DEEPPWD = 0, ADEN = 1 and wait until the ADRDY bit is set.
     regs.cr().modify(|reg| reg.set_deeppwd(false));

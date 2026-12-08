@@ -274,7 +274,7 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
         let psc_min = (timer_f / f) / (u16::MAX as u32 / 32);
         let psc = compute_min_prescaler::<H>(psc_min);
 
-        let timer_f = 32 * (timer_f as u64 / psc as u64);
+        let timer_f = 32 * u64::from(timer_f / psc as u32);
         let per: u16 = (timer_f / f as u64) as u16;
 
         self.set_prescaler(psc);
@@ -447,7 +447,7 @@ pub trait AdvancedChannelMaster<H: Instance>: SealedAdvancedChannelMaster<H> {
         let psc_min = (timer_f / f) / (u16::MAX as u32 / 32);
         let psc = compute_min_prescaler::<H>(psc_min);
 
-        let timer_f = 32 * (timer_f as u64 / psc as u64);
+        let timer_f = 32 * u64::from(timer_f / psc as u32);
         let per: u16 = (timer_f / f as u64) as u16;
 
         let regs = H::regs();
