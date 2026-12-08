@@ -54,10 +54,14 @@ impl From<FaultSamplingDiv> for stm32_metapac::hrtim::vals::Samplingdiv {
     }
 }
 
+/// Config for the HRTIM block
 #[non_exhaustive]
 pub struct Config {
+    /// Fault sampling prescaler
     pub fault_sampling_div: FaultSamplingDiv,
+    /// Config for each fault
     pub fault_configs: [Option<FaultConfig>; FAULT_COUNT],
+    /// Fault when the core is halted
     pub fault_when_halted: bool,
 }
 
