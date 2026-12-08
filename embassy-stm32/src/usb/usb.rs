@@ -622,6 +622,7 @@ pub struct Driver<'d, T: Instance> {
     double_buffered: u16,
     ep_mem_free: u16, // first free address in EP mem, in bytes.
     vbus: Option<ExtiInput<'d, Async>>,
+    poll_vbus: PollVbus<'d, T>,
 }
 
 impl<'d, T: Instance> Driver<'d, T> {
@@ -688,6 +689,7 @@ impl<'d, T: Instance> Driver<'d, T> {
     ) -> Self {
         let mut this = Self::new_inner(_usb, dp, dm, _irq);
         this.vbus = Some(vbus);
+        this.poll_vbus = Bus::poll_vbus;
         this
     }
 
@@ -735,6 +737,7 @@ impl<'d, T: Instance> Driver<'d, T> {
             double_buffered: 0,
             ep_mem_free: EP_COUNT as u16 * 8, // for each EP, 4 regs, so 8 bytes
             vbus: None,
+            poll_vbus: |_, _| None,
         }
     }
 
@@ -1036,6 +1039,7 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
             double_buffered: self.double_buffered,
             inited: false,
             vbus: self.vbus,
+            poll_vbus: self.poll_vbus,
             power_present: false,
             control: ControlPipe {
                 _marker: PhantomData,
@@ -1047,6 +1051,10 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
     }
 }
 
+/// Follows VBUS in `Bus::poll`. Only the `new_with_vbus` constructors set it to
+/// `Bus::poll_vbus`, so VBUS detection is only linked in when one of them is used.
+type PollVbus<'d, T> = fn(&mut Bus<'d, T>, &mut Context<'_>) -> Option<Poll<Event>>;
+
 /// USB bus.
 pub struct Bus<'d, T: Instance> {
     phantom: PhantomData<&'d mut T>,
@@ -1056,6 +1064,7 @@ pub struct Bus<'d, T: Instance> {
     inited: bool,
     control: ControlPipe<'d, T>,
     vbus: Option<ExtiInput<'d, Async>>,
+    poll_vbus: PollVbus<'d, T>,
     power_present: bool,
 }
 
@@ -1150,58 +1159,58 @@ impl<'d, T: Instance> Bus<'d, T> {
 }
 
 impl<'d, T: Instance> Bus<'d, T> {
+    /// Reports VBUS changes, or `None` to go on checking the bus.
+    fn poll_vbus(&mut self, cx: &mut Context<'_>) -> Option<Poll<Event>> {
+        let vbus = self.vbus.as_mut()?;
+        if !self.power_present {
+            // Wait for VBUS before reporting power, so a self-powered device does not
+            // present itself to a host that isn't driving VBUS.
+            if vbus.is_low() {
+                vbus.poll_for_rising_edge(cx);
+                if vbus.is_low() {
+                    return Some(Poll::Pending);
+                }
+            }
+            self.power_present = true;
+            self.inited = true;
+            trace!("VBUS detected");
+            return Some(Poll::Ready(Event::PowerDetected));
+        }
+
+        // Powered: report removal as soon as VBUS drops. Checking the level after
+        // arming the edge covers a transition that happened while this future was not
+        // polled.
+        if vbus.is_high() {
+            vbus.poll_for_any_edge(cx);
+            if vbus.is_high() {
+                return None;
+            }
+        }
+        self.power_present = false;
+
+        // Wake pending transfers so they return EndpointError::Disabled.
+        for i in 0..EP_COUNT {
+            self.set_endpoint_enabled_internal(EndpointAddress::from_parts(i, Direction::In), false);
+            self.set_endpoint_enabled_internal(EndpointAddress::from_parts(i, Direction::Out), false);
+        }
+
+        // Clear DPPU to signal a disconnect to the host (RM0444 37.6.6,
+        // USB_BCDR.DPPU_DPD).
+        #[cfg(any(usb_v3, usb_v4))]
+        T::regs().bcdr().modify(|w| w.set_dppu(false));
+        #[cfg(stm32l1)]
+        crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(false));
+
+        trace!("VBUS removed");
+        Some(Poll::Ready(Event::PowerRemoved))
+    }
+
     /// Checks for bus events, without a pending SETUP packet.
     fn poll_bus(&mut self, cx: &mut Context<'_>) -> Poll<Event> {
         BUS_WAKER.register(cx.waker());
 
-        let mut removed = false;
-        if let Some(vbus) = &mut self.vbus {
-            if !self.power_present {
-                // Wait for VBUS before reporting power, so a self-powered device does not
-                // present itself to a host that isn't driving VBUS.
-                if vbus.is_low() {
-                    vbus.poll_for_rising_edge(cx);
-                    if vbus.is_low() {
-                        return Poll::Pending;
-                    }
-                }
-                self.power_present = true;
-                self.inited = true;
-                trace!("VBUS detected");
-                return Poll::Ready(Event::PowerDetected);
-            }
-
-            // Powered: report removal as soon as VBUS drops. Checking the level after
-            // arming the edge covers a transition that happened while this future was not
-            // polled.
-            if vbus.is_low() {
-                self.power_present = false;
-                removed = true;
-            } else {
-                vbus.poll_for_any_edge(cx);
-                if vbus.is_low() {
-                    self.power_present = false;
-                    removed = true;
-                }
-            }
-        }
-
-        if removed {
-            // Wake pending transfers so they return EndpointError::Disabled.
-            for i in 0..EP_COUNT {
-                self.set_endpoint_enabled_internal(EndpointAddress::from_parts(i, Direction::In), false);
-                self.set_endpoint_enabled_internal(EndpointAddress::from_parts(i, Direction::Out), false);
-            }
-
-            // Clear DPPU to signal a disconnect to the host (RM0444 37.6.6,
-            // USB_BCDR.DPPU_DPD).
-            #[cfg(any(usb_v3, usb_v4))]
-            T::regs().bcdr().modify(|w| w.set_dppu(false));
-            #[cfg(stm32l1)]
-            crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(false));
-
-            trace!("VBUS removed");
-            return Poll::Ready(Event::PowerRemoved);
+        if let Some(p) = (self.poll_vbus)(self, cx) {
+            return p;
         }
 
         if !self.inited {
