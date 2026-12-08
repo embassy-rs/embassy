@@ -408,7 +408,9 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
 
     /// Start timer
     ///
-    /// NOTE: prescaler can not be changes once the timer has been started
+    /// NOTE: prescaler can not be changes once the timer has been started.
+    ///
+    /// Use [Common::start_timers] to start multiple timers
     pub fn start(&mut self, _common: &mut Common<'d, H>) {
         H::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
     }

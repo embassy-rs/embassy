@@ -405,13 +405,23 @@ bitflags::bitflags! {
         const SYSFAULT = 1 << 15;
     }
 
+    /// Set of timing units
+    ///
+    /// This is used for methods like [Common::start_timers]
+    /// to select what set of timing units to start
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub struct TimerIds: u8 {
+        /// Timing unit A
         const TIMA = 1 << 0;
+        /// Timing unit B
         const TIMB = 1 << 1;
+        /// Timing unit C
         const TIMC = 1 << 2;
+        /// Timing unit D
         const TIMD = 1 << 3;
+        /// Timing unit E
         const TIME = 1 << 4;
+        /// Timing unit F
         #[cfg(not(hrtim_v1))]
         const TIMF = 1 << 5;
     }
@@ -548,6 +558,19 @@ impl<'d, H: Instance> Common<'d, H> {
             for n in 0..TIMER_COUNT {
                 if timers.contains(TimerIds::from_idx(n)) {
                     w.set_tswu(n, true)
+                }
+            }
+        });
+    }
+
+    /// Start multiple timers at the exact same time
+    ///
+    /// NOTE: the timers prescalers can not be changed once they have been started
+    pub fn start_timers(&mut self, timers: TimerIds) {
+        H::regs().mcr().modify(|w| {
+            for n in 0..TIMER_COUNT {
+                if timers.contains(TimerIds::from_idx(n)) {
+                    w.set_tcen(n, true);
                 }
             }
         });
