@@ -110,6 +110,8 @@ pub(crate) const BACKPLANE_WINDOW_SIZE: usize = 0x8000;
 pub(crate) const BACKPLANE_ADDRESS_MASK: u32 = 0x7FFF;
 pub(crate) const BACKPLANE_ADDRESS_32BIT_FLAG: u32 = 0x08000;
 pub(crate) const BACKPLANE_MAX_TRANSFER_SIZE: usize = 64;
+/// Bluetooth memory transfers do not cross this boundary (pico-sdk `cybt_mem_read`/`cybt_mem_write`).
+pub(crate) const BACKPLANE_PAGE_SIZE: usize = 0x1000;
 pub(crate) const BLOCK_BUFFER_SIZE: usize = 1024;
 // Active Low Power (ALP) clock constants
 pub(crate) const BACKPLANE_ALP_AVAIL_REQ: u8 = 0x08;
