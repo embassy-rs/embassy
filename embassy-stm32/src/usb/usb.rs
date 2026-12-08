@@ -548,14 +548,15 @@ mod btable {
 }
 
 /// USB erratum "Buffer description table update completes after CTR interrupt triggers"
-/// (STM32H523/533: ES0621 Rev 3 §2.19.1; STM32U3: ES0626 §2.18.1; STM32U535/545: ES0587 Rev 6
-/// §2.20.1; STM32C531/532/542: ES0676 Rev 2 §2.13.1; STM32C551/552/562: ES0661 Rev 1 §2.12.1;
-/// STM32C591/593/5A3: ES0677 Rev 1 §2.14.1): the CTR interrupt of an OUT transaction fires
-/// slightly before the peripheral has finished writing the packet and its byte count to USB SRAM.
-/// Software must wait 800 ns before reading either (6.4 μs at low speed, which this device-mode
-/// driver does not use). On the U5, only the U535/545 use this driver.
+/// (STM32C071: ES0618 Rev 1 §2.11.1; STM32G0C1: ES0549 Rev 4 §2.17.1; STM32H523/533: ES0621
+/// Rev 3 §2.19.1; STM32U073/083: ES0602 Rev 3 §2.12.4; STM32U3: ES0626 §2.18.1; STM32U535/545:
+/// ES0587 Rev 6 §2.20.1; STM32C531/532/542: ES0676 Rev 2 §2.13.1; STM32C551/552/562: ES0661 Rev 1
+/// §2.12.1; STM32C591/593/5A3: ES0677 Rev 1 §2.14.1): the CTR interrupt of an OUT transaction
+/// fires slightly before the peripheral has finished writing the packet and its byte count to USB
+/// SRAM. Software must wait 800 ns before reading either (6.4 μs at low speed, which this
+/// device-mode driver does not use). Every chip with this version of the peripheral gets the delay.
 fn wait_for_out_packet_memory() {
-    #[cfg(any(stm32h5, stm32u3, stm32u5, stm32c5))]
+    #[cfg(usb_v4)]
     crate::wait::block_for_us(1);
 }
 
@@ -1579,6 +1580,7 @@ impl<'d, T: Instance> Endpoint<'d, T, Out> {
                 let Some(buffer) = queue.next_packet() else {
                     return Poll::Pending;
                 };
+                wait_for_out_packet_memory();
                 let count = match buffer {
                     0 => btable::read_out_len_tx::<T>(index),
                     _ => btable::read_out_len_rx::<T>(index),
