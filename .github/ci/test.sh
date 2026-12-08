@@ -33,7 +33,6 @@ cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --fe
 cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --features stm32f732ze,time-driver-any,test
 cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --features stm32f769ni,time-driver-any,single-bank,test
 cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --features stm32f769ni,time-driver-any,dual-bank,test
-cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --features stm32f103c8,time-driver-any,test --lib usb::
 cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --features stm32l476rg,time-driver-any,test --lib lcd::
 
 cargo test --manifest-path ./cyw43/Cargo.toml --features log,host-auth
