@@ -6,9 +6,6 @@ mod bridge_converter;
 mod fullbridge;
 mod hrtim;
 mod resonant_converter;
-#[cfg(feature = "stm32-hrtim")]
-/// provides an adapter for the stm32-hrtim crate
-pub mod stm32_hrtim;
 mod timer_unit;
 
 use core::marker::PhantomData;
@@ -300,15 +297,6 @@ fn connect(mut pin: Flex, pin_config: PwmPinConfig, af_num: u8) -> Flex {
     let af_type = AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull);
     pin.set_as_af_unchecked(af_num, af_type);
     pin
-}
-
-/// Wrapper a pin that can be used as output to one of the HRTIM timer instances
-pub struct Pin<P> {
-    /// The speed setting of the pin
-    pub speed: Speed,
-
-    /// The pin
-    pub pin: P,
 }
 
 pin_trait!(Out1Pin, Instance, TimingUnitInstance, @A);
