@@ -326,7 +326,6 @@ usb-host = ["embassy-usb-synopsys-otg/host"]
 
 ## Register the hardware driver for one `embassy-crypto` operation, served by
 ## the HASH, AES or CRYP peripheral. See the `embassy-crypto` documentation.
-## Nothing is registered for chips that lack the peripheral or the algorithm.
 embassy-crypto-md5 = ["dep:embassy-crypto", "embassy-crypto/large-md5"]
 embassy-crypto-sha1 = ["dep:embassy-crypto", "embassy-crypto/large-sha1"]
 embassy-crypto-sha224 = ["dep:embassy-crypto", "embassy-crypto/large-sha224"]

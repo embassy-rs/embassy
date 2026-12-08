@@ -4,10 +4,10 @@
 //!
 //! All three peripherals expose the same blocking cipher flow through
 //! [`crate::crypto::BlockingCipherOps`], so the drivers are written once
-//! against whichever of them is selected. Nothing is registered for what the
-//! selected peripheral cannot do: the 256-bit key size on `aes_v1`, the
-//! authenticated modes on `aes_v1` and `cryp_v1`, CTR and the authenticated
-//! modes on `saes_v1b`.
+//! against whichever of them is selected. Features for what the selected
+//! peripheral cannot do (the 256-bit key size on `aes_v1`, the authenticated
+//! modes on `aes_v1` and `cryp_v1`, CTR and the authenticated modes on
+//! `saes_v1b`) are compile errors (`require_crypto_feature!` in `lib.rs`).
 
 use embassy_crypto::Error as CryptoError;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
@@ -28,7 +28,11 @@ use crate::crypto::AesCbc;
 use crate::crypto::AesCtr;
 #[cfg(any(
     feature = "embassy-crypto-aes128-ecb",
-    all(feature = "embassy-crypto-aes256-ecb", not(aes_v1))
+    feature = "embassy-crypto-aes128-cmac",
+    all(
+        any(feature = "embassy-crypto-aes256-ecb", feature = "embassy-crypto-aes256-cmac"),
+        not(aes_v1)
+    )
 ))]
 use crate::crypto::AesEcb;
 #[cfg(all(
@@ -61,43 +65,31 @@ use crate::crypto::{BlockingCipherOps, Cipher, CipherSized, Direction, IVSized};
 use crate::mode::Blocking;
 use crate::suspend::ResumablePeripheral;
 
-#[cfg(all(feature = "embassy-crypto-saes", not(saes)))]
-compile_error!("the `embassy-crypto-saes` feature needs a chip with a SAES peripheral");
-
 // Exactly one backend is compiled per chip: CRYP where the chip has it, else
 // the AES peripheral, or the SAES one when `embassy-crypto-saes` is selected.
 #[cfg(cryp)]
-foreach_peripheral!(
-    (cryp, $inst:ident) => {
-        type Hw = crate::cryp::Cryp<'static, crate::peripherals::$inst, Blocking>;
-
-        static DRIVER: Mutex<CriticalSectionRawMutex, ResumablePeripheral<Hw>> =
-            Mutex::new(ResumablePeripheral::new_suspended(unsafe { crate::peripherals::$inst::steal() }));
-    };
-);
-
+type Inst = crate::peripherals::CRYP;
+#[cfg(all(not(cryp), feature = "embassy-crypto-saes"))]
+type Inst = crate::peripherals::SAES;
+// The AES instance is `AES2` on STM32WB10 and STM32WB15, `AES` elsewhere.
 #[cfg(all(not(cryp), not(feature = "embassy-crypto-saes")))]
 foreach_peripheral!(
     (aes, $inst:ident) => {
-        #[cfg(any(aes_v1, aes_v2, aes_f7))]
-        type Hw = crate::aes::Aes<'static, crate::peripherals::$inst>;
-        #[cfg(any(aes_v3a, aes_v3b))]
-        type Hw = crate::aes::Aes<'static, crate::peripherals::$inst, Blocking>;
-
-        static DRIVER: Mutex<CriticalSectionRawMutex, ResumablePeripheral<Hw>> =
-            Mutex::new(ResumablePeripheral::new_suspended(unsafe { crate::peripherals::$inst::steal() }));
+        type Inst = crate::peripherals::$inst;
     };
 );
 
+#[cfg(cryp)]
+type Hw = crate::cryp::Cryp<'static, Inst, Blocking>;
 #[cfg(all(not(cryp), feature = "embassy-crypto-saes"))]
-foreach_peripheral!(
-    (saes, $inst:ident) => {
-        type Hw = crate::saes::Saes<'static, crate::peripherals::$inst, Blocking>;
+type Hw = crate::saes::Saes<'static, Inst, Blocking>;
+#[cfg(all(not(cryp), not(feature = "embassy-crypto-saes"), any(aes_v1, aes_v2, aes_f7)))]
+type Hw = crate::aes::Aes<'static, Inst>;
+#[cfg(all(not(cryp), not(feature = "embassy-crypto-saes"), any(aes_v3a, aes_v3b)))]
+type Hw = crate::aes::Aes<'static, Inst, Blocking>;
 
-        static DRIVER: Mutex<CriticalSectionRawMutex, ResumablePeripheral<Hw>> =
-            Mutex::new(ResumablePeripheral::new_suspended(unsafe { crate::peripherals::$inst::steal() }));
-    };
-);
+static DRIVER: Mutex<CriticalSectionRawMutex, ResumablePeripheral<Hw>> =
+    Mutex::new(ResumablePeripheral::new_suspended(unsafe { Inst::steal() }));
 
 /// Takes the peripheral, which is clocked for as long as the guard's borrow lives.
 fn lock() -> MutexGuard<'static, CriticalSectionRawMutex, ResumablePeripheral<Hw>> {
