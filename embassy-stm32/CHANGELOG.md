@@ -252,7 +252,7 @@ Align to API guidelines:
 - change: stm32: the interrupt binding argument now comes after all peripheral arguments in `eth`, `usb`, `sdmmc`, `ltdc`, `ucpd`, `dac`, `dcmi`, `adf`, `mdf`, `spdifrx`, `i2s`, `sai`, `spi` and `tsc` constructors.
 
 Crypto:
-- feat: stm32/hash, stm32/aes, stm32/cryp: the `embassy-crypto` drivers are now registered per operation behind `embassy-crypto-<operation>` features (`embassy-crypto-sha256`, `embassy-crypto-aes128-gcm`, ...) instead of unconditionally.
+- feat: stm32/hash, stm32/aes, stm32/cryp: the `embassy-crypto` drivers are now registered per operation behind `embassy-crypto-<operation>` features (`embassy-crypto-sha256`, `embassy-crypto-aes128-gcm`, ...) instead of unconditionally. `embassy-crypto` is a dependency only when one of these features is enabled, and each feature enlarges only the `embassy-crypto` context of its own operation, where the hardware driver needs it, instead of all of them.
 - feat: stm32/aes: enable the driver on STM32U3 and STM32U5
 - feat: stm32/aes f423, l4, l4+: support 256-bit keys, GCM, GMAC and CCM.
 - feat: stm32/hash: enable the driver on STM32C5 and STM32H7P.
