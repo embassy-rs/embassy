@@ -285,9 +285,7 @@ USB:
 - fix: OTG_FS on STM32H7RS uses 6 endpoints and 320 FIFO words.
 - fix: OTG_HS on STM32U5 sets the PHY's disconnect and squelch thresholds to the values RM0456 recommends before enabling the PHY, as on WBA. Applies to both device and host mode.
 - fix: OTG_HS on STM32N6 no longer hangs the bus while bringing up the USB HS PHY: USBPHYC is now programmed with the OTG core clocked and the USBPHYC block out of reset, as in ST's own example.
-- feat: support double-buffered bulk endpoints on USB v1 (STM32F1, F3 and L1).
-- feat: support double-buffered bulk endpoints on USB v4 (STM32G0, C0, H5, U0, U3, U5 with the 32-bit packet memory); tested on an STM32G0B1.
-- feat: support double-buffered bulk endpoints on USB v3 (STM32F0, G4, L0, L4, L5 and WB with the 16-bit packet memory); tested on an STM32L552ZE.
+- feat: the `usb` driver (not OTG) supports double-buffered bulk endpoints, allocated with `EndpointConfig::buffers` of 2 or more.
 - fix: `ClearFeature(ENDPOINT_HALT)` on an endpoint that was not halted looped forever and hung the device; on a halted endpoint it left the halt set, and setting a halt while a transfer completed could disable the endpoint. Halt requests now apply only to bulk and interrupt endpoints.
 - fix: reset the data toggle to DATA0 when a halt is cleared and when `SET_CONFIGURATION` or `SET_INTERFACE` enables an endpoint (USB 2.0 §9.4.5, §9.1.1.5).
 - fix: the USB errata delay before reading a received packet now waits at least 800 ns, counted in CPU cycles, covers EP0 SETUP and control OUT data, and applies to every chip with the erratum: STM32C0, C5, G0, H5, U0, U3, U535/U545 (also G5 and WBA2, which have the same USB peripheral). On STM32H5 it could end after less than 800 ns with the `time` feature and busy-waited 800 µs on every packet without it.
