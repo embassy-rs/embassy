@@ -14,7 +14,7 @@ name = "blinky_ram"
 required-features = ["blinky-ram"]
 
 [dependencies]
-embassy-embedded-hal = { version = "0.6.0", path = "../../embassy-embedded-hal", features = ["defmt"] }
+embassy-embedded-hal = { version = "0.7.0", path = "../../embassy-embedded-hal", features = ["defmt"] }
 embassy-sync = { version = "0.9.0", path = "../../embassy-sync", features = ["defmt"] }
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["defmt"] }
 embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime"] }

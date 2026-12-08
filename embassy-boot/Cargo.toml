@@ -28,7 +28,7 @@ defmt = { version = "1.0.1", optional = true }
 document-features = "0.2.7"
 log = { version = "0.4", optional = true }
 embassy-crypto = { version = "0.1.0", path = "../embassy-crypto" }
-embassy-embedded-hal = { version = "0.6.0", path = "../embassy-embedded-hal" }
+embassy-embedded-hal = { version = "0.7.0", path = "../embassy-embedded-hal" }
 embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
 embedded-storage = "0.3.1"
 embedded-storage-async = { version = "0.4.1" }
