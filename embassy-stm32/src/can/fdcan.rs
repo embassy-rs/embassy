@@ -155,9 +155,9 @@ fn calc_ns_per_timer_tick(
         (TimestampSource::None, _) | (TimestampSource::FromTIM3, _) => 0,
         // Use timestamp from Rx FIFO to adjust timestamp reported to user
         (_, crate::can::fd::config::FrameTransmissionConfig::ClassicCanOnly) => {
-            let prescale: u64 = ({ info.regs.regs.nbtp().read().nbrp() } + 1) as u64
-                * ({ info.regs.regs.tscc().read().tcp() } + 1) as u64;
-            1_000_000_000_u64 / (freq.0 as u64 * prescale)
+            let prescale: u32 = ({ info.regs.regs.nbtp().read().nbrp() } as u32 + 1)
+                * ({ info.regs.regs.tscc().read().tcp() } as u32 + 1);
+            (1_000_000_000u32 / freq.0 / prescale) as u64
         }
         // For VBR this is too hard because the FDCAN timer switches clock rate you need to configure to use
         // timer3 instead which is too hard to do from this module.

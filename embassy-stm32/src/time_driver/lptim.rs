@@ -184,8 +184,14 @@ impl RtcDriver {
 
         r.cnt().write(|w| w.set_cnt(0));
 
-        let freq = timer_freq.0 as u64;
-        let div = if freq % TICK_HZ == 0 { freq / TICK_HZ } else { 0 };
+        debug_assert!(TICK_HZ <= u32::MAX as u64);
+
+        let freq = timer_freq.0;
+        let div = if freq % TICK_HZ as u32 == 0 {
+            freq / TICK_HZ as u32
+        } else {
+            0
+        };
         let psc = match div {
             128 => vals::Presc::Div128,
             64 => vals::Presc::Div64,

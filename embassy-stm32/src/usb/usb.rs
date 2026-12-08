@@ -33,6 +33,7 @@ use crate::pac::USBRAM;
 use crate::pac::usb::regs;
 use crate::pac::usb::vals::{EpType, Stat};
 use crate::rcc::RccPeripheral;
+use crate::wait::wait_for_us;
 use crate::{Peri, interrupt};
 
 /// Interrupt handler.
@@ -1373,14 +1374,9 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
         regs.cntr().modify(|w| w.set_lpmode(false));
         // Drive K-state while FSUSP is still set
         regs.cntr().modify(|w| w.set_resume(true));
-        #[cfg(feature = "time")]
-        embassy_time::Timer::after_millis(10).await;
-        #[cfg(not(feature = "time"))]
-        {
-            let freq = unsafe { crate::rcc::get_freqs() }.sys.to_hertz().unwrap().0 as u64;
-            let cycles = freq * 10 / 1_000;
-            cortex_m::asm::delay(cycles as u32);
-        }
+
+        wait_for_us(10_000).await;
+
         regs.cntr().modify(|w| w.set_resume(false));
         // Exit forced-suspend so the peripheral can handle the
         // host's resume response
