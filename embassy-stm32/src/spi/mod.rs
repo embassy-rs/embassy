@@ -4,20 +4,14 @@
 mod ringbuffered;
 #[cfg(all(any(spi_v4, spi_v5, spi_v6), any(gpdma, lpdma)))]
 pub mod triggered;
-#[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::pin::pin;
 use core::ptr;
 use core::sync::atomic::{Ordering, fence};
-#[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-use core::task::Poll;
 
 use embassy_embedded_hal::SetConfig;
 use embassy_futures::join::join;
 use embassy_futures::select::{Either, select};
-#[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-use embassy_sync::waitqueue::AtomicWaker;
 pub use embedded_hal_02::spi::{MODE_0, MODE_1, MODE_2, MODE_3, Mode, Phase, Polarity};
 pub use ringbuffered::RingBufferedSpiRx;
 
@@ -25,8 +19,6 @@ use crate::Peri;
 use crate::dma::{ChannelAndRequest, word};
 use crate::exti::{self, ExtiInput};
 use crate::gpio::{AfType, ExtiPin, Flex, OutputType, Pull, Speed};
-#[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode as PeriMode};
 use crate::pac::spi::{Spi as Regs, regs, vals};
 use crate::rcc::{PowerMode, WakeGuard};
@@ -1193,139 +1185,6 @@ impl<'d> Spi<'d, Async, Slave> {
             new_dma!(rx_dma, irq),
             config,
         )
-    }
-
-    /// Create an RX-only slave without DMA for `read_low_power`.
-    #[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-    pub fn new_rxonly_slave_low_power<T: Instance, #[cfg(afio)] A>(
-        peri: Peri<'d, T>,
-        sck: Peri<'d, if_afio!(impl SckPin<T, A>)>,
-        mosi: Peri<'d, if_afio!(impl MosiPin<T, A>)>,
-        config: Config,
-    ) -> Self {
-        Self::new_inner(
-            peri,
-            new_pin!(sck, config.sck_af()),
-            new_pin!(mosi, AfType::input(config.input_pull)),
-            None,
-            CsPinType::None,
-            None,
-            None,
-            config,
-        )
-    }
-
-    /// Wait for RX words while keeping the SPI clocked in Stop.
-    ///
-    /// Only one low-power reader can be active at a time; `T` must be this
-    /// driver's SPI instance. Actual wake-up needs a master to clock the bus.
-    #[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-    pub async fn read_low_power<T: InterruptInstance, W: Word>(
-        &mut self,
-        _irq: impl crate::interrupt::typelevel::Binding<T::Interrupt, LowPowerInterruptHandler<T>> + 'd,
-        buf: &mut [W],
-    ) -> Result<usize, Error> {
-        assert!(!buf.is_empty(), "read_low_power needs a non-empty buffer");
-        let mode = self.info.rcc.active_mode();
-        assert!(
-            mode != PowerMode::Sleep,
-            "this SPI instance can't work in Stop with its current kernel clock (use HSI)"
-        );
-        let _wake_guard = WakeGuard::new(mode);
-
-        self.set_word_size(W::CONFIG);
-        self.info.regs.cr1().modify(|w| w.set_spe(true));
-        flush_rx_fifo(self.info.regs);
-
-        let _guard = LowPowerGuard { info: self.info };
-
-        T::Interrupt::unpend();
-        unsafe { T::Interrupt::enable() };
-
-        poll_fn(|cx| {
-            RX_WAKER.register(cx.waker());
-            let sr = self.info.regs.sr().read();
-            if sr.rxp() || sr.ovr() {
-                return Poll::Ready(());
-            }
-            self.info.regs.ier().modify(|w| {
-                w.set_rxpie(true);
-                w.set_ovrie(true);
-            });
-            let sr = self.info.regs.sr().read();
-            if sr.rxp() || sr.ovr() {
-                Poll::Ready(())
-            } else {
-                Poll::Pending
-            }
-        })
-        .await;
-
-        if self.info.regs.sr().read().ovr() {
-            return Err(Error::Overrun);
-        }
-
-        let mut n = 0;
-        while n < buf.len() && self.info.regs.sr().read().rxp() {
-            buf[n] = unsafe { self.info.regs.rx_ptr::<W>().read_volatile() };
-            n += 1;
-        }
-        Ok(n)
-    }
-}
-
-#[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-static RX_WAKER: AtomicWaker = AtomicWaker::new();
-
-#[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-struct LowPowerGuard<'a> {
-    info: &'a Info,
-}
-
-#[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-impl Drop for LowPowerGuard<'_> {
-    fn drop(&mut self) {
-        self.info.regs.ier().modify(|w| {
-            w.set_rxpie(false);
-            w.set_ovrie(false);
-        });
-    }
-}
-
-/// SPI instance with an interrupt usable by [`Spi::read_low_power`].
-#[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-pub trait InterruptInstance: Instance {
-    /// The SPI interrupt.
-    type Interrupt: crate::interrupt::typelevel::Interrupt;
-}
-
-foreach_interrupt!(
-    ($inst:ident, spi, $block:ident, GLOBAL, $irq:ident) => {
-        #[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-        impl InterruptInstance for crate::peripherals::$inst {
-            type Interrupt = crate::interrupt::typelevel::$irq;
-        }
-    };
-);
-
-/// Interrupt handler for [`Spi::read_low_power`].
-#[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-pub struct LowPowerInterruptHandler<T: InterruptInstance> {
-    _marker: PhantomData<T>,
-}
-
-#[cfg(all(feature = "low-power", any(spi_v4, spi_v5, spi_v6)))]
-impl<T: InterruptInstance> crate::interrupt::typelevel::Handler<T::Interrupt> for LowPowerInterruptHandler<T> {
-    unsafe fn on_interrupt() {
-        let regs = T::regs();
-        let sr = regs.sr().read();
-        if sr.rxp() || sr.ovr() {
-            regs.ier().modify(|w| {
-                w.set_rxpie(false);
-                w.set_ovrie(false);
-            });
-            RX_WAKER.wake();
-        }
     }
 }
 
