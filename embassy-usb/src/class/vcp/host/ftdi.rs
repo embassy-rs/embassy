@@ -20,9 +20,8 @@ use embassy_usb_driver::host::{PipeError, SplitInfo, UsbHostAllocator, UsbPipe, 
 use embassy_usb_driver::{Direction as UsbDirection, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType};
 
 use crate::class::cdc_acm::{LineCoding, ParityType, StopBits};
-use crate::host::class::ClassMatch;
 use crate::host::control::SetupPacket;
-use crate::host::descriptor::{ClassCode, ConfigurationDescriptorChain, InterfaceDescriptor};
+use crate::host::descriptor::ConfigurationDescriptorChain;
 use crate::host::handler::EnumerationInfo;
 
 /// FTDI VID and common FTDI PIDs.
@@ -39,19 +38,6 @@ pub mod id {
     pub const PID_FT232H: u16 = 0x6014;
     /// FT-X series PID (FT200XD, FT201X, FT230X, FT231X, etc.).
     pub const PID_FTX: u16 = 0x6015;
-}
-
-/// Matcher for FTDI vendor-class interfaces.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct FtdiMatcher;
-
-impl ClassMatch for FtdiMatcher {
-    const NAME: &'static str = "FTDI";
-    const CODE: Option<ClassCode> = Some(ClassCode::new(0xFF, 0xFF, 0xFF));
-
-    fn matches(iface: &InterfaceDescriptor) -> bool {
-        iface.interface_class == 0xFF
-    }
 }
 
 // FTDI vendor request codes
@@ -768,19 +754,5 @@ mod tests {
         // Out of range baud rates
         assert!(calculate_baud_divisor(100, 0).is_err());
         assert!(calculate_baud_divisor(20_000_000, 0).is_err());
-    }
-
-    #[test]
-    fn test_matcher() {
-        let iface = InterfaceDescriptor {
-            interface_number: 0,
-            alternate_setting: 0,
-            num_endpoints: 2,
-            interface_class: 0xFF,
-            interface_subclass: 0xFF,
-            interface_protocol: 0xFF,
-            interface_name: 0,
-        };
-        assert!(FtdiMatcher::matches(&iface));
     }
 }
