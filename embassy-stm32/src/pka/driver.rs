@@ -38,14 +38,12 @@ use super::{EccPoint, EcdsaCurveParams, EcdsaPublicKey, EcdsaSignature, Error, P
 use crate::mode::Blocking;
 use crate::suspend::ResumablePeripheral;
 
-foreach_peripheral!(
-    (pka, $inst:ident) => {
-        type BlockingPka = Pka<'static, crate::peripherals::$inst, Blocking>;
+type BlockingPka = Pka<'static, crate::peripherals::PKA, Blocking>;
 
-        static DRIVER: Mutex<CriticalSectionRawMutex, ResumablePeripheral<BlockingPka>> =
-            Mutex::new(ResumablePeripheral::new_suspended(unsafe { crate::peripherals::$inst::steal() }));
-    };
-);
+static DRIVER: Mutex<CriticalSectionRawMutex, ResumablePeripheral<BlockingPka>> =
+    Mutex::new(ResumablePeripheral::new_suspended(unsafe {
+        crate::peripherals::PKA::steal()
+    }));
 
 /// Runs `f` with the engine enabled and initialized.
 fn with_pka<R>(f: impl FnOnce(&mut BlockingPka) -> R) -> R {

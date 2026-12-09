@@ -26,6 +26,7 @@ pub use hkdf::*;
 pub use poly1305::*;
 
 /// Fill `buf` with cryptographically secure random bytes.
+#[inline]
 pub fn rng_fill_bytes(buf: &mut [u8]) {
     driver::RngImpl::fill_bytes(buf)
 }

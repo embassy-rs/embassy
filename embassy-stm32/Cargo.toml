@@ -222,7 +222,7 @@ embassy-futures = { version = "0.1.2", path = "../embassy-futures" }
 embassy-hal-internal = { version = "0.5.0", path = "../embassy-hal-internal", features = ["cortex-m", "prio-bits-4"] }
 embassy-embedded-hal = { version = "0.6.0", path = "../embassy-embedded-hal", default-features = false }
 xarxa-driver = { version = "0.2.0", features = ["async"] }
-embassy-crypto = { version = "0.1.0", path = "../embassy-crypto", features = ["large-contexts"] }
+embassy-crypto = { version = "0.1.0", path = "../embassy-crypto", optional = true }
 crypto-bigint = { version = "0.7.5", default-features = false, optional = true }
 embassy-ptp-driver = { version = "0.1.0", path = "../embassy-ptp-driver", optional = true }
 embassy-usb-driver = { version = "0.3.0", path = "../embassy-usb-driver" }
@@ -263,11 +263,11 @@ aligned = "0.4.3"
 heapless = "0.9.3"
 
 # stm32-metapac = { version = "21" }
-stm32-metapac = { git = "https://github.com/embassy-rs/stm32-data-generated", tag = "stm32-data-04b67cd3cc78934b7bdf53f51db7400fe9655042" }
+stm32-metapac = { git = "https://github.com/embassy-rs/stm32-data-generated", tag = "stm32-data-572c97f3ff76f10d11eb2d7cd4f131f25ce7da75" }
 
 [build-dependencies]
 # stm32-metapac = { version = "21", default-features = false, features = ["metadata"]}
-stm32-metapac = { git = "https://github.com/embassy-rs/stm32-data-generated", tag = "stm32-data-04b67cd3cc78934b7bdf53f51db7400fe9655042", default-features = false, features = ["metadata"] }
+stm32-metapac = { git = "https://github.com/embassy-rs/stm32-data-generated", tag = "stm32-data-572c97f3ff76f10d11eb2d7cd4f131f25ce7da75", default-features = false, features = ["metadata"] }
 
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
@@ -296,7 +296,7 @@ defmt = [
     "embassy-time?/defmt",
     "embassy-usb-synopsys-otg/defmt",
     "sdio/defmt",
-    "embassy-crypto/defmt",
+    "embassy-crypto?/defmt",
 ]
 ## Implement `defmt::Format` for PAC types.
 pac-defmt = ["stm32-metapac/defmt"]
@@ -326,71 +326,70 @@ usb-host = ["embassy-usb-synopsys-otg/host"]
 
 ## Register the hardware driver for one `embassy-crypto` operation, served by
 ## the HASH, AES or CRYP peripheral. See the `embassy-crypto` documentation.
-## Nothing is registered for chips that lack the peripheral or the algorithm.
-embassy-crypto-md5 = []
-embassy-crypto-sha1 = []
-embassy-crypto-sha224 = []
-embassy-crypto-sha256 = []
-embassy-crypto-sha384 = []
-embassy-crypto-sha512 = []
-embassy-crypto-sha512-224 = []
-embassy-crypto-sha512-256 = []
-embassy-crypto-sha3-224 = []
-embassy-crypto-sha3-256 = []
-embassy-crypto-sha3-384 = []
-embassy-crypto-sha3-512 = []
-embassy-crypto-hmac-sha1 = []
-embassy-crypto-hmac-sha224 = []
-embassy-crypto-hmac-sha256 = []
-embassy-crypto-hmac-sha384 = []
-embassy-crypto-hmac-sha512 = []
-embassy-crypto-hmac-sha512-224 = []
-embassy-crypto-hmac-sha512-256 = []
-embassy-crypto-hmac-sha3-224 = []
-embassy-crypto-hmac-sha3-256 = []
-embassy-crypto-hmac-sha3-384 = []
-embassy-crypto-hmac-sha3-512 = []
-embassy-crypto-shake128 = []
-embassy-crypto-shake256 = []
-embassy-crypto-aes128-ecb = []
-embassy-crypto-aes128-cbc = []
-embassy-crypto-aes128-ctr = []
-embassy-crypto-aes128-gcm = []
-embassy-crypto-aes128-ccm = []
-embassy-crypto-aes128-cmac = []
-embassy-crypto-aes256-ecb = []
-embassy-crypto-aes256-cbc = []
-embassy-crypto-aes256-ctr = []
-embassy-crypto-aes256-gcm = []
-embassy-crypto-aes256-ccm = []
-embassy-crypto-aes256-cmac = []
+embassy-crypto-md5 = ["dep:embassy-crypto", "embassy-crypto/large-md5"]
+embassy-crypto-sha1 = ["dep:embassy-crypto", "embassy-crypto/large-sha1"]
+embassy-crypto-sha224 = ["dep:embassy-crypto", "embassy-crypto/large-sha224"]
+embassy-crypto-sha256 = ["dep:embassy-crypto", "embassy-crypto/large-sha256"]
+embassy-crypto-sha384 = ["dep:embassy-crypto", "embassy-crypto/large-sha384"]
+embassy-crypto-sha512 = ["dep:embassy-crypto", "embassy-crypto/large-sha512"]
+embassy-crypto-sha512-224 = ["dep:embassy-crypto", "embassy-crypto/large-sha512-224"]
+embassy-crypto-sha512-256 = ["dep:embassy-crypto", "embassy-crypto/large-sha512-256"]
+embassy-crypto-sha3-224 = ["dep:embassy-crypto", "embassy-crypto/large-sha3-224"]
+embassy-crypto-sha3-256 = ["dep:embassy-crypto", "embassy-crypto/large-sha3-256"]
+embassy-crypto-sha3-384 = ["dep:embassy-crypto", "embassy-crypto/large-sha3-384"]
+embassy-crypto-sha3-512 = ["dep:embassy-crypto", "embassy-crypto/large-sha3-512"]
+embassy-crypto-hmac-sha1 = ["dep:embassy-crypto", "embassy-crypto/large-hmac-sha1"]
+embassy-crypto-hmac-sha224 = ["dep:embassy-crypto", "embassy-crypto/large-hmac-sha224"]
+embassy-crypto-hmac-sha256 = ["dep:embassy-crypto", "embassy-crypto/large-hmac-sha256"]
+embassy-crypto-hmac-sha384 = ["dep:embassy-crypto", "embassy-crypto/large-hmac-sha384"]
+embassy-crypto-hmac-sha512 = ["dep:embassy-crypto", "embassy-crypto/large-hmac-sha512"]
+embassy-crypto-hmac-sha512-224 = ["dep:embassy-crypto", "embassy-crypto/large-hmac-sha512-224"]
+embassy-crypto-hmac-sha512-256 = ["dep:embassy-crypto", "embassy-crypto/large-hmac-sha512-256"]
+embassy-crypto-hmac-sha3-224 = ["dep:embassy-crypto", "embassy-crypto/large-hmac-sha3-224"]
+embassy-crypto-hmac-sha3-256 = ["dep:embassy-crypto", "embassy-crypto/large-hmac-sha3-256"]
+embassy-crypto-hmac-sha3-384 = ["dep:embassy-crypto", "embassy-crypto/large-hmac-sha3-384"]
+embassy-crypto-hmac-sha3-512 = ["dep:embassy-crypto"]
+embassy-crypto-shake128 = ["dep:embassy-crypto", "embassy-crypto/large-shake128"]
+embassy-crypto-shake256 = ["dep:embassy-crypto", "embassy-crypto/large-shake256"]
+embassy-crypto-aes128-ecb = ["dep:embassy-crypto"]
+embassy-crypto-aes128-cbc = ["dep:embassy-crypto"]
+embassy-crypto-aes128-ctr = ["dep:embassy-crypto"]
+embassy-crypto-aes128-gcm = ["dep:embassy-crypto"]
+embassy-crypto-aes128-ccm = ["dep:embassy-crypto"]
+embassy-crypto-aes128-cmac = ["dep:embassy-crypto"]
+embassy-crypto-aes256-ecb = ["dep:embassy-crypto"]
+embassy-crypto-aes256-cbc = ["dep:embassy-crypto"]
+embassy-crypto-aes256-ctr = ["dep:embassy-crypto"]
+embassy-crypto-aes256-gcm = ["dep:embassy-crypto"]
+embassy-crypto-aes256-ccm = ["dep:embassy-crypto"]
+embassy-crypto-aes256-cmac = ["dep:embassy-crypto"]
 ## Serve the `embassy-crypto-aes*` operations with the SAES peripheral instead of
 ## the AES one, on chips that have both. The SAES needs the RNG running: with
 ## `embassy-crypto-rng` the driver starts it, otherwise keep an
 ## [`Rng`](crate::rng::Rng) alive. See [`saes`](crate::saes).
-embassy-crypto-saes = []
+embassy-crypto-saes = ["dep:embassy-crypto"]
 ## Register the hardware driver for random numbers, served by the RNG. See the
 ## `embassy-crypto` documentation. The driver takes the peripheral over and keeps
 ## it running.
-embassy-crypto-rng = []
+embassy-crypto-rng = ["dep:embassy-crypto"]
 ## Register the hardware driver for P-256 arithmetic, served by the PKA. See the
 ## `embassy-crypto` documentation and [`pka`](crate::pka) for the RNG dependency.
-embassy-crypto-p256-arith = ["dep:crypto-bigint"]
+embassy-crypto-p256-arith = ["dep:embassy-crypto", "dep:crypto-bigint"]
 ## Register the hardware driver for P-256 ECDH, served by the PKA. See the
 ## `embassy-crypto` documentation and [`pka`](crate::pka) for the RNG dependency.
-embassy-crypto-p256-ecdh = ["dep:crypto-bigint"]
+embassy-crypto-p256-ecdh = ["dep:embassy-crypto", "dep:crypto-bigint"]
 ## Register the hardware driver for P-256 ECDSA, served by the PKA. See the
 ## `embassy-crypto` documentation and [`pka`](crate::pka) for the RNG dependency.
-embassy-crypto-p256-ecdsa = ["dep:crypto-bigint"]
+embassy-crypto-p256-ecdsa = ["dep:embassy-crypto", "dep:crypto-bigint"]
 ## Register the hardware driver for P-384 arithmetic, served by the PKA. See the
 ## `embassy-crypto` documentation and [`pka`](crate::pka) for the RNG dependency.
-embassy-crypto-p384-arith = ["dep:crypto-bigint"]
+embassy-crypto-p384-arith = ["dep:embassy-crypto", "dep:crypto-bigint"]
 ## Register the hardware driver for P-384 ECDH, served by the PKA. See the
 ## `embassy-crypto` documentation and [`pka`](crate::pka) for the RNG dependency.
-embassy-crypto-p384-ecdh = ["dep:crypto-bigint"]
+embassy-crypto-p384-ecdh = ["dep:embassy-crypto", "dep:crypto-bigint"]
 ## Register the hardware driver for P-384 ECDSA, served by the PKA. See the
 ## `embassy-crypto` documentation and [`pka`](crate::pka) for the RNG dependency.
-embassy-crypto-p384-ecdsa = ["dep:crypto-bigint"]
+embassy-crypto-p384-ecdsa = ["dep:embassy-crypto", "dep:crypto-bigint"]
 
 low-power = [ "time" ]
 low-power-defmt-flush = [ "defmt" ]
