@@ -10,9 +10,9 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::adc::{self, Adc, Conversion, TempSenseInstance};
-use embassy_mspm0::factoryregion::read_temp_calibration_constant;
-use embassy_mspm0::{bind_interrupts, peripherals};
+use embassy_msp::adc::{self, Adc, Conversion, TempSenseInstance};
+use embassy_msp::factoryregion::read_temp_calibration_constant;
+use embassy_msp::{bind_interrupts, peripherals};
 use embassy_time::Timer;
 use panic_probe as _;
 
@@ -31,7 +31,7 @@ const ADC_BIT_RESOLUTION: f32 = 4096.0; // 2^12
 async fn main(_spawner: Spawner) -> ! {
     info!("Hello world!");
 
-    let d = embassy_mspm0::init(Default::default());
+    let d = embassy_msp::init(Default::default());
 
     let mut adc = Adc::new_async(d.ADC0, Irqs, Default::default());
 

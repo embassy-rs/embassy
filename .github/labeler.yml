@@ -35,9 +35,9 @@ e-mcxa:
   - changed-files:
       - any-glob-to-any-file: "embassy-mcxa/**"
 
-e-mspm0:
+e-msp:
   - changed-files:
-      - any-glob-to-any-file: "embassy-mspm0/**"
+      - any-glob-to-any-file: "embassy-msp/**"
 
 e-net:
   - changed-files:
