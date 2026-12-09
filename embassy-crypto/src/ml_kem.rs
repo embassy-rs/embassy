@@ -49,16 +49,19 @@ impl EncapsulationKey {
     /// checked when used, and [`encapsulate`](Self::encapsulate) returns
     /// [`Error::InvalidKey`] for one that fails the modulus check of FIPS 203
     /// section 7.2.
+    #[inline]
     pub fn from_bytes(bytes: &[u8; Self::KEY_SIZE]) -> Self {
         Self(MlKem768EncapsulationKey(*bytes))
     }
 
     /// The key bytes.
+    #[inline]
     pub fn to_bytes(&self) -> [u8; Self::KEY_SIZE] {
         self.0.0
     }
 
     /// The key bytes.
+    #[inline]
     pub fn as_bytes(&self) -> &[u8; Self::KEY_SIZE] {
         &self.0.0
     }
@@ -66,6 +69,7 @@ impl EncapsulationKey {
     /// Encapsulate a fresh shared secret to this key.
     ///
     /// The randomness is drawn from [`driver::RngImpl`].
+    #[inline]
     pub fn encapsulate(&self) -> Result<(Ciphertext, SharedSecret), Error> {
         let mut m = [0u8; 32];
         RngImpl::fill_bytes(&mut m);
@@ -77,6 +81,7 @@ impl EncapsulationKey {
     /// `m` must be 32 fresh uniform bytes: reusing it for two encapsulations
     /// to the same key breaks the scheme. This is the entry point of
     /// known-answer tests and of callers that keep their own DRBG.
+    #[inline]
     pub fn encapsulate_deterministic(&self, m: &[u8; 32]) -> Result<(Ciphertext, SharedSecret), Error> {
         let (ct, ss) = driver::MlKem768Impl::encapsulate(&self.0, m)?;
         Ok((Ciphertext(ct), SharedSecret(ss)))
@@ -97,6 +102,7 @@ impl DecapsulationKey {
     pub const SEED_SIZE: usize = 64;
 
     /// Generate a fresh key pair from [`driver::RngImpl`].
+    #[inline]
     pub fn generate() -> Result<Self, Error> {
         let mut seed = [0u8; Self::SEED_SIZE];
         RngImpl::fill_bytes(&mut seed);
@@ -108,6 +114,7 @@ impl DecapsulationKey {
     /// Every seed gives a valid key pair. Use [`generate`](Self::generate)
     /// unless there is a reason to pick the seed: a known-answer test, or a
     /// DRBG the caller keeps itself.
+    #[inline]
     pub fn from_seed(seed: &[u8; Self::SEED_SIZE]) -> Result<Self, Error> {
         let (d, z) = seed.split_at(32);
         let d: &[u8; 32] = d.try_into().map_err(|_| Error::InvalidInput)?;
@@ -121,11 +128,13 @@ impl DecapsulationKey {
     /// Every 2400-byte string parses: [`decapsulate`](Self::decapsulate)
     /// returns [`Error::InvalidKey`] for a key that fails the checks of FIPS
     /// 203 section 7.3.
+    #[inline]
     pub fn from_bytes(bytes: &[u8; Self::KEY_SIZE]) -> Self {
         Self(MlKem768DecapsulationKey(*bytes))
     }
 
     /// The key bytes.
+    #[inline]
     pub fn to_bytes(&self) -> [u8; Self::KEY_SIZE] {
         self.0.0
     }
@@ -134,6 +143,7 @@ impl DecapsulationKey {
     ///
     /// `dk` is `dk_PKE ‖ ek ‖ H(ek) ‖ Z` (`ML-KEM.KeyGen_internal`), so `ek`
     /// sits right after the `DK_PKE_SIZE` bytes of `dk_PKE`.
+    #[inline]
     pub fn encapsulation_key(&self) -> EncapsulationKey {
         let mut ek = [0u8; EncapsulationKey::KEY_SIZE];
         ek.copy_from_slice(&self.0.0[DK_PKE_SIZE..DK_PKE_SIZE + EncapsulationKey::KEY_SIZE]);
@@ -146,18 +156,21 @@ impl DecapsulationKey {
     /// this key yields the implicit rejection secret instead of failing. The
     /// only error is a decapsulation key that fails the checks of FIPS 203
     /// section 7.3, reported as [`Error::InvalidKey`].
+    #[inline]
     pub fn decapsulate(&self, ct: &Ciphertext) -> Result<SharedSecret, Error> {
         Ok(SharedSecret(driver::MlKem768Impl::decapsulate(&self.0, &ct.0)?))
     }
 }
 
 impl Drop for DecapsulationKey {
+    #[inline]
     fn drop(&mut self) {
         ct::zeroize(&mut self.0.0);
     }
 }
 
 impl core::fmt::Debug for DecapsulationKey {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("DecapsulationKey(..)")
     }
@@ -175,16 +188,19 @@ impl Ciphertext {
     /// Load a ciphertext. Every 1088-byte string is a ciphertext; one that was
     /// not produced by [`encapsulate`](EncapsulationKey::encapsulate) with the
     /// same key still decapsulates, to the implicit rejection secret.
+    #[inline]
     pub fn from_bytes(bytes: &[u8; Self::CIPHERTEXT_SIZE]) -> Self {
         Self(MlKem768Ciphertext(*bytes))
     }
 
     /// The ciphertext bytes.
+    #[inline]
     pub fn to_bytes(&self) -> [u8; Self::CIPHERTEXT_SIZE] {
         self.0.0
     }
 
     /// The ciphertext bytes.
+    #[inline]
     pub fn as_bytes(&self) -> &[u8; Self::CIPHERTEXT_SIZE] {
         &self.0.0
     }
@@ -200,18 +216,21 @@ impl SharedSecret {
     pub const SECRET_SIZE: usize = 32;
 
     /// The raw shared secret.
+    #[inline]
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
 }
 
 impl Drop for SharedSecret {
+    #[inline]
     fn drop(&mut self) {
         ct::zeroize(&mut self.0);
     }
 }
 
 impl core::fmt::Debug for SharedSecret {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.write_str("SharedSecret(..)")
     }

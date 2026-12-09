@@ -1271,8 +1271,9 @@ impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
 ))]
 mod driver {
     //! `embassy-crypto` drivers served by the HASH peripheral, one per
-    //! `embassy-crypto-*` feature. Nothing is registered for algorithms the
-    //! peripheral revision does not implement.
+    //! `embassy-crypto-*` feature. Features for algorithms the peripheral
+    //! revision does not implement are compile errors
+    //! (`require_crypto_feature!` in `lib.rs`).
 
     #![allow(unused_imports, dead_code)]
 

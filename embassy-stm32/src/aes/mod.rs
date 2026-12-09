@@ -6,8 +6,8 @@
 //! - **`aes_v1`** (STM32L0, L1, L4, F423) — blocking driver, plus an
 //!   interrupt-driven async API where the engine has its own interrupt (L4).
 //!   This revision only does ECB, CBC and CTR with 128-bit keys.
-//! - **`aes_v2`** (STM32G0, G4, L5, U0, WL) — blocking driver, plus an
-//!   interrupt-driven async API where the engine has its own interrupt (L5, WL).
+//! - **`aes_v2`** (STM32G0, G4, L5, U0, WB, WL) — blocking driver, plus an
+//!   interrupt-driven async API where the engine has its own interrupt (L5, WB, WL).
 //!   Elsewhere the engine shares its interrupt line with another peripheral
 //!   (e.g. RNG) or has no dedicated line at all, so only the blocking API
 //!   is offered.

@@ -22,6 +22,7 @@ pub enum Error {
 }
 
 impl Display for Error {
+    #[inline]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unsupported => "Unsupported",
@@ -54,6 +55,7 @@ pub struct InOutBuf<'inp, 'out, T> {
 }
 
 impl<'a, T> From<&'a mut [T]> for InOutBuf<'a, 'a, T> {
+    #[inline]
     fn from(buf: &'a mut [T]) -> Self {
         let p = buf.as_mut_ptr();
         Self {
@@ -67,6 +69,7 @@ impl<'a, T> From<&'a mut [T]> for InOutBuf<'a, 'a, T> {
 
 impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     /// Create an in/out buffer from separate input and output slices of equal length.
+    #[inline]
     pub fn new(in_buf: &'inp [T], out_buf: &'out mut [T]) -> Result<Self, NotEqualError> {
         if in_buf.len() != out_buf.len() {
             return Err(NotEqualError);
@@ -87,6 +90,7 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     /// `in_ptr` must be valid for reads and `out_ptr` for writes of `len`
     /// elements for the respective lifetimes. They may be equal; otherwise the
     /// regions must not overlap.
+    #[inline]
     pub unsafe fn from_raw(in_ptr: *const T, out_ptr: *mut T, len: usize) -> Self {
         Self {
             in_ptr,
@@ -97,16 +101,19 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     }
 
     /// The input side.
+    #[inline]
     pub fn get_in(&self) -> &[T] {
         unsafe { core::slice::from_raw_parts(self.in_ptr, self.len) }
     }
 
     /// The output side.
+    #[inline]
     pub fn get_out(&mut self) -> &mut [T] {
         unsafe { core::slice::from_raw_parts_mut(self.out_ptr, self.len) }
     }
 
     /// Whether the input and output are the same buffer.
+    #[inline]
     pub fn is_in_place(&self) -> bool {
         core::ptr::eq(self.in_ptr, self.out_ptr)
     }
@@ -120,6 +127,7 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     /// # Safety
     ///
     /// The caller must not use both slices when [`is_in_place`](Self::is_in_place).
+    #[inline]
     pub unsafe fn split(self) -> (&'inp [T], &'out mut [T]) {
         unsafe {
             (
@@ -132,6 +140,7 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     /// Return the output slice, after copying the input into it when they differ.
     ///
     /// The natural entry point for drivers that only operate in place.
+    #[inline]
     pub fn into_out_with_copied_in(self) -> &'out mut [T]
     where
         T: Copy,
@@ -143,6 +152,7 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     }
 
     /// Reborrow a sub-range of the buffer.
+    #[inline]
     pub fn reborrow_range(&mut self, start: usize, end: usize) -> InOutBuf<'_, '_, T> {
         assert!(start <= end && end <= self.len);
         InOutBuf {
@@ -154,16 +164,19 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     }
 
     /// Consume the buffer and return the raw pointers.
+    #[inline]
     pub fn into_raw(self) -> (*const T, *mut T) {
         (self.in_ptr, self.out_ptr)
     }
 
     /// Length of the buffer.
+    #[inline]
     pub fn len(&self) -> usize {
         self.len
     }
 
     /// Whether the buffer is empty.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }

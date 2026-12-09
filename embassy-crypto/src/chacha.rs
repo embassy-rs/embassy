@@ -8,6 +8,7 @@
 use crate::Error;
 use crate::driver::{self, InOutBuf};
 
+#[inline]
 fn inout<'i, 'o>(input: &'i [u8], output: &'o mut [u8]) -> Result<InOutBuf<'i, 'o, u8>, Error> {
     InOutBuf::new(input, output).map_err(|_| Error::InvalidInput)
 }
@@ -33,11 +34,13 @@ macro_rules! impl_stream {
             pub const NONCE_SIZE: usize = 12;
 
             /// Initialize with `key` and `nonce`, starting at block counter 0.
+            #[inline]
             pub fn new(key: &[u8; 32], nonce: &[u8; 12]) -> Self {
                 Self::with_counter(key, nonce, 0)
             }
 
             /// Initialize with `key` and `nonce`, starting at block `counter`.
+            #[inline]
             pub fn with_counter(key: &[u8; 32], nonce: &[u8; 12], counter: u32) -> Self {
                 Self {
                     ctx: driver::$drv::init(key, nonce, counter),
@@ -45,11 +48,13 @@ macro_rules! impl_stream {
             }
 
             /// XOR the keystream into `buf`.
+            #[inline]
             pub fn apply_keystream(&mut self, buf: &mut [u8]) {
                 driver::$drv::apply_keystream(&mut self.ctx, buf.into());
             }
 
             /// XOR the keystream with `input`, writing the result to `output`.
+            #[inline]
             pub fn apply_keystream_to(&mut self, input: &[u8], output: &mut [u8]) -> Result<(), Error> {
                 driver::$drv::apply_keystream(&mut self.ctx, inout(input, output)?);
                 Ok(())
@@ -57,6 +62,7 @@ macro_rules! impl_stream {
         }
 
         impl core::fmt::Debug for $name {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.debug_struct(stringify!($name)).finish_non_exhaustive()
             }
@@ -86,6 +92,7 @@ macro_rules! impl_aead {
             pub const TAG_SIZE: usize = 16;
 
             /// Initialize with `key`.
+            #[inline]
             pub fn new(key: &[u8; 32]) -> Self {
                 Self {
                     ctx: driver::$drv::init(key),
@@ -93,6 +100,7 @@ macro_rules! impl_aead {
             }
 
             /// Encrypt `buf` in place, authenticating it and `aad`, and return the tag.
+            #[inline]
             pub fn encrypt(&self, nonce: &[u8; 12], aad: &[u8], buf: &mut [u8]) -> Result<[u8; 16], Error> {
                 let mut tag = [0u8; 16];
                 driver::$drv::encrypt(&self.ctx, nonce, aad, buf.into(), &mut tag)?;
@@ -100,6 +108,7 @@ macro_rules! impl_aead {
             }
 
             /// Encrypt `input` to `output`, authenticating it and `aad`, and return the tag.
+            #[inline]
             pub fn encrypt_to(
                 &self,
                 nonce: &[u8; 12],
@@ -115,6 +124,7 @@ macro_rules! impl_aead {
             /// Verify `tag` over `buf` and `aad`, then decrypt `buf` in place.
             ///
             /// On [`Error::InvalidSignature`] the contents of `buf` are unspecified.
+            #[inline]
             pub fn decrypt(&self, nonce: &[u8; 12], aad: &[u8], buf: &mut [u8], tag: &[u8; 16]) -> Result<(), Error> {
                 driver::$drv::decrypt(&self.ctx, nonce, aad, buf.into(), tag)
             }
@@ -122,6 +132,7 @@ macro_rules! impl_aead {
             /// Verify `tag` over `input` and `aad`, then decrypt `input` to `output`.
             ///
             /// On [`Error::InvalidSignature`] the contents of `output` are unspecified.
+            #[inline]
             pub fn decrypt_to(
                 &self,
                 nonce: &[u8; 12],
@@ -135,6 +146,7 @@ macro_rules! impl_aead {
         }
 
         impl core::fmt::Debug for $name {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.debug_struct(stringify!($name)).finish_non_exhaustive()
             }
@@ -217,11 +229,13 @@ impl ChaCha20Djb {
     pub const NONCE_SIZE: usize = 8;
 
     /// Initialize with `key` and `nonce`, starting at block counter 0.
+    #[inline]
     pub fn new(key: &[u8; 32], nonce: &[u8; 8]) -> Self {
         Self::with_counter(key, nonce, 0)
     }
 
     /// Initialize with `key` and `nonce`, starting at block `counter`.
+    #[inline]
     pub fn with_counter(key: &[u8; 32], nonce: &[u8; 8], counter: u64) -> Self {
         Self {
             ctx: driver::ChaCha20DjbImpl::init(key, nonce, counter),
@@ -229,11 +243,13 @@ impl ChaCha20Djb {
     }
 
     /// XOR the keystream into `buf`.
+    #[inline]
     pub fn apply_keystream(&mut self, buf: &mut [u8]) {
         driver::ChaCha20DjbImpl::apply_keystream(&mut self.ctx, buf.into());
     }
 
     /// XOR the keystream with `input`, writing the result to `output`.
+    #[inline]
     pub fn apply_keystream_to(&mut self, input: &[u8], output: &mut [u8]) -> Result<(), Error> {
         driver::ChaCha20DjbImpl::apply_keystream(&mut self.ctx, inout(input, output)?);
         Ok(())
@@ -241,6 +257,7 @@ impl ChaCha20Djb {
 }
 
 impl core::fmt::Debug for ChaCha20Djb {
+    #[inline]
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("ChaCha20Djb").finish_non_exhaustive()
     }

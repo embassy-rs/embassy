@@ -727,11 +727,7 @@ pub(crate) mod driver {
     use super::{MAX_RESET_RETRIES, Rng};
     use crate::mode::Blocking;
 
-    foreach_peripheral!(
-        (rng, $inst:ident) => {
-            type Instance = crate::peripherals::$inst;
-        };
-    );
+    type Instance = crate::peripherals::RNG;
 
     static DRIVER: Mutex<CriticalSectionRawMutex, Option<Rng<'static, Blocking>>> = Mutex::new(None);
 

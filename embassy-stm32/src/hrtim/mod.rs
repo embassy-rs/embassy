@@ -4,22 +4,18 @@ use embassy_hal_internal::PeripheralType;
 
 mod bridge_converter;
 mod fullbridge;
-mod hrtim;
-pub mod low_level;
+pub mod hrtim;
 mod resonant_converter;
-#[cfg(feature = "stm32-hrtim")]
-/// provides an adapter for the stm32-hrtim crate
-pub mod stm32_hrtim;
-mod timer_unit;
+pub mod timing_unit;
 
 use core::marker::PhantomData;
 
 pub use bridge_converter::BridgeConverter;
 use embassy_hal_internal::Peri;
 pub use fullbridge::FullBridgeConverter;
-pub use hrtim::Hrtim;
+pub use hrtim::{Config, Hrtim};
 pub use resonant_converter::ResonantConverter;
-pub use timer_unit::{Config, TimingUnit};
+pub use timing_unit::TimingUnit;
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::rcc::RccPeripheral;
@@ -84,7 +80,7 @@ pub enum Output {
 ///
 /// A timer output can listen to one or several of these
 #[derive(Clone, Copy)]
-pub enum TriggerSource {
+pub enum CrossbarTriggerSource {
     /// Period event
     Period,
     /// Compare match 1
@@ -95,6 +91,42 @@ pub enum TriggerSource {
     Cmp3,
     /// Compare match 4
     Cmp4,
+    /// Mater timing unit period event
+    MasterPeriod,
+    /// Mater timing unit compare match 1
+    MasterCmp1,
+    /// Mater timing unit compare match 2
+    MasterCmp2,
+    /// Mater timing unit compare match 3
+    MasterCmp3,
+    /// Mater timing unit compare match 4
+    MasterCmp4,
+    // TODO: Add all the outer trigger sources
+}
+
+/// Timer counter trigger source
+///
+/// A timer output can listen to one or several of these
+#[derive(Clone, Copy)]
+pub enum CounterTriggerSource {
+    /// Compare match 1
+    Cmp1,
+    /// Compare match 2
+    Cmp2,
+    /// Compare match 3
+    Cmp3,
+    /// Compare match 4
+    Cmp4,
+    /// Mater timing unit period event
+    MasterPeriod,
+    /// Mater timing unit compare match 1
+    MasterCmp1,
+    /// Mater timing unit compare match 2
+    MasterCmp2,
+    /// Mater timing unit compare match 3
+    MasterCmp3,
+    /// Mater timing unit compare match 4
+    MasterCmp4,
     // TODO: Add all the outer trigger sources
 }
 
@@ -125,12 +157,6 @@ pub enum TimF {}
 pub struct SubTimer<'d, H, T> {
     _p: PhantomData<&'d (H, T)>,
 }
-
-/// Common token
-///
-/// Needed when starting/stopping timers etc
-#[non_exhaustive]
-pub struct Common;
 
 /// Timer unit trait.
 #[allow(private_bounds)]
@@ -273,15 +299,6 @@ fn connect(mut pin: Flex, pin_config: PwmPinConfig, af_num: u8) -> Flex {
     pin
 }
 
-/// Wrapper a pin that can be used as output to one of the HRTIM timer instances
-pub struct Pin<P> {
-    /// The speed setting of the pin
-    pub speed: Speed,
-
-    /// The pin
-    pub pin: P,
-}
-
 pin_trait!(Out1Pin, Instance, TimingUnitInstance, @A);
 pin_trait!(Out2Pin, Instance, TimingUnitInstance, @A);
 
@@ -409,8 +426,7 @@ impl Prescaler {
             Prescaler::Div128,
         ]
         .iter()
-        .skip_while(|psc| **psc as u32 <= val)
-        .next()
+        .find(|psc| **psc as u32 >= val)
         .unwrap()
     }
 
@@ -418,8 +434,7 @@ impl Prescaler {
     pub fn compute_min_low_res(val: u32) -> Self {
         *[Prescaler::Div32, Prescaler::Div64, Prescaler::Div128]
             .iter()
-            .skip_while(|psc| **psc as u32 <= val)
-            .next()
+            .find(|psc| **psc as u32 >= val)
             .unwrap()
     }
 }

@@ -1,0 +1,40 @@
+[package]
+edition = "2024"
+name = "embassy-msp-tests"
+version = "0.1.0"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[features]
+mspm0g3507 = [ "embassy-msp/mspm0g3507pm" ]
+mspm0g3519 = [ "embassy-msp/mspm0g3519pz" ]
+
+[dependencies]
+teleprobe-meta = "1.1"
+
+embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = [ "platform-cortex-m", "executor-thread", "executor-interrupt", "defmt" ] }
+embassy-msp = { version = "0.1.0", path = "../../embassy-msp", features = [ "rt", "defmt", "unstable-pac", "time-driver-any" ]  }
+
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
+
+cortex-m = { version = "0.7.6", features = [ "critical-section-single-core" ]}
+cortex-m-rt = "0.7.0"
+embedded-io = { version = "0.7.1", features = ["defmt"] }
+embedded-io-async = { version = "0.7.0", features = ["defmt"] }
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
+
+[profile.dev]
+debug = 2
+debug-assertions = true
+opt-level = 's'
+overflow-checks = true
+
+[profile.release]
+debug = 2
+opt-level = "s"
+
+[package.metadata.embassy]
+build = [
+  { target = "thumbv6m-none-eabi", features = ["mspm0g3507"], artifact-dir = "out/tests/mspm0g3507" }
+]

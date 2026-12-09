@@ -309,7 +309,7 @@ impl<'d, T: GeneralInstance4Channel> InputCapture<'d, T> {
         dma: Peri<'_, D>,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>,
         channel: M,
-        buf: &mut [u16],
+        buf: &mut [T::Word],
     ) where
         M: TimerChannel,
     {
@@ -333,7 +333,7 @@ impl<'d, T: GeneralInstance4Channel> InputCapture<'d, T> {
             dma_channel
                 .read(
                     req,
-                    self.inner.regs_gp16().ccr(M::CHANNEL.index()).as_ptr() as *mut u16,
+                    self.inner.regs_gp16().ccr(M::CHANNEL.index()).as_ptr() as *mut T::Word,
                     buf,
                     dma::TransferOptions::default(),
                 )
