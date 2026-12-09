@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use super::{Instance, Prescaler};
 use crate::gpio::Flex;
-use crate::hrtim::hrtim::{Common, FAULT_COUNT};
+use crate::hrtim::hrtim::{Common, Faults};
 use crate::hrtim::{
     CompareRegister, CounterTriggerSource, CrossbarTriggerSource, FaultPolarity, HrPin1, HrPin2, Output, SubTimer,
     TimerId, TimingUnitInstance,
@@ -60,7 +60,7 @@ pub struct Config {
     /// Fault to listen to
     ///
     /// This corresponds to the faults configured in [super::hrtim::Config::fault_configs]
-    pub faults_enabled: [bool; FAULT_COUNT],
+    pub faults_enabled: Faults,
     /// Lock fault configuration for this timing unit
     pub fault_lock: bool,
 
@@ -82,7 +82,7 @@ impl Default for Config {
             idle_polarity_out2: OutputPolarity::ActiveHigh,
             fault_polarity_out1: FaultPolarity::NoAction,
             fault_polarity_out2: FaultPolarity::NoAction,
-            faults_enabled: [false; _],
+            faults_enabled: Faults::empty(),
             fault_lock: true,
             deadtime: None,
         }
@@ -174,10 +174,12 @@ pub enum OutputState {
     Run,
 }
 
+/// Deadtime configuration
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct DeadtimeConfig {
     // TODO: Do falling, rising and signs etc
+    /// Period ticks worth of deadtime
     pub ticks: u16,
 }
 
@@ -216,8 +218,8 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
         });
 
         H::regs().tim(T::INDEX as _).flt().modify(|w| {
-            for (n, f) in config.faults_enabled.into_iter().enumerate() {
-                w.set_flten(n, f);
+            for (n, en) in config.faults_enabled.numeric_faults() {
+                w.set_flten(n, en);
             }
             w.set_fltlck(config.fault_lock);
         });
@@ -306,7 +308,7 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
         //#[cfg(not(stm32f334))]
         let timer_f = H::frequency().0;
 
-        let psc_min = (timer_f / f) / (u16::MAX as u32 / 32);
+        let psc_min = (timer_f / f).div_ceil(u16::MAX as u32 / 32);
         let psc = compute_min_prescaler::<H>(psc_min);
 
         let timer_f = 32 * u64::from(timer_f / psc as u32);
@@ -316,7 +318,7 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
         self.set_period(per);
     }
 
-    /// Set the dead time as a proportion of max_duty
+    /// Set the dead time in unit of timer ticks for both edges
     pub fn set_dead_time(&mut self, dead_time: u16) {
         let regs = H::regs();
 
@@ -324,10 +326,11 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
 
         // The dead-time base clock runs 4 times slower than the hrtim base clock
         // u9::MAX = 511
-        let psc_min = (tim_psc as u32 * dead_time as u32) / (4 * 511);
+        let psc_min = (tim_psc as u32 * dead_time as u32).div_ceil(4 * 511);
         let psc = compute_min_prescaler::<H>(psc_min);
 
-        let dt_val = (psc as u32 * dead_time as u32) / (4 * tim_psc as u32);
+        let dt_val = (tim_psc as u32 * dead_time as u32) / (4 * psc as u32);
+        let dt_val = dt_val.min(511);
 
         regs.tim(self.index()).dt().modify(|w| {
             w.set_dtprsc(psc.into());
@@ -406,7 +409,9 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
 
     /// Start timer
     ///
-    /// NOTE: prescaler can not be changes once the timer has been started
+    /// NOTE: prescaler can not be changes once the timer has been started.
+    ///
+    /// Use [Common::start_timers] to start multiple timers
     pub fn start(&mut self, _common: &mut Common<'d, H>) {
         H::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
     }
@@ -506,7 +511,7 @@ pub trait AdvancedChannelMaster<H: Instance>: SealedAdvancedChannelMaster<H> {
         //#[cfg(not(stm32f334))]
         let timer_f = H::frequency().0;
 
-        let psc_min = (timer_f / f) / (u16::MAX as u32 / 32);
+        let psc_min = (timer_f / f).div_ceil(u16::MAX as u32 / 32);
         let psc = compute_min_prescaler::<H>(psc_min);
 
         let timer_f = 32 * u64::from(timer_f / psc as u32);
