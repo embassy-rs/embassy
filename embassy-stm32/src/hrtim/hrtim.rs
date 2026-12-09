@@ -579,4 +579,15 @@ impl<'d, H: Instance> Common<'d, H> {
             }
         });
     }
+
+    /// Stop multiple timers at the exact same time
+    pub fn stop_timers(&mut self, timers: TimerIds) {
+        H::regs().mcr().modify(|w| {
+            for n in 0..TIMER_COUNT {
+                if timers.contains(TimerIds::from_idx(n)) {
+                    w.set_tcen(n, false);
+                }
+            }
+        });
+    }
 }

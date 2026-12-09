@@ -416,6 +416,13 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
         H::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
     }
 
+    /// Stop timer
+    ///
+    /// Use [Common::stop_timers] to stop multiple timers
+    pub fn stop(&mut self, _common: &mut Common<'d, H>) {
+        H::regs().mcr().modify(|w| w.set_tcen(self.index(), false));
+    }
+
     /// Enable output
     ///
     /// Clears any faults status if the underlaying fault is no longer active
