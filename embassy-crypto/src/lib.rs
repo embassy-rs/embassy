@@ -10,7 +10,6 @@ mod ct;
 mod ec;
 mod hash;
 mod hkdf;
-mod poly1305;
 
 pub mod ed25519;
 pub mod ml_kem;
@@ -23,7 +22,6 @@ pub use chacha::*;
 pub use driver::Error;
 pub use hash::*;
 pub use hkdf::*;
-pub use poly1305::*;
 
 /// Fill `buf` with cryptographically secure random bytes.
 #[inline]
