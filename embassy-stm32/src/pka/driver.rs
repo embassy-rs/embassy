@@ -53,7 +53,7 @@ fn with_pka<R>(f: impl FnOnce(&mut BlockingPka) -> R) -> R {
     let mut pka = driver.borrow();
     #[cfg(any(pka_v1a, pka_c5))]
     assert!(
-        !pka.is_limited(),
+        pka.is_limited() != Ok(true),
         "the PKA of this chip only verifies ECDSA signatures (limited mode)"
     );
     f(&mut pka)

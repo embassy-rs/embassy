@@ -372,6 +372,7 @@ PKA:
 - feat: stm32/pka: add `EcdsaCurveParams::nist_p384()`
 - feat: stm32/pka: add `Pka::is_limited()`, reporting a PKA that only verifies ECDSA signatures
 - feat: stm32/pka: enable the driver on STM32U3 and STM32U5
+- change: stm32/pka: the engine is only enabled during an operation, so an idle `Pka` no longer keeps the chip out of Stop 2. The RNG must be running during operations, not only when the driver is created.
 - fix: stm32/pka: `point_check` writes the Montgomery parameter the operation needs, and no longer reports points off the curve as on it
 
 CRYP:
