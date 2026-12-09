@@ -376,8 +376,6 @@ pub mod opamp;
 pub mod ospi;
 #[cfg(pka)]
 pub mod pka;
-#[cfg(pssi)]
-pub mod pssi;
 #[cfg(quadspi)]
 pub mod qspi;
 #[cfg(ramcfg_wba)]
