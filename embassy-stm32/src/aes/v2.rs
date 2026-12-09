@@ -151,23 +151,6 @@ where
     }
 }
 
-impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Aes<'d, T> {
-    type InternalState = Peri<'d, T>;
-
-    fn resume(state: Self::InternalState) -> Self {
-        // Re-enable the clock without resetting and without taking a Stop blocker:
-        // the operation context holds its own guard while work is in flight.
-        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
-
-        Self { _peripheral: state }
-    }
-
-    fn suspend(self) -> Self::InternalState {
-        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
-        unsafe { self._peripheral.clone_unchecked() }
-    }
-}
-
 /// Interrupt handler for the async AES API.
 ///
 /// Bind this to the instance's interrupt with `bind_interrupts!` before calling

@@ -23,7 +23,6 @@ use crate::mode::{Blocking, Mode};
 use crate::peripherals::HASH;
 #[cfg(any(hash_v2, hash_v3, hash_v4))]
 use crate::rcc::{PowerMode, WakeGuard};
-use crate::suspend::SealedSuspendablePeripheral;
 use crate::{Peri, interrupt, pac, peripherals, rcc};
 
 static HASH_WAKER: AtomicWaker = AtomicWaker::new();
@@ -462,6 +461,11 @@ impl<'d, T: Instance> Hash<'d, T, Blocking> {
         peripheral: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
+        Self::new_inner(peripheral)
+    }
+
+    /// Like `new_blocking`, without the interrupt binding: the blocking API doesn't use it.
+    pub(crate) fn new_inner(peripheral: Peri<'d, T>) -> Self {
         critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<HASH>(cs));
 
         Self {
@@ -1166,28 +1170,6 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
     }
 }
 
-impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
-    type InternalState = ();
-
-    fn resume(_state: Self::InternalState) -> Self {
-        // Re-enable the clock without resetting and without taking a Stop blocker:
-        // the operation context holds its own guard while work is in flight.
-        critical_section::with(rcc::enable_with_cs_no_refcount::<HASH>);
-
-        Self {
-            _peripheral: unsafe { core::mem::transmute(()) },
-            _marker: PhantomData,
-            #[cfg(any(hash_v2, hash_v3, hash_v4))]
-            dma: (),
-        }
-    }
-
-    fn suspend(self) -> Self::InternalState {
-        // `self` is dropped at the end of this function; its `Drop` impl gates the
-        // peripheral clock.
-    }
-}
-
 #[cfg(any(
     feature = "embassy-crypto-md5",
     feature = "embassy-crypto-sha1",
@@ -1225,7 +1207,7 @@ mod driver {
 
     use embassy_crypto::driver;
     use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, PanicRawMutex};
-    use embassy_sync::mutex::Mutex;
+    use embassy_sync::mutex::{MappedMutexGuard, Mutex, MutexGuard};
 
     #[cfg(any(hash_v1, hash_v2, hash_v4))]
     use crate::hash::Md5;
@@ -1236,10 +1218,15 @@ mod driver {
     use crate::hash::{Sha384, Sha512, Sha512_224, Sha512_256};
     use crate::mode::Blocking;
     use crate::peripherals::HASH;
-    use crate::suspend::ResumablePeripheral;
 
-    static DRIVER: Mutex<PanicRawMutex, ResumablePeripheral<Hash<'static, HASH, Blocking>>> =
-        Mutex::new(ResumablePeripheral::new_suspended(()));
+    static DRIVER: Mutex<PanicRawMutex, Option<Hash<'static, HASH, Blocking>>> = Mutex::new(None);
+
+    /// Takes the peripheral, creating the driver on first use.
+    fn lock() -> MappedMutexGuard<'static, PanicRawMutex, Hash<'static, HASH, Blocking>> {
+        MutexGuard::map(DRIVER.try_lock().unwrap(), |d| {
+            d.get_or_insert_with(|| Hash::new_inner(unsafe { HASH::steal() }))
+        })
+    }
 
     struct HashDriver;
 
@@ -1253,15 +1240,15 @@ mod driver {
                 type Context = Context<$algo, Blocking, NonHmac>;
 
                 fn init() -> Self::Context {
-                    DRIVER.try_lock().unwrap().borrow().start(DataType::Width8, None)
+                    lock().start(DataType::Width8, None)
                 }
 
                 fn update(ctx: &mut Self::Context, data: &[u8]) {
-                    DRIVER.try_lock().unwrap().borrow().update_blocking(ctx, data)
+                    lock().update_blocking(ctx, data)
                 }
 
                 fn finalize(ctx: Self::Context, out: &mut [u8; $size]) {
-                    DRIVER.try_lock().unwrap().borrow().finish_blocking(ctx, out);
+                    lock().finish_blocking(ctx, out);
                 }
             }
             $impl_macro!(HashDriver);
@@ -1282,19 +1269,15 @@ mod driver {
                 type Context = Context<$algo, Blocking, Hmac>;
 
                 fn init(key: &[u8]) -> Self::Context {
-                    DRIVER
-                        .try_lock()
-                        .unwrap()
-                        .borrow()
-                        .start(DataType::Width8, Some(key))
+                    lock().start(DataType::Width8, Some(key))
                 }
 
                 fn update(ctx: &mut Self::Context, data: &[u8]) {
-                    DRIVER.try_lock().unwrap().borrow().update_blocking(ctx, data)
+                    lock().update_blocking(ctx, data)
                 }
 
                 fn finalize(ctx: Self::Context, out: &mut [u8; $size]) {
-                    DRIVER.try_lock().unwrap().borrow().finish_blocking(ctx, out);
+                    lock().finish_blocking(ctx, out);
                 }
             }
             $impl_macro!(HashDriver);
@@ -1357,19 +1340,19 @@ mod driver {
                 type Reader = XofReader<$algo>;
 
                 fn init() -> Self::Context {
-                    DRIVER.try_lock().unwrap().borrow().start(DataType::Width8, None)
+                    lock().start(DataType::Width8, None)
                 }
 
                 fn update(ctx: &mut Self::Context, data: &[u8]) {
-                    DRIVER.try_lock().unwrap().borrow().update_blocking(ctx, data)
+                    lock().update_blocking(ctx, data)
                 }
 
                 fn finalize(ctx: Self::Context) -> Self::Reader {
-                    DRIVER.try_lock().unwrap().borrow().finalize_xof_blocking(ctx)
+                    lock().finalize_xof_blocking(ctx)
                 }
 
                 fn squeeze(reader: &mut Self::Reader, out: &mut [u8]) {
-                    DRIVER.try_lock().unwrap().borrow().squeeze_blocking(reader, out)
+                    lock().squeeze_blocking(reader, out)
                 }
             }
             $impl_macro!(HashDriver);

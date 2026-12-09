@@ -3032,18 +3032,6 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
     }
 }
 
-impl<'d, T: Instance, M: Mode> crate::suspend::SealedSuspendablePeripheral for Pka<'d, T, M> {
-    type InternalState = Peri<'d, T>;
-
-    fn suspend(self) -> Self::InternalState {
-        unsafe { self._peripheral.clone_unchecked() }
-    }
-
-    fn resume(state: Self::InternalState) -> Self {
-        Self::new_inner(state)
-    }
-}
-
 impl<'d, T: Instance, M: Mode> Drop for Pka<'d, T, M> {
     fn drop(&mut self) {
         rcc::disable_no_refcount::<T>();

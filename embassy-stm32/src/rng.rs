@@ -278,34 +278,6 @@ impl<'d, M: Mode> Rng<'d, M> {
         random
     }
 
-    #[cfg(rng_v1)]
-    fn resume_inner(info: &'static Info) -> Self {
-        info.rcc.enable_and_reset();
-
-        let mut random = Self {
-            info,
-            stop_blocker: true,
-            _phantom: PhantomData,
-        };
-        random.reset();
-
-        random
-    }
-
-    #[cfg(not(rng_v1))]
-    fn resume_inner(info: &'static Info, config: RngConfig) -> Self {
-        info.rcc.enable_and_reset();
-
-        let mut random = Self {
-            info,
-            stop_blocker: true,
-            _phantom: PhantomData,
-        };
-        random.reset_with_config(config);
-
-        random
-    }
-
     /// Reset the RNG.
     #[cfg(rng_v1)]
     pub fn reset(&mut self) {
@@ -596,52 +568,6 @@ impl<'d, M: Mode> Drop for Rng<'d, M> {
         // blocker; only release one if this handle acquired it.
         if self.stop_blocker {
             self.info.rcc.disable();
-        }
-    }
-}
-
-impl<'d, M: Mode> crate::suspend::SealedSuspendablePeripheral for Rng<'d, M> {
-    #[cfg(rng_v1)]
-    type InternalState = &'static Info;
-
-    #[cfg(not(rng_v1))]
-    type InternalState = (&'static Info, RngConfig);
-
-    fn suspend(self) -> Self::InternalState {
-        #[cfg(not(rng_v1))]
-        {
-            let cr = self.regs().cr().read();
-
-            let config = RngConfig {
-                nistc: cr.nistc(),
-                clkdiv: cr.clkdiv(),
-                rng_config1: cr.rng_config1(),
-                rng_config2: cr.rng_config2(),
-                rng_config3: cr.rng_config3(),
-                clock_error_detector: !cr.ced(),
-                #[cfg(any(rng_v3, rng_wba6, rng_v4))]
-                auto_reset_disable: cr.ardis(),
-                ..Default::default()
-            };
-
-            (self.info, config)
-        }
-
-        #[cfg(rng_v1)]
-        {
-            self.info
-        }
-    }
-
-    fn resume(state: Self::InternalState) -> Self {
-        #[cfg(not(rng_v1))]
-        {
-            Self::resume_inner(state.0, state.1)
-        }
-
-        #[cfg(rng_v1)]
-        {
-            Self::resume_inner(state)
         }
     }
 }

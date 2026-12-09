@@ -18,7 +18,7 @@
 #[cfg(not(any(cryp_v1, aes_v1, all(feature = "embassy-crypto-saes", saes_v1b))))]
 use embassy_crypto::Error as CryptoError;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
-use embassy_sync::mutex::{Mutex, MutexGuard};
+use embassy_sync::mutex::{MappedMutexGuard, Mutex, MutexGuard};
 
 #[cfg(any(
     feature = "embassy-crypto-aes128-cbc",
@@ -70,7 +70,6 @@ use crate::crypto::CipherAuthenticated;
 use crate::crypto::{BlockingCipherOps, Cipher, CipherSized, Direction, IVSized};
 #[cfg(any(cryp, aes_v3a, aes_v3b, feature = "embassy-crypto-saes"))]
 use crate::mode::Blocking;
-use crate::suspend::ResumablePeripheral;
 
 // Exactly one backend is compiled per chip: CRYP where the chip has it, else
 // the AES peripheral, or the SAES one when `embassy-crypto-saes` is selected.
@@ -96,15 +95,23 @@ type Hw = crate::aes::Aes<'static, Inst>;
 #[cfg(all(not(cryp), not(feature = "embassy-crypto-saes"), any(aes_v3a, aes_v3b)))]
 type Hw = crate::aes::Aes<'static, Inst, Blocking>;
 
-static DRIVER: Mutex<CriticalSectionRawMutex, ResumablePeripheral<Hw>> =
-    Mutex::new(ResumablePeripheral::new_suspended(unsafe { Inst::steal() }));
+static DRIVER: Mutex<CriticalSectionRawMutex, Option<Hw>> = Mutex::new(None);
 
-/// Takes the peripheral, which is clocked for as long as the guard's borrow lives.
-fn lock() -> MutexGuard<'static, CriticalSectionRawMutex, ResumablePeripheral<Hw>> {
+/// Takes the peripheral, creating the driver on first use.
+fn lock() -> MappedMutexGuard<'static, CriticalSectionRawMutex, Hw> {
     // The SAES fetches random numbers from the RNG whenever it is reset.
     #[cfg(all(feature = "embassy-crypto-saes", feature = "embassy-crypto-rng"))]
     crate::rng::driver::ensure_running();
-    DRIVER.try_lock().expect("the crypto peripheral is in use")
+    let driver = DRIVER.try_lock().expect("the crypto peripheral is in use");
+    MutexGuard::map(driver, |d| {
+        d.get_or_insert_with(|| {
+            let peri = unsafe { Inst::steal() };
+            #[cfg(any(cryp, aes_v3a, aes_v3b, feature = "embassy-crypto-saes"))]
+            return Hw::new_inner(peri);
+            #[cfg(not(any(cryp, aes_v3a, aes_v3b, feature = "embassy-crypto-saes")))]
+            return Hw::new_blocking(peri);
+        })
+    })
 }
 
 #[cfg(any(
@@ -245,7 +252,7 @@ impl embassy_crypto::driver::Aes128Ecb for AesDriver {
             return;
         }
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let cipher = AesEcb::new(ctx);
         run_blocks(hw, &cipher, Direction::Encrypt, blocks.into_out_with_copied_in());
     }
@@ -255,7 +262,7 @@ impl embassy_crypto::driver::Aes128Ecb for AesDriver {
             return;
         }
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let cipher = AesEcb::new(ctx);
         run_blocks(hw, &cipher, Direction::Decrypt, blocks.into_out_with_copied_in());
     }
@@ -275,7 +282,7 @@ impl embassy_crypto::driver::Aes256Ecb for AesDriver {
             return;
         }
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let cipher = AesEcb::new(ctx);
         run_blocks(hw, &cipher, Direction::Encrypt, blocks.into_out_with_copied_in());
     }
@@ -285,7 +292,7 @@ impl embassy_crypto::driver::Aes256Ecb for AesDriver {
             return;
         }
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let cipher = AesEcb::new(ctx);
         run_blocks(hw, &cipher, Direction::Decrypt, blocks.into_out_with_copied_in());
     }
@@ -308,7 +315,7 @@ impl embassy_crypto::driver::Aes128Gcm for AesDriver {
         tag: &mut [u8; 16],
     ) -> Result<(), CryptoError> {
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let data = buffer.into_out_with_copied_in();
         run_gcm128(hw, ctx, nonce, aad, data, None, Some(tag), Direction::Encrypt)
     }
@@ -321,7 +328,7 @@ impl embassy_crypto::driver::Aes128Gcm for AesDriver {
         tag: &[u8; 16],
     ) -> Result<(), CryptoError> {
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let data = buffer.into_out_with_copied_in();
         run_gcm128(hw, ctx, nonce, aad, data, Some(tag), None, Direction::Decrypt)
     }
@@ -344,7 +351,7 @@ impl embassy_crypto::driver::Aes256Gcm for AesDriver {
         tag: &mut [u8; 16],
     ) -> Result<(), CryptoError> {
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let data = buffer.into_out_with_copied_in();
         run_gcm256(hw, ctx, nonce, aad, data, None, Some(tag), Direction::Encrypt)
     }
@@ -357,7 +364,7 @@ impl embassy_crypto::driver::Aes256Gcm for AesDriver {
         tag: &[u8; 16],
     ) -> Result<(), CryptoError> {
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let data = buffer.into_out_with_copied_in();
         run_gcm256(hw, ctx, nonce, aad, data, Some(tag), None, Direction::Decrypt)
     }
@@ -380,7 +387,7 @@ impl embassy_crypto::driver::Aes128Ccm for AesDriver {
         tag: &mut [u8],
     ) -> Result<(), CryptoError> {
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let data = buffer.into_out_with_copied_in();
         match tag.len() {
             4 | 6 | 8 | 10 | 12 | 14 | 16 => run_ccm(
@@ -406,7 +413,7 @@ impl embassy_crypto::driver::Aes128Ccm for AesDriver {
         tag: &[u8],
     ) -> Result<(), CryptoError> {
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let data = buffer.into_out_with_copied_in();
         match tag.len() {
             4 | 6 | 8 | 10 | 12 | 14 | 16 => run_ccm(
@@ -442,7 +449,7 @@ impl embassy_crypto::driver::Aes256Ccm for AesDriver {
         tag: &mut [u8],
     ) -> Result<(), CryptoError> {
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let data = buffer.into_out_with_copied_in();
         match tag.len() {
             4 | 6 | 8 | 10 | 12 | 14 | 16 => run_ccm(
@@ -468,7 +475,7 @@ impl embassy_crypto::driver::Aes256Ccm for AesDriver {
         tag: &[u8],
     ) -> Result<(), CryptoError> {
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let data = buffer.into_out_with_copied_in();
         match tag.len() {
             4 | 6 | 8 | 10 | 12 | 14 | 16 => run_ccm(
@@ -505,7 +512,7 @@ impl embassy_crypto::driver::Aes128Cbc for AesDriver {
             return;
         }
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let (key, iv) = ctx;
         let cipher = AesCbc::new(key, iv);
         let data = blocks.into_out_with_copied_in();
@@ -518,7 +525,7 @@ impl embassy_crypto::driver::Aes128Cbc for AesDriver {
             return;
         }
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let (key, iv) = ctx;
         let cipher = AesCbc::new(key, iv);
         let data = blocks.into_out_with_copied_in();
@@ -547,7 +554,7 @@ impl embassy_crypto::driver::Aes256Cbc for AesDriver {
             return;
         }
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let (key, iv) = ctx;
         let cipher = AesCbc::new(key, iv);
         let data = blocks.into_out_with_copied_in();
@@ -560,7 +567,7 @@ impl embassy_crypto::driver::Aes256Cbc for AesDriver {
             return;
         }
         let mut driver = lock();
-        let hw = &mut *driver.borrow();
+        let hw = &mut *driver;
         let (key, iv) = ctx;
         let cipher = AesCbc::new(key, iv);
         let data = blocks.into_out_with_copied_in();
@@ -633,7 +640,7 @@ macro_rules! define_ctr {
                 let (key, iv, partial, partial_len) = ctx;
                 let mut buf = buf.into_out_with_copied_in();
                 let mut driver = lock();
-                let hw = &mut *driver.borrow();
+                let hw = &mut *driver;
 
                 // 1. Consume any buffered partial keystream from a previous call.
                 if *partial_len > 0 {
@@ -753,7 +760,7 @@ macro_rules! define_cmac_impl {
 
             fn init(key: &[u8; $key_size]) -> Self::Context {
                 let mut driver = lock();
-                let hw = &mut *driver.borrow();
+                let hw = &mut *driver;
                 // Subkeys K1 = 2L and K2 = 2K1, with L = AES_k(0) (§6.1).
                 let mut l = [0u8; 16];
                 run_blocks(hw, &AesEcb::new(key), Direction::Encrypt, &mut l);
@@ -774,7 +781,7 @@ macro_rules! define_cmac_impl {
                     return;
                 }
                 let mut driver = lock();
-                let hw = &mut *driver.borrow();
+                let hw = &mut *driver;
                 // A buffered full block was only possibly the last one; with
                 // more data arriving it no longer is, so fold it in.
                 if ctx.buf_len == 16 {
@@ -808,7 +815,7 @@ macro_rules! define_cmac_impl {
 
             fn finalize(ctx: Self::Context, out: &mut [u8; 16]) {
                 let mut driver = lock();
-                let hw = &mut *driver.borrow();
+                let hw = &mut *driver;
                 let mut last = [0u8; 16];
                 last[..ctx.buf_len].copy_from_slice(&ctx.buf[..ctx.buf_len]);
                 if ctx.buf_len == 16 {

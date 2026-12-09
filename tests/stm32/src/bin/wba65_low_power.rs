@@ -56,9 +56,8 @@ async fn main(_spawner: Spawner) {
     info!("init done, stop2_ready={}", stop2_ready());
     assert!(stop2_ready(), "idle chip cannot enter Stop2");
 
-    // The crypto tests use the ResumablePeripheral drivers: while a suite runs
-    // the operation context holds a WakeGuard, and once it returns the drivers
-    // are suspended and Stop2 must be available again.
+    // The embassy-crypto drivers keep their peripheral between calls, but
+    // disabled: once a suite returns, Stop2 must be available again.
     suite!(aes128_gcm);
     suite!(sha256);
 

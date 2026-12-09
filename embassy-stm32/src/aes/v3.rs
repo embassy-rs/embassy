@@ -91,40 +91,23 @@ impl<'d, T: Instance> Aes<'d, T, Blocking> {
         peripheral: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
-        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
-        let instance = Self {
-            _peripheral: peripheral,
-            _marker: PhantomData,
-            dma_in: (),
-            dma_out: (),
-        };
+        let instance = Self::new_inner(peripheral);
 
         T::Interrupt::unpend();
         unsafe { T::Interrupt::enable() };
 
         instance
     }
-}
 
-impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Aes<'d, T, Blocking> {
-    type InternalState = Peri<'d, T>;
-
-    fn resume(state: Self::InternalState) -> Self {
-        // Re-enable the clock without resetting and without taking a Stop blocker:
-        // the operation context holds its own guard while work is in flight.
-        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
-
+    /// Like `new_blocking`, without the interrupt, which the blocking API doesn't use.
+    pub(crate) fn new_inner(peripheral: Peri<'d, T>) -> Self {
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
         Self {
-            _peripheral: state,
+            _peripheral: peripheral,
             _marker: PhantomData,
             dma_in: (),
             dma_out: (),
         }
-    }
-
-    fn suspend(self) -> Self::InternalState {
-        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
-        unsafe { self._peripheral.clone_unchecked() }
     }
 }
 

@@ -18,8 +18,8 @@
 //!   infinity, then we fall back to separate multiplications.
 //! - ECDSA sign uses the engine's protected signing with a nonce from the `embassy-crypto` RNG
 //!   driver. Verify uses the engine's verification.
-//! - One peripheral shared by all drivers, behind a critical-section mutex, clocked only during
-//!   an operation.
+//! - One peripheral shared by all drivers, behind a critical-section mutex. The engine is only
+//!   enabled during an operation.
 //! - The engine seeds its RAM from the RNG on every enable, so the RNG must be running: with
 //!   `embassy-crypto-rng` the drivers start it, otherwise an [`Rng`](crate::rng::Rng) must be
 //!   alive.
@@ -36,27 +36,23 @@ use embassy_sync::mutex::Mutex;
 use super::EccProjectivePoint;
 use super::{EccPoint, EcdsaCurveParams, EcdsaPublicKey, EcdsaSignature, Error, Pka};
 use crate::mode::Blocking;
-use crate::suspend::ResumablePeripheral;
 
 type BlockingPka = Pka<'static, crate::peripherals::PKA, Blocking>;
 
-static DRIVER: Mutex<CriticalSectionRawMutex, ResumablePeripheral<BlockingPka>> =
-    Mutex::new(ResumablePeripheral::new_suspended(unsafe {
-        crate::peripherals::PKA::steal()
-    }));
+static DRIVER: Mutex<CriticalSectionRawMutex, Option<BlockingPka>> = Mutex::new(None);
 
-/// Runs `f` with the engine enabled and initialized.
+/// Runs `f` on the engine, creating the driver on first use.
 fn with_pka<R>(f: impl FnOnce(&mut BlockingPka) -> R) -> R {
     #[cfg(feature = "embassy-crypto-rng")]
     crate::rng::driver::ensure_running();
     let mut driver = DRIVER.try_lock().expect("the PKA is in use");
-    let mut pka = driver.borrow();
+    let pka = driver.get_or_insert_with(|| Pka::new_inner(unsafe { crate::peripherals::PKA::steal() }));
     #[cfg(any(pka_v1a, pka_c5))]
     assert!(
         pka.is_limited() != Ok(true),
         "the PKA of this chip only verifies ECDSA signatures (limited mode)"
     );
-    f(&mut pka)
+    f(pka)
 }
 
 /// How many nonces ECDSA signing tries before giving up on the hardware.

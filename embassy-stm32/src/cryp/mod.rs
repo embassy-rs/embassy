@@ -602,46 +602,29 @@ impl<'d, T: Instance, M: Mode> Drop for Cryp<'d, T, M> {
     }
 }
 
-impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Cryp<'d, T, Blocking> {
-    type InternalState = Peri<'d, T>;
-
-    fn resume(state: Self::InternalState) -> Self {
-        // Re-enable the clock without resetting and without taking a Stop blocker:
-        // the operation context holds its own guard while work is in flight.
-        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
-
-        Self {
-            _peripheral: state,
-            _marker: PhantomData,
-            indma: (),
-            outdma: (),
-        }
-    }
-
-    fn suspend(self) -> Self::InternalState {
-        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
-        unsafe { self._peripheral.clone_unchecked() }
-    }
-}
-
 impl<'d, T: Instance> Cryp<'d, T, Blocking> {
     /// Create a new CRYP driver in blocking mode.
     pub fn new_blocking(
         peri: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
-        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
-        let instance = Self {
-            _peripheral: peri,
-            _marker: PhantomData,
-            indma: (),
-            outdma: (),
-        };
+        let instance = Self::new_inner(peri);
 
         T::Interrupt::unpend();
         unsafe { T::Interrupt::enable() };
 
         instance
+    }
+
+    /// Like `new_blocking`, without the interrupt, which the blocking API doesn't use.
+    pub(crate) fn new_inner(peri: Peri<'d, T>) -> Self {
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
+        Self {
+            _peripheral: peri,
+            _marker: PhantomData,
+            indma: (),
+            outdma: (),
+        }
     }
 }
 

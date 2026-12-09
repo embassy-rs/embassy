@@ -267,52 +267,29 @@ impl<'d, T: Instance> Saes<'d, T, Blocking> {
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         #[cfg(any(rng_wba6, rng_v4))] _rng: &crate::rng::Rng<'rng, RM>, // On WBA6 and C5, SAES fetches a random seed from the RNG on every reset/enable.
     ) -> Self {
-        enable_and_reset::<T>();
-
-        // After reset, SAES sets BUSY while it fetches a random number from the internal RNG.
-        // Writing CR before BUSY clears is forbidden (HAL: CRYP_FLAG_BUSY check at init).
-        wait_ready(T::regs());
-
-        let instance = Self {
-            _peripheral: peripheral,
-            _marker: PhantomData,
-            dma_in: (),
-            dma_out: (),
-        };
+        let instance = Self::new_inner(peripheral);
 
         T::Interrupt::unpend();
         unsafe { T::Interrupt::enable() };
 
         instance
     }
-}
 
-impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Saes<'d, T, Blocking> {
-    type InternalState = Peri<'d, T>;
+    /// Like `new_blocking`, without the interrupt, which the blocking API
+    /// doesn't use. The RNG must be running.
+    pub(crate) fn new_inner(peripheral: Peri<'d, T>) -> Self {
+        enable_and_reset::<T>();
 
-    fn resume(state: Self::InternalState) -> Self {
-        #[cfg(rcc_u5)]
-        {
-            let rcc = crate::pac::RCC;
-            rcc.cr().modify(|w| w.set_shsion(true));
-            while !rcc.cr().read().shsirdy() {}
-        }
-        // Re-enable the clock without resetting and without taking a Stop blocker:
-        // the operation context holds its own guard while work is in flight.
-        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
+        // After reset, SAES sets BUSY while it fetches a random number from the internal RNG.
+        // Writing CR before BUSY clears is forbidden (HAL: CRYP_FLAG_BUSY check at init).
         wait_ready(T::regs());
 
         Self {
-            _peripheral: state,
+            _peripheral: peripheral,
             _marker: PhantomData,
             dma_in: (),
             dma_out: (),
         }
-    }
-
-    fn suspend(self) -> Self::InternalState {
-        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
-        unsafe { self._peripheral.clone_unchecked() }
     }
 }
 
