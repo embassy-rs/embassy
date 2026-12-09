@@ -366,8 +366,6 @@ pub mod ltdc;
 pub mod mce;
 #[cfg(mdf)]
 pub mod mdf;
-#[cfg(mdios)]
-pub mod mdios;
 #[cfg(npu)]
 pub mod npu;
 #[cfg(opamp)]
