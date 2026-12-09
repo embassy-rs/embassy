@@ -1,12 +1,12 @@
 [package]
 edition = "2024"
-name = "embassy-mspm0-g3507-examples"
+name = "embassy-msp-g3507-examples"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-embassy-mspm0 = { version = "0.1.0", path = "../../embassy-mspm0", features = ["mspm0g3507pm", "defmt", "rt", "time-driver-any"] }
+embassy-msp = { version = "0.1.0", path = "../../embassy-msp", features = ["mspm0g3507pm", "defmt", "rt", "time-driver-any"] }
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
 embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt"] }
 cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }

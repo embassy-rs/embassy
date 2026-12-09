@@ -1440,7 +1440,7 @@ impl<'d, M: Mode> Uart<'d, M> {
 ```
 
 Methods that change hardware state take `&mut self`, even when the implementation only needs
-`&self` to poke a register. `embassy-stm32` and `embassy-mspm0` currently declare
+`&self` to poke a register. `embassy-stm32` and `embassy-msp` currently declare
 `set_baudrate(&self, …)` and `send_break(&self)`; that should be `&mut self`.
 
 `UartTx` and `UartRx` mirror this: `UartTx::new` / `new_blocking` / `new_with_cts` /

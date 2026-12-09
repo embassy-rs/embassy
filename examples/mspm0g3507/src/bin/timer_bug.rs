@@ -7,14 +7,14 @@
 
 use defmt::{panic, *};
 use defmt_rtt as _;
-use embassy_mspm0::Config;
+use embassy_msp::Config;
 use embassy_time::Instant;
 use panic_probe as _;
 
 #[cortex_m_rt::entry]
 fn main() -> ! {
     info!("Timer bug reproducer");
-    let _p = embassy_mspm0::init(Config::default());
+    let _p = embassy_msp::init(Config::default());
     let mut previous = Instant::now();
 
     loop {
