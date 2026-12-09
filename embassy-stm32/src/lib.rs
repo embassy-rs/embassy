@@ -358,8 +358,6 @@ pub mod jpeg;
 pub mod lcd;
 #[cfg(feature = "low-power")]
 pub mod low_power;
-#[cfg(lpgpio)]
-pub mod lpgpio;
 #[cfg(lptim)]
 pub mod lptim;
 #[cfg(ltdc)]

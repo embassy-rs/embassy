@@ -221,7 +221,7 @@ Low power:
 - change: stm32/low-power: remove the `low-power-debug-with-sleep` feature.
 
 Align to API guidelines:
-- change: stm32/gpio: rename `get_level()` to `level()` and `get_output_level()` to `output_level()` on `Input`, `Output`, `OutputOpenDrain`, `Flex` and `ExtiInput`. `lpgpio::LpGpio::get_level()` is now `level()`.
+- change: stm32/gpio: rename `get_level()` to `level()` and `get_output_level()` to `output_level()` on `Input`, `Output`, `OutputOpenDrain`, `Flex` and `ExtiInput`.
 - add: stm32/gpio: `Flex::set_as_disconnected`, `Flex::is_input`, `Flex::is_output` and `Flex::is_disconnected`.
 - removal: stm32/gpio: `AnyPin` is no longer public. Hold a type-erased pin as a `Flex`, `Input` or `Output` instead. `gpio::Pin` no longer has an `Into<AnyPin>` bound.
 - removal: stm32/gpio: the `gpio::PinNumber` type alias. `Pin::pin()`, `Pin::port()` and `exti::Channel::number()` return `u8`.
