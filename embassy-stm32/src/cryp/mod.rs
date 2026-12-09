@@ -2,6 +2,7 @@
 #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
 use core::cmp::min;
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 
 use aligned::{A4, Aligned};
 use embassy_hal_internal::{Peri, PeripheralType};
@@ -563,8 +564,12 @@ impl<C: crate::crypto::CipherSized> CipherSized for C {}
 impl<C: crate::crypto::IVSized> IVSized for C {}
 impl<const TAG_SIZE: usize, C: crate::crypto::CipherAuthenticated<TAG_SIZE>> CipherAuthenticated<TAG_SIZE> for C {}
 #[allow(dead_code)]
-/// Holds the state information for a cipher operation.
-/// Allows suspending/resuming of cipher operations.
+/// The state of a cipher operation.
+///
+/// The state lives here, not in the peripheral: each call loads it into the
+/// peripheral and saves it back, and the peripheral is disabled between calls.
+/// Operations can therefore be interleaved on one driver, and the chip can
+/// enter Stop between calls.
 pub struct Context<'c, C: Cipher<'c> + CipherSized> {
     phantom_data: PhantomData<&'c C>,
     cipher: &'c C,
@@ -581,8 +586,6 @@ pub struct Context<'c, C: Cipher<'c> + CipherSized> {
     // 4-byte aligned because the async DMA path transfers from this buffer as u32 words.
     aad_buffer: Aligned<A4, [u8; 16]>,
     aad_buffer_len: usize,
-    /// Holds Stop off for the duration of the operation.
-    _wake_guard: crate::rcc::WakeGuard,
 }
 
 /// Crypto Accelerator Driver
@@ -664,7 +667,6 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
             header_processed: false,
             aad_buffer: Aligned([0; 16]),
             aad_buffer_len: 0,
-            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         T::regs().cr().modify(|w| w.set_crypen(false));
@@ -1223,6 +1225,10 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         cipher: &'c C,
         dir: Direction,
     ) -> Context<'c, C> {
+        // Stays out of Stop while the call waits, and leaves the peripheral
+        // disabled if the call is dropped halfway.
+        let _wake_guard = WakeGuard::new(PowerMode::Sleep);
+        let _disable = DropGuard::new((), |()| T::regs().cr().modify(|w| w.set_crypen(false)));
         let mut ctx: Context<'c, C> = Context {
             dir,
             last_block_processed: false,
@@ -1238,7 +1244,6 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
             header_processed: false,
             aad_buffer: Aligned([0; 16]),
             aad_buffer_len: 0,
-            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         T::regs().cr().modify(|w| w.set_crypen(false));
@@ -1321,6 +1326,10 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         aad: &[u8],
         last_aad_block: bool,
     ) {
+        // Stays out of Stop while the call waits, and leaves the peripheral
+        // disabled if the call is dropped halfway.
+        let _wake_guard = WakeGuard::new(PowerMode::Sleep);
+        let _disable = DropGuard::new((), |()| T::regs().cr().modify(|w| w.set_crypen(false)));
         self.load_context(ctx);
 
         // Perform checks for correctness.
@@ -1424,6 +1433,10 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         output: &mut [u8],
         last_block: bool,
     ) {
+        // Stays out of Stop while the call waits, and leaves the peripheral
+        // disabled if the call is dropped halfway.
+        let _wake_guard = WakeGuard::new(PowerMode::Sleep);
+        let _disable = DropGuard::new((), |()| T::regs().cr().modify(|w| w.set_crypen(false)));
         self.load_context(ctx);
 
         let last_block_remainder = input.len() % C::BLOCK_SIZE;
@@ -1522,6 +1535,10 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         &mut self,
         mut ctx: Context<'c, C>,
     ) -> [u8; TAG_SIZE] {
+        // Stays out of Stop while the call waits, and leaves the peripheral
+        // disabled if the call is dropped halfway.
+        let _wake_guard = WakeGuard::new(PowerMode::Sleep);
+        let _disable = DropGuard::new((), |()| T::regs().cr().modify(|w| w.set_crypen(false)));
         self.load_context(&mut ctx);
 
         T::regs().cr().modify(|w| w.set_crypen(false));
