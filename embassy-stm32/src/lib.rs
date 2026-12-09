@@ -374,8 +374,6 @@ pub mod ospi;
 pub mod pka;
 #[cfg(quadspi)]
 pub mod qspi;
-#[cfg(ramcfg_wba)]
-pub mod ramcfg;
 #[cfg(rifsc)]
 pub mod rif;
 #[cfg(rng)]
