@@ -318,7 +318,7 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
         self.set_period(per);
     }
 
-    /// Set the dead time as a proportion of max_duty
+    /// Set the dead time in unit of timer ticks for both edges
     pub fn set_dead_time(&mut self, dead_time: u16) {
         let regs = H::regs();
 
@@ -326,10 +326,11 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
 
         // The dead-time base clock runs 4 times slower than the hrtim base clock
         // u9::MAX = 511
-        let psc_min = (tim_psc as u32 * dead_time as u32) / (4 * 511);
+        let psc_min = (tim_psc as u32 * dead_time as u32).div_ceil(4 * 511);
         let psc = compute_min_prescaler::<H>(psc_min);
 
-        let dt_val = (psc as u32 * dead_time as u32) / (4 * tim_psc as u32);
+        let dt_val = (tim_psc as u32 * dead_time as u32) / (4 * psc as u32);
+        let dt_val = dt_val.min(511);
 
         regs.tim(self.index()).dt().modify(|w| {
             w.set_dtprsc(psc.into());
