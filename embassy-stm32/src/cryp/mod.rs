@@ -748,6 +748,16 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
         aad: &[u8],
         last_aad_block: bool,
     ) {
+        self.aad_blocking_inner(ctx, aad, last_aad_block);
+    }
+
+    #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
+    fn aad_blocking_inner<'c, C: Cipher<'c> + CipherSized + IVSized>(
+        &self,
+        ctx: &mut Context<'c, C>,
+        aad: &[u8],
+        last_aad_block: bool,
+    ) {
         self.load_context(ctx);
 
         // Perform checks for correctness.
@@ -844,9 +854,24 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
         output: &mut [u8],
         last_block: bool,
     ) {
+        if input.len() > output.len() {
+            panic!("Output buffer length must match input length.");
+        }
+        let data = &mut output[..input.len()];
+        data.copy_from_slice(input);
+        self.payload_in_place_blocking(ctx, data, last_block);
+    }
+
+    /// Like [`payload_blocking`](Self::payload_blocking), in place.
+    fn payload_in_place_blocking<'c, C: Cipher<'c> + CipherSized + IVSized>(
+        &self,
+        ctx: &mut Context<'c, C>,
+        data: &mut [u8],
+        last_block: bool,
+    ) {
         self.load_context(ctx);
 
-        let last_block_remainder = input.len() % C::BLOCK_SIZE;
+        let last_block_remainder = data.len() % C::BLOCK_SIZE;
 
         // Perform checks for correctness.
         if !ctx.aad_complete && ctx.header_len > 0 {
@@ -863,9 +888,6 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
         }
         if ctx.last_block_processed {
             panic!("The last block has already been processed!");
-        }
-        if input.len() > output.len() {
-            panic!("Output buffer length must match input length.");
         }
         if !last_block {
             if last_block_remainder != 0 {
@@ -885,13 +907,14 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
         }
 
         // Load data into core, block by block.
-        let num_full_blocks = input.len() / C::BLOCK_SIZE;
-        for block in 0..num_full_blocks {
-            let index = block * C::BLOCK_SIZE;
+        let full_len = data.len() - last_block_remainder;
+        for block in data[..full_len].chunks_exact_mut(C::BLOCK_SIZE) {
+            let mut input = [0u8; AES_BLOCK_SIZE];
+            input[..C::BLOCK_SIZE].copy_from_slice(block);
             // Write block in
-            self.write_bytes_blocking(C::BLOCK_SIZE, &input[index..index + C::BLOCK_SIZE]);
+            self.write_bytes_blocking(C::BLOCK_SIZE, &input[..C::BLOCK_SIZE]);
             // Read block out
-            self.read_bytes_blocking(C::BLOCK_SIZE, &mut output[index..index + C::BLOCK_SIZE]);
+            self.read_bytes_blocking(C::BLOCK_SIZE, block);
         }
 
         // Handle the final block, which is incomplete.
@@ -901,14 +924,12 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
 
             let mut intermediate_data: [u8; AES_BLOCK_SIZE] = [0; AES_BLOCK_SIZE];
             let mut last_block: [u8; AES_BLOCK_SIZE] = [0; AES_BLOCK_SIZE];
-            last_block[..last_block_remainder].copy_from_slice(&input[input.len() - last_block_remainder..input.len()]);
+            last_block[..last_block_remainder].copy_from_slice(&data[full_len..]);
             self.write_bytes_blocking(C::BLOCK_SIZE, &last_block);
             self.read_bytes_blocking(C::BLOCK_SIZE, &mut intermediate_data);
 
             // Handle the last block depending on mode.
-            let output_len = output.len();
-            output[output_len - last_block_remainder..output_len]
-                .copy_from_slice(&intermediate_data[0..last_block_remainder]);
+            data[full_len..].copy_from_slice(&intermediate_data[0..last_block_remainder]);
 
             let mut mask: [u8; 16] = [0; 16];
             mask[..last_block_remainder].fill(0xFF);
@@ -916,7 +937,7 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
                 .post_final_blocking(T::regs(), self, ctx.dir, &mut intermediate_data, temp1, mask);
         }
 
-        ctx.payload_len += input.len() as u64;
+        ctx.payload_len += data.len() as u64;
 
         self.store_context(ctx);
     }
@@ -1142,46 +1163,31 @@ impl<'d, 'c, T: Instance, C> crate::crypto::BlockingCipherOps<'c, C> for Cryp<'d
 where
     C: crate::crypto::Cipher<'c> + crate::crypto::CipherSized + crate::crypto::IVSized + 'c,
 {
-    type Context = Context<'c, C>;
-
-    fn start(&mut self, cipher: &'c C, dir: Direction) -> Result<Self::Context, crate::crypto::Error> {
-        Ok(self.start_blocking(cipher, dir))
-    }
-
-    fn aad(&mut self, ctx: &mut Self::Context, aad: &[u8], last: bool) -> Result<(), crate::crypto::Error>
-    where
-        C: crate::crypto::CipherAuthenticated<16>,
-    {
-        // `cryp_v1` has no authenticated modes, so this never runs there.
-        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
-        {
-            self.aad_blocking::<16, C>(ctx, aad, last);
-            Ok(())
-        }
-        #[cfg(cryp_v1)]
-        {
-            let _ = (ctx, aad, last);
-            unreachable!()
-        }
-    }
-
-    fn payload(
+    fn run(
         &mut self,
-        ctx: &mut Self::Context,
-        input: &[u8],
-        output: &mut [u8],
-        last: bool,
-    ) -> Result<(), crate::crypto::Error> {
-        self.payload_blocking(ctx, input, output, last);
-        Ok(())
-    }
-
-    fn finish(&mut self, ctx: Self::Context) -> Result<Option<[u8; 16]>, crate::crypto::Error> {
-        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
-        if <C as crate::crypto::Cipher>::uses_gcm_phases(ctx.cipher) {
-            return Ok(Some(Cryp::<T, Blocking>::finish_blocking::<16, C>(self, ctx)));
+        cipher: &'c C,
+        dir: Direction,
+        aad: &[u8],
+        data: &mut [u8],
+    ) -> Result<Option<[u8; 16]>, crate::crypto::Error> {
+        let authenticated = <C as crate::crypto::Cipher>::uses_gcm_phases(cipher);
+        if !aad.is_empty() && !authenticated {
+            return Err(crate::crypto::Error::ConfigError);
         }
-        let _ = ctx;
+        let mut ctx = self.start_blocking(cipher, dir);
+        // `cryp_v1` has no authenticated modes.
+        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
+        if authenticated {
+            // With no associated data there is no header phase at all:
+            // entering it would feed the core an all-zero header block, which
+            // CCM authenticates.
+            if !aad.is_empty() {
+                self.aad_blocking_inner(&mut ctx, aad, true);
+            }
+            self.payload_in_place_blocking(&mut ctx, data, true);
+            return Ok(Some(self.finish_blocking::<16, C>(ctx)));
+        }
+        self.payload_in_place_blocking(&mut ctx, data, true);
         Ok(None)
     }
 }

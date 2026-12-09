@@ -156,12 +156,14 @@ impl<'d, T: Instance> Aes<'d, T, Async> {
 }
 
 impl<'d, T: Instance, M: Mode> Aes<'d, T, M> {
-    /// Starts a new cipher operation and returns the context.
+    /// Starts a new cipher operation and returns its context.
+    ///
+    /// The peripheral is only set up by the first call that has data for it.
     pub fn start<'c, C>(&mut self, cipher: &'c C, dir: Direction) -> Context<'c, C>
     where
         C: Cipher<'c> + CipherSized + IVSized,
     {
-        common::op_start(T::regs(), cipher, dir)
+        Context::new(cipher, dir)
     }
 
     /// Process authenticated additional data (AAD) for GCM/CCM modes.
@@ -193,7 +195,8 @@ impl<'d, T: Instance, M: Mode> Aes<'d, T, M> {
     where
         C: Cipher<'c>,
     {
-        common::op_payload(T::regs(), ctx, input, output, last)
+        let data = common::copy_input(input, output)?;
+        common::op_payload(T::regs(), ctx, data, last)
     }
 
     /// Finishes the cipher operation and returns the authentication tag (for GCM/CCM).
@@ -223,25 +226,8 @@ impl<'d, 'c, T: Instance, C> crate::crypto::BlockingCipherOps<'c, C> for Aes<'d,
 where
     C: Cipher<'c> + CipherSized + IVSized + 'c,
 {
-    type Context = Context<'c, C>;
-
-    fn start(&mut self, cipher: &'c C, dir: Direction) -> Result<Self::Context, Error> {
-        Ok(common::op_start(T::regs(), cipher, dir))
-    }
-
-    fn aad(&mut self, ctx: &mut Self::Context, aad: &[u8], last: bool) -> Result<(), Error>
-    where
-        C: CipherAuthenticated<16>,
-    {
-        common::op_aad::<C, 16>(T::regs(), ctx, aad, last)
-    }
-
-    fn payload(&mut self, ctx: &mut Self::Context, input: &[u8], output: &mut [u8], last: bool) -> Result<(), Error> {
-        common::op_payload(T::regs(), ctx, input, output, last)
-    }
-
-    fn finish(&mut self, ctx: Self::Context) -> Result<Option<[u8; 16]>, Error> {
-        common::op_finish(T::regs(), ctx)
+    fn run(&mut self, cipher: &'c C, dir: Direction, aad: &[u8], data: &mut [u8]) -> Result<Option<[u8; 16]>, Error> {
+        common::op_run(T::regs(), cipher, dir, aad, data)
     }
 }
 

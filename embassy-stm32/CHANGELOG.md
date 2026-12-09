@@ -259,6 +259,9 @@ Crypto:
 - feat: stm32/hash: enable the driver on STM32C5 and STM32H7P.
 - feat: stm32/saes: enable the driver on STM32H7R/S.
 - change: stm32/cryp h7a3, h7b0, h7b3, n6: the DES and TDES ciphers are removed; this CRYP has no DES (breaking change).
+- change: stm32/aes, stm32/saes: an operation's state is kept in its `Context` between calls, and the peripheral is disabled between calls. Operations can be interleaved on one driver, and a `Context` can be cloned. The `Context` fields are private (breaking change).
+- change: stm32/saes: GCM and GMAC operations, and operations on a hardware key, run in one call with `Saes::run_blocking` and `Saes::run_with_hw_key_blocking`. `Saes::start` only takes ECB, CBC, CTR and CCM (breaking change).
+- change: stm32/saes: remove `Saes::start_with_hw_key`, `Saes::share_key_with`, `KeyMode` and `KeyShareTarget` (breaking change).
 
 CAN:
 - fix: stm32/fdcan: `set_bitrate` and `set_fd_data_bitrate` accepted prescalers up to 1024, the bxCAN limit, but NBRP holds 1 to 512 and DBRP 1 to 32, so a larger prescaler was cut to its low bits and the bus ran at a different bitrate (10 kbit/s nominal at a 100 MHz kernel clock became 55.3 kbit/s). They now fail like any other unreachable bitrate. The largest valid values of a `NominalBitTiming` or `DataBitTiming` (prescaler 512 or 32, and so on) no longer overflow when they are written.
@@ -378,7 +381,7 @@ CRYP:
 - perf: stm32/cryp: aad/payload async API takes a faster path when user buffers are 4-byte aligned
 
 SAES:
-- feat: stm32/saes: expose explicit key-mode starters (`start_with_mode`, `start_wrapped_key`, `start_shared_key`) and async `aad`/`payload`/`finish` parity methods
+- feat: stm32/saes: add async `aad`, `payload` and `finish` methods
 
 OSPI:
 - feat: stm32/ospi: add `Ospi::configure_hyperbus` + `HyperbusConfig`/`HyperbusLatencyMode` to program the HyperBus latency register (HLCR), enabling HyperBus/HyperRAM memory-mapped bring-up without reaching for `unstable-pac`
