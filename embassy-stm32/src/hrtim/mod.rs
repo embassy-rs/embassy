@@ -426,8 +426,7 @@ impl Prescaler {
             Prescaler::Div128,
         ]
         .iter()
-        .skip_while(|psc| **psc as u32 <= val)
-        .next()
+        .find(|psc| **psc as u32 >= val)
         .unwrap()
     }
 
@@ -435,8 +434,7 @@ impl Prescaler {
     pub fn compute_min_low_res(val: u32) -> Self {
         *[Prescaler::Div32, Prescaler::Div64, Prescaler::Div128]
             .iter()
-            .skip_while(|psc| **psc as u32 <= val)
-            .next()
+            .find(|psc| **psc as u32 >= val)
             .unwrap()
     }
 }
