@@ -360,8 +360,6 @@ pub mod low_power;
 pub mod lptim;
 #[cfg(ltdc)]
 pub mod ltdc;
-#[cfg(mce)]
-pub mod mce;
 #[cfg(mdf)]
 pub mod mdf;
 #[cfg(npu)]
