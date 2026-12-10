@@ -1,6 +1,9 @@
 //! Fixed-frequency bridge converter driver.
 
 use super::{Instance, TimingUnit};
+use crate::hrtim::hrtim::Common;
+use crate::hrtim::timing_unit::{self, CountingMode, OperatingMode, UpdateSource};
+use crate::hrtim::{CompareRegister, CrossbarTriggerSource, HrPin1, HrPin2, Output, SubTimer, TimingUnitInstance};
 use crate::time::Hertz;
 
 /// Fixed-frequency bridge converter driver.
@@ -12,47 +15,50 @@ use crate::time::Hertz;
 /// It is important to remember that in synchronous topologies, energy can flow in reverse during
 /// light loading conditions, and that the low-side switch must be active for a short time to drive
 /// a bootstrapped high-side switch.
-pub struct BridgeConverter<'d, T: Instance> {
-    ch: TimingUnit<'d, T>,
+pub struct BridgeConverter<'d, H: Instance> {
+    ch: TimingUnit<'d, H>,
     dead_time: u16,
     primary_duty: u16,
     min_secondary_duty: u16,
     max_secondary_duty: u16,
 }
 
-impl<'d, T: Instance> BridgeConverter<'d, T> {
+impl<'d, H: Instance> BridgeConverter<'d, H> {
     /// Create a new HRTIM bridge converter driver.
-    pub fn new(mut ch: TimingUnit<'d, T>, frequency: Hertz) -> Self {
-        ch.set_frequency(frequency);
-
-        // Always enable preload
-        T::regs().tim(ch.index()).cr().modify(|w| {
-            w.set_preen(true);
-            w.set_repu(true);
-            w.set_cont(true);
-        });
+    pub fn new<T: TimingUnitInstance>(
+        ch: SubTimer<'d, H, T>,
+        pin1: Option<HrPin1<'d, H, T>>,
+        pin2: Option<HrPin2<'d, H, T>>,
+        frequency: Hertz,
+    ) -> Self {
+        let config = {
+            let mut cfg = timing_unit::Config::default();
+            cfg.counting_mode = CountingMode::Up;
+            cfg.operating_mode = OperatingMode::Continuous;
+            cfg.update_source = UpdateSource::RepetitionCounter;
+            cfg
+        };
+        let mut ch = TimingUnit::new(ch, pin1, pin2, config);
 
         // Enable timer outputs
-        T::regs().oenr().modify(|w| {
-            w.set_t1oen(ch.index(), true);
-            w.set_t2oen(ch.index(), true);
-        });
+        ch.set_frequency(frequency);
+        ch.enable_outputs();
 
         // The dead-time generation unit cannot be used because it forces the other output
         // to be completely complementary to the first output, which restricts certain waveforms
         // Therefore, software-implemented dead time must be used when setting the duty cycles
 
         // Set output 1 to active on a period event
-        T::regs().tim(ch.index()).setr(0).modify(|w| w.set_per(true));
+        ch.enable_set_src(Output::One, CrossbarTriggerSource::Period);
 
         // Set output 1 to inactive on a compare 1 event
-        T::regs().tim(ch.index()).rstr(0).modify(|w| w.set_cmp(0, true));
+        ch.enable_rst_src(Output::One, CrossbarTriggerSource::Cmp1);
 
         // Set output 2 to active on a compare 2 event
-        T::regs().tim(ch.index()).setr(1).modify(|w| w.set_cmp(1, true));
+        ch.enable_set_src(Output::Two, CrossbarTriggerSource::Cmp2);
 
         // Set output 2 to inactive on a compare 3 event
-        T::regs().tim(ch.index()).rstr(1).modify(|w| w.set_cmp(2, true));
+        ch.enable_rst_src(Output::Two, CrossbarTriggerSource::Cmp3);
 
         Self {
             ch,
@@ -64,18 +70,18 @@ impl<'d, T: Instance> BridgeConverter<'d, T> {
     }
 
     /// Start HRTIM.
-    pub fn start(&mut self) {
-        T::regs().mcr().modify(|w| w.set_tcen(self.ch.index(), true));
+    pub fn start(&mut self, common: &mut Common<'d, H>) {
+        self.ch.start(common);
     }
 
     /// Stop HRTIM.
-    pub fn stop(&mut self) {
-        T::regs().mcr().modify(|w| w.set_tcen(self.ch.index(), false));
+    pub fn stop(&mut self, common: &mut Common<'d, H>) {
+        self.ch.stop(common);
     }
 
     /// Enable burst mode.
     pub fn enable_burst_mode(&mut self) {
-        T::regs().tim(self.ch.index()).outr().modify(|w| {
+        H::regs().tim(self.ch.index()).outr().modify(|w| {
             // Enable Burst Mode
             w.set_idlem(0, true);
             w.set_idlem(1, true);
@@ -88,7 +94,7 @@ impl<'d, T: Instance> BridgeConverter<'d, T> {
 
     /// Disable burst mode.
     pub fn disable_burst_mode(&mut self) {
-        T::regs().tim(self.ch.index()).outr().modify(|w| {
+        H::regs().tim(self.ch.index()).outr().modify(|w| {
             // Disable Burst Mode
             w.set_idlem(0, false);
             w.set_idlem(1, false);
@@ -98,14 +104,8 @@ impl<'d, T: Instance> BridgeConverter<'d, T> {
     fn update_primary_duty_or_dead_time(&mut self) {
         self.min_secondary_duty = self.primary_duty + self.dead_time;
 
-        T::regs()
-            .tim(self.ch.index())
-            .cmp(0)
-            .modify(|w| w.set_cmp(self.primary_duty));
-        T::regs()
-            .tim(self.ch.index())
-            .cmp(1)
-            .modify(|w| w.set_cmp(self.min_secondary_duty));
+        self.ch.set_compare(CompareRegister::Cmp1, self.primary_duty);
+        self.ch.set_compare(CompareRegister::Cmp2, self.min_secondary_duty);
     }
 
     /// Set the dead time as a proportion of the maximum compare value
@@ -117,7 +117,7 @@ impl<'d, T: Instance> BridgeConverter<'d, T> {
 
     /// Get the maximum compare value of a duty cycle
     pub fn get_max_compare_value(&mut self) -> u16 {
-        T::regs().tim(self.ch.index()).per().read().per()
+        self.ch.get_max_compare_value()
     }
 
     /// The primary duty is the period in which the primary switch is active
@@ -142,9 +142,6 @@ impl<'d, T: Instance> BridgeConverter<'d, T> {
             secondary_duty
         };
 
-        T::regs()
-            .tim(self.ch.index())
-            .cmp(2)
-            .modify(|w| w.set_cmp(secondary_duty));
+        self.ch.set_compare(CompareRegister::Cmp3, secondary_duty);
     }
 }

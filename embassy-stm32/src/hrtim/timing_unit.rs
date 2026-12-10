@@ -2,6 +2,9 @@
 
 use core::marker::PhantomData;
 
+#[cfg(not(hrtim_v1))]
+use stm32_metapac::hrtim::vals::Intlvd;
+
 use super::{Instance, Prescaler};
 use crate::gpio::Flex;
 use crate::hrtim::hrtim::{Common, Faults};
@@ -20,6 +23,8 @@ pub struct Config {
     pub counting_mode: CountingMode,
     /// Timer operating mode
     pub operating_mode: OperatingMode,
+    /// Interleaved mode
+    pub interleaved_mode: InterleavedMode,
     /// Update source for transfer of preloaded registers
     pub update_source: UpdateSource,
     /// Enable push pull mode
@@ -73,6 +78,7 @@ impl Default for Config {
         Self {
             counting_mode: CountingMode::Up,
             operating_mode: OperatingMode::Continuous,
+            interleaved_mode: InterleavedMode::Disabled,
             update_source: UpdateSource::RepetitionCounter,
             enable_push_pull_mode: false,
             prescaler: Prescaler::Div32,
@@ -143,6 +149,46 @@ pub enum OperatingMode {
     /// The timer operates in continuous mode and rolls over to zero
     /// when it reaches the period value
     Continuous,
+}
+
+/// Interleaved mode
+///
+/// This mode helps the implementation of interleaved topologies. It is used
+/// to recompute automatically the content of compare registers when the
+/// period value is updated.
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum InterleavedMode {
+    /// Interleaved mode disabled
+    Disabled,
+    /// Dual or half mode
+    ///
+    /// Cmp1 is set to period/2 and is automatically updated whenever period is changed
+    Dual,
+    /// Triple mode
+    ///
+    /// Cmp1 is set to period/3
+    /// Cmp2 is set to 2*period/3
+    ///
+    /// Both are automatically updated whenever period is changed
+    ///
+    /// NOTE: This mode must not be used simultaneously with other modes
+    /// using CMP2 (dual channel dac trigger and triggered-half modes).
+    #[cfg(not(hrtim_v1))]
+    Triple,
+
+    /// Quad mode
+    ///
+    /// Cmp1 is set to period/4
+    /// Cmp2 is set to period/2
+    /// Cmp3 is set to 3*period/4
+    ///
+    /// Both are automatically updated whenever period is changed
+    ///
+    /// NOTE: This mode must not be used simultaneously with other modes
+    /// using CMP2 (dual channel dac trigger and triggered-half modes).
+    #[cfg(not(hrtim_v1))]
+    Quad,
 }
 
 /// Update source for transfer of preloaded registers
@@ -245,6 +291,13 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
             w.set_repu(matches!(config.update_source, UpdateSource::RepetitionCounter));
             w.set_pshpll(config.enable_push_pull_mode);
             w.set_cont(config.operating_mode == OperatingMode::Continuous);
+            w.set_half(config.interleaved_mode == InterleavedMode::Dual);
+            #[cfg(not(hrtim_v1))]
+            match config.interleaved_mode {
+                InterleavedMode::Disabled | InterleavedMode::Dual => w.set_intlvd(Intlvd::Disabled),
+                InterleavedMode::Triple => w.set_intlvd(Intlvd::Triple),
+                InterleavedMode::Quad => w.set_intlvd(Intlvd::Quad),
+            }
         });
 
         if let Some(dt) = config.deadtime {
@@ -414,6 +467,13 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
     /// Use [Common::start_timers] to start multiple timers
     pub fn start(&mut self, _common: &mut Common<'d, H>) {
         H::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
+    }
+
+    /// Stop timer
+    ///
+    /// Use [Common::stop_timers] to stop multiple timers
+    pub fn stop(&mut self, _common: &mut Common<'d, H>) {
+        H::regs().mcr().modify(|w| w.set_tcen(self.index(), false));
     }
 
     /// Enable output
