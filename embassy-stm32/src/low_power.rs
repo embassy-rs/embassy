@@ -178,18 +178,6 @@ fn clear_flags() {
 
     #[cfg(stm32f3)]
     crate::pac::PWR.cr().modify(|w| w.set_cwuf(true));
-
-    #[cfg(stm32g4)]
-    // G4 keeps its wake-up flags (WUF1..WUF5) in PWR_SR1 and the standby flag (SBF) there
-    // too; both are cleared by writing ones to PWR_SCR. A stale flag left over from a
-    // previous wake must not survive into the next entry. Writes are used rather than
-    // `modify` so we don't depend on the read-back value of a write-one-to-clear register.
-    crate::pac::PWR.scr().write(|w| {
-        for i in 0..5 {
-            w.set_cwuf(i, true);
-        }
-        w.set_csbf(true);
-    });
 }
 
 /// Exit stop mode: restore the clocks, clear the flags, reinitialize the timer if required and resume time.
@@ -293,7 +281,7 @@ fn exit_stop(cs: CriticalSection) {
         }
     }
 
-    #[cfg(any(stm32l0, stm32l1, stm32l4, stm32l5, stm32u0, stm32f3, stm32f4, stm32g4))]
+    #[cfg(any(stm32l0, stm32l1, stm32l4, stm32l5, stm32u0, stm32f3, stm32f4))]
     clear_flags();
 
     get_driver().resume_time(cs);
