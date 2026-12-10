@@ -19,6 +19,10 @@ H5:
 - feat: stm32/jpeg: enable the JPEG codec on STM32H5E/F. Its GPDMA transfers use 8-beat bursts on all GPDMA chips, as ST Cube does: with single beats the H5F5 codec stalled after a few hundred bytes.
 - feat: stm32/adc: ADC3 of STM32H5E/F has `Temperature`, `VrefInt` and `Vbat` internal channels.
 
+LTDC / DMA2D:
+- fix: stm32/ltdc: `set_buffer` no longer panics (`unreachable!`) after `wait_line`. The line interrupt is now one-shot and `set_buffer` ignores the line flag.
+- fix: stm32/dma2d: `PixelFormat::Rgb888` is 3 bytes (6 nibbles) per pixel, so `Buffer2D::region` points at the right pixel.
+
 NPU:
 - feat: stm32/npu: run a network compiled to streaming-engine epochs (without `--enable-epoch-controller`). `EpochBlock::streaming` carries the generated pre-op, post-op, and the output-engine wait mask. `Npu::run_streaming_epoch` arms that mask, runs the pre-op, and sleeps until those engines complete. `Npu::run_network` dispatches streaming-engine blocks the same way. The driver still does not program the NPU units; that sequence stays in the generated pre-op.
 - change: stm32/npu: `EpochBlock` has a `streng_mask` field. `hw`, `hw_with`, and `sw` set it to 0. A struct literal must include it.
@@ -32,6 +36,7 @@ Low-power:
 - change: stm32/low-power: DMA transfers and driver operations keep the chip in Sleep. Only USART reception with wake-up from Stop, I2C `listen_low_power` and HSEM/IPCC waits let it enter Stop, as deep as the peripheral keeps working with its kernel clock.
 - fix: stm32/rng: async `fill_bytes` keeps the chip in Sleep while it waits. The RNG kernel clock (HSI48 or a PLL) is off in Stop, so a wait in Stop ended with a clock error.
 - fix: stm32/dma2d: a transfer keeps the chip in Sleep, like a DMA transfer. Entering Stop during transfers made a 64 KiB fill on STM32H5F5 take 0.8 ms instead of 0.1 ms.
+- fix: stm32/ltdc: an enabled LTDC keeps the chip in Sleep. In Stop the pixel clock stopped and the display froze.
 - fix: stm32/aes, stm32/hash, stm32/saes, stm32/cryp: the drivers now disable their RCC clock on `Drop`, releasing the low-power Stop blocker. Previously a constructed driver (and, for `aes`, `hash`, `saes` and `cryp`, even one that had been dropped) kept `REFCOUNT_STOP2` elevated for the rest of the program, so the chip stayed in Stop1 instead of Stop2. `suspend` now gates the clock, and `resume` re-enables it without resetting the peripheral.
 - fix: stm32/aes, stm32/hash, stm32/saes, stm32/cryp: a live driver no longer holds a Stop blocker; each operation's context holds a `WakeGuard` while work is in flight. PKA already resumes per operation.
 - change: stm32/low-power: DMA transfers and driver operations keep the chip in Sleep. Only USART reception with wake-up from Stop, I2C `listen_low_power` and HSEM/IPCC waits let it enter Stop, as deep as the peripheral keeps working with its kernel clock.
