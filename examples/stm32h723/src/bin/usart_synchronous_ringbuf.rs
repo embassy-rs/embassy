@@ -4,6 +4,7 @@
 use defmt::{error, info, unwrap};
 use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::usart::{self, UartRx, UartTx};
 use embassy_stm32::{Config, bind_interrupts, dma, mode, peripherals};
 use embassy_time::Timer;
@@ -39,7 +40,12 @@ async fn rx_task(usart: UartRx<'static, mode::Async>) {
     #[unsafe(link_section = ".sram1")]
     static mut RX_BUF: [u8; 256] = [0; 256];
     let buf = unsafe { &mut RX_BUF[..] };
-    let mut usart = usart.into_ring_buffered(buf);
+
+    #[unsafe(link_section = ".sram1")]
+    static mut SLOT: RingBufferTableSlot = RingBufferTableSlot::new();
+    let slot = unsafe { &mut *&raw mut SLOT };
+
+    let mut usart = usart.into_ring_buffered(buf, slot);
 
     let mut buf = [0u8; GREETING.len()];
     loop {
@@ -71,6 +77,7 @@ async fn main(spawner: Spawner) {
             source: PllSource::Hsi,
             prediv: PllPreDiv::Div16,
             mul: PllMul::Mul200,
+            fracn: None,
             divp: Some(PllDiv::Div2), // 400 MHz
             divq: Some(PllDiv::Div8), // 100 MHz
             divr: None,

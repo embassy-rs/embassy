@@ -8,7 +8,7 @@ use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
 use embassy_futures::select::{Either, select};
-use embassy_nrf::gpio::{Input, Pull};
+use embassy_nrf::gpio::{self, Input, Pull};
 use embassy_nrf::usb::Driver;
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::{bind_interrupts, pac, peripherals, usb};
@@ -23,11 +23,12 @@ use panic_probe as _;
 bind_interrupts!(struct Irqs {
     USBD => usb::InterruptHandler<peripherals::USBD>;
     CLOCK_POWER => usb::vbus_detect::InterruptHandler;
+    GPIOTE => gpio::InterruptHandler<peripherals::P0_11>;
 });
 
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
 
-static HID_PROTOCOL_MODE: AtomicU8 = AtomicU8::new(HidProtocolMode::Boot as u8);
+static HID_PROTOCOL_MODE: AtomicU8 = AtomicU8::new(HidProtocolMode::Report as u8);
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -59,7 +60,7 @@ async fn main(_spawner: Spawner) {
     let mut bos_descriptor = [0; 256];
     let mut msos_descriptor = [0; 256];
     let mut control_buf = [0; 64];
-    let mut request_handler = MyRequestHandler {};
+    let mut request_handler = MyRequestHandler;
     let mut device_handler = MyDeviceHandler::new();
 
     let mut state = State::new();
@@ -78,11 +79,12 @@ async fn main(_spawner: Spawner) {
     // Create classes on the builder.
     let config = embassy_usb::class::hid::device::Config {
         report_descriptor: KeyboardReport::DESCRIPTOR,
-        request_handler: None,
+        request_handler: Some(&mut request_handler),
         poll_ms: 60,
         max_packet_size: 64,
         hid_subclass: HidSubclass::Boot,
         hid_boot_protocol: HidBootProtocol::Keyboard,
+        interface_name: None,
     };
     let hid = HidReaderWriter::<_, 1, 8>::new(&mut builder, &mut state, config);
 
@@ -102,7 +104,7 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    let mut button = Input::new(p.P0_11, Pull::Up);
+    let mut button = Input::new_async(p.P0_11, Irqs, Pull::Up);
 
     let (reader, mut writer) = hid.split();
 
@@ -152,7 +154,7 @@ async fn main(_spawner: Spawner) {
     };
 
     let out_fut = async {
-        reader.run(false, &mut request_handler).await;
+        reader.run(false, &mut MyRequestHandler).await;
     };
 
     // Run everything concurrently.
@@ -160,9 +162,14 @@ async fn main(_spawner: Spawner) {
     join(usb_fut, join(in_fut, out_fut)).await;
 }
 
-struct MyRequestHandler {}
+struct MyRequestHandler;
 
 impl RequestHandler for MyRequestHandler {
+    fn reset(&mut self) {
+        info!("Device reset, reverting to report HID protocol");
+        HID_PROTOCOL_MODE.store(HidProtocolMode::Report as u8, Ordering::Relaxed);
+    }
+
     fn get_report(&mut self, id: ReportId, _buf: &mut [u8]) -> Option<usize> {
         info!("Get report for {:?}", id);
         None

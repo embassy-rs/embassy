@@ -5,7 +5,6 @@
 #[path = "../common.rs"]
 mod common;
 use common::*;
-use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_net::iface::Iface;
@@ -15,12 +14,11 @@ use embassy_net::{Pool, StackStorage, StaticPool};
 use embassy_stm32::eth::{Ethernet, PacketQueue};
 use embassy_stm32::peripherals::ETH;
 #[cfg(feature = "stop")]
-use embassy_stm32::rcc::{StopMode, WakeGuard};
+use embassy_stm32::rcc::{PowerMode, WakeGuard};
 use embassy_stm32::rng::Rng;
 use embassy_stm32::{bind_interrupts, eth, peripherals, rng};
 use embassy_time::{Duration, with_timeout};
-use panic_probe as _;
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 teleprobe_meta::timeout!(120);
 
@@ -49,11 +47,7 @@ const SERVER_ADDRESS: Ipv4Addr = Ipv4Addr::new(192, 168, 2, 2);
 const DOWNLOAD_PORT: u16 = 4321;
 const DOWNLOAD_BYTES: usize = 256 * 1024;
 
-#[cfg_attr(
-    feature = "stop",
-    embassy_executor::main(executor = "embassy_stm32::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "stop"), embassy_executor::main)]
+#[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut p = init();
     info!("Hello World!");
@@ -102,13 +96,25 @@ async fn main(_spawner: Spawner) {
     #[cfg(not(feature = "stm32f207zg"))]
     const POOL_COUNT: usize = 16;
     // The ethernet DMA needs 8-byte aligned buffers, sized in multiples of 8.
-    static POOL: StaticPool<1520, POOL_COUNT, 8> = StaticPool::new();
+    // A pool belongs to one stack, so each round's stack gets its own.
+    const ROUNDS: usize = 2;
+    static POOLS: [ConstStaticCell<StaticPool<1520, POOL_COUNT, 8>>; ROUNDS] =
+        [const { ConstStaticCell::new(StaticPool::new()) }; ROUNDS];
 
     #[cfg(feature = "stop")]
-    let _guard = WakeGuard::new(StopMode::Stop1);
+    let _guard = WakeGuard::new(PowerMode::Sleep);
 
-    for round in 0..2u64 {
-        run_round(&mut p, &mut *packets, &POOL, mac_addr, seed.wrapping_add(round), round).await;
+    for (round, pool) in POOLS.iter().enumerate() {
+        let round = round as u64;
+        run_round(
+            &mut p,
+            &mut *packets,
+            pool.take(),
+            mac_addr,
+            seed.wrapping_add(round),
+            round,
+        )
+        .await;
         assert_dma_stopped();
         info!("Round {}: dropped Ethernet", round);
     }
@@ -120,7 +126,7 @@ async fn main(_spawner: Spawner) {
 async fn run_round<const TX: usize, const RX: usize>(
     p: &mut embassy_stm32::Peripherals,
     packets: &mut PacketQueue<TX, RX>,
-    pool: &'static impl Pool,
+    pool: &'static mut impl Pool,
     mac_addr: [u8; 6],
     seed: u64,
     round: u64,
@@ -165,22 +171,15 @@ async fn run_round<const TX: usize, const RX: usize>(
 /// Check that dropping the driver left both DMA channels stopped, so it was safe to
 /// release the descriptors and buffers.
 fn assert_dma_stopped() {
+    use embassy_stm32::pac::eth::vals::{Rps, Tps};
+
     let dma = embassy_stm32::pac::ETH.ethernet_dma();
-
     #[cfg(any(feature = "stm32f429zi", feature = "stm32f767zi", feature = "stm32f207zg"))]
-    {
-        use embassy_stm32::pac::eth::vals::{Rps, Tps};
-        let sr = dma.dmasr().read();
-        defmt::assert!(sr.tps() == Tps::Stopped, "TX DMA not stopped after drop");
-        defmt::assert!(sr.rps() == Rps::Stopped, "RX DMA not stopped after drop");
-    }
-
+    let sr = dma.dmasr().read();
     #[cfg(not(any(feature = "stm32f429zi", feature = "stm32f767zi", feature = "stm32f207zg")))]
-    {
-        let dsr = dma.dmadsr().read();
-        defmt::assert!(dsr.tps0() == 0, "TX DMA not stopped after drop");
-        defmt::assert!(dsr.rps0() == 0, "RX DMA not stopped after drop");
-    }
+    let sr = dma.dmadsr().read();
+    defmt::assert!(sr.tps() == Tps::Stopped, "TX DMA not stopped after drop");
+    defmt::assert!(sr.rps() == Rps::Stopped, "RX DMA not stopped after drop");
 }
 
 /// Get an address over DHCP, then download some data from the perf server.

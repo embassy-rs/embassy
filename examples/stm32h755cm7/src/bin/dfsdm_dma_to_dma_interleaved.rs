@@ -13,7 +13,7 @@ use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::dfsdm::config::{DataRightShift, FilterOrder, FilterParameters};
 use embassy_stm32::dfsdm::{FilterConfig, Flt0, RegularResult};
-use embassy_stm32::dma::{self, Channel, TransferOptions};
+use embassy_stm32::dma::{self, Channel, RingBufferTableSlot, TransferOptions};
 use embassy_stm32::peripherals::{self, DFSDM1};
 use embassy_stm32::{SharedData, bind_interrupts, dfsdm};
 use panic_probe as _;
@@ -49,6 +49,7 @@ async fn main(_spawner: Spawner) {
             source: PllSource::Hsi,
             prediv: PllPreDiv::Div4,
             mul: PllMul::Mul50,
+            fracn: None,
             divp: Some(PllDiv::Div2),
             divq: Some(PllDiv::Div8),
             divr: None,
@@ -105,7 +106,8 @@ async fn main(_spawner: Spawner) {
     let mut flt0 = filters.flt0.build(&common, Irqs).enable_reg_dma(&ch, [&ch], &flt_cfg);
 
     let mut buffer = [0u32; 2 * N_OUT];
-    let mut ring = flt0.regular.ring_buffered(p.DMA1_CH0, Irqs, &mut buffer);
+    let mut slot = RingBufferTableSlot::new();
+    let mut ring = flt0.regular.ring_buffered(p.DMA1_CH0, Irqs, &mut buffer, &mut slot);
     ring.start();
     ring.start_conversion();
 

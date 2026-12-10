@@ -14,6 +14,10 @@ pub struct Hsi48Config {
     /// Enable CRS Sync from USB Start Of Frame (SOF) events.
     /// Required if HSI48 is going to be used as USB clock.
     ///
+    /// This selects the SVD's `USB` input, which is only one of the two OTG ports: USB1
+    /// (OTG_HS) on STM32H7, OTG_FS on STM32H7R/S. The OTG driver switches the CRS to the
+    /// other port when that is the one started.
+    ///
     /// Other use cases of CRS are not supported yet.
     pub sync_from_usb: bool,
 }
@@ -40,10 +44,12 @@ pub(crate) fn init_hsi48(config: Hsi48Config) -> Hertz {
 
     // Enable HSI48
     #[cfg(not(any(
-        stm32u5, stm32u3, stm32g0, stm32h5, stm32h7, stm32h7rs, stm32u5, stm32wba, stm32f0, stm32c071
+        stm32u5, stm32u3, stm32g0, stm32h5, stm32h7, stm32h7rs, stm32u5, stm32wba, stm32f0, stm32c071, stm32g5
     )))]
     let r = RCC.crrcr();
-    #[cfg(any(stm32u5, stm32u3, stm32g0, stm32h5, stm32h7, stm32h7rs, stm32u5, stm32wba, stm32c071))]
+    #[cfg(any(
+        stm32u5, stm32u3, stm32g0, stm32h5, stm32h7, stm32h7rs, stm32u5, stm32wba, stm32c071, stm32g5
+    ))]
     let r = RCC.cr();
     #[cfg(any(stm32f0))]
     let r = RCC.cr2();
@@ -74,9 +80,11 @@ pub(crate) fn disable_hsi48() {
     rcc::disable::<crate::peripherals::CRS>();
 
     // Disable HSI48
-    #[cfg(not(any(stm32u5, stm32g0, stm32h5, stm32h7, stm32h7rs, stm32u3, stm32wba, stm32f0, stm32c071)))]
+    #[cfg(not(any(
+        stm32u5, stm32g0, stm32h5, stm32h7, stm32h7rs, stm32u3, stm32wba, stm32f0, stm32c071, stm32g5
+    )))]
     let r = RCC.crrcr();
-    #[cfg(any(stm32u5, stm32g0, stm32h5, stm32h7, stm32h7rs, stm32u3, stm32wba, stm32c071))]
+    #[cfg(any(stm32u5, stm32g0, stm32h5, stm32h7, stm32h7rs, stm32u3, stm32wba, stm32c071, stm32g5))]
     let r = RCC.cr();
     #[cfg(any(stm32f0))]
     let r = RCC.cr2();
@@ -88,4 +96,35 @@ pub(crate) fn disable_hsi48() {
     crate::pac::SYSCFG.cfgr3().modify(|w| {
         w.set_enref_hsi48(false);
     });
+}
+
+macro_rules! hsi48_reg {
+    () => {{
+        #[cfg(not(any(
+            stm32u5, stm32u3, stm32g0, stm32h5, stm32h7, stm32h7rs, stm32wba, stm32f0, stm32c071, stm32g5
+        )))]
+        let r = RCC.crrcr();
+        #[cfg(any(stm32u5, stm32u3, stm32g0, stm32h5, stm32h7, stm32h7rs, stm32wba, stm32c071, stm32g5))]
+        let r = RCC.cr();
+        #[cfg(any(stm32f0))]
+        let r = RCC.cr2();
+        r
+    }};
+}
+
+/// Whether HSI48 is on.
+#[cfg(feature = "low-power")]
+pub(crate) fn hsi48_enabled() -> bool {
+    hsi48_reg!().read().hsi48on()
+}
+
+/// Turn HSI48 back on after Stop, without waiting for it. Its configuration is kept.
+#[cfg(feature = "low-power")]
+pub(crate) fn hsi48_enable() {
+    hsi48_reg!().modify(|w| w.set_hsi48on(true));
+}
+
+#[cfg(feature = "low-power")]
+pub(crate) fn hsi48_wait_ready() {
+    while !hsi48_reg!().read().hsi48rdy() {}
 }

@@ -13,7 +13,7 @@ use embassy_stm32::rng::Rng;
 use embassy_stm32::{Config, bind_interrupts, eth, peripherals, rng};
 use embassy_time::Timer;
 use panic_probe as _;
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 bind_interrupts!(struct Irqs {
     ETH => eth::InterruptHandler<ETH>;
@@ -39,6 +39,7 @@ async fn main(spawner: Spawner) -> ! {
             source: PllSource::Hsi,
             prediv: PllPreDiv::Div4,
             mul: PllMul::Mul50,
+            fracn: None,
             divp: Some(PllDiv::Div2),
             divq: None,
             divr: None,
@@ -86,8 +87,8 @@ async fn main(spawner: Spawner) -> ! {
     // Init network stack
     static STACK: StaticCell<StackStorage> = StaticCell::new();
     // The ethernet DMA needs 8-byte aligned buffers, sized in multiples of 8.
-    static POOL: StaticPool<1520, 16, 8> = StaticPool::new();
-    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), &POOL, seed);
+    static POOL: ConstStaticCell<StaticPool<1520, 16, 8>> = ConstStaticCell::new(StaticPool::new());
+    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), POOL.take(), seed);
 
     // Add the network interface to the stack.
     static DEVICE: StaticCell<Device> = StaticCell::new();
@@ -113,7 +114,10 @@ async fn main(spawner: Spawner) -> ! {
     let socket = unwrap!(UdpSocket::new(stack));
     loop {
         // You need to start a server on the host machine, for example: `nc -lu 8000`
-        socket.send_to(b"Hello, world", remote_addr).await.expect("Buffer sent");
+        socket
+            .send_slice(b"Hello, world", remote_addr)
+            .await
+            .expect("Buffer sent");
         Timer::after_secs(1).await;
     }
 }

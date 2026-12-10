@@ -7,12 +7,12 @@ publish = false
 
 [dependencies]
 # Change stm32h563zi to your chip name, if necessary.
-embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = ["defmt", "stm32n657x0", "time-driver-any", "exti", "unstable-pac"] }
-embassy-sync = { version = "0.8.0", path = "../../embassy-sync", features = ["defmt"] }
-embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "defmt"] }
-embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-32_768"] }
+embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = ["defmt", "stm32n657x0", "time-driver-any", "unstable-pac"] }
+embassy-sync = { version = "0.9.0", path = "../../embassy-sync", features = ["defmt"] }
+embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "executor-interrupt", "defmt"] }
+embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-32_768"] }
 embassy-net = { version = "0.9.1", path = "../../embassy-net", features = ["defmt", "tcp", "tcp-listener", "dhcpv4", "medium-ethernet", "ipv6", "icmp-ping-reply"] }
-embassy-usb = { version = "0.6.0", path = "../../embassy-usb", features = ["defmt"] }
+embassy-usb = { version = "0.7.0", path = "../../embassy-usb", features = ["defmt", "high-speed"] }
 embassy-futures = { version = "0.1.2", path = "../../embassy-futures" }
 embassy-stm32-neochrom = { version = "0.1.0", path = "../../embassy-stm32-neochrom", default-features = false, features = ["defmt", "stm32n657x0", "embedded-graphics"] }
 stm32-bindings = { version = "0.3.1", default-features = false, features = ["neochrom-m55"] }
@@ -20,7 +20,7 @@ stm32-bindings = { version = "0.3.1", default-features = false, features = ["neo
 defmt = "1.0.1"
 defmt-rtt = "1.0.0"
 
-cortex-m = { version = "0.7.6", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.0", features = ["set-vtor"] }
 embedded-hal-1 = { package = "embedded-hal", version = "1.0" }
 embedded-io-async = { version = "0.7.0" }
@@ -84,13 +84,8 @@ overflow-checks = true # <-
 
 # cargo build/run --release
 [profile.release]
-codegen-units = 1
 debug = 2
-debug-assertions = false # <-
-incremental = false
-lto = 'fat'
-opt-level = 3 # <-
-overflow-checks = false # <-
+opt-level = "s"
 
 # cargo test --release
 [profile.bench]

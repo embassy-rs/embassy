@@ -57,7 +57,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         let sr = T::regs().sr().read();
 
         // Wake on completion flag.
-        if sr.ccf() {
+        if T::regs().isr().read().ccf() {
             T::regs().icr().write(|w| w.0 = 0xFFFF_FFFF);
             AES_WAKER.wake();
         }
@@ -74,9 +74,15 @@ pub struct Aes<'d, T: Instance, M: Mode> {
     _peripheral: Peri<'d, T>,
     _marker: PhantomData<M>,
     #[allow(dead_code)] // Reserved for future async/DMA implementation
-    dma_in: Option<ChannelAndRequest<'d>>,
+    dma_in: M::IfAsync<ChannelAndRequest<'d>>,
     #[allow(dead_code)] // Reserved for future async/DMA implementation
-    dma_out: Option<ChannelAndRequest<'d>>,
+    dma_out: M::IfAsync<ChannelAndRequest<'d>>,
+}
+
+impl<'d, T: Instance, M: Mode> Drop for Aes<'d, T, M> {
+    fn drop(&mut self) {
+        rcc::disable_no_refcount::<T>();
+    }
 }
 
 impl<'d, T: Instance> Aes<'d, T, Blocking> {
@@ -85,12 +91,12 @@ impl<'d, T: Instance> Aes<'d, T, Blocking> {
         peripheral: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<T>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
         let instance = Self {
             _peripheral: peripheral,
             _marker: PhantomData,
-            dma_in: None,
-            dma_out: None,
+            dma_in: (),
+            dma_out: (),
         };
 
         T::Interrupt::unpend();
@@ -104,18 +110,20 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Aes<'d, T,
     type InternalState = Peri<'d, T>;
 
     fn resume(state: Self::InternalState) -> Self {
-        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
+        // Re-enable the clock without resetting and without taking a Stop blocker:
+        // the operation context holds its own guard while work is in flight.
+        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
 
-        rcc::enable_and_reset::<peripherals::AES>();
         Self {
             _peripheral: state,
             _marker: PhantomData,
-            dma_in: None,
-            dma_out: None,
+            dma_in: (),
+            dma_out: (),
         }
     }
 
     fn suspend(self) -> Self::InternalState {
+        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
         unsafe { self._peripheral.clone_unchecked() }
     }
 }
@@ -131,13 +139,13 @@ impl<'d, T: Instance> Aes<'d, T, Async> {
         + interrupt::typelevel::Binding<D2::Interrupt, crate::dma::InterruptHandler<D2>>
         + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<T>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
 
         let instance = Self {
             _peripheral: peripheral,
             _marker: PhantomData,
-            dma_in: new_dma!(dma_in, _irq),
-            dma_out: new_dma!(dma_out, _irq),
+            dma_in: new_dma_nonopt!(dma_in, _irq),
+            dma_out: new_dma_nonopt!(dma_out, _irq),
         };
 
         T::Interrupt::unpend();

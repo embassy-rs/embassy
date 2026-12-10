@@ -35,6 +35,7 @@ macro_rules! impl_hkdf {
             /// Extract a pseudorandom key from `ikm` with `salt`.
             ///
             /// An empty `salt` is equivalent to the RFC's default of `PRK_SIZE` zeros.
+            #[inline]
             pub fn new(salt: &[u8], ikm: &[u8]) -> Self {
                 let (mut prk, hk) = Self::extract(salt, ikm);
                 ct::zeroize(&mut prk);
@@ -42,6 +43,7 @@ macro_rules! impl_hkdf {
             }
 
             /// Like [`new`](Self::new), also returning the pseudorandom key.
+            #[inline]
             pub fn extract(salt: &[u8], ikm: &[u8]) -> ([u8; Self::PRK_SIZE], Self) {
                 let prk = $hmac::mac(salt, ikm);
                 let hk = Self { mac: $hmac::new(&prk) };
@@ -51,6 +53,7 @@ macro_rules! impl_hkdf {
             /// Skip the extract step, using `prk` as the pseudorandom key.
             ///
             /// Returns [`Error::InvalidKey`] if `prk` is shorter than `PRK_SIZE`.
+            #[inline]
             pub fn from_prk(prk: &[u8]) -> Result<Self, Error> {
                 if prk.len() < Self::PRK_SIZE {
                     return Err(Error::InvalidKey);
@@ -61,6 +64,7 @@ macro_rules! impl_hkdf {
             /// Fill `okm` with output keying material bound to `info`.
             ///
             /// Returns [`Error::InvalidInput`] if `okm` is longer than `MAX_OUTPUT_SIZE`.
+            #[inline]
             pub fn expand(&self, info: &[u8], okm: &mut [u8]) -> Result<(), Error> {
                 if okm.len() > Self::MAX_OUTPUT_SIZE {
                     return Err(Error::InvalidInput);
@@ -82,6 +86,7 @@ macro_rules! impl_hkdf {
         }
 
         impl core::fmt::Debug for $name {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.debug_struct(stringify!($name)).finish_non_exhaustive()
             }
@@ -91,9 +96,11 @@ macro_rules! impl_hkdf {
 
 impl_hkdf!(
     /// HKDF-SHA-256 (RFC 5869).
-    HkdfSha256, HmacSha256
+    HkdfSha256,
+    HmacSha256
 );
 impl_hkdf!(
     /// HKDF-SHA-384 (RFC 5869).
-    HkdfSha384, HmacSha384
+    HkdfSha384,
+    HmacSha384
 );

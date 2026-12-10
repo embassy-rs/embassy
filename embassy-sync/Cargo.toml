@@ -1,6 +1,6 @@
 [package]
 name = "embassy-sync"
-version = "0.8.0"
+version = "0.9.0"
 edition = "2024"
 description = "no-std, no-alloc synchronization primitives with async support"
 repository = "https://github.com/embassy-rs/embassy"
@@ -29,7 +29,6 @@ target = "thumbv7em-none-eabi"
 [features]
 defmt = ["dep:defmt"]
 log = ["dep:log"]
-std = []
 turbowakers = []
 portable-atomic = ["dep:portable-atomic"]
 
@@ -41,6 +40,7 @@ portable-atomic = { version = "1.5", optional = true }
 futures-sink = { version = "0.3", default-features = false, features = [] }
 futures-core = { version = "0.3.31", default-features = false }
 critical-section = "1.1"
+mutex-traits = "1.0.1"
 heapless = "0.9"
 embedded-io-async = { version = "0.7.0" }
 

@@ -93,7 +93,7 @@ impl<'d> Dts<'d> {
         }
 
         Self::regs().cfgr1().modify(|w| {
-            w.set_refclk_sel(false);
+            w.set_refclk_sel(crate::pac::dts::vals::RefclkSel::Pclk);
             w.set_hsref_clk_div(prescaler as u8);
             w.set_q_meas_opt(false);
             // Software trigger
@@ -123,8 +123,8 @@ impl<'d> Dts<'d> {
     pub fn factory_calibration() -> FactoryCalibration {
         let t0valr1 = Self::regs().t0valr1().read();
         let t0 = match t0valr1.t0() {
-            0 => 30,
-            1 => 130,
+            crate::pac::dts::vals::T0::T30c => 30,
+            crate::pac::dts::vals::T0::T130c => 130,
             _ => unimplemented!(),
         };
         let fmt0 = Hertz::hz(t0valr1.fmt0() as u32 * 100);

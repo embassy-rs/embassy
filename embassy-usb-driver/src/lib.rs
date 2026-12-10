@@ -1,14 +1,17 @@
 #![no_std]
 #![allow(async_fn_in_trait)]
-#![allow(unsafe_op_in_unsafe_fn)]
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 
 pub mod host;
+mod interval;
+
+pub use interval::EndpointInterval;
 
 /// Speed of a device or port
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum Speed {
     /// 1.5 Mbit/s
     Low,
@@ -16,6 +19,10 @@ pub enum Speed {
     Full,
     /// 480 Mbit/s
     High,
+    /// 5 Gbit/s
+    Super,
+    /// 10 Gbit/s
+    SuperPlus,
 }
 
 impl Speed {
@@ -25,6 +32,7 @@ impl Speed {
             Speed::Low => 8,
             Speed::Full => 64,
             Speed::High => 64, // USB 2.0 spec requires 64 for high-speed control EP0
+            Speed::Super | Speed::SuperPlus => 512, // USB 3.0 spec requires 512 for SuperSpeed control EP0
         }
     }
 }
@@ -53,7 +61,7 @@ pub enum EndpointType {
     /// Control endpoint. Used for device management. Only the host can initiate requests. Usually
     /// used only endpoint 0.
     Control = 0b00,
-    /// Isochronous endpoint. Used for time-critical unreliable data. Not implemented yet.
+    /// Isochronous endpoint. Used for time-critical unreliable data.
     Isochronous = 0b01,
     /// Bulk endpoint. Used for large amounts of best-effort reliable data.
     Bulk = 0b10,
@@ -125,15 +133,138 @@ impl EndpointAddress {
 /// Information for an endpoint.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub struct EndpointInfo {
     /// Endpoint's address.
     pub addr: EndpointAddress,
     /// Endpoint's type.
     pub ep_type: EndpointType,
-    /// Max packet size, in bytes.
+    /// Max packet size per transaction, in bytes (0..=1024), at the speed the bus currently runs at.
+    ///
+    /// Before the first bus reset this is the max packet size the endpoint was allocated with.
     pub max_packet_size: u16,
-    /// Polling interval, in milliseconds.
-    pub interval_ms: u8,
+    /// Max packet size per transaction while the bus runs at full speed, in bytes (0..=1023).
+    ///
+    /// The endpoint was allocated with [`EndpointConfig::full_speed_max_packet_size`].
+    pub full_speed_max_packet_size: u16,
+    /// Polling interval.
+    pub interval: EndpointInterval,
+    /// SuperSpeed `bMaxBurst`: the endpoint bursts up to `max_burst + 1` packets. 0 below
+    /// SuperSpeed.
+    pub max_burst: u8,
+    /// High-speed additional transaction opportunities per microframe (`wMaxPacketSize` bits
+    /// 12..11, `0..=2`) for isochronous and interrupt endpoints. 0 otherwise.
+    pub additional_transactions: u8,
+}
+
+impl EndpointInfo {
+    /// An endpoint with `max_burst` and `additional_transactions` 0, and the same max packet size
+    /// at every speed.
+    pub const fn new(
+        addr: EndpointAddress,
+        ep_type: EndpointType,
+        max_packet_size: u16,
+        interval: EndpointInterval,
+    ) -> Self {
+        Self {
+            addr,
+            ep_type,
+            max_packet_size,
+            full_speed_max_packet_size: max_packet_size,
+            interval,
+            max_burst: 0,
+            additional_transactions: 0,
+        }
+    }
+}
+
+/// Configuration to allocate an endpoint with.
+///
+/// The driver must allocate an endpoint with exactly the given `addr` (if any), `ep_type`,
+/// `max_packet_size` and `interval`, or fail. The docs of the other fields say whether the
+/// driver may deviate from them.
+///
+/// The SuperSpeed fields are those of the endpoint's SuperSpeed Endpoint Companion descriptor, and 0
+/// for an endpoint that has none.
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
+pub struct EndpointConfig {
+    /// Endpoint's address, or `None` for the driver to pick one.
+    pub addr: Option<EndpointAddress>,
+    /// Endpoint's type.
+    pub ep_type: EndpointType,
+    /// Max packet size per transaction, in bytes (0..=1024).
+    pub max_packet_size: u16,
+    /// Max packet size per transaction while the bus runs at full speed, in bytes (0..=1023).
+    ///
+    /// It differs from `max_packet_size` only on an endpoint of a high-speed device, which
+    /// is allocated with its high-speed max packet size. Drivers that support high speed must:
+    /// - use `full_speed_max_packet_size`, with no additional transactions, after a bus reset
+    ///   that negotiates full speed, and `max_packet_size` after one that negotiates high speed;
+    /// - report the value in use in [`EndpointInfo::max_packet_size`], and this field in
+    ///   [`EndpointInfo::full_speed_max_packet_size`].
+    ///
+    /// It can be larger than `max_packet_size`: at full speed an isochronous endpoint moves at most
+    /// one packet per millisecond, so it may need larger packets for the same data rate. Drivers
+    /// that support high speed size the endpoint's packet memory for the larger of the two.
+    ///
+    /// Drivers that only support full speed can ignore it.
+    pub full_speed_max_packet_size: u16,
+    /// Polling interval.
+    pub interval: EndpointInterval,
+    /// Number of packets the hardware may buffer for the endpoint.
+    ///
+    /// More buffers let the hardware move the next packet while software is still busy with the
+    /// previous one, at the cost of more packet memory.
+    ///
+    /// This is just a best-effort hint for the driver. Drivers may use a lower value
+    /// if there is not enough packet memory, or completely ignore it.
+    pub buffers: u8,
+    /// SuperSpeed `bMaxBurst`: the endpoint bursts up to `max_burst + 1` packets.
+    ///
+    /// Drivers may use a lower value, and report it in [`EndpointInfo::max_burst`].
+    pub max_burst: u8,
+    /// SuperSpeed bulk `MaxStreams`: the endpoint has `2^max_streams` streams, or none when 0.
+    pub max_streams: u8,
+    /// SuperSpeed isochronous `Mult`: the endpoint moves up to `mult + 1` bursts per service
+    /// interval.
+    pub mult: u8,
+    /// SuperSpeed periodic `wBytesPerInterval`, or the `dwBytesPerInterval` of a SuperSpeedPlus
+    /// isochronous endpoint: the bytes the endpoint moves per service interval.
+    pub bytes_per_interval: u32,
+    /// High-speed additional transaction opportunities per microframe (`wMaxPacketSize` bits
+    /// 12..11, `0..=2`) for isochronous and interrupt endpoints.
+    ///
+    /// Drivers that do not support multi-transaction periodic endpoints may fail with
+    /// [`EndpointAllocError`] or use 0, and report the allocated value in
+    /// [`EndpointInfo::additional_transactions`].
+    pub additional_transactions: u8,
+}
+
+impl EndpointConfig {
+    /// An endpoint with one buffer, all SuperSpeed/high-bandwidth fields 0, and the same max
+    /// packet size at every speed.
+    pub const fn new(
+        addr: Option<EndpointAddress>,
+        ep_type: EndpointType,
+        max_packet_size: u16,
+        interval: EndpointInterval,
+    ) -> Self {
+        Self {
+            addr,
+            ep_type,
+            max_packet_size,
+            full_speed_max_packet_size: max_packet_size,
+            interval,
+            buffers: 1,
+            max_burst: 0,
+            max_streams: 0,
+            mult: 0,
+            bytes_per_interval: 0,
+            additional_transactions: 0,
+        }
+    }
 }
 
 /// Main USB device driver trait.
@@ -144,90 +275,75 @@ pub trait Driver<'a> {
     type EndpointOut: EndpointOut + 'a;
     /// Type of the IN endpoints for this driver.
     type EndpointIn: EndpointIn + 'a;
-    /// Type of the control pipe for this driver.
-    type ControlPipe: ControlPipe + 'a;
     /// Type for bus control for this driver.
     type Bus: Bus + 'a;
+
+    /// The fastest speed the peripheral can run at, with the PHY it uses.
+    ///
+    /// The device stack builds the device for this speed. A high-speed device also works at full
+    /// speed, see [`EndpointConfig::full_speed_max_packet_size`].
+    fn max_speed(&self) -> Speed;
 
     /// Allocates an OUT endpoint.
     ///
     /// This method is called by the USB stack to allocate endpoints.
     /// It can only be called before [`start`](Self::start) is called.
-    ///
-    /// # Arguments
-    ///
-    /// * `ep_type` - the endpoint's type.
-    /// * `max_packet_size` - Maximum packet size in bytes.
-    /// * `interval_ms` - Polling interval parameter for interrupt endpoints.
-    fn alloc_endpoint_out(
-        &mut self,
-        ep_type: EndpointType,
-        ep_addr: Option<EndpointAddress>,
-        max_packet_size: u16,
-        interval_ms: u8,
-    ) -> Result<Self::EndpointOut, EndpointAllocError>;
+    fn alloc_endpoint_out(&mut self, config: &EndpointConfig) -> Result<Self::EndpointOut, EndpointAllocError>;
 
     /// Allocates an IN endpoint.
     ///
     /// This method is called by the USB stack to allocate endpoints.
     /// It can only be called before [`start`](Self::start) is called.
-    ///
-    /// # Arguments
-    ///
-    /// * `ep_type` - the endpoint's type.
-    /// * `max_packet_size` - Maximum packet size in bytes.
-    /// * `interval_ms` - Polling interval parameter for interrupt endpoints.
-    fn alloc_endpoint_in(
-        &mut self,
-        ep_type: EndpointType,
-        ep_addr: Option<EndpointAddress>,
-        max_packet_size: u16,
-        interval_ms: u8,
-    ) -> Result<Self::EndpointIn, EndpointAllocError>;
-
-    /// Allocates a double-buffered bulk OUT endpoint.
-    ///
-    /// With double buffering the hardware can receive the next packet while the previous one is
-    /// still being read, which improves throughput. It may use more hardware resources than an
-    /// ordinary endpoint, such as twice the packet memory or the endpoint number in both directions.
-    ///
-    /// Drivers that don't support double buffering allocate an ordinary bulk endpoint, which is
-    /// what the default implementation does.
-    fn alloc_endpoint_bulk_out_double_buffered(
-        &mut self,
-        ep_addr: Option<EndpointAddress>,
-        max_packet_size: u16,
-    ) -> Result<Self::EndpointOut, EndpointAllocError> {
-        self.alloc_endpoint_out(EndpointType::Bulk, ep_addr, max_packet_size, 0)
-    }
-
-    /// Allocates a double-buffered bulk IN endpoint.
-    ///
-    /// With double buffering the next packet can be queued while the hardware is still sending the
-    /// previous one. See [`alloc_endpoint_bulk_out_double_buffered`](Self::alloc_endpoint_bulk_out_double_buffered).
-    fn alloc_endpoint_bulk_in_double_buffered(
-        &mut self,
-        ep_addr: Option<EndpointAddress>,
-        max_packet_size: u16,
-    ) -> Result<Self::EndpointIn, EndpointAllocError> {
-        self.alloc_endpoint_in(EndpointType::Bulk, ep_addr, max_packet_size, 0)
-    }
+    fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, EndpointAllocError>;
 
     /// Start operation of the USB device.
     ///
-    /// This returns the `Bus` and `ControlPipe` instances that are used to operate
-    /// the USB device. Additionally, this makes all the previously allocated endpoints
+    /// This returns the `Bus` instance that is used to operate the USB device, including its
+    /// control pipe. Additionally, this makes all the previously allocated endpoints
     /// start operating.
     ///
     /// This consumes the `Driver` instance, so it's no longer possible to allocate more
     /// endpoints.
-    fn start(self, control_max_packet_size: u16) -> (Self::Bus, Self::ControlPipe);
+    fn start(self, control_max_packet_size: u16) -> Self::Bus;
 }
 
 /// USB bus trait.
 ///
-/// This trait provides methods that act on the whole bus. It is kept owned by
-/// the main USB task, and used to manage the bus.
+/// This trait provides methods that act on the whole bus, and on the control pipe. It is kept
+/// owned by the main USB task, and used to manage the bus.
+///
+/// # Control pipe
+///
+/// The control pipe owns both OUT endpoint 0 and IN endpoint 0 in a single unit, and manages them
+/// together to implement the control pipe state machine. It is part of `Bus` instead of
+/// [`Endpoint`]/[`EndpointIn`]/[`EndpointOut`] because many USB peripherals treat the control
+/// endpoints differently (different registers, different procedures), usually to accelerate
+/// processing in hardware somehow.
+///
+/// A control request starts with [`Event::Setup`] from [`poll`](Self::poll). The stack then
+/// calls `control_data_out`/`control_data_in` for the data stage, if any, and finishes the
+/// request with `control_accept` or `control_reject`. The driver is responsible for handling the
+/// status stage. The stack DOES NOT do zero-length calls to `control_data_in` or
+/// `control_data_out` for the status zero-length packet. The status stage should be triggered by
+/// either `control_accept()`, or following `control_data_in`.
+///
+/// ## Aborting a control transfer
+///
+/// The stack does not call [`poll`](Self::poll) while it is in the middle of a control request,
+/// so it cannot notice by itself that something happened to the bus. Therefore, if the transfer
+/// can no longer complete, `control_data_out`, `control_data_in`, `control_accept`, `control_reject` and
+/// `control_accept_set_address` must **immediately** return, with [`EndpointError::Disabled`] or
+/// [`EndpointDisabledError`] where they have an error to return. This is the case when:
+///
+/// * the bus is reset ([`Event::Reset`]),
+/// * the bus is suspended ([`Event::Suspend`]), or power is removed ([`Event::PowerRemoved`]) in
+///   drivers that detect it,
+/// * the host abandoned the request and sent a new SETUP packet.
+///
+/// Returning early must not consume the event: the next call to [`poll`](Self::poll) must still
+/// return it (for a new SETUP packet, [`Event::Setup`]). Not doing so will cause things to get
+/// stuck, because the stack never gets to see the event, and the host will never read/send the
+/// packet we're waiting for.
 pub trait Bus {
     /// Enable the USB peripheral.
     async fn enable(&mut self);
@@ -239,15 +355,76 @@ pub trait Bus {
     ///
     /// This method should asynchronously wait for an event to happen, then
     /// return it. See [`Event`] for the list of events this method should return.
+    ///
+    /// If a bus event and a SETUP packet are both pending, the bus event must be returned first,
+    /// because a reset or a suspend makes a SETUP packet received before it stale.
+    ///
+    /// This future must be cancel-safe: dropping it must not lose an event.
     async fn poll(&mut self) -> Event;
 
+    /// Maximum packet size for the control pipe.
+    fn control_max_packet_size(&self) -> usize;
+
+    /// Read a DATA OUT transfer into `buf` in response to a control write request.
+    ///
+    /// Must be called after [`Event::Setup`] for requests with `direction` of `Out`
+    /// and request length greater than zero.
+    ///
+    /// `buf` must be **at most** as large as the request length.
+    ///
+    /// # Errors
+    ///
+    /// * [`EndpointError::Disabled`] - The control transfer was aborted, see
+    ///   [aborting a control transfer](Bus#aborting-a-control-transfer).
+    /// * [`EndpointError::BufferOverflow`] - A received packet is larger than the remaining space
+    ///   in `buf`.
+    async fn control_data_out(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError>;
+
+    /// Send a DATA IN transfer with `data` in response to a control read request.
+    ///
+    /// If `needs_zlp` is true and `data.len()` is an exact non-zero multiple of the control
+    /// max packet size, a zero-length packet must be transmitted.
+    /// The driver is responsible for handling the status stage following the transfer.
+    ///
+    /// # Errors
+    ///
+    /// * [`EndpointDisabledError`] - The control transfer was aborted, see
+    ///   [aborting a control transfer](Bus#aborting-a-control-transfer).
+    async fn control_data_in(&mut self, data: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError>;
+
+    /// Accept a control request.
+    ///
+    /// Causes the STATUS packet for the current request to be ACKed. Returns early if the transfer
+    /// is aborted, see [aborting a control transfer](Bus#aborting-a-control-transfer).
+    async fn control_accept(&mut self);
+
+    /// Reject a control request.
+    ///
+    /// Sets a STALL condition on the pipe to indicate an error.
+    async fn control_reject(&mut self);
+
+    /// Accept SET_ADDRESS control and change bus address.
+    ///
+    /// For most drivers this function should firstly call `control_accept()` and then change the bus address.
+    /// However, there are peripherals (Synopsys USB OTG) that have reverse order.
+    async fn control_accept_set_address(&mut self, addr: u8);
+
     /// Enable or disable an endpoint.
-    fn endpoint_set_enabled(&mut self, ep_addr: EndpointAddress, enabled: bool);
+    ///
+    /// All non-control endpoints are initially disabled after [`Driver::start`], and a USB bus
+    /// reset ([`Event::Reset`]) disables all non-control endpoints without the stack calling this
+    /// method. Enabling an endpoint clears any STALL condition on it, unblocks
+    /// [`Endpoint::wait_enabled`], and sets [`Endpoint::is_enabled`] to `true`. Disabling an
+    /// endpoint must abort or prevent pending transfers with [`EndpointError::Disabled`].
+    async fn endpoint_set_enabled(&mut self, ep_addr: EndpointAddress, enabled: bool);
+
+    /// Get whether an endpoint is enabled.
+    fn endpoint_is_enabled(&mut self, ep_addr: EndpointAddress) -> bool;
 
     /// Set or clear the STALL condition for an endpoint.
     ///
     /// If the endpoint is an OUT endpoint, it should be prepared to receive data again.
-    fn endpoint_set_stalled(&mut self, ep_addr: EndpointAddress, stalled: bool);
+    async fn endpoint_set_stalled(&mut self, ep_addr: EndpointAddress, stalled: bool);
 
     /// Get whether the STALL condition is set for an endpoint.
     fn endpoint_is_stalled(&mut self, ep_addr: EndpointAddress) -> bool;
@@ -261,11 +438,14 @@ pub trait Bus {
     ///
     /// * [`Unsupported`] - This UsbBus implementation doesn't support
     ///   simulating a disconnect or it has not been enabled at creation time.
-    fn force_reset(&mut self) -> Result<(), Unsupported> {
+    async fn force_reset(&mut self) -> Result<(), Unsupported> {
         Err(Unsupported)
     }
 
     /// Initiate a remote wakeup of the host by the device.
+    ///
+    /// Whether this waits for the remote wakeup signaling to complete or only initiates it is
+    /// implementation-defined.
     ///
     /// # Errors
     ///
@@ -278,219 +458,129 @@ pub trait Bus {
 /// Endpoint is a buffer on a device that stores rx/tx data.
 /// Endpoint can be thought of as one end of a pipe/channel.
 pub trait Endpoint {
-    /// Get the endpoint address
-    fn info(&self) -> &EndpointInfo;
+    /// Get the endpoint address and attributes.
+    fn info(&self) -> EndpointInfo;
 
     /// Wait for the endpoint to be enabled.
+    ///
+    /// Resolves once the endpoint has been enabled via [`Bus::endpoint_set_enabled`] (and has not
+    /// been disabled again, e.g. by a bus reset).
     async fn wait_enabled(&mut self);
+
+    /// Get whether the endpoint is enabled.
+    fn is_enabled(&self) -> bool;
+
+    /// Set or clear the STALL handshake on this endpoint.
+    ///
+    /// While stalled, bulk and interrupt endpoints answer tokens with STALL.
+    /// Control and isochronous endpoints ignore this. Clearing the stall resets
+    /// the data toggle to DATA0, whether or not the endpoint was stalled.
+    /// Enabling the endpoint clears a stall; stalling before the endpoint is
+    /// enabled may not take effect.
+    async fn set_stalled(&mut self, stalled: bool);
+
+    /// Get whether the STALL handshake is set on this endpoint.
+    ///
+    /// Returns `false` for endpoints that do not have the halt feature.
+    fn is_stalled(&self) -> bool;
 }
 
 /// OUT Endpoint trait.
 pub trait EndpointOut: Endpoint {
-    /// Read a single packet of data from the endpoint, and return the actual length of
-    /// the packet.
+    /// Read a transfer from the host into `buf`, returning the number of bytes received.
     ///
-    /// This should also clear any NAK flags and prepare the endpoint to receive the next packet.
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError>;
-
-    /// Read until the buffer is full or we receive a short packet from the USB host returning the
-    /// actual length of the entire data block.
+    /// What makes up a transfer depends on the endpoint type, see below.
     ///
     /// This should also clear any NAK flags and prepare the endpoint to receive the next packet or
     /// data block.
-    async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        let mut n = 0;
-        loop {
-            let i = self.read(&mut buf[n..]).await?;
-            n += i;
-            if i < self.info().max_packet_size as usize || n == buf.len() {
-                return Ok(n);
-            }
-        }
-    }
-}
-
-/// USB control pipe trait.
-///
-/// The USB control pipe owns both OUT endpoint 0 and IN endpoint 0 in a single
-/// unit, and manages them together to implement the control pipe state machine.
-///
-/// The reason this is a separate trait instead of using EndpointOut/EndpointIn is that
-/// many USB peripherals treat the control pipe endpoints differently (different registers,
-/// different procedures), usually to accelerate processing in hardware somehow. A separate
-/// trait allows the driver to handle it specially.
-///
-/// The call sequences made by the USB stack to the ControlPipe are the following:
-///
-/// - control in/out with len=0:
-///
-/// ```not_rust
-/// setup()
-/// (...processing...)
-/// accept() or reject()
-/// ```
-///
-/// - control out for setting the device address:
-///
-/// ```not_rust
-/// setup()
-/// (...processing...)
-/// accept_set_address(addr) or reject()
-/// ```
-///
-/// - control out with len != 0:
-///
-/// ```not_rust
-/// setup()
-/// data_out(first=true, last=false)
-/// data_out(first=false, last=false)
-/// ...
-/// data_out(first=false, last=false)
-/// data_out(first=false, last=true)
-/// (...processing...)
-/// accept() or reject()
-/// ```
-///
-/// - control in with len != 0, accepted:
-///
-/// ```not_rust
-/// setup()
-/// (...processing...)
-/// data_in(first=true, last=false)
-/// data_in(first=false, last=false)
-/// ...
-/// data_in(first=false, last=false)
-/// data_in(first=false, last=true)
-/// (NO `accept()`!!! This is because calling `data_in` already implies acceptance.)
-/// ```
-///
-/// - control in with len != 0, rejected:
-///
-/// ```not_rust
-/// setup()
-/// (...processing...)
-/// reject()
-/// ```
-///
-/// The driver is responsible for handling the status stage. The stack DOES NOT do zero-length
-/// calls to `data_in` or `data_out` for the status zero-length packet. The status stage should
-/// be triggered by either `accept()`, or `data_in` with `last = true`.
-///
-/// Note that the host can abandon a control request and send a new SETUP packet any time. If
-/// a SETUP packet arrives at any time during `data_out`, `data_in`, `accept` or `reject`,
-/// the driver must immediately return (with `EndpointError::Disabled` from `data_in`, `data_out`)
-/// to let the stack call `setup()` again to start handling the new control request. Not doing
-/// so will cause things to get stuck, because the host will never read/send the packet we're
-/// waiting for.
-pub trait ControlPipe {
-    /// Maximum packet size for the control pipe
-    fn max_packet_size(&self) -> usize;
-
-    /// Read a single setup packet from the endpoint.
-    async fn setup(&mut self) -> [u8; 8];
-
-    /// Read a DATA OUT packet into `buf` in response to a control write request.
     ///
-    /// Must be called after `setup()` for requests with `direction` of `Out`
-    /// and `length` greater than zero.
-    async fn data_out(&mut self, buf: &mut [u8], first: bool, last: bool) -> Result<usize, EndpointError>;
-
-    /// Read a DATA OUT packet into `buf` in response to a control write request.
+    /// # Bulk and interrupt endpoints
     ///
-    /// Must be called after `setup()` for requests with `direction` of `Out`
-    /// and request length greater than zero.
+    /// Receives packets until either:
+    /// - `buf` is full, or
+    /// - the host sends a packet shorter than `max_packet_size`, including a zero-length packet.
     ///
-    /// `buf` must be **at most** as large as the request length.
-    async fn data_out_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        let mut total = 0;
-
-        let req_len = buf.len();
-
-        let chunks = buf.chunks_mut(self.max_packet_size());
-        for (first, last, chunk) in first_last(chunks) {
-            let size = self.data_out(chunk, first, last).await?;
-            total += size;
-            if size < self.max_packet_size() || total == req_len {
-                break;
-            }
-        }
-
-        Ok(total)
-    }
-
-    /// Send a DATA IN packet with `data` in response to a control read request.
+    /// # Isochronous endpoints
     ///
-    /// If `last` is true, the STATUS packet will be ACKed following the transfer of `data`.
-    async fn data_in(&mut self, data: &[u8], first: bool, last: bool) -> Result<(), EndpointError>;
-
-    /// Send a number of DATA IN packets with `data` in response to a control read request.
-    async fn data_in_transfer(&mut self, data: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
-        let chunks = data
-            .chunks(self.max_packet_size())
-            .chain(needs_zlp.then(|| -> &[u8] { &[] }));
-
-        for (first, last, chunk) in first_last(chunks) {
-            self.data_in(chunk, first, last).await?;
-        }
-
-        Ok(())
-    }
-
-    /// Accept a control request.
+    /// Receives the data the host sends in one service interval. Data from different service
+    /// intervals is never merged into one read.
     ///
-    /// Causes the STATUS packet for the current request to be ACKed.
-    async fn accept(&mut self);
-
-    /// Reject a control request.
+    /// The data of a service interval is at most:
+    /// - full speed: `max_packet_size`
+    /// - high speed: `max_packet_size * (additional_transactions + 1)`
+    /// - SuperSpeed: `bytes_per_interval`
     ///
-    /// Sets a STALL condition on the pipe to indicate an error.
-    async fn reject(&mut self);
-
-    /// Accept SET_ADDRESS control and change bus address.
+    /// Isochronous data is not retried: data that is lost on the bus, or that arrives while no
+    /// read is in progress, may be missing without an error. The host may also skip a service
+    /// interval without sending anything.
     ///
-    /// For most drivers this function should firstly call `accept()` and then change the bus address.
-    /// However, there are peripherals (Synopsys USB OTG) that have reverse order.
-    async fn accept_set_address(&mut self, addr: u8);
-}
-
-fn first_last<T: Iterator>(iter: T) -> impl Iterator<Item = (bool, bool, T::Item)> {
-    let mut iter = iter.peekable();
-    let mut first = true;
-    core::iter::from_fn(move || {
-        let val = iter.next()?;
-        let is_first = first;
-        first = false;
-        let is_last = iter.peek().is_none();
-        Some((is_first, is_last, val))
-    })
+    /// # Errors
+    ///
+    /// * [`EndpointError::Disabled`] - The endpoint is disabled.
+    /// * [`EndpointError::BufferOverflow`] - The received data does not fit in `buf`:
+    ///   - bulk and interrupt: a packet is larger than the remaining space in `buf`. This can
+    ///     happen if `buf.len()` is:
+    ///     - smaller than `max_packet_size`, or
+    ///     - not a multiple of `max_packet_size`.
+    ///   - isochronous: a service interval's data is larger than `buf`.
+    async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError>;
 }
 
 /// IN Endpoint trait.
 pub trait EndpointIn: Endpoint {
-    /// Write a single packet of data to the endpoint.
-    async fn write(&mut self, buf: &[u8]) -> Result<(), EndpointError>;
-
-    /// Write all the data from buf to the endpoint one wMaxPacketSize chunk at a time.
+    /// Write all the data from `buf` to the endpoint as a transfer.
     ///
-    /// If the buffer size is evenly divisible by wMaxPacketSize, this will also ensure the
-    /// terminating zero-length-packet is transmitted.
-    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
-        for chunk in buf.chunks(self.info().max_packet_size as usize) {
-            self.write(chunk).await?;
-        }
-        if needs_zlp && buf.len() % self.info().max_packet_size as usize == 0 {
-            self.write(&[]).await?;
-        }
-        Ok(())
-    }
+    /// What makes up a transfer depends on the endpoint type, see below.
+    ///
+    /// When this returns is implementation-defined, for all endpoint types. Drivers may either:
+    /// - queue the data and return immediately, or
+    /// - wait until the host has collected it.
+    ///
+    /// # Bulk and interrupt endpoints
+    ///
+    /// The driver splits `buf` into packets of `max_packet_size` bytes, the last one possibly
+    /// shorter, and sends them. A zero-length packet (ZLP) is sent:
+    /// - after the data, to end the transfer, if `needs_zlp` is true and `buf.len()` is an exact
+    ///   non-zero multiple of `max_packet_size`.
+    /// - alone, if `buf` is empty.
+    ///
+    /// # Isochronous endpoints
+    ///
+    /// `buf` is the data to send in a single service interval. An
+    /// empty `buf` is sent as a zero-length packet. `needs_zlp` is ignored.
+    ///
+    /// `buf.len()` must be at most the following, or this fails with
+    /// [`EndpointError::BufferOverflow`] without sending anything:
+    /// - full speed: `max_packet_size`
+    /// - high speed: `max_packet_size * (additional_transactions + 1)`
+    /// - SuperSpeed: `bytes_per_interval`
+    ///
+    /// The data goes out when the host next polls the endpoint, which it does once per service
+    /// interval. The driver offers it for at least one full service interval. If the host still
+    /// hasn't collected it after that, what happens is implementation-defined. The driver may:
+    /// - keep offering it, so it's sent late, at a later poll, or
+    /// - drop it, without an error.
+    ///
+    /// In a service interval with no data written, what the driver sends is
+    /// implementation-defined. It may send either:
+    /// - a zero-length packet, or
+    /// - no answer, which the host will see as an error.
+    ///
+    /// # Errors
+    ///
+    /// * [`EndpointError::Disabled`] - The endpoint is disabled.
+    /// * [`EndpointError::BufferOverflow`] - Isochronous endpoints only: `buf` is longer than a
+    ///   service interval's data. Bulk and interrupt endpoints never return this.
+    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError>;
 }
 
+/// Event returned by [`Bus::poll`].
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-/// Event returned by [`Bus::poll`].
+#[non_exhaustive]
 pub enum Event {
-    /// The USB reset condition has been detected.
-    Reset,
+    /// The USB reset condition has been detected, negotiating the given bus [`Speed`].
+    Reset(Speed),
 
     /// A USB suspend request has been detected or, in the case of self-powered devices, the device
     /// has been disconnected from the USB bus.
@@ -505,6 +595,11 @@ pub enum Event {
 
     /// The USB power has been removed. Not supported by all devices.
     PowerRemoved,
+
+    /// A SETUP packet has been received on the control pipe, which starts a control request.
+    ///
+    /// A new SETUP packet abandons the control request in progress, if any.
+    Setup([u8; 8]),
 }
 
 /// Allocating an endpoint failed.
@@ -520,33 +615,35 @@ pub struct EndpointAllocError;
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Unsupported;
 
-/// Errors returned by [`EndpointIn::write`] and [`EndpointOut::read`]
+/// The endpoint is disabled, or a control transfer was aborted by a bus event or new SETUP packet.
 #[derive(Copy, Clone, Eq, PartialEq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct EndpointDisabledError;
+
+impl core::fmt::Display for EndpointDisabledError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        write!(f, "Endpoint disabled")
+    }
+}
+impl core::error::Error for EndpointDisabledError {}
+
+/// Errors returned by [`EndpointOut::read_transfer`], [`EndpointIn::write_transfer`] and
+/// [`Bus::control_data_out`].
+#[derive(Copy, Clone, Eq, PartialEq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
 pub enum EndpointError {
-    /// Either the packet to be written is too long to fit in the transmission
-    /// buffer or the received packet is too long to fit in `buf`.
+    /// The data is too long: received data does not fit in `buf`, or the data written to an
+    /// isochronous endpoint does not fit in a service interval.
     BufferOverflow,
 
     /// The endpoint is disabled.
     Disabled,
 }
 
-// TODO: remove before releasing embassy-usb-driver v0.3
-impl embedded_io_async_06::Error for EndpointError {
-    fn kind(&self) -> embedded_io_async_06::ErrorKind {
-        match self {
-            Self::BufferOverflow => embedded_io_async_06::ErrorKind::OutOfMemory,
-            Self::Disabled => embedded_io_async_06::ErrorKind::NotConnected,
-        }
-    }
-}
-impl embedded_io_async_07::Error for EndpointError {
-    fn kind(&self) -> embedded_io_async_07::ErrorKind {
-        match self {
-            Self::BufferOverflow => embedded_io_async_07::ErrorKind::OutOfMemory,
-            Self::Disabled => embedded_io_async_07::ErrorKind::NotConnected,
-        }
+impl From<EndpointDisabledError> for EndpointError {
+    fn from(_: EndpointDisabledError) -> Self {
+        Self::Disabled
     }
 }
 

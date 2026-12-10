@@ -5,16 +5,17 @@ use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::task::Poll;
 
-use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, RawMutex};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::waitqueue::AtomicWaker;
 use embassy_usb_driver::host::{
-    DeviceEvent, HostError, PipeError, SplitInfo, SplitSpeed, UsbHostAllocator, UsbHostController, UsbPipe, pipe,
+    AddressSet, DeviceEvent, HostError, PipeError, SplitInfo, SplitSpeed, TimeoutConfig, UsbHostAllocator,
+    UsbHostController, UsbPipe, pipe,
 };
 use embassy_usb_driver::{EndpointInfo, EndpointType, Speed};
 use portable_atomic::{AtomicBool, AtomicU8, AtomicU16, Ordering};
 
-use crate::PhyType;
 use crate::otg_v1::{Otg, vals};
+use crate::{PhyType, SharedRawMutex};
 
 // Per-channel event flags, OR'd into an AtomicU16 mailbox by the ISR.
 const EV_XFRC: u16 = 1 << 0;
@@ -27,12 +28,18 @@ const EV_FRMOR: u16 = 1 << 6;
 const EV_DTERR: u16 = 1 << 7;
 const EV_CHH: u16 = 1 << 8;
 const EV_DISCONNECT: u16 = 1 << 9;
+/// A multi-packet IN transfer needs its next IN request posted, and the request queue was full.
+const EV_REARM: u16 = 1 << 10;
+/// A received packet didn't fit in the buffer.
+const EV_OVERFLOW: u16 = 1 << 11;
 
 /// HCINT.NYET bit (not exposed by the PAC struct).
 const HCINT_NYET_MASK: u32 = 1 << 6;
 
 enum ChannelEvent {
     None,
+    /// No valid response: timeout, CRC or bit stuffing error.
+    XactErr,
     Complete,
     Nak,
     Nyet,
@@ -58,6 +65,8 @@ struct ChannelState {
     /// Buffer capacity.
     rx_capacity: UnsafeCell<usize>,
     allocated: AtomicBool,
+    /// The channel's task waits for a SOF.
+    wait_sof: AtomicBool,
 }
 
 // SAFETY: Buffer access is synchronized between ISR and poll_fn via result atomic.
@@ -68,12 +77,13 @@ struct HostStateFields {
     port_waker: AtomicWaker,
     port_event: AtomicU8,
     port_speed: AtomicU8,
+    device_generation: [AtomicU8; 128],
 }
 
 /// Storage object for USB host driver state. Create one per OTG instance.
 pub struct HostStateStorage<const CH_COUNT: usize, M = CriticalSectionRawMutex>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     channels: [ChannelState; CH_COUNT],
     fields: HostStateFields,
@@ -82,7 +92,7 @@ where
 
 impl<const CH_COUNT: usize, M> HostStateStorage<CH_COUNT, M>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     /// Create a new host state.
     pub const fn new(mutex: M) -> Self {
@@ -95,12 +105,14 @@ where
                     rx_count: UnsafeCell::new(0),
                     rx_capacity: UnsafeCell::new(0),
                     allocated: AtomicBool::new(false),
+                    wait_sof: AtomicBool::new(false),
                 }
             }; CH_COUNT],
             fields: HostStateFields {
                 port_waker: AtomicWaker::new(),
                 port_event: AtomicU8::new(0),
                 port_speed: AtomicU8::new(0),
+                device_generation: [const { AtomicU8::new(0) }; 128],
             },
             mutex,
         }
@@ -111,7 +123,7 @@ where
         HostState {
             channels: self.channels.as_slice(),
             fields: &self.fields,
-            mutex: &self.mutex,
+            mutex: self.mutex.share(),
         }
     }
 }
@@ -121,31 +133,29 @@ where
 /// Build from [`HostState::as_host_state`].
 pub struct HostState<'d, M = CriticalSectionRawMutex>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     channels: &'d [ChannelState],
     fields: &'d HostStateFields,
-    mutex: &'d M,
+    mutex: M,
 }
 
 impl<'d, M> Clone for HostState<'d, M>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     fn clone(&self) -> Self {
         Self {
             channels: self.channels,
             fields: self.fields,
-            mutex: self.mutex,
+            mutex: self.mutex.share(),
         }
     }
 }
 
-impl<'d, M> Copy for HostState<'d, M> where M: RawMutex + Copy {}
-
 impl<'d, M> HostState<'d, M>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     /// Returns the number of host channels supported by this state.
     pub fn channel_count(&self) -> usize {
@@ -154,10 +164,9 @@ where
 }
 
 /// Hardware-dependent host configuration.
-#[derive(Copy, Clone)]
 pub struct OtgHostInstance<'d, M = CriticalSectionRawMutex>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     /// The USB peripheral registers.
     pub regs: Otg,
@@ -169,13 +178,27 @@ where
     pub phy_type: PhyType,
 }
 
+impl<'d, M> Clone for OtgHostInstance<'d, M>
+where
+    M: SharedRawMutex,
+{
+    fn clone(&self) -> Self {
+        Self {
+            regs: self.regs,
+            state: self.state.clone(),
+            fifo_depth_words: self.fifo_depth_words,
+            phy_type: self.phy_type,
+        }
+    }
+}
+
 /// Handle host-mode interrupts.
 ///
 /// # Safety
 /// Must be called from the USB OTG interrupt handler when the controller is in host mode.
 pub unsafe fn on_host_interrupt<M>(r: Otg, state: &HostState<'_, M>)
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     let gintsts = r.gintsts().read();
     let ch_count = state.channels.len();
@@ -183,6 +206,11 @@ where
     // Clear SOF interrupt immediately to avoid flooding.
     if gintsts.sof() {
         r.gintsts().write(|w| w.set_sof(true));
+        for ch in state.channels {
+            if ch.wait_sof.swap(false, Ordering::AcqRel) {
+                ch.waker.wake();
+            }
+        }
     }
 
     // Host port interrupt
@@ -301,6 +329,8 @@ where
 
                     // Discard any remaining bytes we couldn't store (buffer was smaller than packet)
                     if to_copy < len {
+                        ch_state.result.fetch_or(EV_OVERFLOW, Ordering::Release);
+                        ch_state.waker.wake();
                         // We already read ceil(to_copy/4) words; drain the rest.
                         let words_read = (to_copy + 3) / 4;
                         let total_words = (len + 3) / 4;
@@ -310,6 +340,10 @@ where
                     }
                 } else {
                     // Discard all data if buffer full or null
+                    if !buf_ptr.is_null() && len > 0 {
+                        ch_state.result.fetch_or(EV_OVERFLOW, Ordering::Release);
+                        ch_state.waker.wake();
+                    }
                     let words = (len + 3) / 4;
                     for _ in 0..words {
                         r.fifo(0).read();
@@ -335,13 +369,21 @@ where
         // this, multi-packet bulk/interrupt IN transfers stop after the
         // first packet. In DMA modes the core self-schedules; STM32 OTG
         // runs in slave mode so software must re-arm per packet.
+        //
+        // Each re-arm posts a request, which needs a free entry in the request queue
+        // (RM0090 §35.6.4). When there is none, the channel's task posts it when there is.
         if ch_num < ch_count && matches!(status.pktstsh(), vals::Pktstsh::IN_DATA_RX) {
             let hctsiz = r.hctsiz(ch_num).read();
             if hctsiz.pktcnt() > 0 {
-                r.hcchar(ch_num).modify(|w| {
-                    w.set_chena(true);
-                    w.set_chdis(false);
-                });
+                if queue_space(r, ch_num) > 0 {
+                    r.hcchar(ch_num).modify(|w| {
+                        w.set_chena(true);
+                        w.set_chdis(false);
+                    });
+                } else {
+                    state.channels[ch_num].result.fetch_or(EV_REARM, Ordering::Release);
+                    state.channels[ch_num].waker.wake();
+                }
             }
         }
     }
@@ -401,6 +443,17 @@ where
     }
 }
 
+/// Free entries in the request queue that channel `ch`'s transactions go to.
+///
+/// In slave mode, enabling an IN channel, disabling a channel, and writing an OUT packet to the
+/// TX FIFO each post a request, which is lost if the queue is full.
+fn queue_space(r: Otg, ch: usize) -> usize {
+    match r.hcchar(ch).read().eptyp() {
+        vals::Eptyp::INTERRUPT | vals::Eptyp::ISOCHRONOUS => r.hptxsts().read().ptxqsav() as usize,
+        _ => r.hnptxsts().read().nptqxsav() as usize,
+    }
+}
+
 /// Clear HPRT W1C interrupt bits without accidentally clearing pena.
 fn hprt_clear_interrupts(r: Otg) {
     // Read current value, then write back with W1C status bits set and pena cleared
@@ -434,7 +487,7 @@ fn hprt_read_safe(r: Otg) -> u32 {
 /// USB OTG Host Driver.
 pub struct OtgHost<'d, M = CriticalSectionRawMutex>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     instance: OtgHostInstance<'d, M>,
     inited: bool,
@@ -442,13 +495,52 @@ where
 
 impl<'d, M> OtgHost<'d, M>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     /// Create a new OTG host driver.
     pub fn new(instance: OtgHostInstance<'d, M>) -> Self {
         Self {
             instance,
             inited: false,
+        }
+    }
+
+    /// Waits until a connection has been stable for 100 ms (USB 2.0 §7.1.7.3, TATTDB).
+    ///
+    /// A device can bounce on the contacts as it is plugged in, and the host must not reset the port
+    /// before that settles. Any connect or disconnect event during the 100 ms restarts the wait.
+    ///
+    /// Returns `false` if the device is gone at the end of it.
+    async fn wait_connection_stable(&mut self) -> bool {
+        const T_ATTDB_MS: u64 = 100;
+        let state = &self.instance.state;
+        loop {
+            embassy_time::Timer::after_millis(T_ATTDB_MS).await;
+
+            let events = state
+                .fields
+                .port_event
+                .fetch_and(!(PORT_EVENT_CONNECTED | PORT_EVENT_DISCONNECTED), Ordering::AcqRel);
+            let settled = events & (PORT_EVENT_CONNECTED | PORT_EVENT_DISCONNECTED) == 0;
+
+            if self.instance.regs.hprt().read().pcsts() {
+                if settled {
+                    return true;
+                }
+                // The line changed, so the 100 ms starts over.
+                continue;
+            }
+
+            // The device is gone. This function consumed the port event above, so hand the
+            // disconnect back: `wait_for_device_event` is what wakes the channels with
+            // `EV_DISCONNECT`, and it has to see this to wake a transfer that was in flight.
+            // Swallowing it here would leave that transfer waiting for some later disconnect.
+            state
+                .fields
+                .port_event
+                .fetch_or(PORT_EVENT_DISCONNECTED, Ordering::Release);
+            state.fields.port_waker.wake();
+            return false;
         }
     }
 
@@ -499,12 +591,10 @@ where
             w.set_physel(phy_type.internal() && !phy_type.high_speed());
         });
 
-        // Wait for host mode to take effect (~25ms).
-        // Poll cmod bit with async yield between attempts.
-        for _ in 0..50u32 {
-            if r.gintsts().read().cmod() {
-                break;
-            }
+        // Wait for host mode to take effect. The RM says at least 25ms, but it can take
+        // longer (~63ms measured on STM32F429 OTG_HS). Host registers must not be accessed
+        // before this, writes to them are lost.
+        while !r.gintsts().read().cmod() {
             embassy_time::Timer::after_millis(1).await;
         }
     }
@@ -587,12 +677,12 @@ where
 
 /// Pipe allocator handle for [`OtgHost`].
 ///
-/// Obtained from [`UsbHostController::allocator`]. Holds only `Copy` handles
-/// to the controller's `'d`-borrowed state, so it can be freely copied and
-/// retained by class drivers independently of the controller's `&mut` borrow.
+/// Obtained from [`UsbHostController::allocator`]. Holds only handles to the
+/// controller's `'d`-borrowed state, so it can be freely cloned and retained by
+/// class drivers independently of the controller's `&mut` borrow.
 pub struct OtgHostAllocator<'d, M = CriticalSectionRawMutex>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     regs: Otg,
     state: HostState<'d, M>,
@@ -600,20 +690,32 @@ where
 
 impl<'d, M> Clone for OtgHostAllocator<'d, M>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     fn clone(&self) -> Self {
-        *self
+        Self {
+            regs: self.regs,
+            state: self.state.clone(),
+        }
     }
 }
 
-impl<'d, M> Copy for OtgHostAllocator<'d, M> where M: RawMutex + Copy {}
-
 impl<'d, M> UsbHostAllocator<'d> for OtgHostAllocator<'d, M>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex + 'd,
 {
     type Pipe<T: pipe::Type, D: pipe::Direction> = Channel<'d, T, D, M>;
+
+    fn device_removed(&self, addrs: AddressSet) {
+        for addr in addrs {
+            self.state.fields.device_generation[addr as usize].fetch_add(1, Ordering::AcqRel);
+        }
+        for ch in self.state.channels {
+            if ch.allocated.load(Ordering::Acquire) {
+                ch.waker.wake();
+            }
+        }
+    }
 
     fn alloc_pipe<T: pipe::Type, D: pipe::Direction>(
         &self,
@@ -621,6 +723,10 @@ where
         endpoint: &EndpointInfo,
         split: Option<SplitInfo>,
     ) -> Result<Self::Pipe<T, D>, HostError> {
+        if endpoint.additional_transactions != 0 {
+            return Err(HostError::Other("high-speed additional transactions not supported"));
+        }
+
         let ep_number = endpoint.addr.index() as u8;
         let max_packet_size = endpoint.max_packet_size;
 
@@ -653,13 +759,18 @@ where
 
                 return Ok(Channel {
                     regs: self.regs,
-                    state: self.state,
+                    state: self.state.clone(),
                     index: i,
                     device_address: addr,
+                    device_generation: self.state.fields.device_generation[addr as usize].load(Ordering::Acquire),
                     ep_number,
                     max_packet_size,
+                    interval_frames: endpoint.interval.frames().clamp(1, FRAME_MASK as u32 / 2) as u16,
+                    next_frame: None,
                     is_low_speed,
                     data_toggle: false,
+                    toggle_lost: false,
+                    timeout: TimeoutConfig::default(),
                     phantom: PhantomData,
                 });
             }
@@ -671,14 +782,14 @@ where
 
 impl<'d, M> UsbHostController<'d> for OtgHost<'d, M>
 where
-    M: RawMutex + Copy,
+    M: SharedRawMutex + 'd,
 {
     type Allocator = OtgHostAllocator<'d, M>;
 
     fn allocator(&self) -> Self::Allocator {
         OtgHostAllocator {
             regs: self.instance.regs,
-            state: self.instance.state,
+            state: self.instance.state.clone(),
         }
     }
 
@@ -693,7 +804,7 @@ where
         loop {
             // Wait for CONNECTED or DISCONNECTED event.
             let event = poll_fn(|cx| {
-                let state = self.instance.state;
+                let state = &self.instance.state;
                 state.fields.port_waker.register(cx.waker());
 
                 let ev = state.fields.port_event.load(Ordering::Acquire);
@@ -735,12 +846,15 @@ where
                 return DeviceEvent::Disconnected;
             }
 
-            // Connected: perform bus reset.
+            // Connected: let the connection settle, then perform bus reset.
+            if !self.wait_connection_stable().await {
+                continue;
+            }
             self.bus_reset().await;
 
             // Now wait for ENABLED or DISCONNECTED.
             let enabled_event = poll_fn(|cx| {
-                let state = self.instance.state;
+                let state = &self.instance.state;
                 state.fields.port_waker.register(cx.waker());
 
                 let ev = state.fields.port_event.load(Ordering::Acquire);
@@ -784,18 +898,25 @@ where
 
                     // Program the frame interval for the detected device speed.
                     // The PHY clock rate determines the HFIR value:
-                    //   Internal HS PHY (UTMI): 60 MHz → HFIR = 60000 for FS
-                    //   Internal FS PHY:        48 MHz → HFIR = 48000 for FS
+                    //   HS PHY, 8-bit UTMI+ or ULPI: 60 MHz → HFIR = 60000 for FS
+                    //   HS PHY, 16-bit UTMI+:        30 MHz → HFIR = 30000 for FS
+                    //   Internal FS PHY:             48 MHz → HFIR = 48000 for FS
                     let r = self.instance.regs;
                     let phy_type = self.instance.phy_type;
                     match speed {
                         Speed::Full | Speed::Low => {
                             // Both FS and LS use 1 ms frame intervals.
-                            // PHY clock: HS PHY = 60 MHz, FS PHY = 48 MHz.
-                            let frivl = if phy_type.high_speed() { 60_000 } else { 48_000 };
+                            let frivl = if !phy_type.high_speed() {
+                                48_000
+                            } else if r.gusbcfg().read().phyif() {
+                                30_000
+                            } else {
+                                60_000
+                            };
                             r.hfir().write(|w| w.set_frivl(frivl));
                         }
                         Speed::High => {} // Keep HS defaults
+                        _ => {}
                     }
 
                     return DeviceEvent::Connected(speed);
@@ -881,25 +1002,74 @@ pub struct Channel<'d, T, D, M = CriticalSectionRawMutex>
 where
     T: pipe::Type,
     D: pipe::Direction,
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     regs: Otg,
     state: HostState<'d, M>,
     index: usize,
     device_address: u8,
+    device_generation: u8,
     ep_number: u8,
     max_packet_size: u16,
+    /// Isochronous pipes: the service interval.
+    interval_frames: u16,
+    /// Isochronous pipes: the frame of the next service interval.
+    next_frame: Option<u16>,
     is_low_speed: bool,
     data_toggle: bool,
+    /// A transfer was dropped after it started, so `data_toggle` may be stale: the hardware
+    /// has the right one.
+    toggle_lost: bool,
+    /// Control pipes: how long a transfer may take.
+    timeout: TimeoutConfig,
     phantom: PhantomData<(T, D)>,
 }
 
-// SAFETY: Channel only accesses its own state in the shared HostState.
+/// Stops a channel whose transfer is dropped before it's done.
+///
+/// Otherwise the channel keeps polling the device, and takes (and loses) the data the device
+/// sends for the next transfer, and the interrupt handler keeps writing to the dropped buffer.
+struct AbortGuard<'a> {
+    regs: Otg,
+    index: usize,
+    state: &'a ChannelState,
+    armed: bool,
+}
+
+impl AbortGuard<'_> {
+    fn disarm(mut self) {
+        self.armed = false;
+    }
+}
+
+impl Drop for AbortGuard<'_> {
+    fn drop(&mut self) {
+        if !self.armed {
+            return;
+        }
+        // The interrupt handler can't run in between, so it sees either the buffer or none.
+        unsafe {
+            *self.state.rx_buffer.get() = core::ptr::null_mut();
+            *self.state.rx_capacity.get() = 0;
+            *self.state.rx_count.get() = 0;
+        }
+        let r = self.regs;
+        if r.hcchar(self.index).read().chena() {
+            r.hcchar(self.index).modify(|w| {
+                w.set_chena(true);
+                w.set_chdis(true);
+            });
+        }
+    }
+}
+
+// SAFETY: Channel only accesses its own state in the shared HostState. It holds a handle to the
+// shared lock, so the handle must be `Send`.
 unsafe impl<T, D, M> Send for Channel<'_, T, D, M>
 where
     T: pipe::Type,
     D: pipe::Direction,
-    M: RawMutex + Copy,
+    M: SharedRawMutex + Send,
 {
 }
 
@@ -907,7 +1077,7 @@ impl<T, D, M> Drop for Channel<'_, T, D, M>
 where
     T: pipe::Type,
     D: pipe::Direction,
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     fn drop(&mut self) {
         let r = self.regs;
@@ -941,12 +1111,84 @@ where
     }
 }
 
-impl<T, D, M> Channel<'_, T, D, M>
+impl<'d, T, D, M> Channel<'d, T, D, M>
 where
     T: pipe::Type,
     D: pipe::Direction,
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
+    fn abort_guard(&self) -> AbortGuard<'d> {
+        let channels: &'d [ChannelState] = self.state.channels;
+        AbortGuard {
+            regs: self.regs,
+            index: self.index,
+            state: &channels[self.index],
+            armed: true,
+        }
+    }
+
+    /// The data PID for the next bulk or interrupt transaction.
+    ///
+    /// After a dropped transfer, it's what the hardware got to: the device may have acknowledged
+    /// some of its packets.
+    async fn next_dpid(&mut self) -> Result<u8, PipeError> {
+        // Full-speed isochronous packets are always DATA0.
+        if T::ep_type() == EndpointType::Isochronous {
+            return Ok(vals::Dpid::DATA0.to_bits());
+        }
+        if self.toggle_lost {
+            self.halt_channel().await?;
+            self.data_toggle = self.regs.hctsiz(self.index).read().dpid() == vals::Dpid::DATA1.to_bits();
+            self.toggle_lost = false;
+        }
+        Ok(if self.data_toggle {
+            vals::Dpid::DATA1
+        } else {
+            vals::Dpid::DATA0
+        }
+        .to_bits())
+    }
+
+    /// Isochronous pipes: waits until the frame before the next service interval, so a
+    /// transaction set up now goes out in it.
+    ///
+    /// A transaction goes out in every `2^(bInterval-1)` frames (USB 2.0 §5.6.4), not in the
+    /// frames in between. If the caller is late, the transaction goes out in the next service
+    /// interval, keeping their phase.
+    async fn wait_service_interval(&mut self) {
+        let r = self.regs;
+        let interval = self.interval_frames;
+        let mut target = self.next_frame;
+        poll_fn(|cx| {
+            let ch_state = &self.state.channels[self.index];
+            ch_state.waker.register(cx.waker());
+            ch_state.wait_sof.store(true, Ordering::Release);
+            let now = r.hfnum().read().frnum();
+            let t = *target.get_or_insert(now.wrapping_add(1) & FRAME_MASK);
+            let ahead = t.wrapping_sub(now) & FRAME_MASK;
+            if ahead == 0 || ahead > FRAME_MASK / 2 {
+                // Missed it: the next one, as many intervals later as it takes.
+                let late = now.wrapping_sub(t) & FRAME_MASK;
+                let next = t.wrapping_add((late / interval + 1) * interval) & FRAME_MASK;
+                target = Some(next);
+                if next.wrapping_sub(now) & FRAME_MASK > 1 {
+                    return Poll::Pending;
+                }
+            } else if ahead > 1 {
+                return Poll::Pending;
+            }
+            ch_state.wait_sof.store(false, Ordering::Release);
+            Poll::Ready(())
+        })
+        .await;
+        self.next_frame = target.map(|t| t.wrapping_add(interval) & FRAME_MASK);
+    }
+
+    fn is_removed(&self) -> bool {
+        self.state.fields.device_generation[self.device_address as usize].load(Ordering::Acquire)
+            != self.device_generation
+    }
+
     fn configure_channel(&self, dir_in: bool, ep_type: EndpointType, pktcnt: u16, xfrsiz: u32, dpid: u8) {
         let r = self.regs;
         let ch = self.index;
@@ -964,22 +1206,9 @@ where
             self.is_low_speed,
         );
 
-        // The DWC2 does not auto-clear CHENA after transfer completion.
-        // If the channel is still active from a previous transfer, we
-        // must explicitly halt it and wait for the hardware to confirm
-        // (CHENA cleared) before reconfiguring. Without this, writing
-        // new HCCHAR/HCTSIZ while the channel is active causes undefined
-        // behavior — typically a permanent hang or stale interrupts.
-        if r.hcchar(ch).read().chena() {
-            r.hcchar(ch).modify(|w| {
-                w.set_chena(true);
-                w.set_chdis(true);
-            });
-            while r.hcchar(ch).read().chena() {
-                core::hint::spin_loop();
-            }
-            r.hcint(ch).write_value(crate::otg_v1::regs::Hcint(0xFFFF_FFFF));
-        }
+        // The channel must be halted (see `halt_channel`) before calling this:
+        // the DWC2 does not clear CHENA after an IN transfer completes, and
+        // writing HCCHAR/HCTSIZ while the channel is active is undefined.
 
         // Configure channel characteristics
         let is_periodic = matches!(ep_type, EndpointType::Interrupt | EndpointType::Isochronous);
@@ -1051,22 +1280,68 @@ where
         });
     }
 
-    /// Halt and spin until CHENA clears. No-op if already disabled (no CHH would
-    /// be raised, so awaiting one would park forever). Drains any halt CHH.
-    fn halt_channel(&self) {
+    /// Enables an IN channel, which posts an IN request, once the request queue has room.
+    async fn enable_in_channel(&self) {
+        let r = self.regs;
+        let ch = self.index;
+        loop {
+            // The interrupt handler posts requests too.
+            let posted = critical_section::with(|_| {
+                if queue_space(r, ch) == 0 {
+                    return false;
+                }
+                self.enable_channel();
+                true
+            });
+            if posted {
+                return;
+            }
+            yield_now().await;
+        }
+    }
+
+    /// Halt and wait for the CHH confirming it. No-op if already disabled (no CHH would
+    /// be raised, so awaiting one would park forever). Drops any pending channel events.
+    ///
+    /// CHENA reads 0 before the CHH arrives: in slave mode it is raised once the ISR has
+    /// popped the "channel halted" entry from the RX FIFO. Re-enabling the channel before
+    /// that would let the late CHH halt the next transaction.
+    async fn halt_channel(&self) -> Result<(), PipeError> {
         let r = self.regs;
         let ch = self.index;
         if r.hcchar(ch).read().chena() {
-            r.hcchar(ch).modify(|w| {
-                w.set_chena(true);
-                w.set_chdis(true);
+            r.hcintmsk(ch).modify(|w| w.set_chhm(true));
+            self.state.mutex.lock(|| {
+                r.haintmsk().modify(|w| {
+                    w.set_haintm(w.haintm() | (1 << ch));
+                });
             });
-            while r.hcchar(ch).read().chena() {
-                core::hint::spin_loop();
+            // The disable request needs a free entry in the request queue. While there is
+            // none, flush the channel's posted requests, which frees some (RM0090 §35.13.5,
+            // "Halting a channel").
+            while !critical_section::with(|_| {
+                let space = queue_space(r, ch) > 0;
+                r.hcchar(ch).modify(|w| {
+                    w.set_chena(space);
+                    w.set_chdis(true);
+                });
+                space
+            }) {
+                yield_now().await;
+            }
+            loop {
+                let events = self.wait_for_result().await;
+                if events & EV_DISCONNECT != 0 {
+                    return Err(PipeError::Disconnected);
+                }
+                if events & EV_CHH != 0 {
+                    break;
+                }
             }
         }
         r.hcint(ch).write_value(crate::otg_v1::regs::Hcint(0xFFFF_FFFF));
         self.state.channels[ch].result.store(0, Ordering::Release);
+        Ok(())
     }
 
     fn write_fifo(&self, data: &[u8]) {
@@ -1114,6 +1389,17 @@ where
             let ch_state = &self.state.channels[self.index];
             ch_state.waker.register(cx.waker());
 
+            if self.is_removed() {
+                let hcchar = self.regs.hcchar(self.index).read();
+                if hcchar.chena() {
+                    self.regs.hcchar(self.index).modify(|w| {
+                        w.set_chena(true);
+                        w.set_chdis(true);
+                    });
+                }
+                return Poll::Ready(EV_DISCONNECT);
+            }
+
             let events = ch_state.result.swap(0, Ordering::AcqRel);
             if events != 0 {
                 Poll::Ready(events)
@@ -1129,14 +1415,18 @@ where
     fn classify_events(events: u16) -> ChannelEvent {
         if events & EV_DISCONNECT != 0 {
             ChannelEvent::Error(PipeError::Disconnected)
+        } else if events & EV_OVERFLOW != 0 {
+            ChannelEvent::Error(PipeError::BufferOverflow)
         } else if events & EV_STALL != 0 {
             ChannelEvent::Error(PipeError::Stall)
         } else if events & EV_DTERR != 0 {
             ChannelEvent::Error(PipeError::DataToggleError)
         } else if events & EV_BBERR != 0 {
             ChannelEvent::Error(PipeError::Babble)
-        } else if events & (EV_TXERR | EV_FRMOR) != 0 {
+        } else if events & EV_FRMOR != 0 {
             ChannelEvent::Error(PipeError::BadResponse)
+        } else if events & EV_TXERR != 0 {
+            ChannelEvent::XactErr
         } else if events & EV_XFRC != 0 {
             ChannelEvent::Complete
         } else if events & EV_NYET != 0 {
@@ -1156,37 +1446,106 @@ where
     /// time bound; the caller is responsible for cancelling on its own
     /// deadline if one is needed. Disconnect is still surfaced via
     /// [`PipeError::Disconnected`].
+    ///
+    /// In slave mode the data must fit in the TX FIFO and request queue, so it is sent in
+    /// chunks of what is free there. When the device NAKs, the core drops the rest of the
+    /// chunk; HCTSIZ then holds how many packets went through and the next PID, and the
+    /// transfer resumes from the first packet that was not acknowledged.
     async fn do_out_transfer(&mut self, ep_type: EndpointType, data: &[u8], dpid: u8) -> Result<(), PipeError> {
-        let pktcnt = if data.is_empty() {
-            1
-        } else {
-            ((data.len() as u32 + self.max_packet_size as u32 - 1) / self.max_packet_size as u32) as u16
-        };
+        let guard = self.abort_guard();
+        let r = self.do_out_transfer_inner(ep_type, data, dpid).await;
+        guard.disarm();
+        r
+    }
 
+    async fn do_out_transfer_inner(&mut self, ep_type: EndpointType, data: &[u8], dpid: u8) -> Result<(), PipeError> {
+        if self.is_removed() {
+            return Err(PipeError::Disconnected);
+        }
+        let r = self.regs;
+        let ch = self.index;
+        let mps = self.max_packet_size as usize;
+        let is_periodic = matches!(ep_type, EndpointType::Interrupt | EndpointType::Isochronous);
+
+        let mut offset = 0;
+        let mut dpid = dpid;
         // `do_ping` survives across retries: on NYET from a HS device we
         // must issue a PING token before the next OUT, but configure_channel
         // rewrites HCTSIZ each iteration so we re-assert it here.
         let mut do_ping = false;
+        let mut xact_errors = 0;
         loop {
-            self.configure_channel(false, ep_type, pktcnt, data.len() as u32, dpid);
-            if do_ping {
-                self.regs.hctsiz(self.index).modify(|w| w.set_doping(true));
-                do_ping = false;
+            if self.is_removed() {
+                return Err(PipeError::Disconnected);
             }
-            self.enable_channel();
-            self.write_fifo(data);
+            self.halt_channel().await?;
+
+            // Each packet written to the FIFO posts a request. Check for room and write in one
+            // go, as the interrupt handler posts requests too.
+            let posted = critical_section::with(|_| {
+                let (free_words, free_requests) = if is_periodic {
+                    let sts = r.hptxsts().read();
+                    (sts.ptxfsavl() as usize, sts.ptxqsav() as usize)
+                } else {
+                    let sts = r.hnptxsts().read();
+                    (sts.nptxfsav() as usize, sts.nptqxsav() as usize)
+                };
+                let max_pkts = (free_words * 4 / mps).min(free_requests);
+                if max_pkts == 0 {
+                    return None;
+                }
+
+                let remaining = data.len() - offset;
+                let pkts = remaining.div_ceil(mps).clamp(1, max_pkts);
+                let len = remaining.min(pkts * mps);
+
+                self.configure_channel(false, ep_type, pkts as u16, len as u32, dpid);
+                if do_ping {
+                    r.hctsiz(ch).modify(|w| w.set_doping(true));
+                }
+                self.enable_channel();
+                self.write_fifo(&data[offset..offset + len]);
+                Some((pkts, len))
+            });
+            let Some((pkts, len)) = posted else {
+                // Other channels are using the FIFO or the request queue.
+                yield_now().await;
+                continue;
+            };
+            do_ping = false;
 
             let events = self.wait_for_result().await;
             match Self::classify_events(events) {
-                ChannelEvent::Complete => return Ok(()),
-                ChannelEvent::Nyet => {
-                    do_ping = true;
-                    yield_now().await;
-                    continue;
+                ChannelEvent::Complete => {
+                    xact_errors = 0;
+                    offset += len;
+                    if offset == data.len() {
+                        return Ok(());
+                    }
+                    if pkts % 2 == 1 {
+                        dpid = toggle_dpid(dpid);
+                    }
                 }
-                ChannelEvent::Nak | ChannelEvent::Halted | ChannelEvent::None => {
+                ChannelEvent::XactErr if ep_type == EndpointType::Isochronous || xact_errors + 1 >= MAX_XACT_ERRORS => {
+                    return Err(PipeError::BadResponse);
+                }
+                ev @ (ChannelEvent::Nak
+                | ChannelEvent::Nyet
+                | ChannelEvent::Halted
+                | ChannelEvent::None
+                | ChannelEvent::XactErr) => {
+                    match ev {
+                        ChannelEvent::Nyet => do_ping = true,
+                        ChannelEvent::XactErr => xact_errors += 1,
+                        ChannelEvent::Nak => xact_errors = 0,
+                        _ => {}
+                    }
+                    self.halt_channel().await?;
+                    let hctsiz = r.hctsiz(ch).read();
+                    let sent = pkts - hctsiz.pktcnt() as usize;
+                    offset += len.min(sent * mps);
+                    dpid = hctsiz.dpid();
                     yield_now().await;
-                    continue;
                 }
                 ChannelEvent::Error(e) => return Err(e),
             }
@@ -1200,6 +1559,21 @@ where
     /// deadline if one is needed. Disconnect is still surfaced via
     /// [`PipeError::Disconnected`].
     async fn do_in_transfer(&mut self, ep_type: EndpointType, buf: &mut [u8], dpid: u8) -> Result<usize, PipeError> {
+        let guard = self.abort_guard();
+        let r = self.do_in_transfer_inner(ep_type, buf, dpid).await;
+        guard.disarm();
+        r
+    }
+
+    async fn do_in_transfer_inner(
+        &mut self,
+        ep_type: EndpointType,
+        buf: &mut [u8],
+        dpid: u8,
+    ) -> Result<usize, PipeError> {
+        if self.is_removed() {
+            return Err(PipeError::Disconnected);
+        }
         // For interrupt/isochronous endpoints, only request one packet per transfer.
         // The device sends at most one packet per (micro)frame.
         let is_periodic = matches!(ep_type, EndpointType::Interrupt | EndpointType::Isochronous);
@@ -1216,28 +1590,74 @@ where
             ((buf.len() as u32 + self.max_packet_size as u32 - 1) / self.max_packet_size as u32) as u16
         };
 
-        loop {
-            self.setup_rx_buffer(&mut buf[..xfer_size as usize]);
-            self.configure_channel(true, ep_type, pktcnt, xfer_size, dpid);
-            self.enable_channel();
+        self.halt_channel().await?;
+        self.setup_rx_buffer(&mut buf[..xfer_size as usize]);
+        self.configure_channel(true, ep_type, pktcnt, xfer_size, dpid);
+        self.enable_in_channel().await;
 
+        let mut xact_errors = 0;
+        let res = loop {
             let events = self.wait_for_result().await;
-            let count = self.rx_count();
-            self.clear_rx_buffer();
-
+            if events == EV_REARM {
+                // The next packet's request didn't fit in the queue.
+                self.enable_in_channel().await;
+                continue;
+            }
             match Self::classify_events(events) {
-                ChannelEvent::Complete => return Ok(count),
-                ChannelEvent::Nak | ChannelEvent::Nyet | ChannelEvent::Halted | ChannelEvent::None => {
+                ChannelEvent::Complete => break Ok(self.rx_count()),
+                ChannelEvent::XactErr if ep_type == EndpointType::Isochronous || xact_errors + 1 >= MAX_XACT_ERRORS => {
+                    break Err(PipeError::BadResponse);
+                }
+                ev @ (ChannelEvent::Nak
+                | ChannelEvent::Nyet
+                | ChannelEvent::Halted
+                | ChannelEvent::None
+                | ChannelEvent::XactErr) => {
+                    match ev {
+                        ChannelEvent::XactErr => xact_errors += 1,
+                        ChannelEvent::Nak => xact_errors = 0,
+                        _ => {}
+                    }
                     // Periodic channels auto-halt after NAK; settle before retry.
-                    if is_periodic {
-                        self.halt_channel();
+                    // Non-periodic ones are halted and re-enabled without touching HCTSIZ,
+                    // so a transfer NAKed after some packets resumes where it stopped
+                    // instead of restarting with a stale data toggle.
+                    if let Err(e) = self.halt_channel().await {
+                        break Err(e);
                     }
                     yield_now().await;
-                    continue;
+                    if self.is_removed() {
+                        break Err(PipeError::Disconnected);
+                    }
+                    if is_periodic {
+                        self.setup_rx_buffer(&mut buf[..xfer_size as usize]);
+                        self.configure_channel(true, ep_type, pktcnt, xfer_size, dpid);
+                    }
+                    self.enable_in_channel().await;
                 }
-                ChannelEvent::Error(e) => return Err(e),
+                ChannelEvent::Error(e) => break Err(e),
             }
+        };
+        self.clear_rx_buffer();
+        res
+    }
+
+    async fn write_transfer(&mut self, buf: &[u8]) -> Result<(), PipeError> {
+        let dpid = self.next_dpid().await?;
+        if T::ep_type() == EndpointType::Isochronous {
+            self.wait_service_interval().await;
         }
+        // Until the transfer is done. After an error, the hardware knows which packets went
+        // through.
+        self.toggle_lost = true;
+        self.do_out_transfer(T::ep_type(), buf, dpid).await?;
+        self.toggle_lost = false;
+        let mps = self.max_packet_size as usize;
+        let packets = if buf.is_empty() { 1 } else { buf.len().div_ceil(mps) };
+        if packets & 1 != 0 {
+            self.data_toggle = !self.data_toggle;
+        }
+        Ok(())
     }
 
     /// Perform a control IN transfer (SETUP -> DATA IN -> STATUS OUT).
@@ -1246,32 +1666,36 @@ where
         self.do_out_transfer(EndpointType::Control, setup, vals::Dpid::SETUP.to_bits())
             .await?;
 
+        // A request without a data stage has an IN status stage, whatever its direction
+        // (USB 2.0 §8.5.3, Figure 8-37).
+        if buf.is_empty() {
+            self.do_in_transfer(EndpointType::Control, &mut [], vals::Dpid::DATA1.to_bits())
+                .await?;
+            return Ok(0);
+        }
+
         // DATA IN phase
-        let mut transferred = 0;
-        if !buf.is_empty() {
-            let mut offset = 0;
-            let mut toggle = true; // DATA1
-            while offset < buf.len() {
-                let dpid = if toggle { vals::Dpid::DATA1 } else { vals::Dpid::DATA0 };
-                let remaining = &mut buf[offset..];
-                let chunk_size = remaining.len().min(self.max_packet_size as usize);
-                let n = self
-                    .do_in_transfer(EndpointType::Control, &mut remaining[..chunk_size], dpid.to_bits())
-                    .await?;
-                offset += n;
-                toggle = !toggle;
-                if n < self.max_packet_size as usize {
-                    break;
-                }
+        let mut offset = 0;
+        let mut toggle = true; // DATA1
+        while offset < buf.len() {
+            let dpid = if toggle { vals::Dpid::DATA1 } else { vals::Dpid::DATA0 };
+            let remaining = &mut buf[offset..];
+            let chunk_size = remaining.len().min(self.max_packet_size as usize);
+            let n = self
+                .do_in_transfer(EndpointType::Control, &mut remaining[..chunk_size], dpid.to_bits())
+                .await?;
+            offset += n;
+            toggle = !toggle;
+            if n < self.max_packet_size as usize {
+                break;
             }
-            transferred = offset;
         }
 
         // STATUS phase: OUT ZLP with DATA1
         self.do_out_transfer(EndpointType::Control, &[], vals::Dpid::DATA1.to_bits())
             .await?;
 
-        Ok(transferred)
+        Ok(offset)
     }
 
     /// Perform a control OUT transfer (SETUP -> DATA OUT -> STATUS IN).
@@ -1299,18 +1723,10 @@ where
             self.do_in_transfer(EndpointType::Control, &mut status_buf, vals::Dpid::DATA1.to_bits())
                 .await?;
         } else {
-            // No data phase — STATUS direction is opposite of request direction
-            let req_type = setup[0];
-            let is_device_to_host = (req_type & 0x80) != 0;
-
-            if is_device_to_host {
-                self.do_out_transfer(EndpointType::Control, &[], vals::Dpid::DATA1.to_bits())
-                    .await?;
-            } else {
-                let mut status_buf = [0u8; 0];
-                self.do_in_transfer(EndpointType::Control, &mut status_buf, vals::Dpid::DATA1.to_bits())
-                    .await?;
-            }
+            // A request without a data stage has an IN status stage, whatever its direction
+            // (USB 2.0 §8.5.3, Figure 8-37).
+            self.do_in_transfer(EndpointType::Control, &mut [], vals::Dpid::DATA1.to_bits())
+                .await?;
         }
 
         Ok(())
@@ -1321,14 +1737,19 @@ impl<T, D, M> UsbPipe<T, D> for Channel<'_, T, D, M>
 where
     T: pipe::Type,
     D: pipe::Direction,
-    M: RawMutex + Copy,
+    M: SharedRawMutex,
 {
     async fn control_in(&mut self, setup: &[u8; 8], buf: &mut [u8]) -> Result<usize, PipeError>
     where
         T: pipe::IsControl,
         D: pipe::IsIn,
     {
-        self.do_control_in(setup, buf).await
+        let timeout = if buf.is_empty() {
+            self.timeout.no_data_timeout
+        } else {
+            self.timeout.data_timeout
+        };
+        with_timeout(timeout, self.do_control_in(setup, buf)).await
     }
 
     async fn control_out(&mut self, setup: &[u8; 8], buf: &[u8]) -> Result<(), PipeError>
@@ -1336,56 +1757,72 @@ where
         T: pipe::IsControl,
         D: pipe::IsOut,
     {
-        self.do_control_out(setup, buf).await
+        let timeout = if buf.is_empty() {
+            self.timeout.no_data_timeout
+        } else {
+            self.timeout.data_timeout
+        };
+        with_timeout(timeout, self.do_control_out(setup, buf)).await
     }
 
     async fn request_in(&mut self, buf: &mut [u8]) -> Result<usize, PipeError>
     where
         D: pipe::IsIn,
     {
-        let dpid = if self.data_toggle {
-            vals::Dpid::DATA1
-        } else {
-            vals::Dpid::DATA0
-        };
-
-        let n = self.do_in_transfer(T::ep_type(), buf, dpid.to_bits()).await?;
-        // DWC2 toggles DPID internally for every packet in a multi-packet
-        // transfer; reflect that in our stored toggle. Zero-byte reads still
-        // consume one packet (ZLP).
+        let dpid = self.next_dpid().await?;
         let mps = self.max_packet_size as usize;
-        let packets = if n == 0 { 1 } else { n.div_ceil(mps) };
+        // A periodic transfer is a single packet.
+        let max = match T::ep_type() {
+            EndpointType::Interrupt | EndpointType::Isochronous => buf.len().min(mps),
+            _ => buf.len(),
+        };
+        if T::ep_type() == EndpointType::Isochronous {
+            self.wait_service_interval().await;
+        }
+        // Until the transfer is done. After an error, the hardware knows which packets went
+        // through.
+        self.toggle_lost = true;
+        let n = self.do_in_transfer(T::ep_type(), buf, dpid).await?;
+        self.toggle_lost = false;
+        // DWC2 toggles DPID internally for every packet in a multi-packet
+        // transfer; reflect that in our stored toggle. A transfer that ends before
+        // the buffer is full ends with a short packet, which is a ZLP if all the
+        // others were full.
+        let packets = if n == 0 {
+            1
+        } else {
+            n / mps + (n % mps != 0 || n < max) as usize
+        };
         if packets & 1 != 0 {
             self.data_toggle = !self.data_toggle;
         }
         Ok(n)
     }
 
-    async fn request_out(&mut self, buf: &[u8], _ensure_transaction_end: bool) -> Result<(), PipeError>
+    async fn request_out(&mut self, buf: &[u8], ensure_transaction_end: bool) -> Result<(), PipeError>
     where
         D: pipe::IsOut,
     {
-        let dpid = if self.data_toggle {
-            vals::Dpid::DATA1
-        } else {
-            vals::Dpid::DATA0
-        };
-
-        self.do_out_transfer(T::ep_type(), buf, dpid.to_bits()).await?;
+        self.write_transfer(buf).await?;
         let mps = self.max_packet_size as usize;
-        let packets = if buf.is_empty() { 1 } else { buf.len().div_ceil(mps) };
-        if packets & 1 != 0 {
-            self.data_toggle = !self.data_toggle;
+        // Isochronous data has no transfers to end.
+        if ensure_transaction_end
+            && T::ep_type() != EndpointType::Isochronous
+            && !buf.is_empty()
+            && buf.len() % mps == 0
+        {
+            self.write_transfer(&[]).await?;
         }
         Ok(())
     }
 
-    fn set_timeout(&mut self, _timeout: embassy_usb_driver::host::TimeoutConfig) {
-        // Hardware timeouts; no-op
+    fn set_timeout(&mut self, timeout: TimeoutConfig) {
+        self.timeout = timeout;
     }
 
     fn reset_data_toggle(&mut self) {
         self.data_toggle = false;
+        self.toggle_lost = false;
     }
 }
 
@@ -1394,6 +1831,36 @@ impl vals::Dpid {
     /// SETUP PID (value 3 = MDATA, used for SETUP token in host mode).
     const SETUP: Self = Self::MDATA;
 }
+
+/// The PID following `dpid` in a DATA0/DATA1 sequence.
+fn toggle_dpid(dpid: u8) -> u8 {
+    if dpid == vals::Dpid::DATA0.to_bits() {
+        vals::Dpid::DATA1.to_bits()
+    } else if dpid == vals::Dpid::DATA1.to_bits() {
+        vals::Dpid::DATA0.to_bits()
+    } else {
+        dpid
+    }
+}
+
+/// Runs a control transfer, failing it with [`PipeError::Timeout`] if it takes longer than
+/// `timeout`. Dropping it stops the channel.
+async fn with_timeout<R>(
+    timeout: core::time::Duration,
+    f: impl core::future::Future<Output = Result<R, PipeError>>,
+) -> Result<R, PipeError> {
+    let timeout = embassy_time::Duration::from_micros(timeout.as_micros().try_into().unwrap_or(u64::MAX));
+    embassy_time::with_timeout(timeout, f)
+        .await
+        .unwrap_or(Err(PipeError::Timeout))
+}
+
+/// Transaction errors in a row after which a transfer fails (USB 2.0 §5.8.5, the host retries a
+/// transaction up to three times).
+const MAX_XACT_ERRORS: u8 = 3;
+
+/// Frame numbers wrap around at this (HFNUM.FRNUM).
+const FRAME_MASK: u16 = 0x3fff;
 
 /// Yield to the executor, allowing other tasks to run.
 async fn yield_now() {

@@ -33,18 +33,20 @@ embassy-crypto = { version = "0.1.0", path = "../embassy-crypto" }
 
 digest = { version = "0.11", default-features = false, optional = true }
 cipher = { version = "0.5", default-features = false, optional = true }
+poly1305 = { version = "0.9", default-features = false, optional = true }
 aead = { version = "0.6", default-features = false, optional = true }
 
 md-5 = { version = "0.11", default-features = false, optional = true }
 sha1 = { version = "0.11", default-features = false, optional = true }
 sha2 = { version = "0.11", default-features = false, optional = true }
+sha3 = { version = "0.11", default-features = false, optional = true }
 hmac = { version = "0.13", default-features = false, optional = true }
 aes = { version = "0.9", default-features = false, optional = true }
 cbc = { version = "0.2", default-features = false, optional = true }
 ctr = { version = "0.10", default-features = false, optional = true }
 aes-gcm = { version = "0.11", default-features = false, features = ["aes"], optional = true }
 cmac = { version = "0.8", default-features = false, optional = true }
-chacha20 = { version = "0.10", default-features = false, features = ["cipher"], optional = true }
+chacha20 = { version = "0.10", default-features = false, features = ["cipher", "legacy"], optional = true }
 chacha20poly1305 = { version = "0.11", default-features = false, optional = true }
 
 elliptic-curve = { version = "0.14", default-features = false, features = ["arithmetic", "sec1", "ecdh"], optional = true }
@@ -53,6 +55,7 @@ p256 = { version = "0.14", default-features = false, features = ["arithmetic", "
 p384 = { version = "0.14", default-features = false, features = ["arithmetic", "ecdh", "ecdsa"], optional = true }
 x25519-dalek = { version = "3", default-features = false, features = ["static_secrets"], optional = true }
 ed25519-dalek = { version = "3", default-features = false, features = ["zeroize"], optional = true }
+ml-kem = { version = "0.3.4", default-features = false, features = ["zeroize"], optional = true }
 
 [dev-dependencies]
 embassy-crypto-test = { version = "0.1.0", path = "../embassy-crypto-test", features = [ "rng" ] }
@@ -62,8 +65,11 @@ embassy-crypto-test = { version = "0.1.0", path = "../embassy-crypto-test", feat
 all = [
     "embassy-crypto-md5", "embassy-crypto-sha1", "embassy-crypto-sha224", "embassy-crypto-sha256",
     "embassy-crypto-sha384", "embassy-crypto-sha512", "embassy-crypto-sha512-224", "embassy-crypto-sha512-256",
+    "embassy-crypto-sha3-224", "embassy-crypto-sha3-256", "embassy-crypto-sha3-384", "embassy-crypto-sha3-512",
     "embassy-crypto-hmac-sha1", "embassy-crypto-hmac-sha224", "embassy-crypto-hmac-sha256", "embassy-crypto-hmac-sha384",
-    "embassy-crypto-hmac-sha512", "embassy-crypto-hmac-sha512-224", "embassy-crypto-hmac-sha512-256",
+    "embassy-crypto-hmac-sha512", "embassy-crypto-hmac-sha512-224", "embassy-crypto-hmac-sha512-256", "embassy-crypto-poly1305",
+    "embassy-crypto-hmac-sha3-224", "embassy-crypto-hmac-sha3-256", "embassy-crypto-hmac-sha3-384", "embassy-crypto-hmac-sha3-512",
+    "embassy-crypto-shake128", "embassy-crypto-shake256",
     "embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cbc", "embassy-crypto-aes128-ctr",
     "embassy-crypto-aes128-gcm", "embassy-crypto-aes128-ccm", "embassy-crypto-aes128-cmac",
     "embassy-crypto-aes256-ecb", "embassy-crypto-aes256-cbc", "embassy-crypto-aes256-ctr",
@@ -71,8 +77,9 @@ all = [
     "embassy-crypto-p256-arith", "embassy-crypto-p256-ecdh", "embassy-crypto-p256-ecdsa",
     "embassy-crypto-p384-arith", "embassy-crypto-p384-ecdh", "embassy-crypto-p384-ecdsa",
     "embassy-crypto-chacha8", "embassy-crypto-chacha12", "embassy-crypto-chacha20",
-    "embassy-crypto-chacha8-poly1305", "embassy-crypto-chacha12-poly1305", "embassy-crypto-chacha20-poly1305",
+    "embassy-crypto-chacha8-poly1305", "embassy-crypto-chacha12-poly1305", "embassy-crypto-chacha20-poly1305", "embassy-crypto-chacha20-djb",
     "embassy-crypto-x25519", "embassy-crypto-ed25519",
+    "embassy-crypto-ml-kem-768",
 ]
 
 ## One feature per `embassy-crypto` driver. Enabling it registers this crate's
@@ -85,6 +92,10 @@ embassy-crypto-sha384 = ["dep:sha2", "dep:digest"]
 embassy-crypto-sha512 = ["dep:sha2", "dep:digest"]
 embassy-crypto-sha512-224 = ["dep:sha2", "dep:digest"]
 embassy-crypto-sha512-256 = ["dep:sha2", "dep:digest"]
+embassy-crypto-sha3-224 = ["dep:sha3", "dep:digest"]
+embassy-crypto-sha3-256 = ["dep:sha3", "dep:digest"]
+embassy-crypto-sha3-384 = ["dep:sha3", "dep:digest"]
+embassy-crypto-sha3-512 = ["dep:sha3", "dep:digest"]
 embassy-crypto-hmac-sha1 = ["dep:hmac", "dep:sha1", "dep:digest"]
 embassy-crypto-hmac-sha224 = ["dep:hmac", "dep:sha2", "dep:digest"]
 embassy-crypto-hmac-sha256 = ["dep:hmac", "dep:sha2", "dep:digest"]
@@ -92,6 +103,13 @@ embassy-crypto-hmac-sha384 = ["dep:hmac", "dep:sha2", "dep:digest"]
 embassy-crypto-hmac-sha512 = ["dep:hmac", "dep:sha2", "dep:digest"]
 embassy-crypto-hmac-sha512-224 = ["dep:hmac", "dep:sha2", "dep:digest"]
 embassy-crypto-hmac-sha512-256 = ["dep:hmac", "dep:sha2", "dep:digest"]
+embassy-crypto-hmac-sha3-224 = ["dep:hmac", "dep:sha3", "dep:digest"]
+embassy-crypto-hmac-sha3-256 = ["dep:hmac", "dep:sha3", "dep:digest"]
+embassy-crypto-hmac-sha3-384 = ["dep:hmac", "dep:sha3", "dep:digest"]
+embassy-crypto-hmac-sha3-512 = ["dep:hmac", "dep:sha3", "dep:digest"]
+embassy-crypto-shake128 = ["dep:sha3", "dep:digest"]
+embassy-crypto-shake256 = ["dep:sha3", "dep:digest"]
+embassy-crypto-poly1305 = ["dep:poly1305"]
 embassy-crypto-aes128-ecb = ["dep:aes", "dep:cipher"]
 embassy-crypto-aes128-cbc = ["dep:aes", "dep:cbc", "dep:cipher"]
 embassy-crypto-aes128-ctr = ["dep:aes", "dep:ctr", "dep:cipher"]
@@ -110,6 +128,7 @@ embassy-crypto-chacha20 = ["dep:chacha20", "dep:cipher"]
 embassy-crypto-chacha8-poly1305 = ["dep:chacha20poly1305", "chacha20poly1305/reduced-round", "dep:aead"]
 embassy-crypto-chacha12-poly1305 = ["dep:chacha20poly1305", "chacha20poly1305/reduced-round", "dep:aead"]
 embassy-crypto-chacha20-poly1305 = ["dep:chacha20poly1305", "dep:aead"]
+embassy-crypto-chacha20-djb = ["dep:chacha20", "dep:cipher"]
 embassy-crypto-p256-arith = ["dep:p256", "dep:elliptic-curve"]
 embassy-crypto-p256-ecdh = ["dep:p256", "dep:elliptic-curve"]
 embassy-crypto-p256-ecdsa = ["dep:p256", "dep:elliptic-curve", "dep:ecdsa"]
@@ -118,3 +137,4 @@ embassy-crypto-p384-ecdh = ["dep:p384", "dep:elliptic-curve"]
 embassy-crypto-p384-ecdsa = ["dep:p384", "dep:elliptic-curve", "dep:ecdsa"]
 embassy-crypto-x25519 = ["dep:x25519-dalek"]
 embassy-crypto-ed25519 = ["dep:ed25519-dalek"]
+embassy-crypto-ml-kem-768 = ["dep:ml-kem"]

@@ -30,6 +30,7 @@
     feature = "nrf54l05-app-s",
     feature = "nrf54l05-app-ns",
     feature = "nrf54lm20-app-s",
+    feature = "nrf54lm20b-app-s",
     feature = "nrf9160-s",
     feature = "nrf9160-ns",
     feature = "nrf9120-s",
@@ -59,6 +60,7 @@ compile_error!(
     nrf54l05-app-s,
     nrf54l05-app-ns,
     nrf54lm20-app-s,
+    nrf54lm20b-app-s,
     nrf9160-s,
     nrf9160-ns,
     nrf9120-s,
@@ -89,6 +91,12 @@ compile_error!("feature `nfc-pins-as-gpio` is not valid for this chip.");
 #[cfg(all(feature = "lfxo-pins-as-gpio", not(feature = "_nrf5340")))]
 compile_error!("feature `lfxo-pins-as-gpio` is only valid for nRF53 series chips.");
 
+#[cfg(all(
+    feature = "cross-domain-pins",
+    not(any(feature = "_nrf54l15", feature = "_nrf54l10", feature = "_nrf54l05"))
+))]
+compile_error!("feature `cross-domain-pins` is only valid for nRF54L15, nRF54L10 and nRF54L05.");
+
 // This mod MUST go first, so that the others see its macros.
 pub(crate) mod fmt;
 pub(crate) mod util;
@@ -98,23 +106,24 @@ mod time_driver;
 
 #[cfg(not(feature = "_nrf51"))]
 pub mod buffered_uarte;
+#[cfg(feature = "_nrf54l")]
+pub mod domain;
 #[cfg(not(feature = "_nrf54l"))] // TODO
 #[cfg(not(feature = "_nrf51"))]
 pub mod egu;
 pub mod gpio;
-#[cfg(feature = "gpiote")]
 pub mod gpiote;
 #[cfg(not(feature = "_nrf54l"))] // TODO
-#[cfg(any(feature = "nrf52832", feature = "nrf52833", feature = "nrf52840"))]
+#[cfg(any(feature = "nrf52832", feature = "nrf52833", feature = "nrf52840", feature = "_nrf91"))]
 pub mod i2s;
 #[cfg(feature = "_nrf5340")]
 pub mod ipc;
-#[cfg(not(feature = "_nrf54l"))] // TODO
 #[cfg(any(
     feature = "nrf52832",
     feature = "nrf52833",
     feature = "nrf52840",
-    feature = "_nrf5340-app"
+    feature = "_nrf5340-app",
+    feature = "_nrf54l"
 ))]
 pub mod nfct;
 #[cfg(not(feature = "_nrf54l"))]
@@ -245,7 +254,8 @@ pub mod wdt;
 #[cfg_attr(feature = "_nrf54l15-app", path = "chips/nrf54l15_app.rs")]
 #[cfg_attr(feature = "_nrf54l10-app", path = "chips/nrf54l10_app.rs")]
 #[cfg_attr(feature = "_nrf54l05-app", path = "chips/nrf54l05_app.rs")]
-#[cfg_attr(feature = "_nrf54lm20-app", path = "chips/nrf54lm20_app.rs")]
+#[cfg_attr(feature = "nrf54lm20-app-s", path = "chips/nrf54lm20_app.rs")]
+#[cfg_attr(feature = "nrf54lm20b-app-s", path = "chips/nrf54lm20b_app.rs")]
 #[cfg_attr(feature = "_nrf9160", path = "chips/nrf9160.rs")]
 #[cfg_attr(feature = "_nrf9120", path = "chips/nrf9120.rs")]
 mod chip;
@@ -627,9 +637,6 @@ pub mod config {
         #[cfg(not(any(feature = "_nrf5340-net", feature = "_nrf54l")))]
         /// DCDC configuration.
         pub dcdc: DcdcConfig,
-        /// GPIOTE interrupt priority. Should be lower priority than softdevice if used.
-        #[cfg(feature = "gpiote")]
-        pub gpiote_interrupt_priority: crate::interrupt::Priority,
         /// Time driver interrupt priority. Should be lower priority than softdevice if used.
         #[cfg(feature = "_time-driver")]
         pub time_interrupt_priority: crate::interrupt::Priority,
@@ -647,6 +654,9 @@ pub mod config {
         /// FLPR (VPR coprocessor) startup behavior.
         #[cfg(all(feature = "_nrf54l", feature = "_s"))]
         pub flpr_reset: FlprReset,
+        /// Clear all GRTC compare interrupt enables and compare events at init.
+        #[cfg(all(feature = "_nrf54l", feature = "_s"))]
+        pub grtc_reset_interrupts: bool,
     }
 
     impl Default for Config {
@@ -677,8 +687,6 @@ pub mod config {
                 },
                 #[cfg(feature = "_nrf91")]
                 dcdc: DcdcConfig { regmain: false },
-                #[cfg(feature = "gpiote")]
-                gpiote_interrupt_priority: crate::interrupt::Priority::P0,
                 #[cfg(feature = "_time-driver")]
                 time_interrupt_priority: crate::interrupt::Priority::P0,
 
@@ -691,6 +699,8 @@ pub mod config {
                 clock_speed: ClockSpeed::CK64,
                 #[cfg(all(feature = "_nrf54l", feature = "_s"))]
                 flpr_reset: FlprReset::Reset,
+                #[cfg(all(feature = "_nrf54l", feature = "_s"))]
+                grtc_reset_interrupts: true,
             }
         }
     }
@@ -797,6 +807,9 @@ pub unsafe fn uicr_write_masked(address: *mut u32, value: u32, mask: u32) -> Wri
 ///
 /// This returns the peripheral singletons that can be used for creating drivers.
 ///
+/// This disables GPIO `SENSE` on all pins and clears `LATCH`. If you are interested
+/// on which pin caused a wakeup from SYSTEM OFF, read it before calling this.
+///
 /// This should only be called once at startup, otherwise it panics.
 pub fn init(config: config::Config) -> Peripherals {
     // Do this first, so that it panics if user is calling `init` a second time
@@ -811,8 +824,16 @@ pub fn init(config: config::Config) -> Peripherals {
         vpr::stop_reset(pac::VPR00);
     }
 
+    // Run after stopping FLPR.
+    gpiote::clear_latched_events();
+
     #[allow(unused_mut)]
     let mut needs_reset = false;
+
+    // Cross-domain pin connections (peripheral-domain serial instances on P2 pins)
+    // only work in Constant Latency mode.
+    #[cfg(feature = "cross-domain-pins")]
+    pac::POWER.tasks_constlat().write_value(1);
 
     // set clock speed
     #[cfg(feature = "_nrf54l")]
@@ -872,6 +893,32 @@ pub fn init(config: config::Config) -> Peripherals {
             }
             unsafe {
                 (addr as *mut u32).write_volatile(info.data().read());
+            }
+        }
+    }
+
+    // Workaround for nRF52832 anomaly 108 "RAM: RAM content cannot be trusted upon waking up
+    // from System ON Idle or System OFF mode". Applies to all nRF52832 revisions.
+    // Same write as Nordic's SystemInit (nrfx mdk system_nrf52.c).
+    #[cfg(feature = "nrf52832")]
+    unsafe {
+        let trim = (0x1000_0258 as *const u32).read_volatile() & 0x0000_004F;
+        (0x4000_0EE4 as *mut u32).write_volatile(trim);
+    }
+
+    // Workaround for anomaly 217 "RAM: RAM calibration values are not correctly loaded from
+    // FICR at reset". Applies to all nRF52805 and nRF52811 revisions, and to nRF52810
+    // revision 1 only. Same write as Nordic's SystemInit (nrfx mdk system_nrf52.c).
+    #[cfg(any(feature = "nrf52805", feature = "nrf52810", feature = "nrf52811"))]
+    {
+        #[cfg(feature = "nrf52810")]
+        let affected = unsafe { (0x1000_0134 as *const u32).read_volatile() } == 0x01;
+        #[cfg(not(feature = "nrf52810"))]
+        let affected = true;
+        if affected {
+            unsafe {
+                let reg = 0x4000_0EE4 as *mut u32;
+                reg.write_volatile(reg.read_volatile() | 0x0000_000F);
             }
         }
     }
@@ -1303,9 +1350,15 @@ pub fn init(config: config::Config) -> Peripherals {
     #[cfg(all(feature = "_nrf54l", feature = "nfc-pins-as-gpio"))]
     pac::NFCT.padconfig().write(|w| w.set_enable(false));
 
-    // Init GPIOTE
-    #[cfg(feature = "gpiote")]
-    gpiote::init(config.gpiote_interrupt_priority);
+    #[cfg(all(feature = "_nrf54l", feature = "_s"))]
+    if config.grtc_reset_interrupts {
+        for i in 0..chip::GRTC_IRQ_COUNT {
+            pac::GRTC.intenclr(i).write(|w| w.0 = 0xFFFF_FFFF);
+        }
+        for n in 0..chip::GRTC_CC_COUNT {
+            pac::GRTC.events_compare(n).write_value(0);
+        }
+    }
 
     // init RTC time driver
     #[cfg(feature = "_time-driver")]
@@ -1324,24 +1377,33 @@ pub fn init(config: config::Config) -> Peripherals {
 
 /// Operating modes for peripherals.
 pub mod mode {
-    trait SealedMode {}
+    pub(crate) trait SealedMode {
+        /// `T` in blocking mode, `()` in async mode.
+        #[allow(dead_code)]
+        type IfBlocking<T>;
+        /// `T` in async mode, `()` in blocking mode.
+        #[allow(dead_code)]
+        type IfAsync<T>;
+    }
 
     /// Operating mode for a peripheral.
     #[allow(private_bounds)]
     pub trait Mode: SealedMode {}
-
-    macro_rules! impl_mode {
-        ($name:ident) => {
-            impl SealedMode for $name {}
-            impl Mode for $name {}
-        };
-    }
 
     /// Blocking mode.
     pub struct Blocking;
     /// Async mode.
     pub struct Async;
 
-    impl_mode!(Blocking);
-    impl_mode!(Async);
+    impl SealedMode for Blocking {
+        type IfBlocking<T> = T;
+        type IfAsync<T> = ();
+    }
+    impl Mode for Blocking {}
+
+    impl SealedMode for Async {
+        type IfBlocking<T> = ();
+        type IfAsync<T> = T;
+    }
+    impl Mode for Async {}
 }

@@ -7,6 +7,7 @@
 pub mod consts;
 
 /// DFU runtime mode (application side).
+#[cfg(feature = "embassy-time")]
 pub mod app_mode;
 /// DFU bootloader mode (firmware download).
 pub mod dfu_mode;

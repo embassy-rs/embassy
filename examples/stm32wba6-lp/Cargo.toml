@@ -6,11 +6,11 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = ["defmt", "stm32wba65ri", "time-driver-any", "memory-x", "unstable-pac", "exti", "low-power", "executor-thread", "embassy-crypto-aes128-ecb", "embassy-crypto-aes128-ccm", "embassy-crypto-p256-arith", "embassy-crypto-aes128-cmac", "embassy-crypto-rng"] }
+embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = ["defmt", "stm32wba65ri", "time-driver-any", "memory-x", "unstable-pac", "low-power", "executor-thread", "embassy-crypto-aes128-ecb", "embassy-crypto-aes128-ccm", "embassy-crypto-p256-arith", "embassy-crypto-aes128-cmac", "embassy-crypto-rng"] }
 embassy-stm32-wpan = { version = "0.1.0", path = "../../embassy-stm32-wpan", features = ["defmt", "stm32wba65ri", "bt-hci", "wb-hci"], optional = true }
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["defmt"] }
-embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-32_768"] }
-embassy-usb = {path = "../../embassy-usb"}
+embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-32_768"] }
+embassy-usb = { path = "../../embassy-usb", features = ["high-speed"] }
 embedded-io = {version = "0.7.1", features = ["defmt"]}
 embedded-io-async = "0.7.0"
 embassy-futures = { version = "0.1.2", path = "../../embassy-futures"}
@@ -18,14 +18,17 @@ embassy-futures = { version = "0.1.2", path = "../../embassy-futures"}
 defmt = "1.0.1"
 defmt-rtt = "1.1.0"
 
-cortex-m = { version = "0.7.6", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.0"
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
 static_cell = "2"
 
+# Release and stack profile features are selected by embassy-stm32-wpan.
+stm32wb-hci = { version = "0.22.0", default-features = false, optional = true }
+
 [features]
 default = [ "ble" ]
-ble = ["dep:embassy-stm32-wpan", "embassy-stm32-wpan/wba-ble", "embassy-stm32-wpan/ble-stack-basic", "embassy-stm32-wpan/linklayer6-ble-basic"]
+ble = ["dep:embassy-stm32-wpan", "embassy-stm32-wpan/wba-ble", "embassy-stm32-wpan/ble-stack-basic", "embassy-stm32-wpan/linklayer6-ble-basic", "dep:stm32wb-hci"]
 
 [[bin]]
 name = "ble_advertiser_lp"
@@ -33,6 +36,7 @@ required-features = ["ble"]
 
 [profile.release]
 debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

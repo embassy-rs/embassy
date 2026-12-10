@@ -160,7 +160,9 @@ macro_rules! impl_digest {
         }
     )*};
 }
-impl_digest!(Md5, Sha1, Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256);
+impl_digest!(
+    Md5, Sha1, Sha224, Sha256, Sha384, Sha512, Sha512_224, Sha512_256, Sha3_224, Sha3_256, Sha3_384, Sha3_512
+);
 
 /// Run a digest suite: one-shot, in odd-sized chunks with a second hasher of
 /// the same type interleaved, and with the state cloned mid-way.
@@ -211,6 +213,124 @@ pub fn digest<D: Digest>(suite: &Suite<vectors::Digest>) -> Outcome {
 }
 
 // =============================================================================
+// Extendable output
+// =============================================================================
+
+/// The output side of an XOF type of `embassy_crypto`.
+pub trait XofReader {
+    /// See `embassy_crypto::Shake128Reader::squeeze`.
+    fn squeeze(&mut self, out: &mut [u8]);
+}
+
+/// A SHAKE-style extendable-output function of `embassy_crypto`.
+pub trait Xof: Clone {
+    /// The output side of the computation.
+    type Reader: XofReader;
+    /// See `embassy_crypto::Shake128::new`.
+    fn new() -> Self;
+    /// See `embassy_crypto::Shake128::update`.
+    fn update(&mut self, data: &[u8]);
+    /// See `embassy_crypto::Shake128::finalize`.
+    fn finalize(self) -> Self::Reader;
+}
+
+macro_rules! impl_xof {
+    ($($t:ident => $r:ident),* $(,)?) => {$(
+        impl Xof for embassy_crypto::$t {
+            type Reader = embassy_crypto::$r;
+            fn new() -> Self {
+                embassy_crypto::$t::new()
+            }
+            fn update(&mut self, data: &[u8]) {
+                embassy_crypto::$t::update(self, data)
+            }
+            fn finalize(self) -> Self::Reader {
+                embassy_crypto::$t::finalize(self)
+            }
+        }
+        impl XofReader for embassy_crypto::$r {
+            fn squeeze(&mut self, out: &mut [u8]) {
+                embassy_crypto::$r::squeeze(self, out)
+            }
+        }
+    )*};
+}
+impl_xof!(Shake128 => Shake128Reader, Shake256 => Shake256Reader);
+
+/// Run an XOF suite: the output squeezed in one go and in chunks around the
+/// sponge rate, over odd-sized absorb chunks with a second hasher of the same
+/// type interleaved, and with the state cloned mid-way.
+pub fn xof<X: Xof>(suite: &Suite<vectors::Digest>) -> Outcome {
+    run(
+        suite,
+        |i, _| i as u32,
+        |case| {
+            let msg = &MESSAGE[..case.len];
+            let expected = case.digest;
+            if expected.len() > 256 {
+                return Err("vector longer than the runner's buffer");
+            }
+            let mut buf = [0u8; 256];
+            let out = &mut buf[..expected.len()];
+
+            // One-shot absorb and squeeze.
+            let mut h = X::new();
+            h.update(msg);
+            h.finalize().squeeze(out);
+            if out != expected {
+                return Err("one-shot output mismatch");
+            }
+
+            // Odd-sized absorb chunks with a second hasher interleaved, and a
+            // clone finalized after extra data.
+            let mut a = X::new();
+            let mut b = X::new();
+            for (i, chunk) in msg.chunks(37).enumerate() {
+                if i % 2 == 0 {
+                    a.update(chunk);
+                    b.update(chunk);
+                } else {
+                    b.update(chunk);
+                    a.update(chunk);
+                }
+            }
+            let fork = a.clone();
+            a.update(b"more");
+            fork.finalize().squeeze(out);
+            if out != expected {
+                return Err("cloned state output mismatch");
+            }
+            b.finalize().squeeze(out);
+            if out != expected {
+                return Err("interleaved output mismatch");
+            }
+            a.finalize().squeeze(out);
+            if out == expected {
+                return Err("output unchanged by extra data");
+            }
+
+            // Output squeezed in chunks around the sponge rate.
+            let mut h = X::new();
+            h.update(msg);
+            let mut reader = h.finalize();
+            let mut pos = 0;
+            for n in [1usize, 7, 168, 169, 33] {
+                if pos + n > out.len() {
+                    break;
+                }
+                reader.squeeze(&mut out[pos..pos + n]);
+                pos += n;
+            }
+            reader.squeeze(&mut out[pos..]);
+            if out != expected {
+                return Err("chunked squeeze mismatch");
+            }
+            Ok(Verdict::Pass)
+        },
+    )
+}
+
+// =============================================================================
 // MACs
 // =============================================================================
 
@@ -254,7 +374,11 @@ impl_hmac!(
     HmacSha384,
     HmacSha512,
     HmacSha512_224,
-    HmacSha512_256
+    HmacSha512_256,
+    HmacSha3_224,
+    HmacSha3_256,
+    HmacSha3_384,
+    HmacSha3_512
 );
 
 macro_rules! impl_cmac {
@@ -306,6 +430,60 @@ pub fn mac<M: Mac>(suite: &Suite<vectors::Mac>) -> Outcome {
                 return Err("finalize and verify disagree");
             }
             judge(case.result, verified)
+        },
+    )
+}
+
+/// Run a Poly1305 suite: the tag computed in one shot, in odd-sized chunks and
+/// at awkward split points around the 16-byte block must all agree, `verify`
+/// must accept the expected tag, and a tampered tag must be rejected.
+pub fn poly1305_mac(suite: &Suite<vectors::Mac>) -> Outcome {
+    run(
+        suite,
+        |_, c| c.tc_id,
+        |case| {
+            let key: &[u8; 32] = case.key.try_into().map_err(|_| "bad key length")?;
+            let tag: &[u8; 16] = case.tag.try_into().map_err(|_| "bad tag length")?;
+
+            let one_shot = embassy_crypto::Poly1305::mac(key, case.msg);
+            if one_shot != *tag {
+                return Err("one-shot tag mismatch");
+            }
+
+            let mut chunked = embassy_crypto::Poly1305::new(key);
+            for chunk in case.msg.chunks(13) {
+                chunked.update(chunk);
+            }
+            if chunked.finalize() != one_shot {
+                return Err("chunked tag mismatch");
+            }
+
+            let mut split = embassy_crypto::Poly1305::new(key);
+            let mut pos = 0;
+            for len in [1usize, 7, 15, 16, 17, 3, 100, 33] {
+                if pos + len > case.msg.len() {
+                    break;
+                }
+                split.update(&case.msg[pos..pos + len]);
+                pos += len;
+            }
+            split.update(&case.msg[pos..]);
+            if split.finalize() != one_shot {
+                return Err("awkward-split tag mismatch");
+            }
+
+            let mut v = embassy_crypto::Poly1305::new(key);
+            v.update(case.msg);
+            if v.verify(tag).is_err() {
+                return Err("verify rejected the valid tag");
+            }
+
+            let mut bad = *tag;
+            bad[15] ^= 1;
+            if embassy_crypto::Poly1305::new(key).verify(&bad) != Err(Error::InvalidSignature) {
+                return Err("tampered tag verified");
+            }
+            Ok(Verdict::Pass)
         },
     )
 }
@@ -768,6 +946,145 @@ pub fn chacha<C: ChaChaStream>(suite: &Suite<vectors::ChaCha>) -> Outcome {
             }
             if c.apply_keystream_to(&pt[..1], &mut []) != Err(Error::InvalidInput) {
                 return Err("mismatched buffer lengths accepted");
+            }
+            Ok(Verdict::Pass)
+        },
+    )
+}
+
+/// A ChaCha20 DJB-layout stream cipher type of `embassy_crypto`.
+pub trait ChaChaDjbStream {
+    /// See `embassy_crypto::ChaCha20Djb::with_counter`.
+    fn with_counter(key: &[u8; 32], nonce: &[u8; 8], counter: u64) -> Self
+    where
+        Self: Sized;
+    /// See `embassy_crypto::ChaCha20Djb::apply_keystream`.
+    fn apply_keystream(&mut self, buf: &mut [u8]);
+    /// See `embassy_crypto::ChaCha20Djb::apply_keystream_to`.
+    fn apply_keystream_to(&mut self, input: &[u8], output: &mut [u8]) -> Result<(), Error>;
+}
+
+macro_rules! impl_chacha_djb {
+    ($($t:ident),* $(,)?) => {$(
+        impl ChaChaDjbStream for embassy_crypto::$t {
+            fn with_counter(key: &[u8; 32], nonce: &[u8; 8], counter: u64) -> Self {
+                embassy_crypto::$t::with_counter(key, nonce, counter)
+            }
+            fn apply_keystream(&mut self, buf: &mut [u8]) {
+                embassy_crypto::$t::apply_keystream(self, buf)
+            }
+            fn apply_keystream_to(&mut self, input: &[u8], output: &mut [u8]) -> Result<(), Error> {
+                embassy_crypto::$t::apply_keystream_to(self, input, output)
+            }
+        }
+    )*};
+}
+impl_chacha_djb!(ChaCha20Djb);
+
+/// Run a ChaCha20 DJB-layout suite: the keystream applied in odd-sized chunks
+/// and in one go, in place and to a separate buffer, on buffers that are not
+/// word aligned, including block counters that cross the 32-bit word boundary.
+pub fn chacha_djb<C: ChaChaDjbStream>(suite: &Suite<vectors::ChaChaDjb>) -> Outcome {
+    run(
+        suite,
+        |i, _| i as u32,
+        |case| {
+            let key: &[u8; 32] = case.key.try_into().map_err(|_| "bad key length")?;
+            let nonce: &[u8; 8] = case.nonce.try_into().map_err(|_| "bad nonce length")?;
+            let pt = &MESSAGE[..case.pt_len];
+            let mut buf = [0u8; MAX_MSG + 1];
+            let buf = &mut buf[1..1 + case.pt_len];
+
+            buf.copy_from_slice(pt);
+            let mut c = C::with_counter(key, nonce, case.counter);
+            let mut pos = 0;
+            for len in [1usize, 7, 63, 64, 65, 3, 100, 33] {
+                if pos + len > buf.len() {
+                    break;
+                }
+                c.apply_keystream(&mut buf[pos..pos + len]);
+                pos += len;
+            }
+            c.apply_keystream(&mut buf[pos..]);
+            if buf != case.ct {
+                return Err("ciphertext mismatch (chunked)");
+            }
+            C::with_counter(key, nonce, case.counter).apply_keystream(buf);
+            if buf != pt {
+                return Err("decrypted plaintext mismatch");
+            }
+
+            let mut out = [0u8; MAX_MSG + 3];
+            let out = &mut out[3..3 + case.pt_len];
+            let mut c = C::with_counter(key, nonce, case.counter);
+            let split = case.pt_len.min(5);
+            c.apply_keystream_to(&pt[..split], &mut out[..split])
+                .map_err(|_| "apply_keystream_to failed")?;
+            c.apply_keystream_to(&pt[split..], &mut out[split..])
+                .map_err(|_| "apply_keystream_to failed")?;
+            if out != case.ct {
+                return Err("ciphertext mismatch (separate buffers)");
+            }
+            if c.apply_keystream_to(&pt[..1], &mut []) != Err(Error::InvalidInput) {
+                return Err("mismatched buffer lengths accepted");
+            }
+            Ok(Verdict::Pass)
+        },
+    )
+}
+
+/// Run an OpenSSH `chacha20-poly1305@openssh.com` packet suite: the packet
+/// length encrypted under the header key (second key half), the payload under
+/// the main key (first key half) at block counter 1, and a Poly1305 tag over
+/// the whole ciphertext, keyed by the first 32 bytes of the main-key
+/// keystream at block counter 0. `seq` is XORed into the first half of the
+/// nonce, big-endian. Invalid cases carry a tampered tag and must not verify.
+pub fn openssh(suite: &Suite<vectors::OpenSsh>) -> Outcome {
+    run(
+        suite,
+        |_, c| c.tc_id,
+        |case| {
+            let key: &[u8; 64] = case.key.try_into().map_err(|_| "bad key length")?;
+            let nonce: &[u8; 8] = case.nonce.try_into().map_err(|_| "bad nonce length")?;
+            let tag: &[u8; 16] = case.tag.try_into().map_err(|_| "bad tag length")?;
+            let main: &[u8; 32] = key[..32].try_into().unwrap();
+            let header: &[u8; 32] = key[32..].try_into().unwrap();
+
+            // The sequence number goes into the first half of the nonce.
+            let mut n = *nonce;
+            for (b, s) in n.iter_mut().zip(case.seq.to_be_bytes()) {
+                *b ^= s;
+            }
+
+            // Encrypt: length under the header key, payload under the main key.
+            let mut packet = [0u8; MAX_MSG + 4];
+            packet[..case.msg.len()].copy_from_slice(case.msg);
+            let (len, payload) = packet[..case.msg.len()].split_at_mut(4);
+            let mut hdr = embassy_crypto::ChaCha20Djb::new(header, &n);
+            hdr.apply_keystream(len);
+            let mut main_ks = embassy_crypto::ChaCha20Djb::with_counter(main, &n, 1);
+            main_ks.apply_keystream(payload);
+            if packet[..case.msg.len()] != *case.ct {
+                return Err("packet mismatch");
+            }
+
+            // The Poly1305 key is the first keystream block of the main key.
+            let mut poly_key = [0u8; 32];
+            embassy_crypto::ChaCha20Djb::new(main, &n).apply_keystream(&mut poly_key);
+            let mut poly = embassy_crypto::Poly1305::new(&poly_key);
+            poly.update(case.ct);
+            match case.result {
+                Expected::Valid => {
+                    if poly.verify(tag).is_err() {
+                        return Err("tag mismatch");
+                    }
+                }
+                Expected::Invalid => {
+                    if poly.verify(tag) != Err(Error::InvalidSignature) {
+                        return Err("tampered tag verified");
+                    }
+                }
+                Expected::Acceptable => return Err("unreachable: generated case"),
             }
             Ok(Verdict::Pass)
         },
@@ -1596,6 +1913,148 @@ pub mod ed25519 {
 }
 
 // =============================================================================
+// ML-KEM
+// =============================================================================
+
+/// ML-KEM-768 suites.
+pub mod ml_kem {
+    use embassy_crypto::ml_kem::{Ciphertext, DecapsulationKey, EncapsulationKey};
+
+    use super::*;
+
+    /// Run the key generation suite: key pairs from the seeds, checked against
+    /// both halves of the vector, plus a generated pair that encapsulates to
+    /// itself and back through the expanded serialization.
+    pub fn keygen(suite: &Suite<KemKeyGen>) -> Outcome {
+        let stats = run(
+            suite,
+            |_, c| c.tc_id,
+            |case| {
+                let Ok(seed) = <&[u8; DecapsulationKey::SEED_SIZE]>::try_from(case.seed) else {
+                    return judge(case.result, false);
+                };
+                let Ok(dk) = DecapsulationKey::from_seed(seed) else {
+                    return judge(case.result, false);
+                };
+                if dk.encapsulation_key().as_bytes() != case.ek {
+                    return Err("encapsulation key mismatch");
+                }
+                if dk.to_bytes() != case.dk {
+                    return Err("decapsulation key mismatch");
+                }
+                judge(case.result, true)
+            },
+        )?;
+
+        let fail = |what| Failure {
+            suite: suite.name,
+            tc_id: u32::MAX,
+            what,
+        };
+
+        // A generated pair: the encapsulation key embedded in the
+        // decapsulation key is the one that encapsulates to it.
+        let dk = DecapsulationKey::generate().map_err(|_| fail("key generation failed"))?;
+        let ek = dk.encapsulation_key();
+        let (ct, ss) = ek.encapsulate().map_err(|_| fail("encapsulation failed"))?;
+        let ss2 = dk.decapsulate(&ct).map_err(|_| fail("decapsulation failed"))?;
+        if ss.as_bytes() != ss2.as_bytes() {
+            return Err(fail("shared secrets differ"));
+        }
+
+        // The expanded serialization round trips, and a tampered ciphertext
+        // decapsulates to the implicit rejection secret rather than to `ss`.
+        let loaded = DecapsulationKey::from_bytes(&dk.to_bytes());
+        let reloaded = loaded.decapsulate(&ct).map_err(|_| fail("reloaded key rejected"))?;
+        if reloaded.as_bytes() != ss.as_bytes() {
+            return Err(fail("reloaded key decapsulates differently"));
+        }
+        let mut tampered = ct.to_bytes();
+        tampered[0] ^= 1;
+        let rejected = loaded
+            .decapsulate(&Ciphertext::from_bytes(&tampered))
+            .map_err(|_| fail("decapsulation failed"))?;
+        if rejected.as_bytes() == ss.as_bytes() {
+            return Err(fail("tampered ciphertext decapsulated to the shared secret"));
+        }
+        Ok(stats)
+    }
+
+    /// Run the encapsulation suite: `c` and `k` against the vectors with `m`
+    /// as the explicit randomness, and rejection of the malformed
+    /// encapsulation keys the vectors carry.
+    pub fn encaps(suite: &Suite<KemEncaps>) -> Outcome {
+        run(
+            suite,
+            |_, c| c.tc_id,
+            |case| {
+                let (Ok(m), Ok(ek)) = (
+                    <&[u8; 32]>::try_from(case.m),
+                    <&[u8; EncapsulationKey::KEY_SIZE]>::try_from(case.ek),
+                ) else {
+                    return judge(case.result, false);
+                };
+                let Ok((ct, ss)) = EncapsulationKey::from_bytes(ek).encapsulate_deterministic(m) else {
+                    return judge(case.result, false);
+                };
+                if case.result != Expected::Valid {
+                    return judge(case.result, true);
+                }
+                if ct.as_bytes() != case.c {
+                    return Err("ciphertext mismatch");
+                }
+                if ss.as_bytes() != case.k {
+                    return Err("shared secret mismatch");
+                }
+                Ok(Verdict::Pass)
+            },
+        )
+    }
+
+    /// Run the decapsulation suite, from a seed or from an expanded key.
+    /// Malformed seeds, keys and ciphertexts are part of the vectors: the
+    /// fixed-size parsing and the key checks must reject them.
+    pub fn decaps(suite: &Suite<KemDecaps>) -> Outcome {
+        run(
+            suite,
+            |_, c| c.tc_id,
+            |case| {
+                let dk = if case.seed.is_empty() {
+                    let Ok(bytes) = <&[u8; DecapsulationKey::KEY_SIZE]>::try_from(case.dk) else {
+                        return judge(case.result, false);
+                    };
+                    DecapsulationKey::from_bytes(bytes)
+                } else {
+                    let Ok(seed) = <&[u8; DecapsulationKey::SEED_SIZE]>::try_from(case.seed) else {
+                        return judge(case.result, false);
+                    };
+                    let Ok(dk) = DecapsulationKey::from_seed(seed) else {
+                        return judge(case.result, false);
+                    };
+                    dk
+                };
+                let Ok(ct) = <&[u8; Ciphertext::CIPHERTEXT_SIZE]>::try_from(case.c) else {
+                    return judge(case.result, false);
+                };
+                let Ok(ss) = dk.decapsulate(&Ciphertext::from_bytes(ct)) else {
+                    return judge(case.result, false);
+                };
+                if case.result != Expected::Valid {
+                    return judge(case.result, true);
+                }
+                if dk.encapsulation_key().as_bytes() != case.ek {
+                    return Err("encapsulation key mismatch");
+                }
+                if ss.as_bytes() != case.k {
+                    return Err("shared secret mismatch");
+                }
+                Ok(Verdict::Pass)
+            },
+        )
+    }
+}
+
+// =============================================================================
 // Named suites
 // =============================================================================
 
@@ -1625,6 +2084,18 @@ named! {
     sha512_224 => digest::<embassy_crypto::Sha512_224>(&SHA512_224);
     /// SHA-512/256 (generated).
     sha512_256 => digest::<embassy_crypto::Sha512_256>(&SHA512_256);
+    /// SHA3-224 (generated).
+    sha3_224 => digest::<embassy_crypto::Sha3_224>(&SHA3_224);
+    /// SHA3-256 (generated).
+    sha3_256 => digest::<embassy_crypto::Sha3_256>(&SHA3_256);
+    /// SHA3-384 (generated).
+    sha3_384 => digest::<embassy_crypto::Sha3_384>(&SHA3_384);
+    /// SHA3-512 (generated).
+    sha3_512 => digest::<embassy_crypto::Sha3_512>(&SHA3_512);
+    /// SHAKE128 (generated).
+    shake128 => xof::<embassy_crypto::Shake128>(&SHAKE128);
+    /// SHAKE256 (generated).
+    shake256 => xof::<embassy_crypto::Shake256>(&SHAKE256);
 
     /// HMAC-SHA-1 (Wycheproof `hmac_sha1_test`).
     hmac_sha1 => mac::<embassy_crypto::HmacSha1>(&HMAC_SHA1);
@@ -1640,7 +2111,17 @@ named! {
     hmac_sha512_224 => mac::<embassy_crypto::HmacSha512_224>(&HMAC_SHA512_224);
     /// HMAC-SHA-512/256 (Wycheproof `hmac_sha512_256_test`).
     hmac_sha512_256 => mac::<embassy_crypto::HmacSha512_256>(&HMAC_SHA512_256);
+    /// HMAC-SHA3-224 (Wycheproof `hmac_sha3_224_test`).
+    hmac_sha3_224 => mac::<embassy_crypto::HmacSha3_224>(&HMAC_SHA3_224);
+    /// HMAC-SHA3-256 (Wycheproof `hmac_sha3_256_test`).
+    hmac_sha3_256 => mac::<embassy_crypto::HmacSha3_256>(&HMAC_SHA3_256);
+    /// HMAC-SHA3-384 (Wycheproof `hmac_sha3_384_test`).
+    hmac_sha3_384 => mac::<embassy_crypto::HmacSha3_384>(&HMAC_SHA3_384);
+    /// HMAC-SHA3-512 (Wycheproof `hmac_sha3_512_test`).
+    hmac_sha3_512 => mac::<embassy_crypto::HmacSha3_512>(&HMAC_SHA3_512);
 
+    /// Poly1305 (generated; includes the RFC 8439 section 2.5.2 vector).
+    poly1305 => poly1305_mac(&POLY1305);
     /// HKDF-SHA-256 (Wycheproof `hkdf_sha256_test`).
     hkdf_sha256 => hkdf::<embassy_crypto::HkdfSha256>(&HKDF_SHA256);
     /// HKDF-SHA-384 (Wycheproof `hkdf_sha384_test`).
@@ -1668,6 +2149,11 @@ named! {
     chacha12 => chacha::<embassy_crypto::ChaCha12>(&CHACHA12);
     /// ChaCha20 (generated).
     chacha20 => chacha::<embassy_crypto::ChaCha20>(&CHACHA20);
+    /// ChaCha20 with the original DJB layout, 64-bit nonce and counter (generated).
+    chacha20_djb => chacha_djb::<embassy_crypto::ChaCha20Djb>(&CHACHA20_DJB);
+    /// OpenSSH `chacha20-poly1305@openssh.com` packet handling (generated).
+    openssh_chacha20_poly1305 => openssh(&OPENSSH_CHACHA20_POLY1305);
+
     /// ChaCha8-Poly1305 (generated).
     chacha8_poly1305 => aead::<embassy_crypto::ChaCha8Poly1305>(&CHACHA8_POLY1305);
     /// ChaCha12-Poly1305 (generated).
@@ -1709,4 +2195,13 @@ named! {
     ed25519_verify => ed25519::verify(&ED25519);
     /// Ed25519 key derivation and signing (generated).
     ed25519_sign => ed25519::sign(&ED25519_SIGN);
+
+    /// ML-KEM-768 key generation (Wycheproof `mlkem_768_keygen_seed_test`).
+    mlkem_768_keygen => ml_kem::keygen(&MLKEM_768_KEYGEN);
+    /// ML-KEM-768 encapsulation (Wycheproof `mlkem_768_encaps_test`).
+    mlkem_768_encaps => ml_kem::encaps(&MLKEM_768_ENCAPS);
+    /// ML-KEM-768 decapsulation (Wycheproof `mlkem_768_test`).
+    mlkem_768_decaps => ml_kem::decaps(&MLKEM_768_DECAPS);
+    /// ML-KEM-768 decapsulation from an expanded key (Wycheproof `mlkem_768_semi_expanded_decaps_test`).
+    mlkem_768_decaps_expanded => ml_kem::decaps(&MLKEM_768_DECAPS_EXPANDED);
 }

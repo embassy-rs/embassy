@@ -1,15 +1,15 @@
 [package]
 edition = "2024"
-name = "embassy-mspm0-c1104-examples"
+name = "embassy-msp-c1104-examples"
 version = "0.1.0"
 license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-embassy-mspm0 = { version = "0.1.0", path = "../../embassy-mspm0", features = ["mspm0c1104dgs20", "defmt", "rt", "time-driver-any"] }
+embassy-msp = { version = "0.1.0", path = "../../embassy-msp", features = ["mspm0c1104dgs20", "defmt", "rt", "time-driver-any"] }
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
-embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt"] }
-cortex-m = { version = "0.7.6", features = ["inline-asm", "critical-section-single-core"] }
+embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt"] }
+cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.0"}
 defmt = "1.0.1"
 defmt-rtt = "1.0.0"
@@ -24,12 +24,10 @@ codegen-units = 1
 # strip = true
 
 [profile.release]
-debug = 0
-opt-level = "z"
-lto = true
-codegen-units = 1
+debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [
-  { target = "thumbv6m-none-eabi", artifact-dir = "out/examples/mspm0c1104", env = { DEFMT_RTT_BUFFER_SIZE = "72" }}
+  { target = "thumbv6m-none-eabi", artifact-dir = "out/examples/mspm0c1104", env = { DEFMT_RTT_BUFFER_SIZE = "64" }}
 ]

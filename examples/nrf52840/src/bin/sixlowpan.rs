@@ -15,7 +15,7 @@ use embassy_nrf::{bind_interrupts, embassy_net_802154_driver as net, peripherals
 use embassy_time::Delay;
 use embedded_hal_async::delay::DelayNs;
 use panic_probe as _;
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 bind_interrupts!(struct Irqs {
     RADIO => radio::InterruptHandler<peripherals::RADIO>;
@@ -59,8 +59,8 @@ async fn main(spawner: Spawner) {
 
     // Init network stack
     static STACK: StaticCell<StackStorage> = StaticCell::new();
-    static POOL: StaticPool = StaticPool::new();
-    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), &POOL, seed);
+    static POOL: ConstStaticCell<StaticPool> = ConstStaticCell::new(StaticPool::new());
+    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), POOL.take(), seed);
 
     // Add the network interface to the stack.
     static DEVICE: StaticCell<net::Device<'static>> = StaticCell::new();
@@ -92,23 +92,21 @@ async fn main(spawner: Spawner) {
 
         info!("Listening on {:?} UDP:1234...", local);
 
-        let mut recv_buf = [0; 12];
         loop {
             delay.delay_ms(2000).await;
             if socket.can_recv() {
-                let n = match socket.recv_from(&mut recv_buf).await {
-                    Ok((0, _)) => panic!(),
-                    Ok((n, _)) => n,
+                let buf = match socket.recv().await {
+                    Ok((buf, _)) => buf,
                     Err(e) => {
                         warn!("read error: {:?}", e);
                         break;
                     }
                 };
-                info!("Received {:02x}", &recv_buf[..n]);
+                info!("Received {:02x}", &buf[..]);
             }
 
             info!("Sending");
-            socket.send_to(b"Hello World", rep).await.unwrap();
+            socket.send_slice(b"Hello World", rep).await.unwrap();
         }
     }
 }

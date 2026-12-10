@@ -39,10 +39,10 @@ esp-hosted-mcu = []
 defmt = { version = "1.0.1", optional = true }
 log = { version = "0.4.14", optional = true }
 
-embassy-time = { version = "0.5.1", path = "../embassy-time" }
-embassy-sync = { version = "0.8.0", path = "../embassy-sync"}
+embassy-time = { version = "0.5.2", path = "../embassy-time" }
+embassy-sync = { version = "0.9.0", path = "../embassy-sync"}
 embassy-futures = { version = "0.1.2", path = "../embassy-futures"}
-embassy-net-driver-channel = { version = "0.4.0", path = "../embassy-net-driver-channel"}
+embassy-net-driver-channel = { version = "0.5.0", path = "../embassy-net-driver-channel"}
 
 embedded-hal = { version = "1.0" }
 embedded-hal-async = { version = "1.0" }

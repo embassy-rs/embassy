@@ -26,14 +26,13 @@ use core::task::Poll;
 use embassy_hal_internal::Peri;
 use embassy_hal_internal::atomic_ring_buffer::RingBuffer;
 use pac::uarte::vals;
-// Re-export SVD variants to allow user to directly set values
-pub use pac::uarte::vals::{Baudrate, ConfigParity as Parity};
 
-use crate::gpio::{AnyPin, Pin as GpioPin};
+use crate::gpio::Flex;
 use crate::interrupt::InterruptExt;
 use crate::interrupt::typelevel::Interrupt;
 use crate::uarte::{
-    Config, DMA_SIZE, Instance as UarteInstance, configure, configure_rx_pins, configure_tx_pins, drop_tx_rx,
+    Config, ConfigError, CtsPin, DMA_SIZE, Instance as UarteInstance, RtsPin, RxPin, TxPin, configure,
+    configure_rx_pins, configure_tx_pins, drop_tx_rx, set_baudrate,
 };
 use crate::{interrupt, pac};
 
@@ -180,35 +179,44 @@ impl<'d> BufferedUarte<'d> {
     #[allow(clippy::too_many_arguments)]
     pub fn new<U: UarteInstance>(
         uarte: Peri<'d, U>,
-        txd: Peri<'d, impl GpioPin>,
-        rxd: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<U>>,
+        rxd: Peri<'d, impl RxPin<U>>,
         _irq: impl interrupt::typelevel::Binding<U::Interrupt, InterruptHandler<U>> + 'd,
         tx_buffer: &'d mut [u8],
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
-        Self::new_inner(uarte, txd.into(), rxd.into(), None, None, tx_buffer, rx_buffer, config)
+    ) -> Result<Self, ConfigError> {
+        Self::new_inner(
+            uarte,
+            Flex::new(txd),
+            Flex::new(rxd),
+            None,
+            None,
+            tx_buffer,
+            rx_buffer,
+            config,
+        )
     }
 
     /// Create a new BufferedUarte with hardware flow control (RTS/CTS)
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_rtscts<U: UarteInstance>(
         uarte: Peri<'d, U>,
-        txd: Peri<'d, impl GpioPin>,
-        rxd: Peri<'d, impl GpioPin>,
-        cts: Peri<'d, impl GpioPin>,
-        rts: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<U>>,
+        rxd: Peri<'d, impl RxPin<U>>,
+        cts: Peri<'d, impl CtsPin<U>>,
+        rts: Peri<'d, impl RtsPin<U>>,
         _irq: impl interrupt::typelevel::Binding<U::Interrupt, InterruptHandler<U>> + 'd,
         tx_buffer: &'d mut [u8],
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         Self::new_inner(
             uarte,
-            txd.into(),
-            rxd.into(),
-            Some(cts.into()),
-            Some(rts.into()),
+            Flex::new(txd),
+            Flex::new(rxd),
+            Some(Flex::new(cts)),
+            Some(Flex::new(rts)),
             tx_buffer,
             rx_buffer,
             config,
@@ -218,20 +226,21 @@ impl<'d> BufferedUarte<'d> {
     #[allow(clippy::too_many_arguments)]
     fn new_inner<U: UarteInstance>(
         peri: Peri<'d, U>,
-        txd: Peri<'d, AnyPin>,
-        rxd: Peri<'d, AnyPin>,
-        cts: Option<Peri<'d, AnyPin>>,
-        rts: Option<Peri<'d, AnyPin>>,
+        txd: Flex<'d>,
+        rxd: Flex<'d>,
+        cts: Option<Flex<'d>>,
+        rts: Option<Flex<'d>>,
         tx_buffer: &'d mut [u8],
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let r = U::regs();
         let irq = U::Interrupt::IRQ;
 
-        configure(r, config, cts.is_some());
+        let clk = U::clk();
+        configure(r, config, cts.is_some(), clk)?;
 
-        let tx = BufferedUarteTx::new_innerer(unsafe { peri.clone_unchecked() }, txd, cts, tx_buffer);
+        let tx = BufferedUarteTx::new_innerer(unsafe { peri.clone_unchecked() }, txd, cts, tx_buffer, clk);
         let rx = BufferedUarteRx::new_innerer(peri, rxd, rts, rx_buffer);
 
         r.enable().write(|w| w.set_enable(vals::Enable::Enabled));
@@ -240,12 +249,12 @@ impl<'d> BufferedUarte<'d> {
 
         U::state().tx_rx_refcount.store(2, Ordering::Relaxed);
 
-        Self { tx, rx }
+        Ok(Self { tx, rx })
     }
 
     /// Adjust the baud rate to the provided value.
-    pub fn set_baudrate(&mut self, baudrate: Baudrate) {
-        self.tx.set_baudrate(baudrate);
+    pub fn set_baudrate(&mut self, baudrate: u32) -> Result<(), ConfigError> {
+        self.tx.set_baudrate(baudrate)
     }
 
     /// Split the UART in writer and reader parts.
@@ -266,6 +275,7 @@ impl<'d> BufferedUarte<'d> {
                 irq: self.tx.irq,
                 state: self.tx.state,
                 buffered_state: self.tx.buffered_state,
+                clk: self.tx.clk,
                 is_borrowed: true,
                 _p: PhantomData,
             },
@@ -324,6 +334,7 @@ pub struct BufferedUarteTx<'d> {
     irq: interrupt::Interrupt,
     state: &'static crate::uarte::State,
     buffered_state: &'static State,
+    clk: u32,
     /// Whether this half was borrowed via `split_ref`, in which case dropping it must not tear down the peripheral.
     is_borrowed: bool,
     _p: PhantomData<&'d ()>,
@@ -333,39 +344,40 @@ impl<'d> BufferedUarteTx<'d> {
     /// Create a new BufferedUarteTx without hardware flow control.
     pub fn new<U: UarteInstance>(
         uarte: Peri<'d, U>,
-        txd: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<U>>,
         _irq: impl interrupt::typelevel::Binding<U::Interrupt, InterruptHandler<U>> + 'd,
         tx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
-        Self::new_inner(uarte, txd.into(), None, tx_buffer, config)
+    ) -> Result<Self, ConfigError> {
+        Self::new_inner(uarte, Flex::new(txd), None, tx_buffer, config)
     }
 
     /// Create a new BufferedUarteTx with hardware flow control (CTS)
     pub fn new_with_cts<U: UarteInstance>(
         uarte: Peri<'d, U>,
-        txd: Peri<'d, impl GpioPin>,
-        cts: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<U>>,
+        cts: Peri<'d, impl CtsPin<U>>,
         _irq: impl interrupt::typelevel::Binding<U::Interrupt, InterruptHandler<U>> + 'd,
         tx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
-        Self::new_inner(uarte, txd.into(), Some(cts.into()), tx_buffer, config)
+    ) -> Result<Self, ConfigError> {
+        Self::new_inner(uarte, Flex::new(txd), Some(Flex::new(cts)), tx_buffer, config)
     }
 
     fn new_inner<U: UarteInstance>(
         peri: Peri<'d, U>,
-        txd: Peri<'d, AnyPin>,
-        cts: Option<Peri<'d, AnyPin>>,
+        txd: Flex<'d>,
+        cts: Option<Flex<'d>>,
         tx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let r = U::regs();
         let irq = U::Interrupt::IRQ;
 
-        configure(r, config, cts.is_some());
+        let clk = U::clk();
+        configure(r, config, cts.is_some(), clk)?;
 
-        let this = Self::new_innerer(peri, txd, cts, tx_buffer);
+        let this = Self::new_innerer(peri, txd, cts, tx_buffer, clk);
 
         r.enable().write(|w| w.set_enable(vals::Enable::Enabled));
         irq.pend();
@@ -373,14 +385,15 @@ impl<'d> BufferedUarteTx<'d> {
 
         U::state().tx_rx_refcount.store(1, Ordering::Relaxed);
 
-        this
+        Ok(this)
     }
 
     fn new_innerer<U: UarteInstance>(
         _peri: Peri<'d, U>,
-        txd: Peri<'d, AnyPin>,
-        cts: Option<Peri<'d, AnyPin>>,
+        txd: Flex<'d>,
+        cts: Option<Flex<'d>>,
         tx_buffer: &'d mut [u8],
+        clk: u32,
     ) -> Self {
         let r = U::regs();
 
@@ -404,6 +417,7 @@ impl<'d> BufferedUarteTx<'d> {
             irq: U::Interrupt::IRQ,
             state: U::state(),
             buffered_state: s,
+            clk,
             is_borrowed: false,
             _p: PhantomData,
         }
@@ -477,8 +491,8 @@ impl<'d> BufferedUarteTx<'d> {
     }
 
     /// Adjust the baud rate to the provided value.
-    pub fn set_baudrate(&mut self, baudrate: Baudrate) {
-        self.r.baudrate().write(|w| w.set_baudrate(baudrate));
+    pub fn set_baudrate(&mut self, baudrate: u32) -> Result<(), ConfigError> {
+        set_baudrate(self.r, baudrate, self.clk)
     }
 }
 
@@ -522,37 +536,37 @@ impl<'d> BufferedUarteRx<'d> {
     /// Create a new BufferedUarteRx without hardware flow control.
     pub fn new<U: UarteInstance>(
         uarte: Peri<'d, U>,
-        rxd: Peri<'d, impl GpioPin>,
+        rxd: Peri<'d, impl RxPin<U>>,
         _irq: impl interrupt::typelevel::Binding<U::Interrupt, InterruptHandler<U>> + 'd,
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
-        Self::new_inner(uarte, rxd.into(), None, rx_buffer, config)
+    ) -> Result<Self, ConfigError> {
+        Self::new_inner(uarte, Flex::new(rxd), None, rx_buffer, config)
     }
 
     /// Create a new BufferedUarteRx with hardware flow control (RTS)
     pub fn new_with_rts<U: UarteInstance>(
         uarte: Peri<'d, U>,
-        rxd: Peri<'d, impl GpioPin>,
-        rts: Peri<'d, impl GpioPin>,
+        rxd: Peri<'d, impl RxPin<U>>,
+        rts: Peri<'d, impl RtsPin<U>>,
         _irq: impl interrupt::typelevel::Binding<U::Interrupt, InterruptHandler<U>> + 'd,
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
-        Self::new_inner(uarte, rxd.into(), Some(rts.into()), rx_buffer, config)
+    ) -> Result<Self, ConfigError> {
+        Self::new_inner(uarte, Flex::new(rxd), Some(Flex::new(rts)), rx_buffer, config)
     }
 
     fn new_inner<U: UarteInstance>(
         peri: Peri<'d, U>,
-        rxd: Peri<'d, AnyPin>,
-        rts: Option<Peri<'d, AnyPin>>,
+        rxd: Flex<'d>,
+        rts: Option<Flex<'d>>,
         rx_buffer: &'d mut [u8],
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let r = U::regs();
         let irq = U::Interrupt::IRQ;
 
-        configure(r, config, rts.is_some());
+        configure(r, config, rts.is_some(), U::clk())?;
 
         let this = Self::new_innerer(peri, rxd, rts, rx_buffer);
 
@@ -562,13 +576,13 @@ impl<'d> BufferedUarteRx<'d> {
 
         U::state().tx_rx_refcount.store(1, Ordering::Relaxed);
 
-        this
+        Ok(this)
     }
 
     fn new_innerer<U: UarteInstance>(
         _peri: Peri<'d, U>,
-        rxd: Peri<'d, AnyPin>,
-        rts: Option<Peri<'d, AnyPin>>,
+        rxd: Flex<'d>,
+        rts: Option<Flex<'d>>,
         rx_buffer: &'d mut [u8],
     ) -> Self {
         let r = U::regs();

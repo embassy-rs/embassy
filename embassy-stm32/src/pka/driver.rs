@@ -38,14 +38,12 @@ use super::{EccPoint, EcdsaCurveParams, EcdsaPublicKey, EcdsaSignature, Error, P
 use crate::mode::Blocking;
 use crate::suspend::ResumablePeripheral;
 
-foreach_peripheral!(
-    (pka, $inst:ident) => {
-        type BlockingPka = Pka<'static, crate::peripherals::$inst, Blocking>;
+type BlockingPka = Pka<'static, crate::peripherals::PKA, Blocking>;
 
-        static DRIVER: Mutex<CriticalSectionRawMutex, ResumablePeripheral<BlockingPka>> =
-            Mutex::new(ResumablePeripheral::new_suspended(unsafe { crate::peripherals::$inst::steal() }));
-    };
-);
+static DRIVER: Mutex<CriticalSectionRawMutex, ResumablePeripheral<BlockingPka>> =
+    Mutex::new(ResumablePeripheral::new_suspended(unsafe {
+        crate::peripherals::PKA::steal()
+    }));
 
 /// Runs `f` with the engine enabled and initialized.
 fn with_pka<R>(f: impl FnOnce(&mut BlockingPka) -> R) -> R {
@@ -53,7 +51,7 @@ fn with_pka<R>(f: impl FnOnce(&mut BlockingPka) -> R) -> R {
     crate::rng::driver::ensure_running();
     let mut driver = DRIVER.try_lock().expect("the PKA is in use");
     let mut pka = driver.borrow();
-    #[cfg(any(pka_v1a, pka_n6))]
+    #[cfg(any(pka_v1a, pka_c5))]
     assert!(
         !pka.is_limited(),
         "the PKA of this chip only verifies ECDSA signatures (limited mode)"

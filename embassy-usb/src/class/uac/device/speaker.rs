@@ -10,13 +10,15 @@
 //!
 //! Mute and volume controls are optional and configured through [`Config::feature_unit`].
 
-pub use super::Volume;
+use embassy_usb_driver::EndpointInterval;
+
 use super::function::AudioFunction;
-pub use super::function::{ControlMonitor, FeatureUnitControls, Feedback, State};
+pub use super::function::{ControlMonitor, FeatureUnitControls, State};
 use super::{Channel, FeedbackRefresh, MAX_AUDIO_CHANNEL_COUNT, SampleWidth};
-use crate::Builder;
+pub use super::{Feedback, Volume};
 use crate::class::uac::terminal_type::TerminalType;
-use crate::driver::{Driver, Endpoint, EndpointError, EndpointOut, EndpointType};
+use crate::driver::{Driver, EndpointType};
+use crate::{Builder, EndpointOptions};
 
 /// Speaker stream settings and optional host controls.
 #[derive(Clone)]
@@ -65,9 +67,12 @@ impl<'d> Config<'d> {
 
 /// Implementation of the USB audio class 1.0.
 pub struct Speaker<'d, D: Driver<'d>> {
-    /// Stream
-    pub stream: Stream<'d, D>,
-    /// Feedback
+    /// The isochronous OUT endpoint the host streams audio to.
+    ///
+    /// Read it with a buffer of the endpoint's max packet size, so that each read returns one
+    /// packet.
+    pub stream: D::EndpointOut,
+    /// The explicit feedback endpoint, to report the device's sample rate to the host.
     pub feedback: Feedback<'d, D>,
     /// Control Monitor
     pub control_monitor: ControlMonitor<'d>,
@@ -104,35 +109,26 @@ impl<'d, D: Driver<'d>> Speaker<'d, D> {
             feature_unit,
         };
 
-        let (streaming_endpoint, feedback, control_monitor) = function.build(
+        let (stream, feedback, control_monitor) = function.build(
             builder,
             state,
             max_packet_size,
             Some(feedback_refresh_period),
-            |alt, max_packet_size| alt.alloc_endpoint_out(EndpointType::Isochronous, None, max_packet_size, 1),
+            |alt, max_packet_size| {
+                alt.alloc_endpoint_out(
+                    EndpointType::Isochronous,
+                    None,
+                    max_packet_size,
+                    EndpointInterval::from_ms(1),
+                    EndpointOptions::new(),
+                )
+            },
         );
 
         Self {
-            stream: Stream { streaming_endpoint },
+            stream,
             feedback: feedback.unwrap(),
             control_monitor,
         }
-    }
-}
-
-/// Used for reading audio frames.
-pub struct Stream<'d, D: Driver<'d>> {
-    streaming_endpoint: D::EndpointOut,
-}
-
-impl<'d, D: Driver<'d>> Stream<'d, D> {
-    /// Reads a single packet from the OUT endpoint
-    pub async fn read_packet(&mut self, data: &mut [u8]) -> Result<usize, EndpointError> {
-        self.streaming_endpoint.read(data).await
-    }
-
-    /// Waits for the USB host to enable this interface
-    pub async fn wait_connection(&mut self) {
-        self.streaming_endpoint.wait_enabled().await;
     }
 }

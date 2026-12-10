@@ -11,10 +11,8 @@ use core::sync::atomic::{AtomicBool, Ordering};
 
 use embassy_stm32::interrupt;
 #[cfg(feature = "bt-hci")]
-use embassy_sync::blocking_mutex::NoopMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 #[cfg(feature = "bt-hci")]
-use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::zerocopy_channel;
 use stm32_bindings::ble::{BLE_SLEEPMODE_RUNNING, BleStack_Process, BleStack_Request};
 
@@ -53,6 +51,8 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::HASH> for LowInterruptH
 /// IMPORTANT: This runs on the sequencer's stack context, matching the
 /// C reference implementation where BleStack_Process is a UTIL_SEQ task.
 unsafe extern "C" fn ble_stack_process_bg() {
+    // Resume the event flow first, so BleStack_Process retries refused events
+    crate::wba::linklayer_plat::resume_event_flow_in_sequencer();
     let result = BleStack_Process();
 
     trace!("BleStack_Process called, result={}", result);
@@ -224,7 +224,7 @@ const ERR: bt_hci::cmd::Error<embedded_io::ErrorKind> = bt_hci::cmd::Error::Io(e
 
 #[cfg(feature = "bt-hci")]
 pub struct ControllerAdapter<'d> {
-    controller: NoopMutex<RefCell<Controller<'d>>>,
+    controller: RefCell<Controller<'d>>,
     pending_evt: AtomicBool,
 }
 
@@ -232,7 +232,7 @@ pub struct ControllerAdapter<'d> {
 impl<'d> ControllerAdapter<'d> {
     pub const fn new(controller: Controller<'d>) -> Self {
         Self {
-            controller: NoopMutex::const_new(NoopRawMutex::new(), RefCell::new(controller)),
+            controller: RefCell::new(controller),
             pending_evt: AtomicBool::new(false),
         }
     }
@@ -240,7 +240,7 @@ impl<'d> ControllerAdapter<'d> {
     /// Runs a direct BLE stack call while holding the controller, like `exec`.
     #[cfg(feature = "direct")]
     pub(super) fn call<R>(&self, f: impl FnOnce() -> R) -> R {
-        let _controller = self.controller.borrow().borrow_mut();
+        let _controller = self.controller.borrow_mut();
         f()
     }
 }
@@ -262,7 +262,7 @@ impl<'d> bt_hci::controller::Controller for ControllerAdapter<'d> {
     async fn write_acl_data(&self, packet: &bt_hci::data::AclPacket<'_>) -> Result<(), Self::Error> {
         use bt_hci::transport::{PacketToController, WithIndicator};
 
-        let mut controller = self.controller.borrow().borrow_mut();
+        let mut controller = self.controller.borrow_mut();
 
         controller.exec(|buf| {
             WithIndicator::new(packet)
@@ -278,7 +278,7 @@ impl<'d> bt_hci::controller::Controller for ControllerAdapter<'d> {
     async fn write_sync_data(&self, packet: &bt_hci::data::SyncPacket<'_>) -> Result<(), Self::Error> {
         use bt_hci::transport::{PacketToController, WithIndicator};
 
-        let mut controller = self.controller.borrow().borrow_mut();
+        let mut controller = self.controller.borrow_mut();
 
         controller.exec(|buf| {
             WithIndicator::new(packet)
@@ -297,11 +297,13 @@ impl<'d> bt_hci::controller::Controller for ControllerAdapter<'d> {
         use bt_hci::{ControllerToHostPacket, FromHciBytes};
 
         let buf = poll_fn(|cx| {
-            let mut controller = self.controller.borrow().borrow_mut();
+            let mut controller = self.controller.borrow_mut();
 
             if self.pending_evt.swap(false, Ordering::AcqRel) {
                 // Advance the channel
                 controller.receiver.try_receive().unwrap().receive_done();
+                // A slot is free - resume the event flow if it was stalled
+                crate::wba::linklayer_plat::resume_event_flow();
             }
 
             let Poll::Ready(slot) = controller.receiver.poll_receive(cx) else {
@@ -331,7 +333,7 @@ where
 
         use crate::util::make_cc_with_cs;
 
-        let mut controller = self.controller.borrow().borrow_mut();
+        let mut controller = self.controller.borrow_mut();
 
         debug!("Executing command with opcode {}", C::OPCODE.0);
         controller.exec(|buf| WithIndicator::new(cmd).write_hci(&mut buf[..]).map_err(|_| ERR))?;
@@ -355,7 +357,7 @@ where
 
         use crate::util::make_cc_with_cs;
 
-        let mut controller = self.controller.borrow().borrow_mut();
+        let mut controller = self.controller.borrow_mut();
 
         debug!("Executing command with opcode {}", C::OPCODE.0);
         controller.exec(|buf| WithIndicator::new(cmd).write_hci(&mut buf[..]).map_err(|_| ERR))?;
@@ -372,6 +374,22 @@ where
 
 impl<'d> Drop for Controller<'d> {
     fn drop(&mut self) {
+        // Keep BleStack_Process off the host stack until the next
+        // `Controller::new` registers it again: the stack is about to be zeroed.
+        // Without the task, BLECB_Indication cannot be called either, so no new
+        // event reaches the channel.
+        util_seq::UTIL_SEQ_UnregTask(TASK_BLE_HOST_MASK);
+
+        crate::wba::linklayer_plat::reset_ble_platform_state();
+
+        // Events this instance never read must not be delivered to the next one.
+        debug!(
+            "BLE controller dropped: {} unread event(s) discarded",
+            self.receiver.len()
+        );
+
+        self.receiver.clear();
+
         // Zero host stack buffers and reset the one-time LL init guard so
         // init_ble_stack() → BleStack_Init() can run cleanly on next Ble::new().
         crate::wba::ll_sys::reset_ble_stack();

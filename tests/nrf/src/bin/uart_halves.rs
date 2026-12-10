@@ -17,21 +17,23 @@ use panic_probe as _;
 async fn main(_spawner: Spawner) {
     let mut p = embassy_nrf::init(Default::default());
     let mut config = uarte::Config::default();
-    config.parity = uarte::Parity::Excluded;
-    config.baudrate = uarte::Baudrate::Baud1m;
+    config.parity = uarte::Parity::ParityNone;
+    config.baudrate = 1_000_000;
 
     let mut tx = UarteTx::new(
         peri!(p, UART0).reborrow(),
         peri!(p, PIN_A).reborrow(),
         irqs!(UART0),
         config.clone(),
-    );
+    )
+    .unwrap();
     let mut rx = UarteRx::new(
         peri!(p, UART1).reborrow(),
         peri!(p, PIN_B).reborrow(),
         irqs!(UART1),
         config.clone(),
-    );
+    )
+    .unwrap();
 
     let data = [
         0x42, 0x43, 0x44, 0x45, 0x66, 0x12, 0x23, 0x34, 0x45, 0x19, 0x91, 0xaa, 0xff, 0xa5, 0x5a, 0x77,

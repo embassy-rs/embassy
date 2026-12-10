@@ -15,14 +15,25 @@
 //! `saes`; they are re-exported here.
 
 pub use crate::crypto::*;
-#[cfg(any(aes_v1, aes_v2, aes_f7))]
-use crate::pac::aes::regs::{Dinr, Ivr, Keyr};
+use crate::pac::aes::vals::{Chmod, Datatype, Mode};
 #[cfg(not(aes_v1))]
-use crate::pac::aes::vals::Gcmph;
-use crate::pac::aes::vals::{Datatype, Mode};
+use crate::pac::aes::vals::{Gcmph, Keysize};
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::{pac, peripherals};
 
-// Register primitives — the only points where aes_v2 and aes_v3a/aes_v3b diverge.
+// Register primitives — the only points where aes_v1/aes_v2/aes_f7 and aes_v3a/aes_v3b diverge.
+
+/// Read the computation-complete flag (CCF).
+#[cfg(any(aes_v1, aes_v2, aes_f7))]
+#[inline]
+pub(crate) fn ccf(p: pac::aes::Aes) -> bool {
+    p.sr().read().ccf()
+}
+#[cfg(any(aes_v3a, aes_v3b))]
+#[inline]
+pub(crate) fn ccf(p: pac::aes::Aes) -> bool {
+    p.isr().read().ccf()
+}
 
 /// Clear the computation-complete flag (CCF).
 #[cfg(any(aes_v1, aes_v2, aes_f7))]
@@ -53,92 +64,51 @@ pub(crate) fn clear_flags(p: pac::aes::Aes) {
 }
 
 /// Write a 32-bit word to the data input register.
-#[cfg(any(aes_v1, aes_v2, aes_f7))]
-#[inline]
-pub(crate) fn write_din(p: pac::aes::Aes, word: u32) {
-    p.dinr().write_value(Dinr(word));
-}
-#[cfg(any(aes_v3a, aes_v3b))]
 #[inline]
 pub(crate) fn write_din(p: pac::aes::Aes, word: u32) {
     p.dinr().write_value(word);
 }
 
 /// Read a 32-bit word from the data output register.
-#[cfg(any(aes_v1, aes_v2, aes_f7))]
-#[inline]
-pub(crate) fn read_dout(p: pac::aes::Aes) -> u32 {
-    p.doutr().read().0
-}
-#[cfg(any(aes_v3a, aes_v3b))]
 #[inline]
 pub(crate) fn read_dout(p: pac::aes::Aes) -> u32 {
     p.doutr().read()
 }
 
 /// Read a 32-bit word from an initialization-vector register.
-#[cfg(any(aes_v1, aes_v2, aes_f7))]
-#[inline]
-fn read_ivr(p: pac::aes::Aes, i: usize) -> u32 {
-    p.ivr(i).read().0
-}
-#[cfg(any(aes_v3a, aes_v3b))]
 #[inline]
 fn read_ivr(p: pac::aes::Aes, i: usize) -> u32 {
     p.ivr(i).read()
 }
 
 /// Write a 32-bit word to a key register.
-#[cfg(any(aes_v1, aes_v2, aes_f7))]
-#[inline]
-fn write_keyr(p: pac::aes::Aes, i: usize, word: u32) {
-    p.keyr(i).write_value(Keyr(word));
-}
-#[cfg(any(aes_v3a, aes_v3b))]
 #[inline]
 fn write_keyr(p: pac::aes::Aes, i: usize, word: u32) {
     p.keyr(i).write_value(word);
 }
 
 /// Write a 32-bit word to an initialization-vector register.
-#[cfg(any(aes_v1, aes_v2, aes_f7))]
-#[inline]
-fn write_ivr(p: pac::aes::Aes, i: usize, word: u32) {
-    p.ivr(i).write_value(Ivr(word));
-}
-#[cfg(any(aes_v3a, aes_v3b))]
 #[inline]
 fn write_ivr(p: pac::aes::Aes, i: usize, word: u32) {
     p.ivr(i).write_value(word);
 }
 
 /// Set the cipher mode (`CHMOD`).
-#[cfg(aes_v1)]
 #[inline]
 fn set_chmod(p: pac::aes::Aes, bits: u8) {
-    // aes_v1 only has the ECB, CBC and CTR modes, in CHMOD[1:0].
+    // aes_v1 only has the ECB, CBC and CTR modes.
+    #[cfg(aes_v1)]
     debug_assert!(bits < 0b100);
-    p.cr().modify(|w| w.set_chmod10(bits & 0b11));
-}
-#[cfg(any(aes_v2, aes_f7))]
-#[inline]
-fn set_chmod(p: pac::aes::Aes, bits: u8) {
-    // aes_v2 splits CHMOD into CHMOD[1:0] and CHMOD[2].
-    p.cr().modify(|w| {
-        w.set_chmod10(bits & 0b11);
-        w.set_chmod2((bits & 0b100) != 0);
-    });
-}
-#[cfg(any(aes_v3a, aes_v3b))]
-#[inline]
-fn set_chmod(p: pac::aes::Aes, bits: u8) {
-    p.cr().modify(|w| w.set_chmod(pac::aes::vals::Chmod::from_bits(bits)));
+    p.cr().modify(|w| w.set_chmod(Chmod::from_bits(bits)));
 }
 
 // Instance plumbing (register access, shared by all AES peripherals)
 
 pub(crate) trait SealedInstance {
     fn regs() -> pac::aes::Aes;
+    /// Woken by the instance's interrupt handler in the async API.
+    #[cfg(any(aes_v1, aes_v2, aes_f7))]
+    fn waker() -> &'static embassy_sync::waitqueue::AtomicWaker;
 }
 
 foreach_peripheral!(
@@ -146,6 +116,11 @@ foreach_peripheral!(
         impl SealedInstance for peripherals::$inst {
             fn regs() -> pac::aes::Aes {
                 pac::$inst
+            }
+            #[cfg(any(aes_v1, aes_v2, aes_f7))]
+            fn waker() -> &'static embassy_sync::waitqueue::AtomicWaker {
+                static WAKER: embassy_sync::waitqueue::AtomicWaker = embassy_sync::waitqueue::AtomicWaker::new();
+                &WAKER
             }
         }
     };
@@ -189,7 +164,7 @@ pub(crate) fn write_block(p: pac::aes::Aes, block: &[u8]) -> Result<(), Error> {
 
 /// Read a 16-byte block from the AES peripheral, blocking on completion.
 pub(crate) fn read_block_blocking(p: pac::aes::Aes, block: &mut [u8]) -> Result<(), Error> {
-    while !p.sr().read().ccf() {}
+    while !ccf(p) {}
     if p.sr().read().rderr() {
         clear_flags(p);
         return Err(Error::ReadError);
@@ -212,7 +187,7 @@ pub(crate) fn read_out_block(p: pac::aes::Aes, block: &mut [u8]) {
 pub(crate) fn derive_key(p: pac::aes::Aes) {
     p.cr().modify(|w| w.set_mode(Mode::from_bits(1)));
     p.cr().modify(|w| w.set_en(true));
-    while !p.sr().read().ccf() {}
+    while !ccf(p) {}
     clear_ccf(p);
 }
 
@@ -239,7 +214,13 @@ where
         .modify(|w| w.set_datatype(Datatype::from_bits(cipher.datatype())));
     let keysize = cipher.key_size();
     #[cfg(not(aes_v1))]
-    p.cr().modify(|w| w.set_keysize(keysize == KeySize::Bits256));
+    p.cr().modify(|w| {
+        w.set_keysize(if keysize == KeySize::Bits256 {
+            Keysize::Bits256
+        } else {
+            Keysize::Bits128
+        })
+    });
     #[cfg(aes_v1)]
     assert!(keysize == KeySize::Bits128, "aes_v1 only takes 128-bit keys");
 
@@ -292,7 +273,13 @@ where
 }
 
 /// Build the operation context by snapshotting the enabled peripheral.
-pub(crate) fn make_context<'c, C>(p: pac::aes::Aes, cipher: &'c C, dir: Direction, is_gcm_ccm: bool) -> Context<'c, C>
+pub(crate) fn make_context<'c, C>(
+    p: pac::aes::Aes,
+    cipher: &'c C,
+    dir: Direction,
+    is_gcm_ccm: bool,
+    wake_guard: crate::rcc::WakeGuard,
+) -> Context<'c, C>
 where
     C: Cipher<'c>,
 {
@@ -309,6 +296,7 @@ where
         cr: p.cr().read().0,
         iv: [read_ivr(p, 0), read_ivr(p, 1), read_ivr(p, 2), read_ivr(p, 3)],
         suspr: [0; 8],
+        _wake_guard: wake_guard,
     }
 }
 
@@ -324,11 +312,11 @@ where
     // the H calculation; wait for it and clear the flag.
     p.cr().modify(|w| w.set_en(true));
     if is_gcm_ccm {
-        while !p.sr().read().ccf() {}
+        while !ccf(p) {}
         clear_ccf(p);
     }
 
-    make_context(p, cipher, dir, is_gcm_ccm)
+    make_context(p, cipher, dir, is_gcm_ccm, WakeGuard::new(PowerMode::Sleep))
 }
 
 /// Process authenticated additional data (AAD) for GCM/CCM modes (blocking).
@@ -371,7 +359,7 @@ where
 
         if ctx.aad_buffer_len == 16 {
             write_block(p, &ctx.aad_buffer)?;
-            while !p.sr().read().ccf() {}
+            while !ccf(p) {}
             clear_ccf(p);
             ctx.header_len += 16;
             ctx.aad_buffer_len = 0;
@@ -381,7 +369,7 @@ where
     // Process complete blocks.
     while aad_remaining >= 16 {
         write_block(p, &aad[aad_index..aad_index + 16])?;
-        while !p.sr().read().ccf() {}
+        while !ccf(p) {}
         clear_ccf(p);
         ctx.header_len += 16;
         aad_index += 16;
@@ -401,7 +389,7 @@ where
                 ctx.aad_buffer[i] = 0;
             }
             write_block(p, &ctx.aad_buffer)?;
-            while !p.sr().read().ccf() {}
+            while !ccf(p) {}
             clear_ccf(p);
             ctx.header_len += ctx.aad_buffer_len as u64;
             ctx.aad_buffer_len = 0;
@@ -574,7 +562,7 @@ where
     if ctx.is_gcm_ccm {
         begin_final(p, &ctx);
 
-        while !p.sr().read().ccf() {}
+        while !ccf(p) {}
 
         let mut tag = [0u8; 16];
         read_out_block(p, &mut tag);

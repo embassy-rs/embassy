@@ -23,8 +23,8 @@ use panic_probe as _;
 async fn main(_spawner: Spawner) {
     let mut p = embassy_nrf::init(Default::default());
     let mut config = uarte::Config::default();
-    config.parity = uarte::Parity::Excluded;
-    config.baudrate = uarte::Baudrate::Baud1m;
+    config.parity = uarte::Parity::ParityNone;
+    config.baudrate = 1_000_000;
 
     let mut rx_buffer = [0u8; 1024];
 
@@ -49,7 +49,8 @@ async fn main(_spawner: Spawner) {
         peri!(p, PIN_A).reborrow(),
         irqs!(UART1),
         config.clone(),
-    );
+    )
+    .unwrap();
     let spam_peri = peri_pac!(UART1);
     let event = unsafe { Event::new_unchecked(NonNull::new_unchecked(spam_peri.events_dma().tx().end().as_ptr())) };
     let task = unsafe { Task::new_unchecked(NonNull::new_unchecked(spam_peri.tasks_dma().tx().start().as_ptr())) };

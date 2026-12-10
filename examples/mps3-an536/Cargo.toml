@@ -13,14 +13,15 @@ critical-section = "1.2.0"
 defmt = "1.0.1"
 defmt-semihosting = "0.4"
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-aarch32", "executor-thread", "defmt"] }
-embassy-sync = { version = "0.8.0", path = "../../embassy-sync", features = ["defmt"] }
-embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "tick-hz-62_500_000"] }
-embassy-time-driver = { version = "0.2.2", path = "../../embassy-time-driver" }
+embassy-sync = { version = "0.9.0", path = "../../embassy-sync", features = ["defmt"] }
+embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt", "tick-hz-62_500_000"] }
+embassy-time-driver = { version = "0.2.3", path = "../../embassy-time-driver" }
 embassy-time-queue-utils = { version = "0.3.2", path = "../../embassy-time-queue-utils" }
 semihosting = "0.1.25"
 
 [profile.release]
 debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

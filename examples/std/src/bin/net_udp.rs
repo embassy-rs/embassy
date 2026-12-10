@@ -6,7 +6,7 @@ use embassy_net_tuntap::TunTapDevice;
 use getrandom::SysRng;
 use log::*;
 use rand_core::TryRng;
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 #[embassy_executor::task]
 async fn net_task(mut runner: embassy_net::Runner<'static>) -> ! {
@@ -25,8 +25,8 @@ async fn main_task(spawner: Spawner) {
 
     // Init network stack
     static STACK: StaticCell<StackStorage> = StaticCell::new();
-    static POOL: StaticPool = StaticPool::new();
-    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), &POOL, seed);
+    static POOL: ConstStaticCell<StaticPool> = ConstStaticCell::new(StaticPool::new());
+    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), POOL.take(), seed);
 
     // Add the TAP interface to the stack.
     static DEVICE: StaticCell<TunTapDevice> = StaticCell::new();
@@ -39,19 +39,18 @@ async fn main_task(spawner: Spawner) {
     spawner.spawn(net_task(runner).unwrap());
 
     // Then we can use it!
-    let mut buf = [0; 4096];
-
     let mut socket = UdpSocket::new(stack).unwrap();
     socket.bind(9400, ListenSocketAddr::UNSPECIFIED).unwrap();
 
     loop {
-        let (n, ep) = socket.recv_from(&mut buf).await.unwrap();
-        if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+        let (buf, ep) = socket.recv().await.unwrap();
+        if let Ok(s) = core::str::from_utf8(&buf) {
             info!("ECHO (to {}): {}", ep, s);
         } else {
-            info!("ECHO (to {}): bytearray len {}", ep, n);
+            info!("ECHO (to {}): bytearray len {}", ep, buf.len());
         }
-        socket.send_to(&buf[..n], ep).await.unwrap();
+        // Send the received buffer back, without copying it.
+        socket.send(buf, ep).await.map_err(|(e, _)| e).unwrap();
     }
 }
 

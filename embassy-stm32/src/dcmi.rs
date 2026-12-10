@@ -108,7 +108,7 @@ macro_rules! config_pins {
     ($($pin:ident),*) => {
                 critical_section::with(|_| {
             $(
-                set_as_af!($pin, AfType::input(Pull::None));
+                set_as_af!($pin, AfType::input(Pull::None)).persist();
             )*
         })
     };
@@ -366,8 +366,8 @@ where
             r.set_pckpol(config.pixclk_polarity == PixelClockPolarity::RisingEdge);
             r.set_vspol(config.vsync_level == VSyncDataInvalidLevel::High);
             r.set_hspol(config.hsync_level == HSyncDataInvalidLevel::High);
-            r.set_fcrc(0x00); // capture every frame
-            r.set_edm(edm); // extended data mode
+            r.set_fcrc(crate::pac::dcmi::vals::Fcrc::All); // capture every frame
+            r.set_edm(crate::pac::dcmi::vals::Edm::from_bits(edm)); // extended data mode
         });
 
         T::Interrupt::unpend();

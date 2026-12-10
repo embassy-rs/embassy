@@ -411,3 +411,9 @@ impl From<DummyCycles> for u8 {
         }
     }
 }
+
+impl From<WrapSize> for crate::pac::octospi::vals::WrapSize {
+    fn from(val: WrapSize) -> Self {
+        Self::from_bits(u8::from(val))
+    }
+}

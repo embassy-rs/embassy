@@ -1,7 +1,7 @@
 use embassy_hal_internal::Peri;
 pub(crate) use regs::{Macmiiar as AddressRegister, Macmiidr as DataRegister};
 use stm32_metapac::eth::regs;
-use stm32_metapac::eth::vals::{Cr, MbProgress, Mw};
+use stm32_metapac::eth::vals::{Cr, Mw};
 
 use super::{Instance, StationManagement};
 use crate::eth::{Error, MDCPin, MDIOPin, wait_for};
@@ -44,11 +44,11 @@ impl<'d, T: Instance> Sma<'d, T> {
         // Set the MDC clock frequency in the range 1MHz - 2.5MHz
         let clock_range = match hclk_mhz {
             0..=24 => panic!("Invalid HCLK frequency - should be at least 25 MHz."),
-            25..=34 => Cr::Cr2035,     // Divide by 16
-            35..=59 => Cr::Cr3560,     // Divide by 26
-            60..=99 => Cr::Cr60100,    // Divide by 42
-            100..=149 => Cr::Cr100150, // Divide by 62
-            150..=216 => Cr::Cr150168, // Divide by 102
+            25..=34 => Cr::Div16,
+            35..=59 => Cr::Div26,
+            60..=99 => Cr::Div42,
+            100..=149 => Cr::Div62,
+            150..=216 => Cr::Div102,
             _ => {
                 panic!("HCLK results in MDC clock > 2.5MHz even for the highest CSR clock divider")
             }
@@ -67,7 +67,7 @@ impl<'d, T: Instance> Sma<'d, T> {
 
 fn wait_for_idle<T: Instance>() -> Result<(), Error> {
     let (address, _) = T::regs();
-    if wait_for(|| address.read().mb() != MbProgress::Busy, 1_000) {
+    if wait_for(|| !address.read().mb(), 1_000) {
         Ok(())
     } else {
         Err(Error::MdioTimeout)
@@ -84,7 +84,7 @@ impl<T: Instance> StationManagement for Sma<'_, T> {
             w.set_mr(reg);
             w.set_mw(Mw::Read); // read operation
             w.set_cr(self.clock_range);
-            w.set_mb(MbProgress::Busy); // indicate that operation is in progress
+            w.set_mb(true); // indicate that operation is in progress
         });
         wait_for_idle::<T>()?;
         Ok(macmiidr.read().md())
@@ -100,7 +100,7 @@ impl<T: Instance> StationManagement for Sma<'_, T> {
             w.set_mr(reg);
             w.set_mw(Mw::Write); // write
             w.set_cr(self.clock_range);
-            w.set_mb(MbProgress::Busy);
+            w.set_mb(true);
         });
         wait_for_idle::<T>()
     }

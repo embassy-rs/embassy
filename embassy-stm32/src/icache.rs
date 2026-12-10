@@ -213,7 +213,7 @@ impl<'d> Icache<'d> {
     }
 }
 
-#[cfg(any(icache_v1_3crr, icache_v1_4crr))]
+#[cfg(icache_v1_4crr)]
 mod region;
-#[cfg(any(icache_v1_3crr, icache_v1_4crr))]
+#[cfg(icache_v1_4crr)]
 pub use region::*;

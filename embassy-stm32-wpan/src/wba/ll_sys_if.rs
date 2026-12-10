@@ -331,8 +331,16 @@
 // }
 // #endif
 //
+use core::sync::atomic::{AtomicU8, Ordering};
+
 use super::bindings::{link_layer, mac};
 use super::util_seq;
+
+static TX_POWER_TABLE_ID: AtomicU8 = AtomicU8::new(mac::CFG_RF_TX_POWER_TABLE_ID as u8);
+
+pub fn set_tx_power_table_id(id: u8) {
+    TX_POWER_TABLE_ID.store(id, Ordering::Release);
+}
 
 const UTIL_SEQ_RFU: u32 = 0;
 pub const TASK_LINK_LAYER_MASK: u32 = 1 << mac::CFG_Task_Id_t_CFG_TASK_LINK_LAYER;
@@ -378,7 +386,7 @@ pub unsafe extern "C" fn ll_sys_config_params() {
     let _ = link_layer::ll_intf_cmn_config_ll_ctx_params(allow_low_isr, run_from_isr);
 
     ll_sys_sleep_clock_source_selection();
-    let _ = link_layer::ll_intf_cmn_select_tx_power_table(mac::CFG_RF_TX_POWER_TABLE_ID as u8);
+    let _ = link_layer::ll_intf_cmn_select_tx_power_table(TX_POWER_TABLE_ID.load(Ordering::Acquire));
 }
 
 /**
@@ -406,7 +414,7 @@ pub unsafe extern "C" fn ll_sys_sleep_clock_source_selection() {
     let slp_clk_src = match radiostsel {
         Radiostsel::Lse => link_layer::_slptmr_src_type_e_RTC_SLPTMR as u8,
         Radiostsel::Lsi => link_layer::_slptmr_src_type_e_RCO_SLPTMR as u8,
-        Radiostsel::Hse => link_layer::_slptmr_src_type_e_CRYSTAL_OSCILLATOR_SLPTMR as u8,
+        Radiostsel::HseDiv1000 => link_layer::_slptmr_src_type_e_CRYSTAL_OSCILLATOR_SLPTMR as u8,
         Radiostsel::Disable => panic!("Radio sleep timer clock not configured (RADIOSTSEL=DISABLE)"),
     };
 
@@ -444,7 +452,7 @@ pub unsafe extern "C" fn ll_sys_BLE_sleep_clock_accuracy_selection() -> u8 {
         // LSI is RC-based and significantly less accurate.
         Radiostsel::Lsi => BLE_SCA_251_TO_500_PPM,
         // HSE/1000 sleep-timer source is usually crystal-derived and tight.
-        Radiostsel::Hse => BLE_SCA_021_TO_030_PPM,
+        Radiostsel::HseDiv1000 => BLE_SCA_021_TO_030_PPM,
         Radiostsel::Disable => BLE_SCA_251_TO_500_PPM,
     }
 }

@@ -897,7 +897,7 @@ The trait crates we commonly implement:
 | `embedded-can` | CAN frames and IDs (`Frame`, `Id`, `StandardId`, `ExtendedId`), and `blocking::Can` on the driver |
 | `rand_core` 0.10 (as `rand-core-10`) | RNG/TRNG (`TryRng`, `TryCryptoRng`) |
 | `embassy-embedded-hal` | `SetConfig`, so drivers work with `SpiDeviceWithConfig`/`I2cDeviceWithConfig` and friends |
-| `embassy-usb-driver` | USB device (`Driver`, `Bus`, `ControlPipe`, `EndpointIn`, `EndpointOut`) and host controllers |
+| `embassy-usb-driver` | USB device (`Driver`, `Bus`, `EndpointIn`, `EndpointOut`) and host controllers |
 | `embassy-time-driver` | The time driver backing `embassy-time` |
 | `xarxa-driver` | Driver for network interfaces, backing `embassy-net` and `xarxa` |
 
@@ -1440,7 +1440,7 @@ impl<'d, M: Mode> Uart<'d, M> {
 ```
 
 Methods that change hardware state take `&mut self`, even when the implementation only needs
-`&self` to poke a register. `embassy-stm32` and `embassy-mspm0` currently declare
+`&self` to poke a register. `embassy-stm32` and `embassy-msp` currently declare
 `set_baudrate(&self, …)` and `send_break(&self)`; that should be `&mut self`.
 
 `UartTx` and `UartRx` mirror this: `UartTx::new` / `new_blocking` / `new_with_cts` /

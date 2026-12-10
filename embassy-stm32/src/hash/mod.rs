@@ -11,6 +11,7 @@ use core::task::Poll;
 use embassy_hal_internal::PeripheralType;
 use embassy_sync::waitqueue::AtomicWaker;
 use stm32_metapac::hash::regs::*;
+use stm32_metapac::hash::vals;
 
 #[cfg(any(hash_v2, hash_v3, hash_v4))]
 use crate::dma::ChannelAndRequest;
@@ -20,6 +21,7 @@ use crate::interrupt::typelevel::Interrupt;
 use crate::mode::Async;
 use crate::mode::{Blocking, Mode};
 use crate::peripherals::HASH;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::suspend::SealedSuspendablePeripheral;
 use crate::{Peri, interrupt, pac, peripherals, rcc};
 
@@ -60,6 +62,30 @@ pub enum Algorithm {
 
     /// SHA-256 Algorithm
     SHA256 = 3,
+
+    #[cfg(stm32h5ef)]
+    /// SHA3-224 Algorithm
+    SHA3_224 = 4,
+
+    #[cfg(stm32h5ef)]
+    /// SHA3-256 Algorithm
+    SHA3_256 = 5,
+
+    #[cfg(stm32h5ef)]
+    /// SHA3-384 Algorithm
+    SHA3_384 = 6,
+
+    #[cfg(stm32h5ef)]
+    /// SHA3-512 Algorithm
+    SHA3_512 = 7,
+
+    #[cfg(stm32h5ef)]
+    /// SHAKE128 Algorithm
+    SHAKE128 = 8,
+
+    #[cfg(stm32h5ef)]
+    /// SHAKE256 Algorithm
+    SHAKE256 = 9,
 
     #[cfg(hash_v3)]
     /// SHA-384 Algorithm
@@ -119,6 +145,30 @@ pub struct Sha512_256;
 #[allow(missing_docs)]
 #[derive(Clone, Copy)]
 pub struct Sha512;
+#[cfg(stm32h5ef)]
+#[allow(missing_docs)]
+#[derive(Clone, Copy)]
+pub struct Sha3_224;
+#[cfg(stm32h5ef)]
+#[allow(missing_docs)]
+#[derive(Clone, Copy)]
+pub struct Sha3_256;
+#[cfg(stm32h5ef)]
+#[allow(missing_docs)]
+#[derive(Clone, Copy)]
+pub struct Sha3_384;
+#[cfg(stm32h5ef)]
+#[allow(missing_docs)]
+#[derive(Clone, Copy)]
+pub struct Sha3_512;
+#[cfg(stm32h5ef)]
+#[allow(missing_docs)]
+#[derive(Clone, Copy)]
+pub struct Shake128;
+#[cfg(stm32h5ef)]
+#[allow(missing_docs)]
+#[derive(Clone, Copy)]
+pub struct Shake256;
 
 #[derive(Debug, Clone)]
 #[allow(missing_docs)]
@@ -190,6 +240,21 @@ impl_algorithm!(Sha512_224, Algorithm::SHA512_224, 128, 7);
 impl_algorithm!(Sha512_256, Algorithm::SHA512_256, 128, 8);
 #[cfg(hash_v3)]
 impl_algorithm!(Sha512, Algorithm::SHA512, 128, 16);
+#[cfg(stm32h5ef)]
+impl_algorithm!(Sha3_224, Algorithm::SHA3_224, 144, 7);
+#[cfg(stm32h5ef)]
+impl_algorithm!(Sha3_256, Algorithm::SHA3_256, 136, 8);
+#[cfg(stm32h5ef)]
+impl_algorithm!(Sha3_384, Algorithm::SHA3_384, 104, 12);
+#[cfg(stm32h5ef)]
+impl_algorithm!(Sha3_512, Algorithm::SHA3_512, 72, 16);
+// The block size of a SHAKE in Table 458 is its sponge rate: the input
+// quantum, and the output words a single DCAL produces (H0..H41 for
+// SHAKE128, H0..H33 for SHAKE256).
+#[cfg(stm32h5ef)]
+impl_algorithm!(Shake128, Algorithm::SHAKE128, 168, 42);
+#[cfg(stm32h5ef)]
+impl_algorithm!(Shake256, Algorithm::SHAKE256, 136, 34);
 
 #[allow(missing_docs)]
 pub trait HmacMode<A: AlgorithmSpec> {
@@ -274,6 +339,24 @@ where
     cr: u32,
     csr: H::Csr,
     key: H::Key,
+    /// Holds Stop off for the duration of the operation.
+    _wake_guard: crate::rcc::WakeGuard,
+}
+
+/// The output side of a SHAKE computation: the saved sponge state plus the
+/// output block the core produced most recently.
+///
+/// The state lives in the context so that squeezing interleaves with other
+/// users of the peripheral through the usual save/restore mechanism: every
+/// block beyond the first is produced by a `DCAL` from the restored state.
+#[cfg(stm32h5ef)]
+#[derive(Clone)]
+pub struct XofReader<A: AlgorithmSpec> {
+    ctx: Context<A, Blocking, NonHmac>,
+    /// The most recent output block, `A::BLOCK_SIZE` bytes of it valid.
+    block: [u8; 168],
+    block_len: usize,
+    pos: usize,
 }
 
 #[allow(missing_docs)]
@@ -310,8 +393,14 @@ pub struct Hash<'d, T: Instance, M: Mode> {
     _marker: PhantomData<M>,
     current_id: Option<u32>,
     #[cfg(any(hash_v2, hash_v3, hash_v4))]
-    dma: Option<ChannelAndRequest<'d>>,
+    dma: M::IfAsync<ChannelAndRequest<'d>>,
     next_id: u32,
+}
+
+impl<'d, T: Instance, M: Mode> Drop for Hash<'d, T, M> {
+    fn drop(&mut self) {
+        rcc::disable_no_refcount::<T>();
+    }
 }
 
 /// Returns the number of CSR registers that must be saved/restored
@@ -330,6 +419,26 @@ const fn csr_count(algo: Algorithm, hmac: bool) -> usize {
     #[cfg(hash_v3)]
     {
         match algo {
+            // RM0517: "HASH_CSR0 to HASH_CSR71, when SHA-3 is selected, plus
+            // HASH_CSR72 to HASH_CSR87 if a SHA3-384 or SHA3-512 HMAC
+            // operation was ongoing". Every SHA-3 HMAC saves the full range:
+            // for SHA3-224/256 HMAC those registers sit outside the
+            // algorithm's state, so restoring them is a no-op, while saving
+            // too few would corrupt the context -- store/load run around
+            // every update, not only on suspend.
+            #[cfg(stm32h5ef)]
+            Algorithm::SHA3_224 | Algorithm::SHA3_256 | Algorithm::SHA3_384 | Algorithm::SHA3_512 => {
+                if hmac {
+                    88
+                } else {
+                    72
+                }
+            }
+            // SHAKE is SHA-3 mode too (the same "when SHA-3 is selected"
+            // range). HMAC is not defined for SHAKE, so the count does not
+            // depend on the mode.
+            #[cfg(stm32h5ef)]
+            Algorithm::SHAKE128 | Algorithm::SHAKE256 => 72,
             Algorithm::SHA384 | Algorithm::SHA512_224 | Algorithm::SHA512_256 | Algorithm::SHA512 => {
                 if hmac {
                     103
@@ -354,14 +463,14 @@ impl<'d, T: Instance> Hash<'d, T, Blocking> {
         peripheral: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<HASH>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<HASH>(cs));
 
         Self {
             _peripheral: peripheral,
             _marker: PhantomData,
             current_id: None,
             #[cfg(any(hash_v2, hash_v3, hash_v4))]
-            dma: None,
+            dma: (),
             next_id: 1,
         }
     }
@@ -375,30 +484,15 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
     {
         // Batch configure the control register.
         let mut cr = Cr(0);
-        cr.set_datatype(format as u8);
+        cr.set_datatype(vals::Datatype::from_bits(format as u8));
 
         // Select the algorithm.
         #[cfg(hash_v1)]
         if A::ALGORITHM == Algorithm::MD5 {
-            cr.set_algo(true);
+            cr.set_algo(vals::Algo::Md5);
         }
-
-        #[cfg(hash_v2)]
-        {
-            let mut algo0 = false;
-            let mut algo1 = false;
-            if A::ALGORITHM == Algorithm::MD5 || A::ALGORITHM == Algorithm::SHA256 {
-                algo0 = true;
-            }
-            if A::ALGORITHM == Algorithm::SHA224 || A::ALGORITHM == Algorithm::SHA256 {
-                algo1 = true;
-            }
-            cr.set_algo0(algo0);
-            cr.set_algo1(algo1);
-        }
-
-        #[cfg(any(hash_v3, hash_v4))]
-        cr.set_algo(A::ALGORITHM as u8);
+        #[cfg(not(hash_v1))]
+        cr.set_algo(vals::Algo::from_bits(A::ALGORITHM as u8));
 
         let mut hmac_key = <A::KeyBuffer>::new();
         let mut long_hmac_key = false;
@@ -434,11 +528,12 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
             cr: 0,
             csr: H::Csr::new(),
             key: H::key(hmac_key),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         // Configure HMAC mode with the normalized key.
         if H::HMAC {
-            cr.set_mode(true);
+            cr.set_mode(vals::Mode::Hmac);
         }
 
         cr.set_init(true);
@@ -623,6 +718,73 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
         digest_len_bytes
     }
 
+    /// Finish the absorbing phase of a SHAKE computation: flush the tail,
+    /// apply the padding and run the first output permutation, then read the
+    /// first output block and save the sponge state for further squeezes.
+    #[cfg(stm32h5ef)]
+    pub fn finalize_xof_blocking<A: AlgorithmSpec>(&mut self, mut ctx: Context<A, Blocking, NonHmac>) -> XofReader<A>
+    where
+        A: ContextBufferType<Blocking>,
+    {
+        // Mirror finish_blocking up to the first output block.
+        self.load_context(&ctx);
+
+        // Hash the leftover bytes, if any.
+        self.accumulate_blocking::<A>(&ctx.buffer()[0..ctx.buflen]);
+        ctx.buflen = 0;
+
+        // Apply the padding and run the first output permutation.
+        while T::regs().sr().read().busy() {}
+        T::regs().str().write(|w| w.set_dcal(true));
+        while !T::regs().sr().read().dcis() {}
+
+        let mut reader = XofReader {
+            ctx,
+            block: [0u8; 168],
+            block_len: A::BLOCK_SIZE,
+            pos: 0,
+        };
+        for i in 0..A::BLOCK_SIZE / 4 {
+            let word = T::regs().hr(i).read();
+            reader.block[i * 4..i * 4 + 4].copy_from_slice(word.to_be_bytes().as_slice());
+        }
+
+        // Keep the sponge resumable: the peripheral may serve another
+        // computation between two squeezes, so the state goes through the
+        // context like a digest's does.
+        self.store_context(&mut reader.ctx);
+        reader
+    }
+
+    /// Squeeze the next `out.len()` bytes of XOF output. Every block beyond
+    /// the one already read triggers another permutation of the saved sponge
+    /// state, restored and stored around the `DCAL`.
+    #[cfg(stm32h5ef)]
+    pub fn squeeze_blocking<A: AlgorithmSpec>(&mut self, reader: &mut XofReader<A>, out: &mut [u8])
+    where
+        A: ContextBufferType<Blocking>,
+    {
+        let mut dst = out;
+        while !dst.is_empty() {
+            if reader.pos >= reader.block_len {
+                self.load_context(&reader.ctx);
+                while T::regs().sr().read().busy() {}
+                T::regs().str().write(|w| w.set_dcal(true));
+                while !T::regs().sr().read().dcis() {}
+                for i in 0..A::BLOCK_SIZE / 4 {
+                    let word = T::regs().hr(i).read();
+                    reader.block[i * 4..i * 4 + 4].copy_from_slice(word.to_be_bytes().as_slice());
+                }
+                reader.pos = 0;
+                self.store_context(&mut reader.ctx);
+            }
+            let n = min(reader.block_len - reader.pos, dst.len());
+            dst[..n].copy_from_slice(&reader.block[reader.pos..reader.pos + n]);
+            reader.pos += n;
+            dst = &mut dst[n..];
+        }
+    }
+
     /// HMAC of an empty message.
     ///
     /// The core ignores the message-phase DCAL when no data was written after
@@ -647,11 +809,12 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
 
         // Same algorithm and data type as the context, but a plain hash.
         let mut cr = Cr(ctx.cr);
-        cr.set_mode(false);
+        cr.set_mode(vals::Mode::Hash);
         cr.set_init(true);
 
-        // One block of padded key, followed by the inner digest.
-        let mut buf = [0u8; 128 + 64];
+        // One block of padded key, followed by the inner digest. The largest
+        // block is the 144 bytes of SHA3-224.
+        let mut buf = [0u8; 144 + 64];
 
         // Inner: H(K ^ ipad).
         buf[..bs].fill(0x36);
@@ -827,12 +990,12 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
         + interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<HASH>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<HASH>(cs));
         let instance = Self {
             _peripheral: peripheral,
             _marker: PhantomData,
             current_id: None,
-            dma: new_dma!(dma, _irq),
+            dma: new_dma_nonopt!(dma, _irq),
             next_id: 1,
         };
 
@@ -888,7 +1051,10 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
         let feed = total - reserve;
 
         // Extract the reserve before DMA starts to ensure a contiguous buffer for manual writing.
-        let mut scratch = [0u8; 2 * 128];
+        // reserve = block + tail is below two blocks; the largest block is the
+        // 144 bytes of SHA3-224. Written concretely: `2 * A::BLOCK_SIZE`
+        // would be a generic constant expression.
+        let mut scratch = [0u8; 2 * 144];
         for (i, p) in (feed..total).enumerate() {
             scratch[i] = if p < ctx.buflen {
                 ctx.buffer()[p]
@@ -1043,8 +1209,7 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
         }
         let src_ptr: *const [u8] = ptr::slice_from_raw_parts(input.as_ptr().cast(), num_words * 4);
 
-        let dma = self.dma.as_mut().unwrap();
-        let dma_transfer = unsafe { dma.write_raw(src_ptr, dst_ptr as *mut u32, Default::default()) };
+        let dma_transfer = unsafe { self.dma.write_raw(src_ptr, dst_ptr as *mut u32, Default::default()) };
         T::regs().cr().modify(|w| w.set_dmae(true));
 
         // Wait for the transfer to complete.
@@ -1056,11 +1221,8 @@ impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
     type InternalState = (Option<u32>, u32);
 
     fn resume(state: Self::InternalState) -> Self {
-        // Re-enable the clock without resetting: the peripheral context is
-        // saved/restored through CSR registers by the driver, and the clock
-        // is never gated on suspend, so a reset here only clobbers live state
-        // (forcing a full CSR restore) and stalls the bus matrix if the core
-        // is mid-digest. Measured: ~90-230k cycles per call on H7.
+        // Re-enable the clock without resetting and without taking a Stop blocker:
+        // the operation context holds its own guard while work is in flight.
         critical_section::with(rcc::enable_with_cs_no_refcount::<HASH>);
 
         Self {
@@ -1068,12 +1230,14 @@ impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
             _marker: PhantomData,
             current_id: state.0,
             #[cfg(any(hash_v2, hash_v3, hash_v4))]
-            dma: None,
+            dma: (),
             next_id: state.1,
         }
     }
 
     fn suspend(self) -> Self::InternalState {
+        // `self` is dropped at the end of this function; its `Drop` impl gates the
+        // peripheral clock and releases the low-power Stop blocker.
         (self.current_id, self.next_id)
     }
 }
@@ -1087,6 +1251,10 @@ impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
     feature = "embassy-crypto-sha512",
     feature = "embassy-crypto-sha512-224",
     feature = "embassy-crypto-sha512-256",
+    feature = "embassy-crypto-sha3-224",
+    feature = "embassy-crypto-sha3-256",
+    feature = "embassy-crypto-sha3-384",
+    feature = "embassy-crypto-sha3-512",
     feature = "embassy-crypto-hmac-sha1",
     feature = "embassy-crypto-hmac-sha224",
     feature = "embassy-crypto-hmac-sha256",
@@ -1094,11 +1262,18 @@ impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
     feature = "embassy-crypto-hmac-sha512",
     feature = "embassy-crypto-hmac-sha512-224",
     feature = "embassy-crypto-hmac-sha512-256",
+    feature = "embassy-crypto-hmac-sha3-224",
+    feature = "embassy-crypto-hmac-sha3-256",
+    feature = "embassy-crypto-hmac-sha3-384",
+    feature = "embassy-crypto-hmac-sha3-512",
+    feature = "embassy-crypto-shake128",
+    feature = "embassy-crypto-shake256",
 ))]
 mod driver {
     //! `embassy-crypto` drivers served by the HASH peripheral, one per
-    //! `embassy-crypto-*` feature. Nothing is registered for algorithms the
-    //! peripheral revision does not implement.
+    //! `embassy-crypto-*` feature. Features for algorithms the peripheral
+    //! revision does not implement are compile errors
+    //! (`require_crypto_feature!` in `lib.rs`).
 
     #![allow(unused_imports, dead_code)]
 
@@ -1109,6 +1284,8 @@ mod driver {
     #[cfg(any(hash_v1, hash_v2, hash_v4))]
     use crate::hash::Md5;
     use crate::hash::{Context, DataType, Hash, Hmac, NonHmac, Sha1, Sha224, Sha256};
+    #[cfg(stm32h5ef)]
+    use crate::hash::{Sha3_224, Sha3_256, Sha3_384, Sha3_512, Shake128, Shake256, XofReader};
     #[cfg(hash_v3)]
     use crate::hash::{Sha384, Sha512, Sha512_224, Sha512_256};
     use crate::mode::Blocking;
@@ -1219,6 +1396,61 @@ mod driver {
     );
     #[cfg(all(feature = "embassy-crypto-hmac-sha512", hash_v3))]
     impl_hmac_driver!(driver::HmacSha512, Sha512, 64, embassy_crypto::hmac_sha512_impl);
+    // =====================================================================
+    // XOF (SHAKE) driver macro
+    // =====================================================================
+
+    #[allow(unused_macros)]
+    macro_rules! impl_xof_driver {
+        (
+            $trait:path, $algo:ty,
+            $impl_macro:path
+        ) => {
+            impl $trait for HashDriver {
+                type Context = Context<$algo, Blocking, NonHmac>;
+                type Reader = XofReader<$algo>;
+
+                fn init() -> Self::Context {
+                    DRIVER.try_lock().unwrap().borrow().start(DataType::Width8, None)
+                }
+
+                fn update(ctx: &mut Self::Context, data: &[u8]) {
+                    DRIVER.try_lock().unwrap().borrow().update_blocking(ctx, data)
+                }
+
+                fn finalize(ctx: Self::Context) -> Self::Reader {
+                    DRIVER.try_lock().unwrap().borrow().finalize_xof_blocking(ctx)
+                }
+
+                fn squeeze(reader: &mut Self::Reader, out: &mut [u8]) {
+                    DRIVER.try_lock().unwrap().borrow().squeeze_blocking(reader, out)
+                }
+            }
+            $impl_macro!(HashDriver);
+        };
+    }
+
+    #[cfg(all(feature = "embassy-crypto-sha3-224", stm32h5ef))]
+    impl_digest_driver!(driver::Sha3_224, Sha3_224, 28, embassy_crypto::sha3_224_impl);
+    #[cfg(all(feature = "embassy-crypto-sha3-256", stm32h5ef))]
+    impl_digest_driver!(driver::Sha3_256, Sha3_256, 32, embassy_crypto::sha3_256_impl);
+    #[cfg(all(feature = "embassy-crypto-sha3-384", stm32h5ef))]
+    impl_digest_driver!(driver::Sha3_384, Sha3_384, 48, embassy_crypto::sha3_384_impl);
+    #[cfg(all(feature = "embassy-crypto-sha3-512", stm32h5ef))]
+    impl_digest_driver!(driver::Sha3_512, Sha3_512, 64, embassy_crypto::sha3_512_impl);
+
+    #[cfg(all(feature = "embassy-crypto-hmac-sha3-224", stm32h5ef))]
+    impl_hmac_driver!(driver::HmacSha3_224, Sha3_224, 28, embassy_crypto::hmac_sha3_224_impl);
+    #[cfg(all(feature = "embassy-crypto-hmac-sha3-256", stm32h5ef))]
+    impl_hmac_driver!(driver::HmacSha3_256, Sha3_256, 32, embassy_crypto::hmac_sha3_256_impl);
+    #[cfg(all(feature = "embassy-crypto-hmac-sha3-384", stm32h5ef))]
+    impl_hmac_driver!(driver::HmacSha3_384, Sha3_384, 48, embassy_crypto::hmac_sha3_384_impl);
+    #[cfg(all(feature = "embassy-crypto-hmac-sha3-512", stm32h5ef))]
+    impl_hmac_driver!(driver::HmacSha3_512, Sha3_512, 64, embassy_crypto::hmac_sha3_512_impl);
+    #[cfg(all(feature = "embassy-crypto-shake128", stm32h5ef))]
+    impl_xof_driver!(driver::Shake128, Shake128, embassy_crypto::shake128_impl);
+    #[cfg(all(feature = "embassy-crypto-shake256", stm32h5ef))]
+    impl_xof_driver!(driver::Shake256, Shake256, embassy_crypto::shake256_impl);
 }
 
 trait SealedInstance {

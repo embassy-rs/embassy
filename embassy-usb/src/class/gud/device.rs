@@ -20,7 +20,7 @@ use heapless::Vec;
 use crate::control::{self, InResponse, OutResponse, Recipient, Request, RequestType};
 use crate::driver::{Driver, Endpoint, EndpointError, EndpointOut};
 use crate::types::InterfaceNumber;
-use crate::{Builder, Handler};
+use crate::{Builder, EndpointOptions, Handler, InterfaceHandler};
 
 /// Vendor ID to use for the device so that the Linux GUD driver binds to it.
 pub const GUD_VENDOR_ID: u16 = 0x1d50;
@@ -638,9 +638,6 @@ pub enum GudEvent {
 ///
 /// This configuration is fixed when the class is created.
 pub struct Config<'d> {
-    /// Maximum packet size for the bulk OUT endpoint: 8..=64 for full-speed,
-    /// 512 for high-speed.
-    pub max_packet_size: u16,
     /// Minimum framebuffer width the device handles.
     pub min_width: u32,
     /// Maximum framebuffer width.
@@ -663,6 +660,8 @@ pub struct Config<'d> {
     // TODO: Support deferred control responses in embassy-usb before making this async,
     // so SET_STATE_CHECK can await validation before its status stage is accepted or rejected.
     pub validate_mode_blocking: fn(connector: u8, mode: &DisplayMode) -> bool,
+    /// Options for the bulk OUT endpoint, which receives the framebuffer data.
+    pub out_endpoint_options: EndpointOptions,
 }
 
 impl Config<'_> {
@@ -1030,6 +1029,12 @@ impl<'d> Handler for Control<'d> {
     }
 }
 
+impl<'d> InterfaceHandler for Control<'d> {
+    fn owns(&self, iface: InterfaceNumber) -> bool {
+        iface == self.iface
+    }
+}
+
 impl<'d, D: Driver<'d>> GudClass<'d, D> {
     /// Create a new GUD class. Adds one vendor-specific interface with one bulk
     /// OUT endpoint and registers the control handler.
@@ -1071,10 +1076,10 @@ impl<'d, D: Driver<'d>> GudClass<'d, D> {
         let interface_number = iface.interface_number();
         let mut alt = iface.alt_setting(USB_CLASS_VENDOR_SPEC, 0, 0, None);
 
-        let read_ep = alt.endpoint_bulk_out(None, config.max_packet_size);
+        let read_ep = alt.endpoint_bulk_out(None, config.out_endpoint_options);
 
         drop(func);
-        builder.handler(state.control.write(Control {
+        builder.interface_handler(state.control.write(Control {
             iface: interface_number,
             config,
             shared: &state.shared,
@@ -1123,7 +1128,7 @@ impl<'d, D: Driver<'d>> GudClass<'d, D> {
     /// [`BufferInfo::transfer_size`] bytes before awaiting the next event.
     /// Not cancel-safe.
     pub async fn read_packet(&mut self, data: &mut [u8]) -> Result<usize, EndpointError> {
-        self.read_ep.read(data).await
+        crate::class::read_packet(&mut self.read_ep, data).await
     }
 
     /// Stream `info` through an async callback, returning its total consumed bytes.
@@ -1143,7 +1148,7 @@ impl<'d, D: Driver<'d>> GudClass<'d, D> {
             let cap = remaining.min(chunk.len());
             let n = self
                 .read_ep
-                .read(&mut chunk[..cap])
+                .read_transfer(&mut chunk[..cap])
                 .await
                 .map_err(ReadBufferError::Endpoint)?;
             consumed += f(&chunk[..n]).await.map_err(ReadBufferError::Callback)?;
@@ -1212,154 +1217,22 @@ mod tests {
     use core::task::{Context, Poll, Waker};
 
     use super::*;
-    use crate::driver::{
-        Bus, ControlPipe, EndpointAddress, EndpointAllocError, EndpointIn, EndpointInfo, EndpointType, Event,
-        Unsupported,
-    };
-
-    struct ScriptedEndpoint<'a> {
-        packets: &'a [Result<&'a [u8], EndpointError>],
-        reads: &'a Cell<usize>,
-    }
-
-    impl Endpoint for ScriptedEndpoint<'_> {
-        fn info(&self) -> &EndpointInfo {
-            unreachable!()
-        }
-
-        async fn wait_enabled(&mut self) {
-            unreachable!()
-        }
-    }
-
-    impl EndpointOut for ScriptedEndpoint<'_> {
-        async fn read(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-            let index = self.reads.get();
-            self.reads.set(index + 1);
-            let packet = self.packets[index]?;
-            buf[..packet.len()].copy_from_slice(packet);
-            Ok(packet.len())
-        }
-    }
-
-    struct ScriptedDriver;
-
-    impl<'a> Driver<'a> for ScriptedDriver {
-        type EndpointOut = ScriptedEndpoint<'a>;
-        type EndpointIn = Unused;
-        type ControlPipe = Unused;
-        type Bus = Unused;
-
-        fn alloc_endpoint_out(
-            &mut self,
-            _: EndpointType,
-            _: Option<EndpointAddress>,
-            _: u16,
-            _: u8,
-        ) -> Result<Self::EndpointOut, EndpointAllocError> {
-            unreachable!()
-        }
-
-        fn alloc_endpoint_in(
-            &mut self,
-            _: EndpointType,
-            _: Option<EndpointAddress>,
-            _: u16,
-            _: u8,
-        ) -> Result<Self::EndpointIn, EndpointAllocError> {
-            unreachable!()
-        }
-
-        fn start(self, _: u16) -> (Self::Bus, Self::ControlPipe) {
-            unreachable!()
-        }
-    }
-
-    struct Unused;
-
-    impl Endpoint for Unused {
-        fn info(&self) -> &EndpointInfo {
-            unreachable!()
-        }
-
-        async fn wait_enabled(&mut self) {
-            unreachable!()
-        }
-    }
-
-    impl EndpointIn for Unused {
-        async fn write(&mut self, _: &[u8]) -> Result<(), EndpointError> {
-            unreachable!()
-        }
-    }
-
-    impl Bus for Unused {
-        async fn enable(&mut self) {
-            unreachable!()
-        }
-
-        async fn disable(&mut self) {
-            unreachable!()
-        }
-
-        async fn poll(&mut self) -> Event {
-            unreachable!()
-        }
-
-        fn endpoint_set_enabled(&mut self, _: EndpointAddress, _: bool) {
-            unreachable!()
-        }
-
-        fn endpoint_set_stalled(&mut self, _: EndpointAddress, _: bool) {
-            unreachable!()
-        }
-
-        fn endpoint_is_stalled(&mut self, _: EndpointAddress) -> bool {
-            unreachable!()
-        }
-
-        async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
-            unreachable!()
-        }
-    }
-
-    impl ControlPipe for Unused {
-        fn max_packet_size(&self) -> usize {
-            unreachable!()
-        }
-
-        async fn setup(&mut self) -> [u8; 8] {
-            unreachable!()
-        }
-
-        async fn data_out(&mut self, _: &mut [u8], _: bool, _: bool) -> Result<usize, EndpointError> {
-            unreachable!()
-        }
-
-        async fn data_in(&mut self, _: &[u8], _: bool, _: bool) -> Result<(), EndpointError> {
-            unreachable!()
-        }
-
-        async fn accept(&mut self) {
-            unreachable!()
-        }
-
-        async fn reject(&mut self) {
-            unreachable!()
-        }
-
-        async fn accept_set_address(&mut self, _: u8) {
-            unreachable!()
-        }
-    }
+    use crate::device::test_utils::{TestDriver, TestEndpoint, TestIo};
+    use crate::driver::EndpointType;
 
     fn scripted_class<'a>(
         shared: &'a Shared,
-        packets: &'a [Result<&'a [u8], EndpointError>],
-        reads: &'a Cell<usize>,
-    ) -> GudClass<'a, ScriptedDriver> {
+        packets: &[Result<&[u8], EndpointError>],
+        reads: &TestIo,
+    ) -> GudClass<'a, TestDriver> {
+        for packet in packets {
+            match packet {
+                Ok(data) => reads.push_read(0x01, data),
+                Err(error) => reads.push_read_error(0x01, *error),
+            }
+        }
         GudClass {
-            read_ep: ScriptedEndpoint { packets, reads },
+            read_ep: TestEndpoint::new(reads, 0x01, EndpointType::Bulk, 64),
             shared,
         }
     }
@@ -1384,7 +1257,7 @@ mod tests {
     fn read_buffer_distinguishes_error_sources_and_stops_reading() {
         for first in [Err(EndpointError::Disabled), Ok(&[1, 2][..])] {
             let state = State::new();
-            let reads = Cell::new(0);
+            let reads = TestIo::default();
             let packets = [first, Ok(&[7, 8][..])];
             let mut class = scripted_class(&state.shared, &packets, &reads);
             let info = buffer_info(4);
@@ -1403,7 +1276,7 @@ mod tests {
             })));
             assert_eq!(result, Poll::Ready(Err(expected)));
             assert_eq!(calls, usize::from(first.is_ok()));
-            assert_eq!(reads.get(), 1);
+            assert_eq!(reads.read_count(), 1);
             assert_eq!(poll_once(pin!(class.read_packet(&mut chunk))), Poll::Ready(Ok(2)));
             assert_eq!(&chunk[..2], &[7, 8]);
         }
@@ -1412,7 +1285,7 @@ mod tests {
     #[test]
     fn read_buffer_waits_for_borrowing_callback_and_sums_consumed_counts() {
         let state = State::new();
-        let reads = Cell::new(0);
+        let reads = TestIo::default();
         let packets: &[Result<&[u8], EndpointError>] = &[Ok(&[1, 2, 3]), Ok(&[4, 5]), Ok(&[9])];
         let mut class = scripted_class(&state.shared, packets, &reads);
         let info = buffer_info(5);
@@ -1434,17 +1307,17 @@ mod tests {
             ));
 
             assert_eq!(poll_once(transfer.as_mut()), Poll::Pending);
-            assert_eq!(reads.get(), 1);
+            assert_eq!(reads.read_count(), 1);
 
             ready.set(true);
             assert_eq!(poll_once(transfer.as_mut()), Poll::Pending);
-            assert_eq!(reads.get(), 2);
+            assert_eq!(reads.read_count(), 2);
 
             ready.set(true);
             assert_eq!(poll_once(transfer.as_mut()), Poll::Ready(Ok(3)));
         }
         assert_eq!(sum, 15);
-        assert_eq!(reads.get(), 2);
+        assert_eq!(reads.read_count(), 2);
     }
 
     fn mode() -> DisplayMode {
@@ -1482,7 +1355,6 @@ mod tests {
 
     fn config<'d>(connectors: &'d [GudConnector<'d>]) -> Config<'d> {
         Config {
-            max_packet_size: 64,
             min_width: 640,
             max_width: 1920,
             min_height: 480,
@@ -1492,6 +1364,7 @@ mod tests {
             supported_rotations: ROTATION_0 | ROTATION_90,
             connectors,
             validate_mode_blocking: |_, _| true,
+            out_endpoint_options: EndpointOptions::new(),
         }
     }
 

@@ -4,22 +4,26 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::Config;
-use embassy_mspm0::gpio::{Input, Level, Output, Pull};
+use embassy_msp::gpio::{Input, Level, Output, Pull};
+use embassy_msp::peripherals::PB8;
+use embassy_msp::{Config, bind_interrupts, gpio};
 use panic_probe as _;
+
+bind_interrupts!(struct Irqs {
+    GROUP1 => gpio::InterruptHandler<PB8>;
+});
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) -> ! {
     info!("Hello world!");
 
-    let p = embassy_mspm0::init(Config::default());
+    let p = embassy_msp::init(Config::default());
 
     let led1 = p.PA0;
     let s2 = p.PB8;
 
     let mut led1 = Output::new(led1, Level::Low);
-
-    let mut s2 = Input::new(s2, Pull::Up);
+    let mut s2 = Input::new_async(s2, Irqs, Pull::Up);
 
     // led1 is active low
     led1.set_high();

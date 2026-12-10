@@ -3,12 +3,90 @@
 //! Contains:
 //! - The `speaker` class with a single audio streaming interface (host to device)
 //! - Audio `source` device implementation with isochronous endpoints (device to host)
+//! - USB Audio Class 2.0 classes in [`uac2`]
 
 pub mod speaker;
 
 pub mod source;
 
+pub mod uac2;
+
 mod function;
+
+use crate::class::NoOverflow;
+use crate::driver::{Driver, Endpoint, EndpointDisabledError, EndpointIn, EndpointInfo};
+use crate::{EndpointOptions, UsbDeviceSpeed};
+
+/// Explicit feedback endpoint [USB 2.0 5.12.4.2]: tells the host the device's sample rate, so
+/// it can adjust how many samples it sends to the device.
+pub struct Feedback<'d, D: Driver<'d>> {
+    ep: D::EndpointIn,
+}
+
+impl<'d, D: Driver<'d>> Feedback<'d, D> {
+    /// Wraps a feedback endpoint allocated with [`feedback_len`] and [`feedback_options`].
+    pub(crate) fn new(ep: D::EndpointIn) -> Self {
+        Self { ep }
+    }
+
+    /// Writes one feedback value: the device's sample rate in samples per frame at full speed,
+    /// or per microframe at high speed (see [`packet_rate_hz`](Self::packet_rate_hz)), in 16.16
+    /// fixed point.
+    ///
+    /// At full speed it is sent as 10.14 in 3 bytes, at high speed and above as 16.16 in 4 bytes.
+    pub async fn write(&mut self, value: u32) -> Result<(), EndpointDisabledError> {
+        // The endpoint's max packet size is the feedback size at the speed the bus runs at.
+        let len = usize::from(self.ep.info().max_packet_size);
+        let value = if len == 3 { value >> 2 } else { value };
+        self.ep
+            .write_transfer(&value.to_le_bytes()[..len], false)
+            .await
+            .no_overflow()
+    }
+
+    /// The (micro)frames per second that a feedback value counts samples in: 1000 while the bus
+    /// runs at full speed, 8000 above.
+    pub fn packet_rate_hz(&self) -> u32 {
+        if self.ep.info().max_packet_size == 3 {
+            1000
+        } else {
+            8000
+        }
+    }
+
+    /// Waits for the host to select the streaming alternate setting.
+    pub async fn wait_enabled(&mut self) {
+        self.ep.wait_enabled().await;
+    }
+
+    /// The endpoint's address and attributes.
+    pub fn info(&self) -> EndpointInfo {
+        self.ep.info()
+    }
+}
+
+/// The feedback endpoint's max packet size at `speed`: 10.14 in 3 bytes at full speed, 16.16 in
+/// 4 at high speed and above.
+pub(crate) const fn feedback_len(speed: UsbDeviceSpeed) -> u16 {
+    match speed {
+        UsbDeviceSpeed::Full => 3,
+        #[cfg(feature = "high-speed")]
+        UsbDeviceSpeed::High => 4,
+        #[cfg(feature = "superspeed")]
+        UsbDeviceSpeed::Super => 4,
+    }
+}
+
+/// The feedback endpoint's options: 3 bytes while a high-speed device runs at full speed.
+pub(crate) fn feedback_options() -> EndpointOptions {
+    #[allow(unused_mut)]
+    let mut options = EndpointOptions::new();
+    #[cfg(feature = "high-speed")]
+    {
+        options.full_speed_max_packet_size = Some(feedback_len(UsbDeviceSpeed::Full));
+    }
+    options
+}
 
 /// The maximum supported audio channel index (corresponds to `Top`).
 /// FIXME: Use `core::mem::variant_count(...)` when stabilized.

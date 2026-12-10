@@ -106,7 +106,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
         });
 
         T::regs().pconfr().modify(|w| {
-            w.set_nl(config.lanes as u8);
+            w.set_nl(crate::pac::dsihost::vals::NumberOfLanes::from_bits(config.lanes as u8));
             w.set_sw_time(config.stop_wait_time);
         });
 
@@ -124,7 +124,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
                 .expect("DSI PHY clock must be enabled before init");
 
             // Calculate UIX4
-            let uix4 = (4_000_000_000u64) / phy_clock.0 as u64;
+            let uix4 = 4_000_000_000u32 / phy_clock.0;
             let uix4 = uix4.max(1).min(63) as u8;
             T::regs().wpcr0().modify(|w| {
                 w.set_uix4(uix4);

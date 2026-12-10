@@ -17,12 +17,12 @@ required-features = ["rp235xb"]
 
 [dependencies]
 embassy-embedded-hal = { version = "0.6.0", path = "../../embassy-embedded-hal", features = ["defmt"] }
-embassy-sync = { version = "0.8.0", path = "../../embassy-sync", features = ["defmt"] }
+embassy-sync = { version = "0.9.0", path = "../../embassy-sync", features = ["defmt"] }
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["defmt"] }
-embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime"] }
+embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime"] }
 embassy-rp = { version = "0.10.0", path = "../../embassy-rp", features = ["defmt", "unstable-pac", "time-driver", "critical-section-impl", "binary-info", "executor-thread", "executor-interrupt"] }
-embassy-usb = { version = "0.6.0", path = "../../embassy-usb", features = ["defmt"] }
-embassy-usb-driver = { version = "0.2.2", path = "../../embassy-usb-driver" }
+embassy-usb = { version = "0.7.0", path = "../../embassy-usb", features = ["defmt"] }
+embassy-usb-driver = { version = "0.3.0", path = "../../embassy-usb-driver" }
 embassy-net = { version = "0.9.1", path = "../../embassy-net", features = ["defmt", "tcp", "tcp-listener", "udp", "raw-ethernet", "raw-ip", "dhcpv4", "medium-ethernet", "dns", "icmp-ping-reply"] }
 embassy-net-wiznet = { version = "0.3.0", path = "../../embassy-net-wiznet", features = ["defmt"] }
 embassy-futures = { version = "0.1.2", path = "../../embassy-futures" }
@@ -40,7 +40,7 @@ assign-resources = { git = "https://github.com/adamgreig/assign-resources", rev 
 tb6612fng = "1.0.0"
 
 #cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
-cortex-m = { version = "0.7.6", features = ["inline-asm"] }
+cortex-m = { version = "0.7.6" }
 cortex-m-rt = "0.7.0"
 critical-section = "1.1"
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
@@ -59,8 +59,8 @@ log = "0.4"
 embedded-sdmmc = "0.10.0"
 
 [profile.release]
-# Enable generation of debug symbols even on release builds
-debug = true
+debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

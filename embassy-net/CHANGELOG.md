@@ -13,12 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - Increases perf, decreases code size. See [benchmarks](https://github.com/embassy-rs/xarxa#benchmarks)
   - Fixes many bugs, some inherent to `smoltcp` design.
 - Driver implementations must now implement `xarxa-driver` instead of `embassy-net-driver`.
-- `Stack::new` takes the packet buffer `Pool`, usually a `StaticPool` in a `static`.
+- `Stack::new` takes the packet buffer `Pool` by `&'static mut`, usually a `StaticPool` in a `ConstStaticCell`. Each stack needs its own pool.
 - You can now attach multiple interfaces to the network stack.
 - UDP and raw sockets are now zero-copy.
 - `UdpSocket::bind` now takes a local and a remote address.
 - Added TCP socket methods: `is_open`, `is_active`, `timeout`, `keep_alive`, `hop_limit`, `nagle_enabled`, `set_ack_delay`, `ack_delay`, `take_icmp_error` (feature `icmp-errors`).
-- Added `peek` methods to TCP, UDP and raw sockets.
+- Added `TcpSocket::peek` and `TcpReader::peek`, with their `try_` variants.
 - Added `can_recv` and `hop_limit` to `UdpSocket`, and `can_recv` and `mode` to `RawSocket`.
 - Added `Stack::ifaces`, `Stack::reassembly_timeout` and `Stack::set_reassembly_timeout`.
 - Added `Iface::pan_id`, `Iface::set_pan_id`, `Iface::sixlowpan_address_context` and `Iface::set_sixlowpan_address_context` (feature `medium-ieee802154`).
@@ -39,11 +39,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Feature `proto-ipv4`/`proto-ipv6` renamed to `ipv4`/`ipv6`.
 - Feature `icmp-ping-reply` is no longer enabled by default. Enable it if you want your device to respond to pings.
 - Wire types (`Ipv4Addr`, `IpCidr`, ...) moved to `embassy_net::wire`.
+- Breaking: remove `dns::DnsQueryType`, `raw::IpProtocol` and `raw::IpVersion`. Use `wire::DnsType`, `wire::IpProtocol` and `wire::IpVersion`.
 - Implement `core::error::Error` for `dns::Error`, `tcp::AcceptError`, `udp::SendError` and `udp::RecvError`.
 - Prevent double DHCP DISCOVER on link state change.
 - Add functions to query the configuration state of IPv4 and IPv6 separately.
 - Removed `UdpSocket::wait_send_ready`, `UdpSocket::poll_send_ready`, `UdpSocket::may_send`, `UdpSocket::may_recv`, `RawSocket::wait_send_ready` and `RawSocket::poll_send_ready`.
 - tcp: `wait_read_ready`, `wait_write_ready`, `ReadReady` and `WriteReady` now also report ready when the connection half is closed.
+- Breaking: the closures passed to `TcpSocket::read_with`, `TcpSocket::write_with`, `TcpReader::read_with` and `TcpWriter::write_with` return just the number of bytes, and these methods return that number. To get another value out of the closure, assign it to a variable the closure captures.
+- Breaking: rename `UdpSocket::send_to` and `UdpSocket::poll_send_to` to `send_slice` and `poll_send_slice`.
+- Breaking: remove `UdpSocket::recv_from`, `UdpSocket::poll_recv_from`, `UdpSocket::recv_from_with`, `UdpSocket::send_to_with` and `udp::RecvError::Truncated`. `UdpSocket::recv` and `poll_recv` return the buffer the datagram arrived in with its `UdpMetadata`, and `UdpSocket::send` and `poll_send` send a buffer from `UdpSocket::try_alloc` without copying.
+- Breaking: rename `RawSocket::send` and `RawSocket::poll_send` to `send_slice` and `poll_send_slice`. `send` and `poll_send` now send a buffer from `RawSocket::try_alloc` without copying.
+- Breaking: `RawSocket::recv` and `RawSocket::poll_recv` return the buffer the packet arrived in instead of copying it into a slice, and `raw::RecvError::Truncated` is removed.
+- Add non-waiting `try_recv`, `try_send` and `try_send_slice` to `UdpSocket` and `RawSocket`.
+- Fix `TcpSocket::read_with` and `TcpReader::read_with` failing with `ConnectionReset` when the peer closed the connection normally. At EOF they now call the closure with an empty slice and return `Ok(0)`, like `read`.
+- Add `TcpSocket::try_read_with`, `TcpSocket::try_write_with`, `TcpReader::try_read_with` and `TcpWriter::try_write_with`, which don't wait.
 
 ## 0.9.1 - 2026-04-16
 

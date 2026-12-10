@@ -10,18 +10,20 @@ use core::sync::atomic::Ordering;
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
+use embassy_usb_driver::EndpointInterval;
 use heapless::Vec;
 #[cfg(not(target_has_atomic = "32"))]
 use portable_atomic::AtomicU32;
 
 use super::{
-    Channel, ChannelConfig, FeedbackRefresh, MAX_AUDIO_CHANNEL_COUNT, MAX_AUDIO_CHANNEL_INDEX, SampleWidth, Volume,
+    Channel, ChannelConfig, Feedback, FeedbackRefresh, MAX_AUDIO_CHANNEL_COUNT, MAX_AUDIO_CHANNEL_INDEX, SampleWidth,
+    Volume, feedback_len, feedback_options,
 };
 use crate::class::uac::terminal_type::TerminalType;
 use crate::class::uac::uac1_codes::*;
 use crate::control::{self, InResponse, OutResponse, Recipient, Request, RequestType};
 use crate::descriptor::{SynchronizationType, UsageType};
-use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointInfo, EndpointType};
+use crate::driver::{Driver, Endpoint, EndpointInfo, EndpointType};
 use crate::types::InterfaceNumber;
 use crate::{Builder, Handler, InterfaceAltBuilder};
 
@@ -592,6 +594,7 @@ impl<'d> AudioFunction<'d> {
 
         // The IAD's class/subclass need not match its interfaces', but Microsoft recommends
         // that the first interface of the collection match the IAD.
+        let speed = builder.max_speed();
         let mut func = builder.function(USB_AUDIO_CLASS, USB_AUDIOCONTROL_SUBCLASS, PROTOCOL_NONE);
 
         // Audio control interface (mandatory) [UAC 4.3.1]
@@ -617,15 +620,33 @@ impl<'d> AudioFunction<'d> {
             streaming_endpoint.info().addr.is_in() == (self.output_terminal == TerminalType::UsbStreaming),
             "the endpoint direction must match the USB-stream terminal"
         );
-        let feedback = feedback_refresh.map(|refresh| (Feedback::allocate(&mut alt), refresh));
+        let feedback = feedback_refresh.map(|refresh| {
+            let ep = alt.alloc_endpoint_in(
+                EndpointType::Isochronous,
+                None,
+                feedback_len(speed),
+                EndpointInterval::from_ms(1),
+                feedback_options(),
+            );
+            (Feedback::new(ep), refresh)
+        });
         // The audio data endpoint's descriptors point at the synch endpoint; the synch endpoint's go after.
         Self::write_as_endpoint_descriptors(
             &mut alt,
-            streaming_endpoint.info(),
-            feedback.as_ref().map(|(feedback, _)| feedback),
+            &streaming_endpoint.info(),
+            feedback.as_ref().map(|(feedback, _)| feedback.info()),
         );
         if let Some((feedback, refresh)) = &feedback {
-            feedback.write_descriptor(&mut alt, *refresh);
+            // The synch endpoint's standard descriptor [UAC 4.6.2.1].
+            alt.endpoint_descriptor(
+                &feedback.info(),
+                SynchronizationType::NoSynchronization,
+                UsageType::FeedbackEndpoint,
+                &[
+                    *refresh as u8, // bRefresh
+                    0x00,           // bSynchAddress (none)
+                ],
+            );
         }
 
         // Free up the builder: registering the handler needs it back.
@@ -777,15 +798,15 @@ impl AudioFunction<'_> {
     fn write_as_endpoint_descriptors<'d, D: Driver<'d>>(
         alt: &mut InterfaceAltBuilder<'_, 'd, D>,
         endpoint: &EndpointInfo,
-        feedback: Option<&Feedback<'d, D>>,
+        feedback: Option<EndpointInfo>,
     ) {
         alt.endpoint_descriptor(
             endpoint,
             SynchronizationType::Asynchronous,
             UsageType::DataEndpoint,
             &[
-                0x00,                                     // bRefresh (0)
-                feedback.map_or(0x00, Feedback::address), // bSynchAddress (the feedback endpoint, or none)
+                0x00,                                                   // bRefresh (0)
+                feedback.map_or(0x00, |feedback| feedback.addr.into()), // bSynchAddress (the feedback endpoint, or none)
             ],
         );
         alt.descriptor(
@@ -814,55 +835,5 @@ impl AudioFunction<'_> {
             channel_config |= channel;
         }
         channel_config
-    }
-}
-
-/// The isochronous synch endpoint [UAC 4.6.2]: used for writing sample rate
-/// feedback to the host.
-pub struct Feedback<'d, D: Driver<'d>> {
-    feedback_endpoint: D::EndpointIn,
-}
-
-impl<'d, D: Driver<'d>> Feedback<'d, D> {
-    /// Allocate the synch endpoint: isochronous IN, 24-bit packets.
-    fn allocate(alt: &mut InterfaceAltBuilder<'_, 'd, D>) -> Self {
-        Self {
-            feedback_endpoint: alt.alloc_endpoint_in(
-                EndpointType::Isochronous,
-                None,
-                4, // Feedback packets are 3 bytes (10.14 format) at full speed, 4 (16.16) at high speed.
-                1,
-            ),
-        }
-    }
-
-    /// The endpoint's address, for the audio data endpoint's bSynchAddress.
-    fn address(&self) -> u8 {
-        self.feedback_endpoint.info().addr.into()
-    }
-
-    /// Write the endpoint's standard descriptor [UAC 4.6.2.1]. The class
-    /// specification wants it after the audio data endpoint's, hence a
-    /// separate step.
-    fn write_descriptor(&self, alt: &mut InterfaceAltBuilder<'_, 'd, D>, refresh: FeedbackRefresh) {
-        alt.endpoint_descriptor(
-            self.feedback_endpoint.info(),
-            SynchronizationType::NoSynchronization,
-            UsageType::FeedbackEndpoint,
-            &[
-                refresh as u8, // bRefresh
-                0x00,          // bSynchAddress (none)
-            ],
-        );
-    }
-
-    /// Writes a single packet into the IN endpoint.
-    pub async fn write_packet(&mut self, data: &[u8]) -> Result<(), EndpointError> {
-        self.feedback_endpoint.write(data).await
-    }
-
-    /// Waits for the USB host to enable this interface.
-    pub async fn wait_connection(&mut self) {
-        self.feedback_endpoint.wait_enabled().await;
     }
 }

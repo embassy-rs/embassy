@@ -8,11 +8,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 
 ## Unreleased - ReleaseDate
+- `SpinlockRawMutex` implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, for the new embassy-sync mutex trait.
+- UART: fix baud rates whose divisor fraction rounded up to 64, which does not fit in UARTFBRD and was written as 0.
+- PAC types no longer implement `Debug` by default.
+- Add `pac-defmt` and `pac-debug` Cargo features, which implement `defmt::Format` and `Debug` for PAC types.
+- USB host: isochronous pipes transfer one packet per request, once per service interval, instead of several packets per request as fast as possible. `request_out` no longer sends a zero-length packet on them.
+- USB host: a multi-packet bulk OUT transfer fails with `Disconnected` when the device is removed, instead of retrying forever.
+- USB host: `bus_reset` fails the transfers in progress on pipes to addressed devices, which waited forever.
+- USB host: an IN transfer fails with `BufferOverflow` when a packet doesn't fit in the buffer, instead of returning it truncated.
+- USB host: a bulk IN transfer of more than one packet fails with `Stall` when the device stalls it, instead of returning the data received so far.
+- USB host: a bulk transfer of more than one packet could fail with `BadResponse` when the task was slow to look at its progress.
+- USB device: a control transfer stage now ends when the bus is suspended, so the suspend is not missed.
+- USB device: honour `EndpointConfig::buffers >= 2` on bulk endpoints of up to 64 bytes with hardware double buffering.
+- USB device: fix control transfers with a control endpoint max packet size below 64.
+- USB device: isochronous IN packets are always sent with DATA0, instead of alternating DATA0 and DATA1.
+- USB device: on isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`, and ignores `needs_zlp`.
 - All drivers now use the shared `embassy_rp::mode::{Mode, Blocking, Async}` instead of per-module copies.
 - Add `embassy_rp::time::Hertz`.
 - GPIO: rename `get_level` to `level` and `get_output_level` to `output_level`.
+- GPIO: add `persist()` to `Flex`, `Input`, `Output` and `OutputOpenDrain`.
 - GPIO: add `Flex::set_as_disconnected`, `Flex::is_input` and `Flex::is_disconnected`.
 - GPIO: `Flex::new` leaves the pin disconnected, with the input buffer and output driver off. `set_as_input` and `set_as_output` turn the input buffer on; `set_pull` no longer does.
+- GPIO: `Input`, `OutputOpenDrain` and `Flex` are now generic over the driver mode, defaulting to `Blocking`. `new` creates a blocking driver; `new_async` creates an async one and takes an interrupt binding for the pin. The `wait_for_*` methods are only available in async mode.
+- GPIO: the HAL no longer defines the `IO_IRQ_BANK0`/`IO_IRQ_QSPI` handlers. Bind `gpio::InterruptHandler<PIN_x>` for each async pin with `bind_interrupts!`; the same interrupt can also be bound to your own handler.
+- GPIO: `embassy_rp::init` no longer enables the GPIO interrupts. The async constructors enable them on the core they run on.
+- GPIO: remove `AnyPin`.
+- GPIO: GPIO wakers are only allocated for pins used in async mode.
+- GPIO: dropping a `wait_for_*` future disables the pin's interrupt.
+- I2C, I2C slave, SPI, UART and buffered UART: pins are disconnected when the driver is dropped.
+- UART: dropping the receiver (`Uart`, `UartRx`, `BufferedUart`, `BufferedUartRx`) disables reception.
+- ADC: dropping a pin `Channel` disconnects the pin instead of re-enabling its input buffer and pull-down.
+- PWM: input mode enables the pin's input buffer on RP2040 too.
 - SPI: `Config::frequency` is now `Hertz`.
 - SPI: add `ConfigError`; constructors, `set_config` and `set_frequency` now return `Result`.
 - SPI: rename `flush` to `blocking_flush`.
@@ -28,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UART: `split_ref` now returns owned halves borrowed for the duration instead of `&mut`.
 - UART: remove the `nb`-based `embedded-hal` 0.2 and `embedded-hal-nb` `serial` impls.
 - UART: add inherent `read`, `fill_buf`, `consume`, `read_ready`, `write` and `flush` methods to `BufferedUart`, and the matching ones to `BufferedUartRx`/`BufferedUartTx`.
+- UART: fix TX-Only `BufferedUartTx` locking the core in the UART interrupt (also uniformity for RX-Only `BufferedUartRx`)
 - PIO UART: add inherent `write` and `flush` methods to `PioUartTx`, and `read` to `PioUartRx`.
 - UART: `BufferedUart`/`BufferedUartTx` `flush` and `blocking_flush` wait until the last byte has been transmitted, not just until the TX buffer is empty.
 - PIO UART: `flush` waits until the last byte has been transmitted.
@@ -46,6 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - USB device: stalling an endpoint with a transfer in flight no longer lets that transfer complete, and the queued packet is no longer delivered once the halt is cleared.
 - USB device: a suspend latched before a bus reset no longer produces a spurious Suspend event that wedges enumeration.
 - USB device: `Driver::new` now resets the controller instead of zeroing its registers, so RP235x keeps the `LINESTATE_TUNING` controller fixes, among them the hardware fix for RP2040-E15, enabled.
+- USB device: writes on an isochronous IN endpoint now return once the host has collected the last packet, so a packet written after it goes out in the next frame instead of a frame later.
 - Fix i2c_slave respond_to_read for buffers larger than one chunk
 - Add `uid`, returns device's unique ID as bytes or hexadecimal, using either OTP chip ID on RP235x or SPI flash chip's unique ID on RP2040.
 - Update `fixed` dependency
@@ -66,10 +94,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - PIO: `pio::Config::clock_divider`, `StateMachine::set_clock_divider`, `calculate_pio_clock_divider` and `calculate_pio_clock_divider_value` are renamed to `clock_divider_x256`, `set_clock_divider_x256`, `calculate_pio_clock_divider_x256` and `calculate_pio_clock_divider_value_x256`, and use a `u32` with 16 integer and 8 fractional bits (the divider multiplied by 256).
 - RP235x: enable the RCP and initialize its salt at startup if the bootrom didn't. Fixes flash and multicore if a debugger starts the program directly after a reset.
 - RP235x: with the `run-from-ram` feature, the flash driver restores XIP with the bootrom's `flash_enter_cmd_xip` instead of the XIP setup function in boot RAM.
+- RTC: `DateTime` is replaced by `RawDateTime`, which has public fields that hold the RTC register values with no validation. The day of week is a `u8`, 0 is Sunday. `DayOfWeek` and `DateTimeError` are removed.
+- RTC: `Rtc::now` is renamed to `read_raw` and `Rtc::set_datetime` to `set_raw`. They work with `RawDateTime` and do not return a `Result`. `RtcError` is removed.
+- RTC: `DateTimeFilter::day_of_week` is a `u8`, 0 is Sunday.
+- RTC: remove `Rtc::save` and `Rtc::restore`. Use `read_raw` and `set_raw`.
+- RTC: add the `jiff` feature, with `Rtc::read` and `Rtc::set` taking and returning `jiff::civil::DateTime`.
+- AON timer: remove `set_datetime`, `now_as_datetime` and `set_alarm_at_datetime`, the `DateTime`, `DayOfWeek` and `DateTimeError` re-exports, and `Error::DateTime`.
+- Remove the `chrono` feature.
+- USB host: implement `UsbHostAllocator::device_removed` to fail pending transfers of removed devices.
+- RP235x: add `dcp-intrinsics` feature, which implements the `f64` compiler intrinsics with the double-precision coprocessor (DCP). The DCP is now enabled on both cores at startup.
 - UART: add `RingBufferedUartRx`, a continuous DMA RX driver using two chained DMA channels (a data channel plus a control channel that reloads it from a segment pointer table). No per-byte interrupt and no CPU involvement between buffers.
 - UART: add `RingBufferedUartTx`, a DMA TX driver that sends from a circular pool one contiguous run at a time, restarting the channel from its completion interrupt. No per-byte interrupt. Bind the channel to `dma_ring_tx::TxInterruptHandler`.
 - UART: add `RingBufferedUart`, a `RingBufferedUartRx` and `RingBufferedUartTx` on one UART, with `split` and `split_ref`.
-
 
 ## 0.10.0 - 2026-03-10
 - Add AON Timer driver for RP2350 with configurable clock sources and alarm wake modes

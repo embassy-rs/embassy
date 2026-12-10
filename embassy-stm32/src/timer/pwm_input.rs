@@ -9,7 +9,8 @@ use super::{CaptureCompareInterruptHandler, Ch1, Ch2, Channel, GeneralInstance4C
 use crate::Peri;
 use crate::gpio::{AfType, Pull};
 use crate::interrupt::typelevel::{Binding, Interrupt};
-use crate::rcc::WakeGuard;
+use crate::pac::timer::vals::Urs;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 
 /// PWM Input driver.
@@ -32,7 +33,7 @@ impl<'d, T: GeneralInstance4Channel> PwmInput<'d, T> {
         pull: Pull,
         freq: Hertz,
     ) -> Self {
-        set_as_af!(pin, AfType::input(pull));
+        set_as_af!(pin, AfType::input(pull)).persist();
 
         Self::new_inner(tim, freq, Channel::Ch1, Channel::Ch2)
     }
@@ -45,7 +46,7 @@ impl<'d, T: GeneralInstance4Channel> PwmInput<'d, T> {
         pull: Pull,
         freq: Hertz,
     ) -> Self {
-        set_as_af!(pin, AfType::input(pull));
+        set_as_af!(pin, AfType::input(pull)).persist();
 
         Self::new_inner(tim, freq, Channel::Ch2, Channel::Ch1)
     }
@@ -57,6 +58,8 @@ impl<'d, T: GeneralInstance4Channel> PwmInput<'d, T> {
         inner.set_tick_freq(freq);
         inner.enable_outputs(); // Required for advanced timers, see GeneralInstance4Channel for details
         inner.generate_update_event();
+        // Only let counter overflows set UIF, so that UIF means no rising edge for ARR+1 ticks.
+        inner.set_update_request_source(Urs::CounterOnly);
         inner.start();
 
         // Configuration steps from ST RM0390 (STM32F446) chapter 17.3.6
@@ -85,7 +88,7 @@ impl<'d, T: GeneralInstance4Channel> PwmInput<'d, T> {
         Self {
             channel: ch1,
             inner,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         }
     }
 
@@ -107,28 +110,51 @@ impl<'d, T: GeneralInstance4Channel> PwmInput<'d, T> {
     }
 
     /// Get the period tick count
-    pub fn get_period_ticks(&self) -> u32 {
-        self.inner.get_capture_value(self.channel).into()
+    ///
+    /// Returns `None` if no edge was captured for maximum ticks.
+    pub fn get_period_ticks(&self) -> Option<u32> {
+        if self.stopped() {
+            return None;
+        }
+        Some(self.inner.get_capture_value(self.channel).into())
     }
 
     /// Get the pulse width tick count
-    pub fn get_width_ticks(&self) -> u32 {
-        self.inner
-            .get_capture_value(match self.channel {
-                Channel::Ch1 => Channel::Ch2,
-                Channel::Ch2 => Channel::Ch1,
-                _ => panic!("Invalid channel for PWM input"),
-            })
-            .into()
+    ///
+    /// Returns `None` if no edge was captured for maximum ticks.
+    pub fn get_width_ticks(&self) -> Option<u32> {
+        if self.stopped() {
+            return None;
+        }
+        Some(
+            self.inner
+                .get_capture_value(match self.channel {
+                    Channel::Ch1 => Channel::Ch2,
+                    Channel::Ch2 => Channel::Ch1,
+                    _ => panic!("Invalid channel for PWM input"),
+                })
+                .into(),
+        )
     }
 
     /// Get the duty cycle in 100%
-    pub fn get_duty_cycle(&self) -> f32 {
-        let period = self.get_period_ticks();
-        if period == 0 {
-            return 0.;
+    ///
+    /// Returns `None` if there is no signal, see [`Self::get_period_ticks`].
+    pub fn get_duty_cycle(&self) -> Option<f32> {
+        let period = self.get_period_ticks()?;
+        let width = self.get_width_ticks()?;
+        (period != 0).then(|| 100. * (width as f32) / (period as f32))
+    }
+
+    /// Whether the counter overflowed without an edge since the last call.
+    fn stopped(&self) -> bool {
+        // An edge reset the counter since the last call.
+        if self.inner.clear_trigger_interrupt() {
+            self.inner.clear_update_interrupt();
+            return false;
         }
-        100. * (self.get_width_ticks() as f32) / (period as f32)
+        // The counter overflowed, so no edge for ARR+1 ticks.
+        self.inner.get_update_interrupt()
     }
 
     fn new_future(&self, channel: Channel) -> PwmInputFuture<T> {
@@ -178,9 +204,6 @@ impl<T: GeneralInstance4Channel> Future for PwmInputFuture<T> {
     type Output = u32;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        #[cfg(stm32l0)]
-        use crate::pac::timer::TimGp16 as timer;
-        #[cfg(not(stm32l0))]
         use crate::pac::timer::TimGp32 as timer;
 
         T::state().cc_waker[self.channel.index()].register(cx.waker());
@@ -189,10 +212,7 @@ impl<T: GeneralInstance4Channel> Future for PwmInputFuture<T> {
 
         let dier = regs.dier().read();
         if !dier.ccie(self.channel.index()) {
-            #[cfg(not(stm32l0))]
             let val = regs.ccr(self.channel.index()).read();
-            #[cfg(stm32l0)]
-            let val = regs.ccr(self.channel.index()).read().ccr() as u32;
             Poll::Ready(val)
         } else {
             Poll::Pending

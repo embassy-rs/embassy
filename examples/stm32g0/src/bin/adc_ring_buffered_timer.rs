@@ -15,6 +15,7 @@ use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::adc::{Adc, AdcChannel as _, Clock, Config, Exten, Prescaler, RegularAdcTrigger, SampleTime};
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::peripherals::DMA1_CH1;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::complementary_pwm::{ComplementaryPwm, Mms2};
@@ -64,20 +65,22 @@ async fn main(_spawner: Spawner) {
     let mut temperature = adc.enable_temperature();
 
     let sequence = [
-        (vrefint.reborrow_adc(), SampleTime::Cycles795),
-        (temperature.reborrow_adc(), SampleTime::Cycles795),
-        (p.PA0.reborrow_adc(), SampleTime::Cycles795),
+        (vrefint.reborrow_adc(), SampleTime::Cycles79_5),
+        (temperature.reborrow_adc(), SampleTime::Cycles79_5),
+        (p.PA0.reborrow_adc(), SampleTime::Cycles79_5),
     ]
     .into_iter();
 
     // DMA buffer - using double size allows reading one half while DMA fills the other
     // Buffer holds continuous samples
     let mut dma_buf = [0u16; 12]; // 4 complete samples (3 channels each)
+    let mut slot = RingBufferTableSlot::new();
 
     // Create ring-buffered ADC with timer trigger
     let mut ring_buffered_adc = adc.into_ring_buffered(
         p.DMA1_CH1,
         &mut dma_buf,
+        &mut slot,
         Irqs,
         sequence,
         Some(RegularAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge)), // Timer 1 TRGO2 as trigger source and Trigger on rising edge (can also use FallingEdge or BothEdges)

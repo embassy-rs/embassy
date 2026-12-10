@@ -1,6 +1,7 @@
 use embassy_hal_internal::Peri;
 pub(crate) use regs::{Macmdioar as AddressRegister, Macmdiodr as DataRegister};
 use stm32_metapac::eth::regs;
+use stm32_metapac::eth::vals::{Cr, Goc};
 
 use super::{Instance, StationManagement};
 use crate::eth::{Error, MDCPin, MDIOPin, wait_for};
@@ -27,7 +28,11 @@ impl<'d, T: Instance> Sma<'d, T> {
             });
             #[cfg(eth_v2b)]
             crate::pac::RCC.ahb1enr().modify(|w| {
+                #[cfg(not(stm32h5ef))]
                 w.set_eth1en(true);
+
+                #[cfg(stm32h5ef)]
+                w.set_ethen(true);
             });
             #[cfg(eth_v2a)]
             crate::pac::RCC.ahb5enr().modify(|w| {
@@ -80,10 +85,7 @@ impl<'d, T: Instance> Sma<'d, T> {
 
 fn wait_for_idle<T: Instance>() -> Result<(), Error> {
     let (address, _) = T::regs();
-    #[cfg(not(eth_v2a))]
     let idle = || !address.read().mb();
-    #[cfg(eth_v2a)]
-    let idle = || !address.read().gb();
     if wait_for(idle, 1_000) {
         Ok(())
     } else {
@@ -99,40 +101,26 @@ impl<T: Instance> StationManagement for Sma<'_, T> {
         macmdioar.modify(|w| {
             w.set_pa(phy_addr);
             w.set_rda(reg);
-            w.set_goc(0b11); // read
-            w.set_cr(self.clock_range);
-            // eth_v2a renamed the MDIO busy/data fields (MB/MD -> GB/GD).
-            #[cfg(not(eth_v2a))]
+            w.set_goc(Goc::Read);
+            w.set_cr(Cr::from_bits(self.clock_range));
             w.set_mb(true);
-            #[cfg(eth_v2a)]
-            w.set_gb(true);
         });
 
         wait_for_idle::<T>()?;
-        #[cfg(not(eth_v2a))]
-        let data = macmdiodr.read().md();
-        #[cfg(eth_v2a)]
-        let data = macmdiodr.read().gd();
-        Ok(data)
+        Ok(macmdiodr.read().md())
     }
 
     fn smi_write(&mut self, phy_addr: u8, reg: u8, val: u16) -> Result<(), Error> {
         wait_for_idle::<T>()?;
         let (macmdioar, macmdiodr) = T::regs();
 
-        #[cfg(not(eth_v2a))]
         macmdiodr.write(|w| w.set_md(val));
-        #[cfg(eth_v2a)]
-        macmdiodr.write(|w| w.set_gd(val));
         macmdioar.modify(|w| {
             w.set_pa(phy_addr);
             w.set_rda(reg);
-            w.set_goc(0b01); // write
-            w.set_cr(self.clock_range);
-            #[cfg(not(eth_v2a))]
+            w.set_goc(Goc::Write);
+            w.set_cr(Cr::from_bits(self.clock_range));
             w.set_mb(true);
-            #[cfg(eth_v2a)]
-            w.set_gb(true);
         });
 
         wait_for_idle::<T>()

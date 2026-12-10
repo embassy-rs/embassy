@@ -4,9 +4,9 @@ use core::marker::PhantomData;
 
 use embassy_hal_internal::PeripheralType;
 
-use crate::dflt::{Acqmod, Cckdir, Ccken, Cicmod, Ckgmod, Datsrc, Rxfifo};
+use crate::dflt::{Acqmod, Cckdir, Cicmod, Ckgmod, Datsrc, Rxfifo};
 pub use crate::dflt::{ClockConfig, FilterConfig, SitfConfig, sample_from_dma_word, samples_from_dma_words};
-use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, TransferOptions};
+use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, RingBufferTableSlot, TransferOptions};
 use crate::gpio::{AfType, OutputType, Pull, Speed};
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac::adf::Adf as Regs;
@@ -48,8 +48,7 @@ pub struct Adf<'d, T: Instance> {
 }
 
 /// Combined configuration for a typical PDM microphone capture on filter 0.
-#[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Clone, Copy)]
 pub struct Config {
     /// Clock generator settings.
     pub clock: ClockConfig,
@@ -90,12 +89,13 @@ impl<'d, T: Instance> Adf<'d, T> {
         + interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'd,
         dma_buf: &'d mut [u32],
+        slot: &'d mut RingBufferTableSlot,
     ) -> Self
     where
         D: RxDma<T, Flt0>,
     {
-        set_as_af!(cck, AfType::output(OutputType::PushPull, Speed::VeryHigh));
-        set_as_af!(sdi, AfType::input(Pull::None));
+        set_as_af!(cck, AfType::output(OutputType::PushPull, Speed::VeryHigh)).persist();
+        set_as_af!(sdi, AfType::input(Pull::None)).persist();
 
         rcc::enable_and_reset::<T>();
         T::Interrupt::unpend();
@@ -111,6 +111,7 @@ impl<'d, T: Instance> Adf<'d, T> {
                 request,
                 regs.dfltdr().as_ptr() as *mut u32,
                 dma_buf,
+                slot,
                 Self::dma_opts(),
             )
         };
@@ -136,16 +137,8 @@ impl<'d, T: Instance> Adf<'d, T> {
             } else {
                 Cckdir::Input
             });
-            w.set_cck0en(if config.clock.cck0_output {
-                Ccken::Generated
-            } else {
-                Ccken::NotGenerated
-            });
-            w.set_cck1en(if config.clock.cck1_output {
-                Ccken::Generated
-            } else {
-                Ccken::NotGenerated
-            });
+            w.set_cck0en(config.clock.cck0_output);
+            w.set_cck1en(config.clock.cck1_output);
             w.set_ckgden(true);
         });
 

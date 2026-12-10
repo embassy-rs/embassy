@@ -6,10 +6,10 @@ use embassy_hal_internal::Peri;
 use super::AdcRegs;
 #[allow(unused_imports)]
 use crate::adc::{Instance, RxDma};
-use crate::dma::Channel;
+use crate::dma::{Channel, RingBufferTableSlot};
 #[allow(unused_imports)]
 use crate::dma::{ReadableRingBuffer, TransferOptions};
-use crate::rcc::{RccInfo, WakeGuard};
+use crate::rcc::{MaybeWakeGuard, PowerMode, RccInfo};
 
 /// The DMA ring buffer was not read fast enough and samples were lost.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -21,7 +21,7 @@ pub struct RingBufferedAdc<'d, R: AdcRegs> {
     regs: R,
     info: RccInfo,
     ring_buf: ReadableRingBuffer<'d, u16>,
-    _wake_guard: WakeGuard,
+    wake_guard: MaybeWakeGuard,
 }
 
 #[allow(private_bounds)]
@@ -30,6 +30,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         dma: Peri<'d, D>,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
         dma_buf: &'d mut [u16],
+        slot: &'d mut RingBufferTableSlot,
         sequence_len: usize,
     ) -> Self {
         let opts = Default::default();
@@ -38,7 +39,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         let request = dma.request();
 
         let mut ring_buf =
-            unsafe { ReadableRingBuffer::new(Channel::new(dma, irq), request, T::regs().data(), dma_buf, opts) };
+            unsafe { ReadableRingBuffer::new(Channel::new(dma, irq), request, T::regs().data(), dma_buf, slot, opts) };
 
         // Align reads to the scan sequence boundary so that channel assignments
         // never shift after an overrun recovery.
@@ -47,7 +48,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         Self {
             regs: T::regs(),
             info: T::RCC_INFO,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             ring_buf,
         }
     }
@@ -57,6 +58,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
     /// Can be called after [`stop`] to resume a suspended scan without repeating the
     /// full channel/DMA configuration — the ring buffer and sequence are preserved.
     pub fn start(&mut self) {
+        self.wake_guard.enable();
         compiler_fence(Ordering::SeqCst);
         self.ring_buf.start();
 
@@ -82,6 +84,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
         self.regs.stop();
 
         self.ring_buf.stop();
+        self.wake_guard.disable();
 
         compiler_fence(Ordering::SeqCst);
     }
@@ -213,7 +216,7 @@ impl<'d, R: AdcRegs> RingBufferedAdc<'d, R> {
                     return Ok(len);
                 }
                 Err(_) => {
-                    self.ring_buf.stop();
+                    self.stop();
 
                     return Err(OverrunError);
                 }

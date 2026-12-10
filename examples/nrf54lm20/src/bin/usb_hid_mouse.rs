@@ -15,7 +15,7 @@ use embassy_time::Timer;
 use embassy_usb::class::hid::device::{HidReaderWriter, RequestHandler, State};
 use embassy_usb::class::hid::{HidBootProtocol, HidProtocolMode, HidSubclass, MouseReport, ReportId};
 use embassy_usb::control::OutResponse;
-use embassy_usb::{Builder, Config, Handler, UsbDeviceSpeed};
+use embassy_usb::{Builder, Config, Handler};
 use panic_probe as _;
 use static_cell::StaticCell;
 
@@ -42,7 +42,6 @@ async fn main(_spawner: Spawner) {
     config.serial_number = Some("mouse-demo");
     config.max_power = 100;
     config.max_packet_size_0 = 64;
-    config.max_speed = UsbDeviceSpeed::High;
     config.composite_with_iads = false;
     config.device_class = 0;
     config.device_sub_class = 0;
@@ -52,8 +51,8 @@ async fn main(_spawner: Spawner) {
     let mut bos_descriptor = [0; 256];
     let mut msos_descriptor = [0; 256];
     let mut control_buf = [0; 256];
-    let mut control_handler = MyRequestHandler {};
-    let mut out_handler = MyRequestHandler {};
+    let mut control_handler = MyRequestHandler;
+    let mut out_handler = MyRequestHandler;
     let mut device_handler = MyDeviceHandler;
     let mut state = State::new();
 
@@ -74,6 +73,7 @@ async fn main(_spawner: Spawner) {
         max_packet_size: 64,
         hid_subclass: HidSubclass::Boot,
         hid_boot_protocol: HidBootProtocol::Mouse,
+        interface_name: None,
     };
 
     let hid = HidReaderWriter::<_, 1, 8>::new(&mut builder, &mut state, config);
@@ -139,6 +139,11 @@ impl Handler for MyDeviceHandler {
 struct MyRequestHandler;
 
 impl RequestHandler for MyRequestHandler {
+    fn reset(&mut self) {
+        info!("Device reset, reverting to report HID protocol");
+        HID_PROTOCOL_MODE.store(HidProtocolMode::Report as u8, Ordering::Relaxed);
+    }
+
     fn get_report(&mut self, id: ReportId, _buf: &mut [u8]) -> Option<usize> {
         let _ = id;
         None

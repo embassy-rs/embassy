@@ -3,7 +3,6 @@
 //! Similar to a [`Channel`](crate::channel::Channel), however [`PriorityChannel`] sifts higher priority items to the front of the queue.
 //! Priority is determined by the `Ord` trait. Priority behavior is determined by the [`Kind`] parameter of the channel.
 
-use core::cell::RefCell;
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
@@ -17,6 +16,8 @@ use crate::channel::{DynamicChannel, DynamicReceiver, DynamicSender, TryReceiveE
 use crate::waitqueue::WakerRegistration;
 
 /// Send-only access to a [`PriorityChannel`].
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Sender<'ch, M, T, K, const N: usize>
 where
     T: Ord,
@@ -127,6 +128,8 @@ where
 }
 
 /// Receive-only access to a [`PriorityChannel`].
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Receiver<'ch, M, T, K, const N: usize>
 where
     T: Ord,
@@ -265,6 +268,8 @@ where
 }
 
 /// Future returned by [`PriorityChannel::receive`] and  [`Receiver::receive`].
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[must_use = "futures do nothing unless you `.await` or poll them"]
 pub struct ReceiveFuture<'ch, M, T, K, const N: usize>
 where
@@ -289,6 +294,8 @@ where
 }
 
 /// Future returned by [`PriorityChannel::send`] and  [`Sender::send`].
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[must_use = "futures do nothing unless you `.await` or poll them"]
 pub struct SendFuture<'ch, M, T, K, const N: usize>
 where
@@ -330,7 +337,9 @@ where
 {
 }
 
-struct ChannelState<T, K, const N: usize> {
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+struct ChannelState<T: Ord, K: Kind, const N: usize> {
     queue: BinaryHeap<T, K, N>,
     receiver_waker: WakerRegistration,
     senders_waker: WakerRegistration,
@@ -475,13 +484,15 @@ where
 /// Sent data may be reordered based on their priority within the channel.
 /// For example, in a [`Max`] [`PriorityChannel`]
 /// containing `u32`'s, data sent in the following order `[1, 2, 3]` will be received as `[3, 2, 1]`.
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct PriorityChannel<M, T, K, const N: usize>
 where
     T: Ord,
     K: Kind,
     M: RawMutex,
 {
-    inner: Mutex<M, RefCell<ChannelState<T, K, N>>>,
+    inner: Mutex<M, ChannelState<T, K, N>>,
 }
 
 impl<M, T, K, const N: usize> PriorityChannel<M, T, K, N>
@@ -501,12 +512,12 @@ where
     /// ```
     pub const fn new() -> Self {
         Self {
-            inner: Mutex::new(RefCell::new(ChannelState::new())),
+            inner: Mutex::new(ChannelState::new()),
         }
     }
 
     fn lock<R>(&self, f: impl FnOnce(&mut ChannelState<T, K, N>) -> R) -> R {
-        self.inner.lock(|rc| f(&mut *unwrap!(rc.try_borrow_mut())))
+        self.inner.lock(f)
     }
 
     fn try_receive_with_context(&self, cx: Option<&mut Context<'_>>) -> Result<T, TryReceiveError> {

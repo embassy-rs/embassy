@@ -5,6 +5,7 @@ use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::adc::{Adc, AdcChannel, SampleTime};
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::{Config, adc, bind_interrupts, dma, peripherals};
 use panic_probe as _;
 
@@ -27,14 +28,16 @@ async fn main(_spawner: Spawner) {
 
     let adc = Adc::new_blocking(p.ADC1, adc::Config::default());
     let mut adc_dma_buf = [0u16; DMA_BUF_LEN];
+    let mut slot = RingBufferTableSlot::new();
     let mut measurements = [0u16; DMA_BUF_LEN / 2];
     let mut ring_buffered_adc = adc.into_ring_buffered(
         p.DMA1_CH1,
         &mut adc_dma_buf,
+        &mut slot,
         Irqs,
         [
-            (p.PA0.reborrow_adc(), SampleTime::Cycles6405),
-            (p.PA1.reborrow_adc(), SampleTime::Cycles6405),
+            (p.PA0.reborrow_adc(), SampleTime::Cycles640_5),
+            (p.PA1.reborrow_adc(), SampleTime::Cycles640_5),
         ]
         .into_iter(),
         None,

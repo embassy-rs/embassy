@@ -11,7 +11,7 @@ use super::{CaptureCompareInterruptHandler, Channel, GeneralInstance4Channel, Ti
 pub use super::{Ch1, Ch2, Ch3, Ch4};
 use crate::gpio::{AfType, Flex, Pull};
 use crate::interrupt::typelevel::{Binding, Interrupt};
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 use crate::timer::{TimerChannel, TimerInputTrigger};
 use crate::{Peri, dma};
@@ -49,9 +49,9 @@ pub struct CaptureInput<'d, T, C, #[cfg(afio)] A> {
 impl<'d, T: GeneralInstance4Channel, C: TimerChannel, #[cfg(afio)] A> if_afio!(CaptureInput<'d, T, C, A>) {
     /// Create a new capture pin instance.
     pub fn from_pin(pin: Peri<'d, if_afio!(impl TimerPin<T, C, A>)>, pull: Pull) -> Option<Self> {
-        set_as_af!(pin, AfType::input(pull));
+        let pin = set_as_af!(pin, AfType::input(pull));
         Some(Self {
-            input: InputType::Pin(Flex::new(pin)),
+            input: InputType::Pin(pin),
             _marker: PhantomData,
         })
     }
@@ -114,7 +114,7 @@ impl<'d, T: GeneralInstance4Channel> InputCapture<'d, T> {
             _ch2,
             _ch3,
             _ch4,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         this.inner.set_counting_mode(counting_mode);
@@ -123,14 +123,22 @@ impl<'d, T: GeneralInstance4Channel> InputCapture<'d, T> {
             .iter()
             .zip([&this._ch1, &this._ch2, &this._ch3, &this._ch4])
         {
-            #[cfg(not(stm32l0))]
             if let Some(pin_trigger) = _pin_trigger {
-                let tisel = match pin_trigger {
-                    InputType::Pin(_) => 0,
-                    InputType::Trigger(trigger) => *trigger,
-                };
+                // timer_v1 has no TIx input selection register, only the pin.
+                #[cfg(not(timer_v1))]
+                {
+                    let tisel = match pin_trigger {
+                        InputType::Pin(_) => 0,
+                        InputType::Trigger(trigger) => *trigger,
+                    };
+                    this.inner.set_input_ti_seletion(*ch, tisel);
+                }
+                #[cfg(timer_v1)]
+                let _ = pin_trigger;
 
-                this.inner.set_input_ti_seletion(*ch, tisel);
+                this.inner
+                    .set_input_capture_selection(*ch, InputCaptureSelection::Normal);
+                this.inner.set_input_capture_mode(*ch, InputCaptureMode::Rising);
             }
 
             this.inner.set_input_capture_filter(*ch, FilterValue::NoFilter);
@@ -301,7 +309,7 @@ impl<'d, T: GeneralInstance4Channel> InputCapture<'d, T> {
         dma: Peri<'_, D>,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>,
         channel: M,
-        buf: &mut [u16],
+        buf: &mut [T::Word],
     ) where
         M: TimerChannel,
     {
@@ -311,11 +319,6 @@ impl<'d, T: GeneralInstance4Channel> InputCapture<'d, T> {
 
         let original_enable_state = self.is_enabled(M::CHANNEL);
         let original_cc_dma_enable_state = self.inner.get_cc_dma_enable_state(M::CHANNEL);
-
-        self.inner
-            .set_input_capture_selection(M::CHANNEL, InputCaptureSelection::Normal);
-        self.inner
-            .set_input_capture_mode(M::CHANNEL, InputCaptureMode::BothEdges);
 
         if !original_cc_dma_enable_state {
             self.inner.set_cc_dma_enable_state(M::CHANNEL, true);
@@ -330,7 +333,7 @@ impl<'d, T: GeneralInstance4Channel> InputCapture<'d, T> {
             dma_channel
                 .read(
                     req,
-                    self.inner.regs_gp16().ccr(M::CHANNEL.index()).as_ptr() as *mut u16,
+                    self.inner.regs_gp16().ccr(M::CHANNEL.index()).as_ptr() as *mut T::Word,
                     buf,
                     dma::TransferOptions::default(),
                 )
@@ -483,9 +486,6 @@ impl<T: GeneralInstance4Channel> Future for InputCaptureFuture<T> {
     type Output = T::Word;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        #[cfg(stm32l0)]
-        use crate::pac::timer::TimGp16 as timer;
-        #[cfg(not(stm32l0))]
         use crate::pac::timer::TimGp32 as timer;
 
         T::state().cc_waker[self.channel.index()].register(cx.waker());
@@ -494,10 +494,7 @@ impl<T: GeneralInstance4Channel> Future for InputCaptureFuture<T> {
 
         let dier = regs.dier().read();
         if !dier.ccie(self.channel.index()) {
-            #[cfg(not(stm32l0))]
             let val = unwrap!(regs.ccr(self.channel.index()).read().try_into());
-            #[cfg(stm32l0)]
-            let val = unwrap!(regs.ccr(self.channel.index()).read().ccr().try_into());
             Poll::Ready(val)
         } else {
             Poll::Pending

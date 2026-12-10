@@ -10,7 +10,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-wasm", "executor-thread", "log"] }
-embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["log", "wasm", ] }
+embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["log", "wasm", ] }
 
 wasm-logger = "0.2.0"
 wasm-bindgen = "0.2"
@@ -19,6 +19,7 @@ log = "0.4.11"
 
 [profile.release]
 debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

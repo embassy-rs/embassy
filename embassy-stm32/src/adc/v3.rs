@@ -18,11 +18,13 @@ use super::{
     AdcRegs, Clock, Config, ConversionMode, InternalChannel, Resolution, SampleTimes, State, WatchdogChannels,
 };
 use crate::pac::adc::Adc as Regs;
+#[cfg(adc_v3_f3)]
+use crate::pac::adc::vals::Advregen;
 #[cfg(adc_v3_h7)]
 use crate::pac::adc::vals::Boost;
 #[cfg(any(adc_v3_f3, adc_v3_l4, adc_v3_g4))]
 use crate::pac::adc::vals::Dmacfg;
-#[cfg(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5))]
+#[cfg(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5, adc_v3_g5))]
 use crate::pac::adc::vals::Dmngt;
 #[cfg(all(adc_oversampler, not(adc_oversampler_1024)))]
 use crate::pac::adc::vals::Ovsr;
@@ -39,7 +41,7 @@ use crate::wait::block_for_us;
 
 /// Whether this is the 12-bit generation (`TR1..3`, `DMAEN`/`DMACFG`) or the 14/16-bit one
 /// (`LTR`/`HTR`, `DMNGT`, `PCSEL`).
-const BIG: bool = cfg!(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5));
+const BIG: bool = cfg!(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5, adc_v3_g5));
 
 /// Maximum ADC clock frequency.
 #[cfg(stm32f3)]
@@ -62,13 +64,15 @@ const MAX_CLOCK: Hertz = Hertz::mhz(48);
 const MAX_CLOCK: Hertz = Hertz::mhz(70);
 #[cfg(stm32c5)]
 const MAX_CLOCK: Hertz = Hertz::mhz(70);
+#[cfg(stm32g5)]
+const MAX_CLOCK: Hertz = Hertz::mhz(75);
 
 /// Whether this is a revision Y (or older) H742/H743/H750/H753, which has no /2 in front of the
 /// converter and a single `BOOST` bit. RM0433 §25.4.3.
 #[cfg(adc_v3_h7)]
 fn rev_y() -> bool {
     #[cfg(any(stm32h742, stm32h743, stm32h750, stm32h753))]
-    return crate::pac::DBGMCU.idc().read().rev_id() <= 0x1003;
+    return crate::pac::DBGMCU.idcode().read().rev_id() <= 0x1003;
     #[cfg(not(any(stm32h742, stm32h743, stm32h750, stm32h753)))]
     false
 }
@@ -96,19 +100,19 @@ const SAMPLE_TIME_HALF_CYCLES: [u32; 8] = [5, 13, 25, 49, 95, 185, 495, 1281];
 const SAMPLE_TIME_HALF_CYCLES: [u32; 8] = [3, 5, 17, 33, 65, 129, 775, 1621];
 #[cfg(adc_v3_u5)]
 const SAMPLE_TIME_HALF_CYCLES: [u32; 8] = [10, 12, 24, 40, 72, 136, 782, 1628];
-#[cfg(adc_v3_u3)]
+#[cfg(any(adc_v3_u3, adc_v3_n6))]
 const SAMPLE_TIME_HALF_CYCLES: [u32; 8] = [3, 5, 13, 23, 47, 93, 493, 2999];
-#[cfg(adc_v3_n6)]
-const SAMPLE_TIME_HALF_CYCLES: [u32; 8] = [5, 7, 15, 25, 49, 95, 495, 3003];
 #[cfg(adc_v3_c5)]
 const SAMPLE_TIME_HALF_CYCLES: [u32; 8] = [6, 10, 16, 26, 50, 96, 278, 578];
+#[cfg(adc_v3_g5)]
+const SAMPLE_TIME_HALF_CYCLES: [u32; 8] = [5, 9, 15, 25, 49, 95, 513, 1697];
 
 /// Number of channels (`DIFSEL`/`PCSEL`/`AWDxCR` bits).
 #[cfg(adc_v3_c5)]
 const CHANNELS: usize = 14;
-#[cfg(any(adc_v3_f3, adc_v3_l4))]
+#[cfg(any(adc_v3_f3, adc_v3_l4, adc_v3_u3))]
 const CHANNELS: usize = 19;
-#[cfg(not(any(adc_v3_c5, adc_v3_f3, adc_v3_l4)))]
+#[cfg(not(any(adc_v3_c5, adc_v3_f3, adc_v3_l4, adc_v3_u3)))]
 const CHANNELS: usize = 20;
 
 fn to_res(res: Resolution) -> Res {
@@ -134,9 +138,9 @@ fn from_res(res: Res) -> Resolution {
         #[cfg(adc_res16)]
         Res::Bits16 => Resolution::Bits16,
         #[cfg(adc_v3_h7)]
-        Res::Bits14 | Res::Bits14v => Resolution::Bits14,
+        Res::Bits14 | Res::Bits14legacy => Resolution::Bits14,
         #[cfg(adc_v3_h7)]
-        Res::Bits12 | Res::Bits12v => Resolution::Bits12,
+        Res::Bits12 | Res::Bits12legacy => Resolution::Bits12,
         #[cfg(all(adc_v3_u5, not(adc_v3_h7)))]
         Res::Bits14 => Resolution::Bits14,
         #[cfg(not(adc_v3_h7))]
@@ -267,9 +271,9 @@ impl AdcRegs for Regs {
                 // A single bit, the low bit of the field, required above 20 MHz.
                 Boost::from_bits((clock > Hertz::mhz(20)) as u8)
             } else if clock <= Hertz::khz(6_250) {
-                Boost::Lt625
+                Boost::Lt6_25
             } else if clock <= Hertz::khz(12_500) {
-                Boost::Lt125
+                Boost::Lt12_5
             } else if clock <= Hertz::mhz(25) {
                 Boost::Lt25
             } else {
@@ -278,8 +282,15 @@ impl AdcRegs for Regs {
         });
 
         // Voltage regulator.
+        #[cfg(adc_v3_f3)]
+        {
+            // ADVREGEN goes through the intermediate state between disabled and enabled.
+            self.cr().modify(|w| w.set_advregen(Advregen::Intermediate));
+            self.cr().modify(|w| w.set_advregen(Advregen::Enabled));
+        }
+        #[cfg(not(adc_v3_f3))]
         self.cr().modify(|w| w.set_deeppwd(false));
-        #[cfg(not(adc_v3_n6))]
+        #[cfg(not(any(adc_v3_f3, adc_v3_n6)))]
         self.cr().modify(|w| w.set_advregen(true));
         #[cfg(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_c5))]
         while !self.isr().read().ldordy() {}
@@ -366,7 +377,7 @@ impl AdcRegs for Regs {
         {
             analog_clock(kernel_clock / PRESCALERS[common.ccr().read().presc().to_bits() as usize].divisor())
         }
-        #[cfg(any(adc_v3_n6, adc_v3_c5))]
+        #[cfg(any(adc_v3_n6, adc_v3_c5, adc_v3_g5))]
         {
             let _ = common;
             kernel_clock
@@ -378,8 +389,14 @@ impl AdcRegs for Regs {
             self.cr().modify(|w| w.set_addis(true));
             while self.cr().read().aden() {}
         }
-        #[cfg(not(adc_v3_n6))]
+        #[cfg(adc_v3_f3)]
+        {
+            self.cr().modify(|w| w.set_advregen(Advregen::Intermediate));
+            self.cr().modify(|w| w.set_advregen(Advregen::Disabled));
+        }
+        #[cfg(not(any(adc_v3_f3, adc_v3_n6)))]
         self.cr().modify(|w| w.set_advregen(false));
+        #[cfg(not(adc_v3_f3))]
         self.cr().modify(|w| w.set_deeppwd(true));
     }
 
@@ -436,7 +453,7 @@ impl AdcRegs for Regs {
             #[cfg(any(adc_v3_u3, adc_v3_c5))]
             assert!(!differential, "this ADC has no differential inputs");
 
-            #[cfg(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5))]
+            #[cfg(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5, adc_v3_g5))]
             self.pcsel().modify(|w| w.set_pcsel(channel, true));
 
             // A differential channel samples its negative input on the channel below it, which
@@ -524,7 +541,7 @@ impl AdcRegs for Regs {
             let dfsdm_cont = matches!(mode, ConversionMode::Dfsdm(None));
             #[cfg(not(dfsdm_adc))]
             let dfsdm_cont = false;
-            #[cfg(not(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5)))]
+            #[cfg(not(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5, adc_v3_g5)))]
             {
                 #[cfg(dfsdm_adc)]
                 let dfsdm = matches!(mode, ConversionMode::Dfsdm(_));
@@ -544,7 +561,7 @@ impl AdcRegs for Regs {
                 #[cfg(all(dfsdm_adc, adc_v3_l4))]
                 w.set_dfsdmcfg(dfsdm);
             }
-            #[cfg(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5))]
+            #[cfg(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5, adc_v3_g5))]
             w.set_dmngt(match mode {
                 ConversionMode::NoDma => Dmngt::Dr,
                 ConversionMode::Singular => Dmngt::DmaOneShot,
@@ -657,7 +674,7 @@ impl AdcRegs for Regs {
             #[cfg(any(stm32h5, stm32h7rs))]
             InternalChannel::VddCore => self.or().modify(|w| w.set_op0(enable)),
             #[cfg(adc_v3_n6)]
-            InternalChannel::VddCore => self.or().modify(|w| w.set_vddcoreen(enable)),
+            InternalChannel::VddCore => self.or().modify(|w| w.set_op2(enable)),
             // The U3 reaches VDDCORE by selecting the channel, with nothing to switch on: its
             // option register is entirely reserved (RM0487 §23.4.36, §23.7.28).
             #[cfg(adc_v3_u3)]
@@ -706,12 +723,12 @@ impl AdcRegs for Regs {
             }
             _ => panic!("this ADC has no watchdog {}", index + 1),
         }
-        #[cfg(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5))]
+        #[cfg(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5, adc_v3_g5))]
         {
             self.ltr(index).write(|w| w.set_ltr(low));
             self.htr(index).write(|w| w.set_htr(high));
         }
-        #[cfg(not(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5)))]
+        #[cfg(not(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5, adc_v3_g5)))]
         self.tr(index).write(|w| {
             w.set_lt(low as u16);
             w.set_ht(high as u16);
@@ -749,7 +766,7 @@ impl AdcRegs for Regs {
         self.cfgr().modify(|w| w.set_cont(enable));
     }
 
-    #[cfg(any(adc_v3_u5, adc_v3_u3, stm32h5, stm32h7rs))]
+    #[cfg(adc_v3_u5)]
     fn set_low_frequency_trigger(self, enable: bool) {
         self.cfgr2().modify(|w| w.set_lftrig(enable));
     }
@@ -834,22 +851,22 @@ fn set_oversampling(regs: Regs, oversampling: Option<Oversampling>) {
 /// STM32N6 reference manual 32.4.8: software procedure to calibrate the ADC.
 #[cfg(adc_v3_n6)]
 fn calibrate_n6(regs: Regs) {
-    const ADC_MIDPOINT: u64 = 0x7ff;
+    const ADC_MIDPOINT: u32 = 0x7ff;
     // Steps 4 to 8
-    let sample_and_average = || -> u64 {
-        let mut data = [0u64; 8];
+    let sample_and_average = || -> u32 {
+        let mut data = [0u32; 8];
         for reading in &mut data {
             // 4. Set the ADSTART bit in the ADC_CR register.
             regs.cr().modify(|w| w.set_adstart(true));
             // 5. Wait until the ADSTART bit is cleared or the EOC flag is set.
             while regs.cr().read().adstart() && !regs.isr().read().eoc() {}
             // 6. Read the ADC_DR register, then copy the converted data to the memory.
-            *reading = regs.dr().read().rdata() as u64;
+            *reading = regs.dr().read().rdata() as u32;
             // 7. Repeat from step 4 several times (for example eight times).
         }
         // 8. Average the data stored in memory by dividing the accumulated data by the
-        // number of the conversions
-        data.iter().sum::<u64>() / data.len() as u64
+        // number of the conversions. Eight 16-bit readings always fit in a u32.
+        data.iter().sum::<u32>() / data.len() as u32
     };
     // 1. Ensure DEEPPWD = 0, ADEN = 1 and wait until the ADRDY bit is set.
     regs.cr().modify(|reg| reg.set_deeppwd(false));

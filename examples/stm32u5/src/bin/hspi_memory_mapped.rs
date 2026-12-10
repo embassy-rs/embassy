@@ -36,6 +36,7 @@ async fn main(_spawner: Spawner) {
         source: rcc::PllSource::Hse,
         prediv: rcc::PllPreDiv::Div1,
         mul: rcc::PllMul::Mul10,
+        fracn: None,
         divp: None,
         divq: None,
         divr: Some(rcc::PllDiv::Div1),
@@ -45,6 +46,7 @@ async fn main(_spawner: Spawner) {
         source: rcc::PllSource::Hse,
         prediv: rcc::PllPreDiv::Div4,
         mul: rcc::PllMul::Mul66,
+        fracn: None,
         divp: None,
         divq: Some(rcc::PllDiv::Div2),
         divr: None,
@@ -64,10 +66,7 @@ async fn main(_spawner: Spawner) {
         wrap_size: WrapSize::None,
         clock_prescaler: 0,
         sample_shifting: false,
-        delay_hold_quarter_cycle: false,
         chip_select_boundary: 0,
-        delay_block_bypass: false,
-        max_transfer: 0,
         refresh: 0,
     };
 

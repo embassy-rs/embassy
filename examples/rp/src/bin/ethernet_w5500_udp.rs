@@ -14,18 +14,19 @@ use embassy_net::{StackStorage, StaticPool};
 use embassy_net_wiznet::chip::W5500;
 use embassy_net_wiznet::*;
 use embassy_rp::clocks::RoscRng;
-use embassy_rp::gpio::{Input, Level, Output, Pull};
+use embassy_rp::gpio::{self, Input, Level, Output, Pull};
 use embassy_rp::mode::Async;
-use embassy_rp::peripherals::{DMA_CH0, DMA_CH1};
+use embassy_rp::peripherals::{DMA_CH0, DMA_CH1, PIN_21};
 use embassy_rp::spi::{Config as SpiConfig, Spi};
 use embassy_rp::time::Hertz;
 use embassy_rp::{bind_interrupts, dma};
 use embassy_time::Delay;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use panic_probe as _;
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 bind_interrupts!(struct Irqs {
+    IO_IRQ_BANK0 => gpio::InterruptHandler<PIN_21>;
     DMA_IRQ_0 => dma::InterruptHandler<DMA_CH0>, dma::InterruptHandler<DMA_CH1>;
 });
 
@@ -35,7 +36,7 @@ async fn ethernet_task(
         'static,
         W5500,
         ExclusiveDevice<Spi<'static, Async>, Output<'static>, Delay>,
-        Input<'static>,
+        Input<'static, Async>,
         Output<'static>,
     >,
 ) -> ! {
@@ -57,7 +58,7 @@ async fn main(spawner: Spawner) {
     let (miso, mosi, clk) = (p.PIN_16, p.PIN_19, p.PIN_18);
     let spi = Spi::new(p.SPI0, clk, mosi, miso, p.DMA_CH0, p.DMA_CH1, Irqs, spi_cfg).unwrap();
     let cs = Output::new(p.PIN_17, Level::High);
-    let w5500_int = Input::new(p.PIN_21, Pull::Up);
+    let w5500_int = Input::new_async(p.PIN_21, Irqs, Pull::Up);
     let w5500_reset = Output::new(p.PIN_20, Level::High);
 
     let mac_addr = [0x02, 0x00, 0x00, 0x00, 0x00, 0x00];
@@ -79,8 +80,8 @@ async fn main(spawner: Spawner) {
 
     // Init network stack
     static STACK: StaticCell<StackStorage> = StaticCell::new();
-    static POOL: StaticPool = StaticPool::new();
-    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), &POOL, seed);
+    static POOL: ConstStaticCell<StaticPool> = ConstStaticCell::new(StaticPool::new());
+    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), POOL.take(), seed);
 
     // Add the network interface to the stack.
     static DEVICE: StaticCell<Device<'static>> = StaticCell::new();
@@ -97,17 +98,17 @@ async fn main(spawner: Spawner) {
     info!("IP address: {:?}", local_addr);
 
     // Then we can use it!
-    let mut buf = [0; 4096];
     loop {
         let mut socket = unwrap!(UdpSocket::new(stack));
         socket.bind(1234, ListenSocketAddr::UNSPECIFIED).unwrap();
 
         loop {
-            let (n, ep) = socket.recv_from(&mut buf).await.unwrap();
-            if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+            let (buf, ep) = socket.recv().await.unwrap();
+            if let Ok(s) = core::str::from_utf8(&buf) {
                 info!("rxd from {}: {}", ep, s);
             }
-            socket.send_to(&buf[..n], ep).await.unwrap();
+            // Send the received buffer back, without copying it.
+            socket.send(buf, ep).await.map_err(|(e, _)| e).unwrap();
         }
     }
 }

@@ -13,6 +13,7 @@ use embassy_stm32::adc::{
     Adc, AdcChannel as _, Config as AdcConfig, Exten, OversamplingRatio, RegularAdcTrigger, Resolution,
     RingBufferedAdc, SampleTime,
 };
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::peripherals::GPDMA1_CH1;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::complementary_pwm::{ComplementaryPwm, Mms2};
@@ -59,17 +60,19 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
     // Channel order must be ascending for this ADC4 path.
     let sequence = [
-        (vrefint.reborrow_adc(), SampleTime::Cycles795),     // CH0
-        (vcore.reborrow_adc(), SampleTime::Cycles795),       // CH12
-        (temperature.reborrow_adc(), SampleTime::Cycles795), // CH13
+        (vrefint.reborrow_adc(), SampleTime::Cycles79_5),     // CH0
+        (vcore.reborrow_adc(), SampleTime::Cycles79_5),       // CH12
+        (temperature.reborrow_adc(), SampleTime::Cycles79_5), // CH13
     ]
     .into_iter();
 
     // Double-buffer pattern: read half while DMA fills the other half.
     let mut dma_buf = [0u16; 3 * 32];
+    let mut slot = RingBufferTableSlot::new();
     let mut ring_adc: RingBufferedAdc<_> = adc.into_ring_buffered(
         p.GPDMA1_CH1,
         &mut dma_buf,
+        &mut slot,
         Irqs,
         sequence,
         Some(RegularAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge)),

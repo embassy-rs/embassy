@@ -2,13 +2,15 @@
 //!
 //! Configured through [`Config`]; built and used like [`super::speaker::Speaker`].
 
+use embassy_usb_driver::EndpointInterval;
+
 pub use super::Volume;
 use super::function::AudioFunction;
 pub use super::function::{ControlMonitor, FeatureUnitControls, State};
 use super::{Channel, MAX_AUDIO_CHANNEL_COUNT, SampleWidth};
-use crate::Builder;
 use crate::class::uac::terminal_type::TerminalType;
-use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointType};
+use crate::driver::{Driver, EndpointType};
+use crate::{Builder, EndpointOptions};
 
 /// Everything the audio source advertises to the host.
 ///
@@ -36,6 +38,8 @@ pub struct Config<'d> {
     /// [`Self::channels`] order. Use [`FeatureUnitControls::empty`] for no controls
     /// on a channel.
     pub feature_unit: heapless::Vec<FeatureUnitControls, MAX_AUDIO_CHANNEL_COUNT, u8>,
+    /// Packets the driver may queue on the stream endpoint; see [`EndpointOptions::buffers`].
+    pub buffers: u8,
 }
 
 impl<'d> Config<'d> {
@@ -47,14 +51,16 @@ impl<'d> Config<'d> {
             channels,
             input_terminal: TerminalType::InMicrophone,
             feature_unit: heapless::Vec::new(),
+            buffers: 1,
         }
     }
 }
 
 /// Implementation of the USB audio class 1.0, source side.
 pub struct AudioSource<'d, D: Driver<'d>> {
-    /// The audio stream toward the host.
-    pub stream: Stream<'d, D>,
+    /// The isochronous IN endpoint that streams audio to the host. Write one packet per
+    /// transfer: the samples captured since the previous one.
+    pub stream: D::EndpointIn,
     /// Control Monitor
     pub control_monitor: ControlMonitor<'d>,
 }
@@ -83,6 +89,7 @@ impl<'d, D: Driver<'d>> AudioSource<'d, D> {
             channels,
             input_terminal,
             feature_unit,
+            buffers,
         } = config;
 
         // Terminal topology:
@@ -108,31 +115,23 @@ impl<'d, D: Driver<'d>> AudioSource<'d, D> {
             "at most 1023 bytes per full-speed isochronous packet"
         );
 
-        let (streaming_endpoint, _, control_monitor) =
+        let (stream, _, control_monitor) =
             function.build(builder, state, max_packet_size as u16, None, |alt, max_packet_size| {
-                alt.alloc_endpoint_in(EndpointType::Isochronous, None, max_packet_size, 1)
+                alt.alloc_endpoint_in(
+                    EndpointType::Isochronous,
+                    None,
+                    max_packet_size,
+                    EndpointInterval::from_ms(1),
+                    EndpointOptions {
+                        buffers,
+                        ..EndpointOptions::new()
+                    },
+                )
             });
 
         Self {
-            stream: Stream { streaming_endpoint },
+            stream,
             control_monitor,
         }
-    }
-}
-
-/// Used for writing audio frames.
-pub struct Stream<'d, D: Driver<'d>> {
-    streaming_endpoint: D::EndpointIn,
-}
-
-impl<'d, D: Driver<'d>> Stream<'d, D> {
-    /// Writes a single packet into the IN endpoint
-    pub async fn write_packet(&mut self, data: &[u8]) -> Result<(), EndpointError> {
-        self.streaming_endpoint.write(data).await
-    }
-
-    /// Waits for the USB host to enable this interface: it is listening.
-    pub async fn wait_connection(&mut self) {
-        self.streaming_endpoint.wait_enabled().await;
     }
 }

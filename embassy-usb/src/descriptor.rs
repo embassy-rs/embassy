@@ -1,9 +1,11 @@
 //! Utilities for writing USB descriptors.
-use embassy_usb_driver::EndpointType;
+use embassy_usb_driver::{EndpointType, Speed};
 
-use crate::driver::EndpointInfo;
+#[cfg(feature = "high-speed")]
+use crate::UsbDeviceSpeed;
+use crate::driver::{EndpointAddress, EndpointConfig, EndpointInfo, EndpointInterval};
 use crate::types::{InterfaceNumber, StringIndex};
-use crate::{CONFIGURATION_VALUE, Config};
+use crate::{CONFIGURATION_VALUE, Config, EndpointOptions};
 
 /// Standard descriptor types
 #[allow(missing_docs)]
@@ -21,6 +23,8 @@ pub mod descriptor_type {
     pub const IAD: u8 = 11;
     pub const BOS: u8 = 15;
     pub const CAPABILITY: u8 = 16;
+    pub const SS_ENDPOINT_COMPANION: u8 = 48;
+    pub const SSP_ISOCH_ENDPOINT_COMPANION: u8 = 49;
 }
 
 /// String descriptor language IDs.
@@ -39,6 +43,7 @@ pub mod capability_type {
     pub const SS_USB_DEVICE: u8 = 3;
     pub const CONTAINER_ID: u8 = 4;
     pub const PLATFORM: u8 = 5;
+    pub const SS_PLUS_USB_DEVICE: u8 = 10;
 }
 
 /// USB endpoint synchronization type. The values of this enum can be directly
@@ -75,12 +80,42 @@ pub enum UsageType {
     Reserved = 0b11,
 }
 
+/// `wBytesPerInterval` of a SuperSpeed periodic endpoint that moves one packet per service
+/// interval, and 0 for other endpoints.
+#[cfg(feature = "superspeed")]
+fn periodic_bytes_per_interval(ep_type: EndpointType, max_packet_size: u16) -> u16 {
+    match ep_type {
+        EndpointType::Interrupt | EndpointType::Isochronous => max_packet_size & 0x7ff,
+        EndpointType::Control | EndpointType::Bulk => 0,
+    }
+}
+
+/// The size of the record of an endpoint descriptor's full-speed fields, see
+/// [`DescriptorWriter::other_speed_fields`].
+#[cfg(feature = "high-speed")]
+pub(crate) const OTHER_SPEED_FIELDS_LEN: usize = 5;
+
+/// The size of a `DEVICE_QUALIFIER` descriptor.
+#[cfg(feature = "high-speed")]
+pub(crate) const DEVICE_QUALIFIER_LEN: usize = 10;
+
 /// A writer for USB descriptors.
+///
+/// For a high-speed device, the configuration descriptor's writer also keeps the endpoint fields
+/// that differ at the other speed, at the end of the buffer. See
+/// [`other_speed_fields`](Self::other_speed_fields).
 pub(crate) struct DescriptorWriter<'a> {
     pub buf: &'a mut [u8],
     position: usize,
     num_interfaces_mark: Option<usize>,
     num_endpoints_mark: Option<usize>,
+    /// Where the other-speed endpoint fields start. They grow down from the end of `buf`.
+    #[cfg(feature = "high-speed")]
+    other_speed_start: usize,
+    #[cfg(feature = "high-speed")]
+    high_speed: bool,
+    #[cfg(feature = "superspeed")]
+    superspeed: bool,
 }
 
 pub(crate) struct DescriptorMark(usize);
@@ -88,15 +123,59 @@ pub(crate) struct DescriptorMark(usize);
 impl<'a> DescriptorWriter<'a> {
     pub(crate) fn new(buf: &'a mut [u8]) -> Self {
         DescriptorWriter {
+            #[cfg(feature = "high-speed")]
+            other_speed_start: buf.len(),
             buf,
             position: 0,
             num_interfaces_mark: None,
             num_endpoints_mark: None,
+            #[cfg(feature = "high-speed")]
+            high_speed: false,
+            #[cfg(feature = "superspeed")]
+            superspeed: false,
         }
     }
 
     pub fn into_buf(self) -> &'a mut [u8] {
         &mut self.buf[..self.position]
+    }
+
+    /// The descriptors, and the other-speed endpoint fields.
+    #[cfg(feature = "high-speed")]
+    pub(crate) fn into_parts(self) -> (&'a mut [u8], &'a mut [u8]) {
+        let (descriptors, other_speed_fields) = self.buf.split_at_mut(self.other_speed_start);
+        (&mut descriptors[..self.position], other_speed_fields)
+    }
+
+    /// The end of the space for descriptors.
+    fn end(&self) -> usize {
+        #[cfg(feature = "high-speed")]
+        return self.other_speed_start;
+        #[cfg(not(feature = "high-speed"))]
+        return self.buf.len();
+    }
+
+    /// Records the full-speed `wMaxPacketSize` and `bInterval` of the endpoint descriptor at
+    /// `offset`, which has the high-speed ones, if they differ.
+    ///
+    /// Each record is 5 bytes: the descriptor's offset, then the two fields as they are in the
+    /// descriptor. [`other_speed::swap`](crate::device::other_speed::swap) exchanges them with the
+    /// ones in the descriptor.
+    #[cfg(feature = "high-speed")]
+    pub(crate) fn other_speed_fields(&mut self, offset: usize, w_max_packet_size: u16, b_interval: u8) {
+        let [mps_lo, mps_hi] = w_max_packet_size.to_le_bytes();
+        let fields = [mps_lo, mps_hi, b_interval];
+        if self.buf[offset + 4..offset + 7] == fields {
+            return;
+        }
+        assert!(
+            self.position + OTHER_SPEED_FIELDS_LEN <= self.other_speed_start,
+            "Descriptor buffer full"
+        );
+        self.other_speed_start -= OTHER_SPEED_FIELDS_LEN;
+        let [offset_lo, offset_hi] = (offset as u16).to_le_bytes();
+        self.buf[self.other_speed_start..][..OTHER_SPEED_FIELDS_LEN]
+            .copy_from_slice(&[offset_lo, offset_hi, mps_lo, mps_hi, b_interval]);
     }
 
     /// Gets the current position in the buffer, i.e. the number of bytes written so far.
@@ -119,7 +198,7 @@ impl<'a> DescriptorWriter<'a> {
         let total_length = descriptor_length + extra_fields_length;
 
         assert!(
-            (self.position + 2 + total_length) <= self.buf.len() && (total_length + 2) <= 255,
+            (self.position + 2 + total_length) <= self.end() && (total_length + 2) <= 255,
             "Descriptor buffer full"
         );
 
@@ -137,6 +216,24 @@ impl<'a> DescriptorWriter<'a> {
     pub(crate) fn configuration(&mut self, config: &Config) {
         self.num_interfaces_mark = Some(self.position + 4);
 
+        #[cfg(feature = "high-speed")]
+        {
+            self.high_speed = config.max_speed == UsbDeviceSpeed::High;
+        }
+        #[cfg(feature = "superspeed")]
+        {
+            self.superspeed = config.max_speed == UsbDeviceSpeed::Super;
+        }
+        // In units of 8 mA at SuperSpeed, 2 mA below.
+        #[cfg(feature = "superspeed")]
+        let max_power = if self.superspeed {
+            config.max_power.div_ceil(8)
+        } else {
+            config.max_power / 2
+        };
+        #[cfg(not(feature = "superspeed"))]
+        let max_power = config.max_power / 2;
+
         self.write(
             descriptor_type::CONFIGURATION,
             &[
@@ -147,7 +244,7 @@ impl<'a> DescriptorWriter<'a> {
                 0,                   // iConfiguration
                 0x80 | if config.self_powered { 0x40 } else { 0x00 }
                     | if config.supports_remote_wakeup { 0x20 } else { 0x00 }, // bmAttributes
-                (config.max_power / 2) as u8, // bMaxPower
+                max_power as u8,     // bMaxPower
             ],
             &[],
         );
@@ -250,18 +347,11 @@ impl<'a> DescriptorWriter<'a> {
         );
     }
 
-    /// Writes an endpoint descriptor.
-    ///
-    /// # Arguments
-    ///
-    /// * `endpoint` - Endpoint previously allocated with
-    ///   [`UsbDeviceBuilder`](crate::bus::UsbDeviceBuilder).
-    /// * `synchronization_type` - The synchronization type of the endpoint.
-    /// * `usage_type` - The usage type of the endpoint.
-    /// * `extra_fields` - Additional, class-specific entries at the end of the endpoint descriptor.
-    pub fn endpoint(
+    /// Writes an endpoint descriptor with a raw `bInterval` byte.
+    pub fn endpoint_raw(
         &mut self,
         endpoint: &EndpointInfo,
+        b_interval: u8,
         synchronization_type: SynchronizationType,
         usage_type: UsageType,
         extra_fields: &[u8],
@@ -290,17 +380,80 @@ impl<'a> DescriptorWriter<'a> {
             bm_attributes |= usage_bm_attributes | synchronization_bm_attributes;
         }
 
+        assert!(
+            endpoint.max_packet_size <= 0x07ff,
+            "max_packet_size must fit in 11 bits"
+        );
+        assert!(
+            endpoint.additional_transactions <= 2,
+            "additional_transactions must be 0..=2"
+        );
+        let w_max_packet_size = endpoint.max_packet_size | (u16::from(endpoint.additional_transactions) << 11);
+
         self.write(
             descriptor_type::ENDPOINT,
             &[
                 endpoint.addr.into(), // bEndpointAddress
                 bm_attributes,        // bmAttributes
-                endpoint.max_packet_size as u8,
-                (endpoint.max_packet_size >> 8) as u8, // wMaxPacketSize
-                endpoint.interval_ms,                  // bInterval
+                w_max_packet_size as u8,
+                (w_max_packet_size >> 8) as u8, // wMaxPacketSize
+                b_interval,                     // bInterval
             ],
             extra_fields,
         );
+
+        #[cfg(feature = "superspeed")]
+        if self.superspeed {
+            // `max_streams` of bulk endpoints and `mult` of isochronous endpoints are always 0.
+            let bytes_per_interval = periodic_bytes_per_interval(endpoint.ep_type, endpoint.max_packet_size);
+            self.write(
+                descriptor_type::SS_ENDPOINT_COMPANION,
+                &[
+                    endpoint.max_burst,
+                    0,
+                    bytes_per_interval as u8,
+                    (bytes_per_interval >> 8) as u8,
+                ],
+                &[],
+            );
+        }
+    }
+
+    /// The configuration to allocate an endpoint with, with the SuperSpeed fields of the
+    /// SuperSpeed Endpoint Companion descriptor this writer gives it.
+    pub(crate) fn endpoint_config(
+        &self,
+        addr: Option<EndpointAddress>,
+        ep_type: EndpointType,
+        max_packet_size: u16,
+        interval: EndpointInterval,
+        options: EndpointOptions,
+    ) -> EndpointConfig {
+        // The host polls an isochronous endpoint with the period of its `bInterval`, a power of two.
+        // Rounded in microframes, it is the same at full speed.
+        let interval = if ep_type == EndpointType::Isochronous {
+            EndpointInterval::from_b_interval(Speed::High, ep_type, interval.high_speed_b_interval(ep_type))
+        } else {
+            interval
+        };
+        let mut config = EndpointConfig::new(addr, ep_type, max_packet_size, interval);
+        config.buffers = options.buffers;
+        #[cfg(feature = "high-speed")]
+        if self.high_speed {
+            if matches!(ep_type, EndpointType::Interrupt | EndpointType::Isochronous) {
+                config.additional_transactions = options.additional_transactions;
+            }
+            config.full_speed_max_packet_size =
+                full_speed_max_packet_size(ep_type, max_packet_size, interval, &options);
+        }
+        #[cfg(feature = "superspeed")]
+        if self.superspeed {
+            if ep_type == EndpointType::Bulk {
+                config.max_burst = options.max_burst;
+            }
+            config.bytes_per_interval = periodic_bytes_per_interval(ep_type, max_packet_size).into();
+        }
+        config
     }
 
     /// Writes a string descriptor.
@@ -325,6 +478,47 @@ impl<'a> DescriptorWriter<'a> {
         self.buf[self.position] = (pos - self.position) as u8;
 
         self.position = pos;
+    }
+}
+
+/// The max packet size of an endpoint of a high-speed device while it runs at full speed.
+///
+/// `interval` is the endpoint's high-speed polling period.
+#[cfg(feature = "high-speed")]
+fn full_speed_max_packet_size(
+    ep_type: EndpointType,
+    max_packet_size: u16,
+    interval: EndpointInterval,
+    options: &EndpointOptions,
+) -> u16 {
+    match ep_type {
+        EndpointType::Control => max_packet_size,
+        EndpointType::Bulk => 64,
+        EndpointType::Interrupt => {
+            let size = options.full_speed_max_packet_size.unwrap_or(max_packet_size.min(64));
+            assert!(
+                size <= 64,
+                "full-speed interrupt endpoints have a max_packet_size of at most 64"
+            );
+            size
+        }
+        EndpointType::Isochronous => {
+            let size = match options.full_speed_max_packet_size {
+                Some(size) => size,
+                None => {
+                    assert!(
+                        interval.microframes() >= 8 && options.additional_transactions == 0 && max_packet_size <= 1023,
+                        "a high-speed isochronous endpoint that moves more than one packet per millisecond needs `EndpointOptions::full_speed_max_packet_size`"
+                    );
+                    max_packet_size
+                }
+            };
+            assert!(
+                size <= 1023,
+                "full-speed isochronous endpoints have a max_packet_size of at most 1023"
+            );
+            size
+        }
     }
 }
 
@@ -359,10 +553,11 @@ pub(crate) fn device_descriptor(config: &Config) -> [u8; 18] {
 ///
 /// All device qualifier descriptors are always 10 bytes, so there's no need for
 /// a variable-length buffer or DescriptorWriter.
-pub(crate) fn device_qualifier_descriptor(config: &Config) -> [u8; 10] {
+#[cfg(feature = "high-speed")]
+pub(crate) fn device_qualifier_descriptor(config: &Config) -> [u8; DEVICE_QUALIFIER_LEN] {
     [
-        10,   // bLength
-        0x06, // bDescriptorType
+        DEVICE_QUALIFIER_LEN as u8, // bLength
+        0x06,                       // bDescriptorType
         config.bcd_usb as u8,
         (config.bcd_usb as u16 >> 8) as u8, // bcdUSB
         config.device_class,                // bDeviceClass
@@ -374,28 +569,14 @@ pub(crate) fn device_qualifier_descriptor(config: &Config) -> [u8; 10] {
     ]
 }
 
-pub(crate) fn rewrite_config_descriptor_for_high_speed(buf: &mut [u8]) {
-    let mut pos = 0;
-    while pos < buf.len() {
-        let len = buf[pos] as usize;
-        assert!(len >= 2 && pos + len <= buf.len(), "invalid configuration descriptor");
-
-        if buf[pos + 1] == descriptor_type::ENDPOINT && len >= 7 {
-            let transfer_type = buf[pos + 3] & 0x03;
-            if transfer_type == EndpointType::Interrupt as u8 || transfer_type == EndpointType::Isochronous as u8 {
-                buf[pos + 6] = encode_high_speed_interval(buf[pos + 6]);
-            }
-        }
-
-        pos += len;
+/// The control endpoint size the driver is started with.
+pub(crate) fn control_max_packet_size(config: &Config) -> u16 {
+    // At SuperSpeed `bMaxPacketSize0` is an exponent.
+    #[cfg(feature = "superspeed")]
+    if config.max_speed == UsbDeviceSpeed::Super {
+        return 1 << config.max_packet_size_0;
     }
-}
-
-fn encode_high_speed_interval(interval_ms: u8) -> u8 {
-    let microframes = u32::from(interval_ms.max(1)) * 8;
-    let rounded = microframes.next_power_of_two().min(1 << 15);
-    let exponent = (31 - rounded.leading_zeros()) as u8;
-    exponent + 1
+    config.max_packet_size_0 as u16
 }
 
 /// A writer for Binary Object Store descriptor.
@@ -427,6 +608,30 @@ impl<'a> BosWriter<'a> {
         );
 
         self.capability(capability_type::USB_2_0_EXTENSION, &[0; 4]);
+    }
+
+    /// Writes the device capabilities a SuperSpeed device must report.
+    #[cfg(feature = "superspeed")]
+    pub(crate) fn superspeed_capabilities(&mut self, config: &Config) {
+        assert!(
+            self.num_caps_mark.is_some(),
+            "SuperSpeed devices require a BOS descriptor, but bos_descriptor_buf is too small"
+        );
+
+        let mut attributes = 0x00;
+        if config.ltm_capable {
+            attributes |= 0x02;
+        }
+        self.capability(
+            capability_type::SS_USB_DEVICE,
+            &[
+                attributes, // bmAttributes
+                0x08, 0x00, // wSpeedsSupported
+                0x03, // bFunctionalitySupport
+                0x0a, // bU1DevExitLat
+                0xff, 0x07, // wU2DevExitLat
+            ],
+        );
     }
 
     /// Writes capability descriptor to a BOS

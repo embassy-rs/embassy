@@ -21,7 +21,7 @@ use super::util;
 use crate::can::enums::{BusError, RefCountOp, TryReadError};
 use crate::gpio::{AfType, OutputType, Pull, Speed};
 use crate::interrupt::typelevel::Interrupt;
-use crate::rcc::{self, RccPeripheral, WakeGuard};
+use crate::rcc::{self, PowerMode, RccPeripheral, WakeGuard};
 use crate::{Peri, interrupt, peripherals};
 
 /// Interrupt handler.
@@ -195,8 +195,8 @@ impl<'d> Can<'d> {
         let info = T::info();
         let regs = &T::info().regs;
 
-        set_as_af!(rx, AfType::input(Pull::None));
-        set_as_af!(tx, AfType::output(OutputType::PushPull, Speed::VeryHigh));
+        set_as_af!(rx, AfType::input(Pull::None)).persist();
+        set_as_af!(tx, AfType::output(OutputType::PushPull, Speed::VeryHigh)).persist();
 
         rcc::enable_and_reset::<T>();
 
@@ -230,15 +230,12 @@ impl<'d> Can<'d> {
             info.sce_interrupt.enable();
         }
 
-        set_as_af!(rx, AfType::input(Pull::None));
-        set_as_af!(tx, AfType::output(OutputType::PushPull, Speed::VeryHigh));
-
         Registers(T::regs()).leave_init_mode();
 
         Self {
             phantom: PhantomData,
             info: InfoRef::new(T::info()),
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             periph_clock: T::frequency(),
         }
     }
@@ -1100,25 +1097,21 @@ impl TxMode {
         tsr.tme(Mailbox::Mailbox0.index()) || tsr.tme(Mailbox::Mailbox1.index()) || tsr.tme(Mailbox::Mailbox2.index())
     }
     pub fn on_interrupt<T: Instance>(&self) {
-        T::info().state.lock(|state| {
-            let tx_mode = &state.borrow().tx_mode;
-
-            match tx_mode {
-                TxMode::NonBuffered(waker) => waker.wake(),
-                TxMode::Buffered(buf) => {
-                    while self.buffer_free::<T>() {
-                        match buf.tx_receiver.try_receive() {
-                            Ok(frame) => {
-                                _ = Registers(T::regs()).transmit(&frame);
-                            }
-                            Err(_) => {
-                                break;
-                            }
+        match self {
+            TxMode::NonBuffered(waker) => waker.wake(),
+            TxMode::Buffered(buf) => {
+                while self.buffer_free::<T>() {
+                    match buf.tx_receiver.try_receive() {
+                        Ok(frame) => {
+                            _ = Registers(T::regs()).transmit(&frame);
+                        }
+                        Err(_) => {
+                            break;
                         }
                     }
                 }
             }
-        });
+        }
     }
 
     fn register(&self, arg: &core::task::Waker) {

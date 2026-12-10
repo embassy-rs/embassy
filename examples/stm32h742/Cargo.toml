@@ -12,14 +12,14 @@ embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = [
     "memory-x",
     "unstable-pac",
     "time-driver-any",
-    "exti",
 ] }
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = [
     "platform-cortex-m",
     "executor-thread",
+    "executor-interrupt",
     "defmt",
 ] }
-embassy-time = { version = "0.5.1", path = "../../embassy-time", features = [
+embassy-time = { version = "0.5.2", path = "../../embassy-time", features = [
     "defmt",
     "defmt-timestamp-uptime",
     "tick-hz-32_768",
@@ -29,7 +29,6 @@ defmt = "1.0.1"
 defmt-rtt = "1.0.0"
 
 cortex-m = { version = "0.7.6", features = [
-    "inline-asm",
     "critical-section-single-core",
 ] }
 cortex-m-rt = "0.7.0"
@@ -38,6 +37,7 @@ critical-section = "1.1"
 
 [profile.release]
 debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [

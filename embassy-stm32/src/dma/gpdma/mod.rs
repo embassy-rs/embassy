@@ -1,26 +1,25 @@
 #![macro_use]
 
-use core::cell::UnsafeCell;
 use core::future::Future;
-use core::mem::MaybeUninit;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicUsize, Ordering, compiler_fence, fence};
 use core::task::{Context, Poll};
 
 use embassy_sync::waitqueue::AtomicWaker;
 use linked_list::{LinkedListItem, Table};
-#[cfg(not(lpdma))]
+// The GPDMA registers are a superset of the LPDMA ones, so chips with both use the GPDMA types
+// for every channel and skip the GPDMA-only fields on LPDMA channels.
+#[cfg(gpdma)]
 use pac::gpdma::{Channel as BaseChannel, Gpdma as BaseRegs, vals};
-#[cfg(lpdma)]
+#[cfg(not(gpdma))]
 use pac::lpdma::{Channel as BaseChannel, Lpdma as BaseRegs, vals};
 
 use super::word::{Word, WordSize};
 use super::{Channel, Dir, Request, STATE};
 use crate::_generated::DmaChannel;
-use crate::dma::LinearItem;
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac;
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 
 pub mod linked_list;
 pub mod ringbuffered;
@@ -28,29 +27,6 @@ pub mod ringbuffered;
 pub mod two_d;
 
 pub use vals::Pam as Packing;
-
-/// Per-channel static storage for the GPDMA linked-list descriptor used by
-/// ringbuffers.  `Table<LinearItem, 1>` is 24 bytes.
-pub(crate) struct RingbufferTableSlot {
-    inner: UnsafeCell<MaybeUninit<Table<LinearItem, 1>>>,
-}
-
-unsafe impl Sync for RingbufferTableSlot {}
-
-impl RingbufferTableSlot {
-    pub const fn new() -> Self {
-        Self {
-            inner: UnsafeCell::new(MaybeUninit::uninit()),
-        }
-    }
-
-    /// # Safety
-    /// The caller must ensure this is the only live mutable access.
-    #[inline]
-    pub unsafe fn get_mut(&self) -> &'static mut MaybeUninit<Table<LinearItem, 1>> {
-        &mut *self.inner.get()
-    }
-}
 
 pub(crate) enum DmaInfo {
     #[cfg(gpdma)]
@@ -71,6 +47,17 @@ impl DmaInfo {
         }
     }
 
+    /// Whether this is a GPDMA (or HPDMA), with the DREQ, TR3 and BR2 fields and 2D support.
+    #[cfg(gpdma)]
+    const fn is_gpdma(&self) -> bool {
+        match self {
+            #[cfg(gpdma)]
+            Self::Gpdma(_) => true,
+            #[cfg(lpdma)]
+            Self::Lpdma(_) => false,
+        }
+    }
+
     const fn ch(&self, n: usize) -> BaseChannel {
         unsafe {
             match self {
@@ -88,19 +75,8 @@ pub(crate) struct ChannelInfo {
     pub(crate) num: usize,
     #[cfg(gpdma2d)]
     pub(crate) supports_2d: bool,
-    #[cfg(feature = "_dual-core")]
+    #[cfg(any(feature = "_dual-core", feature = "low-power"))]
     pub(crate) irq: pac::Interrupt,
-    #[cfg(feature = "low-power")]
-    pub(crate) stop_mode: crate::rcc::StopMode,
-}
-
-impl ChannelInfo {
-    fn wake_guard(&self) -> WakeGuard {
-        WakeGuard::new(
-            #[cfg(feature = "low-power")]
-            self.stop_mode,
-        )
-    }
 }
 
 /// DMA request priority
@@ -120,7 +96,7 @@ pub enum Priority {
 impl From<Priority> for vals::Prio {
     fn from(value: Priority) -> Self {
         match value {
-            Priority::Low => vals::Prio::LowWithLowhWeight,
+            Priority::Low => vals::Prio::LowWithLowWeight,
             Priority::Medium => vals::Prio::LowWithMidWeight,
             Priority::High => vals::Prio::LowWithHighWeight,
             Priority::VeryHigh => vals::Prio::High,
@@ -197,11 +173,23 @@ pub enum TriggerPolarity {
     FallingEdge,
 }
 
-impl From<TriggerPolarity> for vals::Trigpol {
+// On chips with both controllers, channels use LPDMA's types and linked-list items GPDMA's.
+#[cfg(gpdma)]
+impl From<TriggerPolarity> for pac::gpdma::vals::Trigpol {
     fn from(value: TriggerPolarity) -> Self {
         match value {
-            TriggerPolarity::RisingEdge => vals::Trigpol::RisingEdge,
-            TriggerPolarity::FallingEdge => vals::Trigpol::FallingEdge,
+            TriggerPolarity::RisingEdge => Self::RisingEdge,
+            TriggerPolarity::FallingEdge => Self::FallingEdge,
+        }
+    }
+}
+
+#[cfg(lpdma)]
+impl From<TriggerPolarity> for pac::lpdma::vals::Trigpol {
+    fn from(value: TriggerPolarity) -> Self {
+        match value {
+            TriggerPolarity::RisingEdge => Self::RisingEdge,
+            TriggerPolarity::FallingEdge => Self::FallingEdge,
         }
     }
 }
@@ -220,16 +208,32 @@ pub enum TriggerMode {
     Burst,
 }
 
-impl From<TriggerMode> for vals::Trigm {
+#[cfg(gpdma)]
+impl From<TriggerMode> for pac::gpdma::vals::Trigm {
     fn from(value: TriggerMode) -> Self {
         match value {
-            TriggerMode::Block => vals::Trigm::Block,
-            TriggerMode::TwoDBlock => vals::Trigm::from_bits(1),
-            TriggerMode::LinkedListItem => vals::Trigm::LinkedListItem,
-            TriggerMode::Burst => vals::Trigm::Burst,
+            TriggerMode::Block => Self::Block,
+            TriggerMode::TwoDBlock => Self::from_bits(1),
+            TriggerMode::LinkedListItem => Self::LinkedListItem,
+            TriggerMode::Burst => Self::Burst,
         }
     }
 }
+
+#[cfg(lpdma)]
+impl From<TriggerMode> for pac::lpdma::vals::Trigm {
+    fn from(value: TriggerMode) -> Self {
+        match value {
+            TriggerMode::Block => Self::Block,
+            TriggerMode::TwoDBlock => Self::from_bits(1),
+            TriggerMode::LinkedListItem => Self::LinkedListItem,
+            TriggerMode::Burst => Self::Burst,
+        }
+    }
+}
+
+// `T` is the DMA controller whose trigger table the signal indexes.
+trigger_trait!(Trigger, crate::PeripheralType);
 
 /// Optional hardware trigger input for a GPDMA channel.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
@@ -241,6 +245,22 @@ pub struct TriggerConfig {
     pub polarity: TriggerPolarity,
     /// Trigger gating mode.
     pub mode: TriggerMode,
+}
+
+impl TriggerConfig {
+    /// A trigger from a typed source in controller `T`'s table, e.g.
+    /// `TriggerConfig::new::<peripherals::GPDMA1>(triggers::EXTI6_TRG, polarity, mode)`.
+    pub fn new<T: crate::PeripheralType>(
+        source: impl Trigger<T>,
+        polarity: TriggerPolarity,
+        mode: TriggerMode,
+    ) -> Self {
+        Self {
+            signal: source.signal(),
+            polarity,
+            mode,
+        }
+    }
 }
 
 /// GPDMA burst length (beats per burst on a port).
@@ -389,8 +409,7 @@ impl From<Burst> for u8 {
 }
 
 /// GPDMA transfer options.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Copy, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct TransferOptions {
     /// Request priority level.
@@ -435,7 +454,10 @@ impl Default for TransferOptions {
             complete_transfer_ir: true,
             #[cfg(stm32n6)]
             secure: true,
+            #[cfg(gpdma)]
             packing: vals::Pam::Pack,
+            #[cfg(not(gpdma))]
+            packing: vals::Pam::ZeroExtendOrLeftTruncate,
 
             #[cfg(not(stm32c5))]
             burst_length: Burst::_1Beats,
@@ -501,6 +523,8 @@ pub(crate) struct LLiState {
     index: AtomicUsize,
     /// The total transfer count of all linked-list items in number of words.
     transfer_count: AtomicUsize,
+    /// Items completed since the transfer was configured, wrapping.
+    completed: AtomicUsize,
 }
 
 pub(crate) struct ChannelState {
@@ -518,6 +542,7 @@ impl ChannelState {
             count: AtomicUsize::new(0),
             index: AtomicUsize::new(0),
             transfer_count: AtomicUsize::new(0),
+            completed: AtomicUsize::new(0),
         },
     };
 }
@@ -527,6 +552,14 @@ pub(crate) unsafe fn init(cs: critical_section::CriticalSection, irq_priority: c
     #[cfg(gpdma)]
     foreach_interrupt! {
         ($peri:ident, gpdma, $block:ident, $signal_name:ident, $irq:ident) => {
+            crate::interrupt::typelevel::$irq::set_priority_with_cs(cs, irq_priority);
+            #[cfg(not(feature = "_dual-core"))]
+            crate::interrupt::typelevel::$irq::enable();
+        };
+        // Chips with both controllers (e.g. STM32U5): LPDMA channels must get
+        // their interrupt enabled too, or LPDMA transfers never notify the
+        // ring buffers waiting on them.
+        ($peri:ident, lpdma, $block:ident, $signal_name:ident, $irq:ident) => {
             crate::interrupt::typelevel::$irq::set_priority_with_cs(cs, irq_priority);
             #[cfg(not(feature = "_dual-core"))]
             crate::interrupt::typelevel::$irq::enable();
@@ -591,6 +624,7 @@ pub(crate) unsafe fn on_irq(channel: DmaChannel) {
         let complete = if lli_count > 0 {
             let next_lli_index = state.lli_state.index.load(Ordering::Acquire) + 1;
             let complete = next_lli_index >= lli_count;
+            state.lli_state.completed.fetch_add(1, Ordering::Release);
 
             state
                 .lli_state
@@ -615,6 +649,12 @@ impl<'d> Channel<'d> {
         super::info(self.channel)
     }
 
+    /// The channel's destination address register, for interrupt handlers.
+    pub(crate) fn destination_register(&self) -> *const u32 {
+        let info = self.info();
+        info.dma.ch(info.num).dar().as_ptr() as *const u32
+    }
+
     fn get_remaining_transfers(&self) -> u16 {
         let info = self.info();
         let ch = info.dma.ch(info.num);
@@ -630,18 +670,19 @@ impl<'d> Channel<'d> {
         &self,
         request: Request,
         dir: Dir,
-        peri_addr: *const u32,
-        mem_addr: *mut u32,
-        mem_len: usize,
-        incr_mem: bool,
-        data_size: WordSize,
+        src_addr: *const u32,
+        dst_addr: *mut u32,
+        src_inc: bool,
+        dst_inc: bool,
+        src_size: WordSize,
         dst_size: WordSize,
+        mem_len: usize,
         options: TransferOptions,
     ) {
         // BNDT is the number of source bytes. For a packing/unpacking transfer
         // the memory side dictates how much data the caller wants moved.
         let mem_size = match dir {
-            Dir::MemoryToPeripheral => data_size,
+            Dir::MemoryToPeripheral => src_size,
             Dir::PeripheralToMemory => dst_size,
             Dir::MemoryToMemory => panic!("memory-to-memory transfers not implemented for GPDMA"),
         };
@@ -682,15 +723,15 @@ impl<'d> Channel<'d> {
                 use crate::pac::gpdma::vals;
 
                 regs.ch(info.num).tr1().write(|w| {
-                    w.set_sdw(data_size.into());
+                    w.set_sdw(src_size.into());
                     w.set_ddw(dst_size.into());
-                    w.set_sinc(dir == Dir::MemoryToPeripheral && incr_mem);
-                    w.set_dinc(dir == Dir::PeripheralToMemory && incr_mem);
+                    w.set_sinc(src_inc);
+                    w.set_dinc(dst_inc);
                     // Pack/unpack through the channel FIFO when source and destination
                     // widths differ. The default (zero-extend / left-truncate) sends
                     // one source beat per destination beat, which silently corrupts
                     // mixed-width transfers.
-                    if data_size != dst_size {
+                    if src_size != dst_size {
                         w.set_pam(vals::Pam::from(options.packing.to_bits()));
                     }
                     w.set_dap(match dir {
@@ -718,27 +759,37 @@ impl<'d> Channel<'d> {
             #[cfg(lpdma)]
             DmaInfo::Lpdma(regs) => {
                 regs.ch(info.num).tr1().write(|w| {
-                    w.set_sdw(data_size.into());
+                    w.set_sdw(src_size.into());
                     w.set_ddw(dst_size.into());
-                    w.set_sinc(dir == Dir::MemoryToPeripheral && incr_mem);
-                    w.set_dinc(dir == Dir::PeripheralToMemory && incr_mem);
+                    w.set_sinc(src_inc);
+                    w.set_dinc(dst_inc);
                     // Pack/unpack through the channel FIFO when source and destination
                     // widths differ. The default (zero-extend / left-truncate) sends
                     // one source beat per destination beat, which silently corrupts
                     // mixed-width transfers.
-                    if data_size != dst_size {
-                        w.set_pam(options.packing);
+                    // The LPDMA cannot pack: only the extend/truncate bit exists.
+                    if src_size != dst_size {
+                        w.set_pam(pac::lpdma::vals::Pam::from_bits(options.packing.to_bits() & 1));
                     }
                 });
             }
         }
 
         ch.tr2().write(|w| {
-            w.set_dreq(match dir {
-                Dir::MemoryToPeripheral => vals::Dreq::DestinationPeripheral,
-                Dir::PeripheralToMemory => vals::Dreq::SourcePeripheral,
+            let dreq = match dir {
+                Dir::MemoryToPeripheral => true,
+                Dir::PeripheralToMemory => false,
                 Dir::MemoryToMemory => panic!("memory-to-memory transfers not implemented for GPDMA"),
-            });
+            };
+            #[cfg(gpdma)]
+            if info.dma.is_gpdma() {
+                w.set_dreq(if dreq {
+                    vals::Dreq::DestinationPeripheral
+                } else {
+                    vals::Dreq::SourcePeripheral
+                });
+            }
+            let _ = dreq;
             w.set_breq(options.request_mode.into());
             w.set_reqsel(request);
             w.set_tcem(options.transfer_complete_mode.into());
@@ -748,20 +799,14 @@ impl<'d> Channel<'d> {
                 w.set_trigm(trigger.mode.into());
             }
         });
-        ch.tr3().write(|_| {}); // no address offsets.
+        #[cfg(gpdma)]
+        if info.dma.is_gpdma() {
+            ch.tr3().write(|_| {}); // no address offsets.
+        }
         ch.br1().write(|w| w.set_bndt(bndt));
 
-        match dir {
-            Dir::MemoryToPeripheral => {
-                ch.sar().write_value(mem_addr as _);
-                ch.dar().write_value(peri_addr as _);
-            }
-            Dir::PeripheralToMemory => {
-                ch.sar().write_value(peri_addr as _);
-                ch.dar().write_value(mem_addr as _);
-            }
-            Dir::MemoryToMemory => panic!("memory-to-memory transfers not implemented for GPDMA"),
-        }
+        ch.sar().write_value(src_addr as _);
+        ch.dar().write_value(dst_addr as _);
 
         ch.cr().write(|w| {
             w.set_prio(options.priority.into());
@@ -832,17 +877,23 @@ impl<'d> Channel<'d> {
             w.set_ub1(true);
             w.set_usa(true);
             w.set_uda(true);
+            #[cfg(gpdma)]
             if is_2d {
                 w.set_ut3(true);
                 w.set_ub2(true);
             }
+            #[cfg(not(gpdma))]
+            let _ = is_2d;
             w.set_ull(true);
 
             // Lower two bits are ignored: 32 bit aligned.
             w.set_la(first_offset >> 2);
         });
 
-        ch.tr3().write(|_| {}); // no address offsets.
+        #[cfg(gpdma)]
+        if info.dma.is_gpdma() {
+            ch.tr3().write(|_| {}); // no address offsets.
+        }
 
         ch.cr().write(|w| {
             w.set_prio(options.priority.into());
@@ -856,6 +907,7 @@ impl<'d> Channel<'d> {
         let state = &STATE[self.channel as usize];
         state.lli_state.count.store(item_count, Ordering::Relaxed);
         state.lli_state.index.store(0, Ordering::Relaxed);
+        state.lli_state.completed.store(0, Ordering::Relaxed);
         state
             .lli_state
             .transfer_count
@@ -890,6 +942,33 @@ impl<'d> Channel<'d> {
         });
     }
 
+    fn clear_flags(&self) {
+        let info = self.info();
+        let ch = info.dma.ch(info.num);
+
+        ch.fcr().write(|w| {
+            w.set_dtef(true);
+            w.set_htf(true);
+            w.set_suspf(true);
+            w.set_tcf(true);
+            w.set_tof(true);
+            w.set_ulef(true);
+            w.set_usef(true);
+        });
+
+        #[cfg(feature = "low-power")]
+        {
+            use crate::interrupt::InterruptExt as _;
+            info.irq.unpend();
+        }
+    }
+
+    fn pause_and_wait(&self) {
+        self.request_pause();
+        while self.is_running() {}
+        self.clear_flags();
+    }
+
     /// Resets the channel. The configuration is not preserved.
     ///
     /// Additionally reset causes the channel to unsuspend (resume).
@@ -901,6 +980,7 @@ impl<'d> Channel<'d> {
         while self.is_running() {}
 
         ch.cr().modify(|w| w.set_reset(true));
+        self.clear_flags();
     }
 
     fn is_running(&self) -> bool {
@@ -951,16 +1031,17 @@ impl<'d> Channel<'d> {
             Dir::PeripheralToMemory,
             peri_addr as *const u32,
             buf as *mut MW as *mut u32,
-            mem_len,
+            false,
             true,
             PW::size(),
             MW::size(),
+            mem_len,
             options,
         );
         self.start();
 
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -980,16 +1061,17 @@ impl<'d> Channel<'d> {
             request,
             Dir::PeripheralToMemory,
             peri_addr as *const u32,
-            repeated as *const MW as *mut u32,
-            count,
+            repeated as *mut MW as *mut u32,
             false,
-            MW::size(),
+            false,
             PW::size(),
+            MW::size(),
+            count,
             options,
         );
         self.start();
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1019,18 +1101,19 @@ impl<'d> Channel<'d> {
         self.configure(
             request,
             Dir::MemoryToPeripheral,
-            peri_addr as *const u32,
-            buf as *const MW as *mut u32,
-            mem_len,
+            buf as *const MW as *const u32,
+            peri_addr as *mut u32,
             true,
+            false,
             MW::size(),
             PW::size(),
+            mem_len,
             options,
         );
         self.start();
 
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1049,18 +1132,19 @@ impl<'d> Channel<'d> {
         self.configure(
             request,
             Dir::MemoryToPeripheral,
-            peri_addr as *const u32,
-            repeated as *const MW as *mut u32,
-            count,
+            repeated as *const MW as *const u32,
+            peri_addr as *mut u32,
+            false,
             false,
             MW::size(),
             PW::size(),
+            count,
             options,
         );
         self.start();
 
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1094,7 +1178,7 @@ impl<'d> Channel<'d> {
         self.start();
 
         LinkedListTransfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1174,6 +1258,45 @@ impl<'a> LinkedListTransfer<'a> {
     /// it was requested to stop early with [`request_pause`](Self::request_pause).
     pub fn is_running(&mut self) -> bool {
         self.channel.is_running()
+    }
+
+    /// Whether a trigger was lost because the previous one was still being served (`TOF`).
+    pub fn trigger_overrun(&self) -> bool {
+        let info = self.channel.info();
+        info.dma.ch(info.num).sr().read().tof()
+    }
+
+    /// Clear the trigger overrun flag.
+    pub fn clear_trigger_overrun(&self) {
+        let info = self.channel.info();
+        info.dma.ch(info.num).fcr().write(|w| w.set_tof(true));
+    }
+
+    /// Items completed since the transfer started, wrapping.
+    ///
+    /// Counted on transfer-complete interrupts: needs [`TransferOptions::complete_transfer_ir`]
+    /// and one per item, as linear items with [`TransferCompleteMode::EachBlock`] raise.
+    pub fn completed_items(&self) -> usize {
+        STATE[self.channel.channel as usize]
+            .lli_state
+            .completed
+            .load(Ordering::Acquire)
+    }
+
+    /// Wait until [`completed_items`](Self::completed_items) differs from `seen` or the transfer
+    /// stops. Returns the count.
+    pub async fn wait_completed_items(&mut self, seen: usize) -> usize {
+        core::future::poll_fn(|cx| {
+            // Register before reading, so a completion in between still wakes.
+            STATE[self.channel.channel as usize].waker.register(cx.waker());
+            let completed = self.completed_items();
+            if completed != seen || !self.is_running() {
+                Poll::Ready(completed)
+            } else {
+                Poll::Pending
+            }
+        })
+        .await
     }
 
     /// Gets the total remaining transfers for the channel

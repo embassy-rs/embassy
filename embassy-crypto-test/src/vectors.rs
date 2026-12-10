@@ -99,6 +99,33 @@ pub struct ChaCha {
     pub ct: &'static [u8],
 }
 
+/// A ChaCha20 "DJB" (original layout) case: 64-bit nonce and 64-bit block
+/// counter. `ct` is the encryption of the first `pt_len` bytes of [`MESSAGE`]
+/// with the keystream starting at block `counter`.
+pub struct ChaChaDjb {
+    pub key: &'static [u8],
+    pub nonce: &'static [u8],
+    pub counter: u64,
+    pub pt_len: usize,
+    pub ct: &'static [u8],
+}
+
+/// An OpenSSH `chacha20-poly1305@openssh.com` packet case. `key` is 64 bytes
+/// (main key, then header key); `nonce` is 8 bytes, to be XORed with `seq` as
+/// the protocol prescribes. `msg` is the plaintext packet (4-byte length
+/// followed by the payload); `ct` is the on-the-wire packet (encrypted length,
+/// encrypted payload); `tag` is the Poly1305 tag over the whole ciphertext.
+pub struct OpenSsh {
+    pub tc_id: u32,
+    pub key: &'static [u8],
+    pub nonce: &'static [u8],
+    pub seq: u32,
+    pub msg: &'static [u8],
+    pub ct: &'static [u8],
+    pub tag: &'static [u8],
+    pub result: Expected,
+}
+
 /// An RSA key and one raw (unpadded) operation under it. Every integer is
 /// big-endian; `n`, `d`, `m` and `c` have the size of the modulus, the CRT
 /// values half of it, `e` is as short as it gets.
@@ -206,6 +233,42 @@ pub struct Sign {
     pub public: &'static [u8],
     pub msg_len: usize,
     pub sig: &'static [u8],
+}
+
+/// An ML-KEM key generation case: `seed` is `d ‖ z`, `dk` the expanded
+/// decapsulation key and `ek` the encapsulation key of the pair.
+pub struct KemKeyGen {
+    pub tc_id: u32,
+    pub seed: &'static [u8],
+    pub ek: &'static [u8],
+    pub dk: &'static [u8],
+    pub result: Expected,
+}
+
+/// An ML-KEM encapsulation case: encapsulating `m` to `ek` produces `c` and
+/// `k`, unless `ek` is malformed, in which case it must be rejected.
+pub struct KemEncaps {
+    pub tc_id: u32,
+    pub m: &'static [u8],
+    pub ek: &'static [u8],
+    pub c: &'static [u8],
+    pub k: &'static [u8],
+    pub result: Expected,
+}
+
+/// An ML-KEM decapsulation case. Exactly one of `seed` (the key generated
+/// from `d ‖ z`) and `dk` (the expanded decapsulation key) is set.
+/// Decapsulating `c` gives `k`, unless the key or the ciphertext is malformed,
+/// in which case it must be rejected. `ek` is the encapsulation key of the
+/// pair, for the cases that carry it.
+pub struct KemDecaps {
+    pub tc_id: u32,
+    pub seed: &'static [u8],
+    pub dk: &'static [u8],
+    pub ek: &'static [u8],
+    pub c: &'static [u8],
+    pub k: &'static [u8],
+    pub result: Expected,
 }
 
 include!(concat!(env!("OUT_DIR"), "/vectors.rs"));

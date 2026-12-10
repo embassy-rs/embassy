@@ -5,6 +5,10 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[profile.release]
+debug = 2
+opt-level = "s"
+
 [package.metadata.embassy]
 build = [
   { target = "thumbv7em-none-eabihf", artifact-dir = "out/examples/ambiq/sparkfun-artemis" }
@@ -16,6 +20,6 @@ cortex-m-rt = "0.7.3"
 panic-halt = "1.0.0"
 
 embassy-executor = { version = "0.10.0", path = "../../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
-embassy-time = { version = "0.5.1", path = "../../../embassy-time" }
+embassy-time = { version = "0.5.2", path = "../../../embassy-time" }
 embassy-ambiq = { path = "../../../embassy-ambiq", default-features = false, features = ["apollo3", "time-driver-stimer-xtal-32768", "svl-vtor"] }
 embedded-hal-async = "1.0.0"

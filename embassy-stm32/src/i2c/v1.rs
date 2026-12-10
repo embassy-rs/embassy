@@ -5,17 +5,18 @@
 //! All other devices (as of 2023-12-28) use [`v2`](super::v2) instead.
 
 use core::future::poll_fn;
+use core::mem::DropGuard;
 use core::task::Poll;
 
 use embassy_embedded_hal::SetConfig;
 use embassy_futures::select::{Either, select};
-use embassy_hal_internal::drop::OnDrop;
 use embedded_hal_1::i2c::Operation;
 use mode::Master;
 
 use super::*;
 use crate::mode::Mode as PeriMode;
 use crate::pac::i2c;
+use crate::rcc::{PowerMode, WakeGuard};
 
 // /!\                      /!\
 // /!\ Implementation note! /!\
@@ -512,7 +513,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
         // Sentinel to disable transfer when an error occurs or future is canceled.
         // TODO: Generate STOP condition on cancel?
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             self.info.regs.cr2().modify(|w| {
                 w.set_dmaen(false);
                 w.set_iterren(false);
@@ -703,7 +704,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
     /// Write.
     pub async fn write(&mut self, address: impl Into<Address>, write_buffer: &[u8]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         self.write_frame(address.into(), write_buffer, FrameOptions::FirstAndLastFrame)
             .await?;
 
@@ -712,7 +713,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
     /// Read.
     pub async fn read(&mut self, address: impl Into<Address>, read_buffer: &mut [u8]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         self.read_frame(address.into(), read_buffer, FrameOptions::FirstAndLastFrame)
             .await?;
 
@@ -743,7 +744,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
         // Sentinel to disable transfer when an error occurs or future is canceled.
         // TODO: Generate STOP condition on cancel?
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             self.info.regs.cr2().modify(|w| {
                 w.set_dmaen(false);
                 w.set_iterren(false);
@@ -975,7 +976,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         write_buffer: &[u8],
         read_buffer: &mut [u8],
     ) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if read_buffer.is_empty() {
             return Err(Error::Overrun);
         }
@@ -996,7 +997,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         address: impl Into<Address>,
         operations: &mut [Operation<'_>],
     ) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let address: Address = address.into();
         for (op, frame) in operation_frames(operations)? {
             match op {
@@ -1031,8 +1032,8 @@ enum Duty {
 impl Duty {
     fn duty(&self) -> i2c::vals::Duty {
         match self {
-            Duty::Duty2_1 => i2c::vals::Duty::Duty21,
-            Duty::Duty16_9 => i2c::vals::Duty::Duty169,
+            Duty::Duty2_1 => i2c::vals::Duty::Duty2_1,
+            Duty::Duty16_9 => i2c::vals::Duty::Duty16_9,
         }
     }
 }
@@ -1075,13 +1076,13 @@ enum SlaveTermination {
 
 impl<'d, M: PeriMode> I2c<'d, M, Master> {
     /// Configure the I2C driver for slave operations, allowing for the driver to be used as a slave and a master (multimaster)
-    pub fn into_slave_multimaster(mut self, slave_addr_config: SlaveAddrConfig) -> I2c<'d, M, MultiMaster> {
+    pub fn into_slave_multimaster(self, slave_addr_config: SlaveAddrConfig) -> I2c<'d, M, MultiMaster> {
         let mut slave = I2c {
             info: self.info,
             state: self.state,
             kernel_clock: self.kernel_clock,
-            tx_dma: self.tx_dma.take(), // Use take() to move ownership
-            rx_dma: self.rx_dma.take(), // Use take() to move ownership
+            tx_dma: self.tx_dma,
+            rx_dma: self.rx_dma,
             #[cfg(feature = "time")]
             timeout: self.timeout,
             _marker: PhantomData,
@@ -1164,7 +1165,7 @@ impl<'d, M: PeriMode, IM: MasterMode> I2c<'d, M, IM> {
     fn configure_secondary_address(&mut self, addr: u8) {
         self.info.regs.oar2().write(|reg| {
             reg.set_add2(addr);
-            reg.set_endual(i2c::vals::Endual::Dual);
+            reg.set_endual(true);
         });
     }
 
@@ -1180,7 +1181,7 @@ impl<'d, M: PeriMode, IM: MasterMode> I2c<'d, M, IM> {
     /// Disable secondary address when not needed
     fn disable_secondary_address(&mut self) {
         self.info.regs.oar2().write(|reg| {
-            reg.set_endual(i2c::vals::Endual::Single);
+            reg.set_endual(false);
         });
     }
 }
@@ -1505,7 +1506,7 @@ impl<'d, M: PeriMode> I2c<'d, M, MultiMaster> {
         } else if sr2.dualf() {
             // OA2 (secondary address) was matched
             let oar2 = info.regs.oar2().read();
-            if oar2.endual() != i2c::vals::Endual::Dual {
+            if !oar2.endual() {
                 return Err(Error::Bus); // Hardware inconsistency
             }
             Ok(Address::SevenBit(oar2.add2()))
@@ -1636,14 +1637,14 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     /// (Read/Write) and the matched address. This method will suspend until
     /// an address match occurs.
     pub async fn listen(&mut self) -> Result<SlaveCommand, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         trace!("I2C slave: starting async listen for address match");
         let state = self.state;
         let info = self.info;
 
         Self::enable_interrupts(info);
 
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             Self::disable_dma_and_interrupts(info);
         });
 
@@ -1701,7 +1702,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     ///
     /// Returns the number of bytes stored in the buffer (not total received).
     pub async fn respond_to_write(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         trace!("I2C slave: starting respond_to_write, buffer_len={}", buffer.len());
 
         if buffer.is_empty() {
@@ -1714,7 +1715,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
 
         self.setup_slave_dma_base();
 
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             Self::disable_dma_and_interrupts(info);
         });
 
@@ -1735,7 +1736,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     ///
     /// Returns the total number of bytes transmitted (data + padding).
     pub async fn respond_to_read(&mut self, data: &[u8]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         trace!("I2C slave: starting respond_to_read, data_len={}", data.len());
 
         if data.is_empty() {
@@ -1748,7 +1749,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
 
         self.setup_slave_dma_base();
 
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             Self::disable_dma_and_interrupts(info);
         });
 
@@ -2122,7 +2123,7 @@ impl Timings {
             (freq * 300) / 1000 + 1
         };
 
-        let mut ccr;
+        let ccr;
         let duty;
         let mode;
 
@@ -2130,23 +2131,23 @@ impl Timings {
         if frequency <= 100_000 {
             duty = Duty::Duty2_1;
             mode = Mode::Standard;
-            ccr = {
-                let ccr = clock / (frequency * 2);
-                if ccr < 4 { 4 } else { ccr }
-            };
+            // Round up like the ST HAL so SCL never runs faster than requested.
+            ccr = clock.div_ceil(frequency * 2).max(4);
         } else {
             const DUTYCYCLE: u8 = 0;
             mode = Mode::Fast;
             if DUTYCYCLE == 0 {
                 duty = Duty::Duty2_1;
-                ccr = clock / (frequency * 3);
-                ccr = if ccr < 1 { 1 } else { ccr };
+                ccr = clock.div_ceil(frequency * 3).max(1);
             } else {
                 duty = Duty::Duty16_9;
-                ccr = clock / (frequency * 25);
-                ccr = if ccr < 1 { 1 } else { ccr };
+                ccr = clock.div_ceil(frequency * 25).max(1);
             }
         }
+
+        // CCR is a 12-bit field. Larger values would be truncated to a much higher SCL frequency,
+        // so use the slowest frequency the field can hold instead.
+        let ccr = ccr.min(0xFFF);
 
         Self {
             freq: freq as u8,
@@ -2176,5 +2177,37 @@ impl<'d, M: PeriMode> SetConfig for I2c<'d, M, Master> {
         });
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scl_hz(clock: u32, frequency: u32) -> u32 {
+        let t = Timings::new(Hertz(clock), Hertz(frequency));
+        let ccr = t.ccr as u32;
+        if frequency <= 100_000 {
+            clock / (2 * ccr)
+        } else {
+            clock / (3 * ccr)
+        }
+    }
+
+    #[test]
+    fn scl_is_not_faster_than_requested() {
+        for mhz in 2..=50 {
+            let clock = mhz * 1_000_000;
+            for frequency in [10_000, 50_000, 100_000, 200_000, 400_000] {
+                assert!(scl_hz(clock, frequency) <= frequency, "{} Hz at {} MHz", frequency, mhz);
+            }
+        }
+        assert_eq!(Timings::new(Hertz(16_000_000), Hertz(400_000)).ccr, 14);
+        assert_eq!(Timings::new(Hertz(42_000_000), Hertz(400_000)).ccr, 35);
+    }
+
+    #[test]
+    fn ccr_stays_within_12_bits() {
+        assert_eq!(Timings::new(Hertz(50_000_000), Hertz(1_000)).ccr, 0xFFF);
     }
 }

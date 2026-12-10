@@ -9,7 +9,7 @@ use super::word::{Word, WordSize};
 use super::{Channel, Dir, Increment, Request, STATE, info};
 use crate::_generated::DmaChannel;
 use crate::interrupt::typelevel::Interrupt;
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::{interrupt, pac};
 
 mod ringbuffered;
@@ -106,21 +106,10 @@ pub(crate) unsafe fn on_irq(channel: DmaChannel) {
 pub(crate) struct ChannelInfo {
     pub(crate) dma: DmaInfo,
     pub(crate) num: usize,
-    #[cfg(feature = "_dual-core")]
+    #[cfg(any(feature = "_dual-core", feature = "low-power"))]
     pub(crate) irq: pac::Interrupt,
     #[cfg(dmamux)]
     pub(crate) dmamux: Option<super::DmamuxInfo>,
-    #[cfg(feature = "low-power")]
-    pub(crate) stop_mode: crate::rcc::StopMode,
-}
-
-impl ChannelInfo {
-    fn wake_guard(&self) -> WakeGuard {
-        WakeGuard::new(
-            #[cfg(feature = "low-power")]
-            self.stop_mode,
-        )
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -404,7 +393,7 @@ mod mdma_only {
                 Burst::Incr32 => vals::Burst::Incr32,
                 Burst::Incr64 => vals::Burst::Incr64,
                 Burst::Incr128 => vals::Burst::Incr128,
-                Burst::Incr256 => vals::Burst::Incr256,
+                Burst::Incr256 => panic!("MDMA bursts are at most 128 beats"),
             }
         }
     }
@@ -575,16 +564,16 @@ impl<'d> Channel<'d> {
                 ch.fcr().write(|w| {
                     if let Some(fth) = options.fifo_threshold {
                         // FIFO mode
-                        w.set_dmdis(pac::dma::vals::Dmdis::Disabled);
+                        w.set_dmdis(true);
                         w.set_fth(fth.into());
                     } else if mem_size != peri_size {
                         // force FIFO mode if msize != psize
                         // packing/unpacking doesn't work in direct mode.
-                        w.set_dmdis(pac::dma::vals::Dmdis::Disabled);
+                        w.set_dmdis(true);
                         w.set_fth(FifoThreshold::Half.into());
                     } else {
                         // Direct mode
-                        w.set_dmdis(pac::dma::vals::Dmdis::Enabled);
+                        w.set_dmdis(false);
                     }
                 });
                 ch.cr().write(|w| {
@@ -645,7 +634,7 @@ impl<'d> Channel<'d> {
 
                 ch.par().write_value(peri_addr as u32);
                 ch.mar().write_value(mem_addr as u32);
-                ch.ndtr().write(|w| w.set_ndt(mem_len as u16));
+                ch.ndtr().write(|w| w.set_ndt(mem_len as _));
                 ch.cr().write(|w| {
                     w.set_psize(peri_size.into());
                     w.set_msize(mem_size.into());
@@ -964,6 +953,21 @@ impl<'d> Channel<'d> {
         while self.is_running() {}
     }
 
+    fn clear_flags_and_unpend(&self) {
+        self.clear_irqs();
+        #[cfg(feature = "low-power")]
+        {
+            use crate::interrupt::InterruptExt as _;
+            self.info().irq.unpend();
+        }
+    }
+
+    fn pause_and_wait(&self) {
+        self.request_pause();
+        while self.is_running() {}
+        self.clear_flags_and_unpend();
+    }
+
     fn is_running(&self) -> bool {
         let info = self.info();
         match self.info().dma {
@@ -1072,7 +1076,7 @@ impl<'d> Channel<'d> {
         );
         self.start();
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1111,7 +1115,7 @@ impl<'d> Channel<'d> {
         );
         self.start();
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1140,7 +1144,7 @@ impl<'d> Channel<'d> {
         );
         self.start();
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1179,7 +1183,7 @@ impl<'d> Channel<'d> {
         );
         self.start();
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1208,7 +1212,7 @@ impl<'d> Channel<'d> {
         );
         self.start();
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1273,7 +1277,7 @@ impl<'d> Channel<'d> {
         );
         self.start();
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1341,6 +1345,7 @@ impl<'a> Drop for Transfer<'a> {
     fn drop(&mut self) {
         self.request_reset();
         while self.is_running() {}
+        self.channel.clear_flags_and_unpend();
 
         // "Subsequent reads and writes cannot be moved ahead of preceding reads."
         fence(Ordering::SeqCst);

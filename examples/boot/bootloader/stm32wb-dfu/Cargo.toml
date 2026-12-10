@@ -16,11 +16,11 @@ embassy-crypto-stub = { path = "../../../../embassy-crypto-stub", features = ["e
 
 embassy-stm32 = { path = "../../../../embassy-stm32", features = [] }
 embassy-boot-stm32 = { path = "../../../../embassy-boot-stm32" }
-cortex-m = { version = "0.7.6", features = ["inline-asm", "critical-section-single-core"] }
-embassy-sync = { version = "0.8.0", path = "../../../../embassy-sync" }
+cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
+embassy-sync = { version = "0.9.0", path = "../../../../embassy-sync" }
 cortex-m-rt = { version = "0.7" }
 embassy-usb-dfu = { version = "0.3.0", path = "../../../../embassy-usb-dfu", features = ["dfu"] }
-embassy-usb = { version = "0.6.0", path = "../../../../embassy-usb", default-features = false }
+embassy-usb = { version = "0.7.0", path = "../../../../embassy-usb", default-features = false, features = ["device"] }
 embassy-futures = { version = "0.1.2", path = "../../../../embassy-futures" }
 
 [features]
@@ -46,28 +46,10 @@ opt-level = 'z'
 overflow-checks = true
 
 [profile.release]
-codegen-units = 1
 debug = 2
-debug-assertions = false
-incremental = false
-lto = 'fat'
-opt-level = 'z'
-overflow-checks = false
-
-# do not optimize proc-macro crates = faster builds from scratch
-[profile.dev.build-override]
-codegen-units = 8
-debug = false
-debug-assertions = false
-opt-level = 0
-overflow-checks = false
-
-[profile.release.build-override]
-codegen-units = 8
-debug = false
-debug-assertions = false
-opt-level = 0
-overflow-checks = false
+opt-level = "s"
+lto = "fat"
+codegen-units = 1
 
 [package.metadata.embassy]
 build = [

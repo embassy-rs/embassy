@@ -15,16 +15,15 @@ use core::marker::PhantomData;
 use core::task::Poll;
 
 use embassy_hal_internal::{Peri, PeripheralType};
-use embassy_sync::waitqueue::AtomicWaker;
 
 #[cfg(not(aes_v1))]
 use super::common::CipherAuthenticated;
 use super::common::{self, Cipher, CipherSized, Context, Direction, Error, IVSized, SealedInstance};
 use crate::interrupt::typelevel::Interrupt;
-use crate::{interrupt, pac, peripherals, rcc};
-
-// A single AES instance exists per chip, so one waker suffices.
-static AES_WAKER: AtomicWaker = AtomicWaker::new();
+#[cfg(not(aes_v1))]
+use crate::pac::aes::vals::Gcmph;
+use crate::rcc::{PowerMode, WakeGuard};
+use crate::{interrupt, peripherals, rcc};
 
 /// Await the computation-complete flag (CCF), driven by the AES interrupt.
 ///
@@ -33,13 +32,14 @@ static AES_WAKER: AtomicWaker = AtomicWaker::new();
 /// still reads `DOUTR` and clears `CCF` itself. `CCFIE` is also masked on the
 /// already-complete fast path to avoid a spurious interrupt before the flag is
 /// cleared.
-async fn wait_ccf(p: pac::aes::Aes) {
+async fn wait_ccf<T: SealedInstance>() {
+    let p = T::regs();
     poll_fn(|cx| {
         if p.sr().read().ccf() {
             p.cr().modify(|w| w.set_ccfie(false));
             return Poll::Ready(());
         }
-        AES_WAKER.register(cx.waker());
+        T::waker().register(cx.waker());
         p.cr().modify(|w| w.set_ccfie(true));
         // Re-check after arming to close the register/enable race.
         if p.sr().read().ccf() {
@@ -57,6 +57,12 @@ pub struct Aes<'d, T: Instance> {
     _peripheral: Peri<'d, T>,
 }
 
+impl<'d, T: Instance> Drop for Aes<'d, T> {
+    fn drop(&mut self) {
+        rcc::disable_no_refcount::<T>();
+    }
+}
+
 impl<'d, T: Instance> Aes<'d, T> {
     /// Instantiates, resets, and enables the AES peripheral.
     ///
@@ -64,7 +70,7 @@ impl<'d, T: Instance> Aes<'d, T> {
     /// `aes_v2` parts the engine has no dedicated interrupt, so the driver
     /// polls the completion flag.
     pub fn new_blocking(peripheral: Peri<'d, T>) -> Self {
-        rcc::enable_and_reset::<T>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
         Self {
             _peripheral: peripheral,
         }
@@ -173,12 +179,15 @@ impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Aes<'d, T>
     type InternalState = Peri<'d, T>;
 
     fn resume(state: Self::InternalState) -> Self {
-        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
+        // Re-enable the clock without resetting and without taking a Stop blocker:
+        // the operation context holds its own guard while work is in flight.
+        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
 
         Self { _peripheral: state }
     }
 
     fn suspend(self) -> Self::InternalState {
+        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
         unsafe { self._peripheral.clone_unchecked() }
     }
 }
@@ -198,7 +207,7 @@ impl<T: InterruptableInstance> interrupt::typelevel::Handler<T::Interrupt> for I
             // Mask our own source without clearing CCF: the awaiting task reads
             // DOUTR` and clears CCF itself. This prevents an interrupt storm.
             p.cr().modify(|w| w.set_ccfie(false));
-            AES_WAKER.wake();
+            T::waker().wake();
         }
     }
 }
@@ -215,7 +224,7 @@ impl<'d, T: InterruptableInstance> Aes<'d, T> {
         peripheral: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
-        rcc::enable_and_reset::<T>();
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
         T::Interrupt::unpend();
         unsafe { T::Interrupt::enable() };
         Self {
@@ -231,17 +240,18 @@ impl<'d, T: InterruptableInstance> Aes<'d, T> {
     where
         C: Cipher<'c> + CipherSized + IVSized,
     {
+        let wake_guard = WakeGuard::new(PowerMode::Sleep);
         let p = T::regs();
         let is_gcm_ccm = common::setup(p, cipher, dir);
 
         p.cr().modify(|w| w.set_en(true));
         #[cfg(not(aes_v1))]
         if is_gcm_ccm {
-            wait_ccf(p).await;
+            wait_ccf::<T>().await;
             common::clear_ccf(p);
         }
 
-        common::make_context(p, cipher, dir, is_gcm_ccm)
+        common::make_context(p, cipher, dir, is_gcm_ccm, wake_guard)
     }
 
     /// Processes authenticated additional data (AAD) for GCM/CCM modes.
@@ -263,7 +273,7 @@ impl<'d, T: InterruptableInstance> Aes<'d, T> {
             return Ok(());
         }
 
-        p.cr().modify(|w| w.set_gcmph(pac::aes::vals::Gcmph::from_bits(1)));
+        p.cr().modify(|w| w.set_gcmph(Gcmph::from_bits(1)));
         p.cr().modify(|w| w.set_en(true));
 
         let mut aad_remaining = aad.len();
@@ -279,7 +289,7 @@ impl<'d, T: InterruptableInstance> Aes<'d, T> {
 
             if ctx.aad_buffer_len == 16 {
                 common::write_block(p, &ctx.aad_buffer)?;
-                wait_ccf(p).await;
+                wait_ccf::<T>().await;
                 common::clear_ccf(p);
                 ctx.header_len += 16;
                 ctx.aad_buffer_len = 0;
@@ -288,7 +298,7 @@ impl<'d, T: InterruptableInstance> Aes<'d, T> {
 
         while aad_remaining >= 16 {
             common::write_block(p, &aad[aad_index..aad_index + 16])?;
-            wait_ccf(p).await;
+            wait_ccf::<T>().await;
             common::clear_ccf(p);
             ctx.header_len += 16;
             aad_index += 16;
@@ -306,7 +316,7 @@ impl<'d, T: InterruptableInstance> Aes<'d, T> {
                     ctx.aad_buffer[i] = 0;
                 }
                 common::write_block(p, &ctx.aad_buffer)?;
-                wait_ccf(p).await;
+                wait_ccf::<T>().await;
                 common::clear_ccf(p);
                 ctx.header_len += ctx.aad_buffer_len as u64;
                 ctx.aad_buffer_len = 0;
@@ -394,7 +404,7 @@ impl<'d, T: InterruptableInstance> Aes<'d, T> {
         if ctx.is_gcm_ccm {
             common::begin_final(p, &ctx);
 
-            wait_ccf(p).await;
+            wait_ccf::<T>().await;
 
             let mut tag = [0u8; 16];
             common::read_out_block(p, &mut tag);
@@ -413,7 +423,7 @@ impl<'d, T: InterruptableInstance> Aes<'d, T> {
     async fn read_block_async(&mut self, block: &mut [u8]) -> Result<(), Error> {
         let p = T::regs();
 
-        wait_ccf(p).await;
+        wait_ccf::<T>().await;
 
         if p.sr().read().rderr() {
             common::clear_flags(p);

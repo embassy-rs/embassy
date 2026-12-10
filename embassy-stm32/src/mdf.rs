@@ -6,7 +6,7 @@ use embassy_hal_internal::PeripheralType;
 
 use crate::dflt::{Acqmod, Bssel, Cckdir, Cicmod, Ckgmod, Datsrc, Rxfifo};
 pub use crate::dflt::{ClockConfig, FilterConfig, SitfConfig, sample_from_dma_word, samples_from_dma_words};
-use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, TransferOptions};
+use crate::dma::{Channel, ReadableRingBuffer, RingBufferError, RingBufferTableSlot, TransferOptions};
 use crate::gpio::{AfType, OutputType, Pull, Speed};
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac::mdf::Mdf as Regs;
@@ -117,8 +117,7 @@ pub struct Mdf<'d, T: Instance, F: Filter> {
 }
 
 /// Combined configuration for PDM capture on a filter/SITF pair.
-#[derive(Clone, Copy, Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Clone, Copy)]
 pub struct Config {
     /// Clock generator settings.
     pub clock: ClockConfig,
@@ -176,13 +175,14 @@ impl<'d, T: Instance, F: Filter> Mdf<'d, T, F> {
         + interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>>
         + 'd,
         dma_buf: &'d mut [u32],
+        slot: &'d mut RingBufferTableSlot,
     ) -> Self
     where
         D: RxDma<T, F>,
         F: FilterInterrupt,
     {
-        set_as_af!(cck, AfType::output(OutputType::PushPull, Speed::VeryHigh));
-        set_as_af!(sdi, AfType::input(Pull::None));
+        set_as_af!(cck, AfType::output(OutputType::PushPull, Speed::VeryHigh)).persist();
+        set_as_af!(sdi, AfType::input(Pull::None)).persist();
 
         rcc::enable_and_reset::<T>();
         F::Interrupt::unpend();
@@ -199,6 +199,7 @@ impl<'d, T: Instance, F: Filter> Mdf<'d, T, F> {
                 request,
                 regs.dfltdr(index).as_ptr() as *mut u32,
                 dma_buf,
+                slot,
                 Self::dma_opts(),
             )
         };
@@ -245,13 +246,7 @@ impl<'d, T: Instance, F: Filter> Mdf<'d, T, F> {
         regs.dfltcicr(index).modify(|w| {
             w.set_datsrc(v::Datsrc::from_bits(Datsrc::Bsmx.to_bits()));
             w.set_cicmod(v::Cicmod::from_bits(Cicmod::Sinc5.to_bits()));
-            #[cfg(not(mdf_n6))]
             w.set_mcicd(config.filter.cic_decimation);
-            #[cfg(mdf_n6)]
-            {
-                w.set_mcicd(config.filter.cic_decimation as u8);
-                w.set_mcicd8(config.filter.cic_decimation > 0xFF);
-            }
             w.set_scale(config.filter.scale);
         });
         regs.dfltrsfr(index).modify(|w| {

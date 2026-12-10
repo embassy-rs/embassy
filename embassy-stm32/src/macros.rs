@@ -241,34 +241,35 @@ macro_rules! new_dma {
 }
 
 macro_rules! new_pin {
-    ($name:ident, $af_type:expr) => {{
-        let pin = $name;
-        #[cfg(afio)]
-        pin.afio_remap();
-        pin.set_as_af(
-            #[cfg(not(afio))]
-            pin.af_num(),
-            $af_type,
-        );
-        Some(crate::gpio::Flex::new(pin))
-    }};
+    ($name:ident, $af_type:expr) => {
+        Some(set_as_af!($name, $af_type))
+    };
 }
 
-/// Macro to configure a pin for alternate function use.
+/// Macro to configure a pin for alternate function use, returning it as a [`Flex`](crate::gpio::Flex).
 /// For AFIO chips (STM32F1), it calls afio_remap().
 /// For non-AFIO chips, it calls set_as_af() with the pin's af_num().
+///
+/// The optional third argument is called with the `&mut Flex` before the AF is configured.
 macro_rules! set_as_af {
     ($pin:expr, $af_type:expr) => {
-        #[cfg(afio)]
-        {
-            $pin.set_as_af($af_type);
-            $pin.afio_remap();
-        }
-        #[cfg(not(afio))]
-        {
-            $pin.set_as_af($pin.af_num(), $af_type);
-        }
+        set_as_af!($pin, $af_type, |_| {})
     };
+    ($pin:expr, $af_type:expr, $before:expr) => {{
+        let pin = $pin;
+        #[cfg(afio)]
+        pin.afio_remap();
+        #[cfg(not(afio))]
+        let af_num = pin.af_num();
+        let mut pin = crate::gpio::Flex::new(pin);
+        ($before)(&mut pin);
+        pin.set_as_af(
+            #[cfg(not(afio))]
+            af_num,
+            $af_type,
+        );
+        pin
+    }};
 }
 
 #[cfg(afio)]
@@ -311,47 +312,5 @@ macro_rules! if_afio {
     };
     (impl $trait:ident<$a:ty, $b:ty, $c:ty, A>) => {
         impl $trait<$a, $b, $c>
-    };
-}
-
-/// Defines a `u8`-backed enum with `from_bits`/`to_bits`/`From` conversions.
-///
-/// Used to shim PAC `vals` enums on chips whose generated PAC blocks omit
-/// the `vals` module entirely (e.g. N6 lptim/sai).
-#[cfg(any(sai_n6, lptim_n6))]
-macro_rules! u8_enum {
-    ($name:ident { $($variant:ident = $val:expr),* $(,)? }) => {
-        #[repr(u8)]
-        #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-        pub enum $name {
-            $($variant = $val,)*
-        }
-
-        impl $name {
-            #[inline(always)]
-            pub const fn from_bits(val: u8) -> Self {
-                unsafe { core::mem::transmute(val) }
-            }
-
-            #[inline(always)]
-            pub const fn to_bits(self) -> u8 {
-                self as u8
-            }
-        }
-
-        impl From<u8> for $name {
-            #[inline(always)]
-            fn from(val: u8) -> Self {
-                Self::from_bits(val)
-            }
-        }
-
-        impl From<$name> for u8 {
-            #[inline(always)]
-            fn from(val: $name) -> u8 {
-                val.to_bits()
-            }
-        }
     };
 }

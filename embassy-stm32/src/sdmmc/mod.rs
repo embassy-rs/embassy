@@ -4,13 +4,13 @@
 use core::default::Default;
 use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::slice;
 use core::sync::atomic::{Ordering, compiler_fence, fence};
 use core::task::Poll;
 
 use ::sdio::{MmcBus, MmcError};
 use aligned::{A4, Aligned};
-use embassy_hal_internal::drop::OnDrop;
 use embassy_hal_internal::{Peri, PeripheralType};
 use embassy_sync::waitqueue::AtomicWaker;
 
@@ -25,7 +25,7 @@ use crate::gpio::Output;
 use crate::gpio::Pull;
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::interrupt::typelevel::Interrupt;
-use crate::pac::sdmmc::Sdmmc as RegBlock;
+use crate::pac::sdmmc::{Sdmmc as RegBlock, vals};
 use crate::rcc::{self, RccInfo, RccPeripheral, SealedRccPeripheral};
 use crate::time::Hertz;
 #[cfg(sdmmc_uhs)]
@@ -152,21 +152,16 @@ pub enum Error {
 }
 
 #[repr(u8)]
-enum PowerCtrl {
-    Off = 0b00,
-    On = 0b11,
-}
-
 enum DatapathMode {
     Block(BlockSize),
     Byte,
 }
 
-const fn sdio_waitresp_val(rlen: ::sdio::ResponseLen) -> u8 {
+const fn sdio_waitresp_val(rlen: ::sdio::ResponseLen) -> vals::Waitresp {
     match rlen {
-        ::sdio::ResponseLen::Zero => 0,
-        ::sdio::ResponseLen::R48 => 1,
-        ::sdio::ResponseLen::R136 => 3,
+        ::sdio::ResponseLen::Zero => vals::Waitresp::NoResponse,
+        ::sdio::ResponseLen::R48 => vals::Waitresp::ShortResponse,
+        ::sdio::ResponseLen::R136 => vals::Waitresp::LongResponse,
     }
 }
 
@@ -189,7 +184,8 @@ fn clk_div(ker_ck: Hertz, sdmmc_ck: Hertz) -> Result<(bool, u8, Hertz), Error> {
 
     let clk_div = match ker_ck.0.div_ceil(sdmmc_ck.0) {
         0 | 1 => Ok(0),
-        x @ 2..=258 => Ok((x - 2) as u8),
+        // CLKDIV is 8 bits, so the largest divisor is 255 + 2
+        x @ 2..=257 => Ok((x - 2) as u8),
         _ => Err(Error::BadClock),
     }?;
 
@@ -198,11 +194,11 @@ fn clk_div(ker_ck: Hertz, sdmmc_ck: Hertz) -> Result<(bool, u8, Hertz), Error> {
     Ok((false, clk_div, clk_f))
 }
 
-fn bus_width_vals(bus_width: ::sdio::BusWidth) -> (u8, u32) {
+fn bus_width_vals(bus_width: ::sdio::BusWidth) -> (vals::Widbus, u32) {
     match bus_width {
-        ::sdio::BusWidth::W1 => (0, 1u32),
-        ::sdio::BusWidth::W4 => (1, 4u32),
-        ::sdio::BusWidth::W8 => (2, 8u32),
+        ::sdio::BusWidth::W1 => (vals::Widbus::BusWidth1, 1u32),
+        ::sdio::BusWidth::W4 => (vals::Widbus::BusWidth4, 4u32),
+        ::sdio::BusWidth::W8 => (vals::Widbus::BusWidth8, 8u32),
     }
 }
 
@@ -948,7 +944,7 @@ impl<'d> Sdmmc<'d> {
             }
             self.info.regs.clkcr().modify(|w| {
                 w.set_busspeed(false);
-                w.set_selclkrx(0);
+                w.set_selclkrx(vals::Selclkrx::IoInCk);
             });
             self.uhs_active = false;
             self.feedback_clk = false;
@@ -1015,7 +1011,7 @@ impl<'d> Sdmmc<'d> {
             // See chip erratas for more details.
             #[cfg(sdmmc_v1)]
             w.set_hwfc_en(false);
-            #[cfg(sdmmc_v2)]
+            #[cfg(any(sdmmc_v2, sdmmc_v3_u5))]
             w.set_hwfc_en(true);
 
             #[cfg(sdmmc_v1)]
@@ -1024,7 +1020,7 @@ impl<'d> Sdmmc<'d> {
 
         // Power off, written 00: Clock to the card is stopped;
         // D[7:0], CMD, and CK are driven high.
-        info.regs.power().modify(|w| w.set_pwrctrl(PowerCtrl::Off as u8));
+        info.regs.power().modify(|w| w.set_pwrctrl(vals::Pwrctrl::PowerOff));
 
         Self {
             info,
@@ -1122,7 +1118,7 @@ impl<'d> Sdmmc<'d> {
             self.dma
                 .clone_unchecked()
                 .read(
-                    regs.fifor().as_ptr() as *mut u32,
+                    regs.fifor(0).as_ptr() as *mut u32,
                     slice32_mut(buffer),
                     DMA_TRANSFER_OPTIONS,
                 )
@@ -1147,11 +1143,15 @@ impl<'d> Sdmmc<'d> {
             }
         };
 
-        #[cfg(any(sdmmc_v2, sdmmc_v3))]
-        let byte_mode = byte_mode as u8;
-
         regs.dctrl().modify(|w| {
+            #[cfg(sdmmc_v1)]
             w.set_dtmode(byte_mode);
+            #[cfg(any(sdmmc_v2, sdmmc_v3))]
+            w.set_dtmode(if byte_mode {
+                vals::Dtmode::SdioMultibyte
+            } else {
+                vals::Dtmode::Block
+            });
             w.set_dblocksize(block_size);
             w.set_dtdir(true);
             #[cfg(sdmmc_v1)]
@@ -1195,7 +1195,7 @@ impl<'d> Sdmmc<'d> {
                 .clone_unchecked()
                 .write(
                     slice32_ref(buffer),
-                    regs.fifor().as_ptr() as *mut u32,
+                    regs.fifor(0).as_ptr() as *mut u32,
                     DMA_TRANSFER_OPTIONS,
                 )
                 .unchecked_extend_lifetime()
@@ -1218,11 +1218,15 @@ impl<'d> Sdmmc<'d> {
             }
         };
 
-        #[cfg(any(sdmmc_v2, sdmmc_v3))]
-        let byte_mode = byte_mode as u8;
-
         regs.dctrl().modify(|w| {
+            #[cfg(sdmmc_v1)]
             w.set_dtmode(byte_mode);
+            #[cfg(any(sdmmc_v2, sdmmc_v3))]
+            w.set_dtmode(if byte_mode {
+                vals::Dtmode::SdioMultibyte
+            } else {
+                vals::Dtmode::Block
+            });
             w.set_dblocksize(block_size);
             w.set_dtdir(false);
             #[cfg(sdmmc_v1)]
@@ -1297,11 +1301,11 @@ impl<'d> Sdmmc<'d> {
             // (use SDMMC_CK directly).
             #[cfg(sdmmc_uhs)]
             if self_feedback_clk {
-                w.set_selclkrx(1);
+                w.set_selclkrx(vals::Selclkrx::Ckin);
             }
             #[cfg(sdmmc_dlyb)]
             if self_dlyb_active {
-                w.set_selclkrx(2);
+                w.set_selclkrx(vals::Selclkrx::FbCk);
             }
         });
 
@@ -1657,7 +1661,7 @@ impl<'d> MmcBus for Sdmmc<'d> {
             return Ok(());
         }
 
-        let _guard = OnDrop::new(|| {
+        let _guard = DropGuard::new((), |()| {
             self.info.regs.dctrl().modify(|w| w.set_sdioen(false));
             self.info.regs.maskr().clear_bits(|w| w.set_sdioitie(false));
         });
@@ -1698,7 +1702,7 @@ impl<'d> MmcBus for Sdmmc<'d> {
             .dtimer()
             .write(|w| w.set_datatime(self.config.data_transfer_timeout));
 
-        self.info.regs.power().modify(|w| w.set_pwrctrl(PowerCtrl::On as u8));
+        self.info.regs.power().modify(|w| w.set_pwrctrl(vals::Pwrctrl::PowerOn));
 
         Ok(())
     }
@@ -1979,3 +1983,20 @@ foreach_peripheral!(
         }
     };
 );
+
+#[cfg(all(test, sdmmc_v1))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clk_div_v1_divider_range() {
+        // 48 MHz / 186_771 Hz rounds up to 257: CLKDIV 255, the largest value
+        let (bypass, div, f) = clk_div(Hertz(48_000_000), Hertz(186_771)).unwrap();
+        assert!(!bypass);
+        assert_eq!(div, 255);
+        assert_eq!(f, Hertz(48_000_000 / 257));
+
+        // 48 MHz / 186_047 Hz rounds up to 258, which CLKDIV cannot hold
+        assert!(clk_div(Hertz(48_000_000), Hertz(186_047)).is_err());
+    }
+}

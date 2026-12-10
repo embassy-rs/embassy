@@ -15,23 +15,24 @@
 
 use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering, compiler_fence};
 use core::task::Poll;
 
-use embassy_hal_internal::drop::OnDrop;
 use embassy_hal_internal::{Peri, PeripheralType};
 use embassy_sync::waitqueue::AtomicWaker;
 // Re-export SVD variants to allow user to directly set values.
-pub use pac::uarte::vals::{Baudrate, ConfigParity as Parity};
+#[cfg(not(feature = "nrf52832"))]
+pub use pac::uarte::vals::ConfigStop as StopBits;
 
 use crate::chip::FORCE_COPY_BUFFER_SIZE;
-use crate::gpio::{self, AnyPin, DISCONNECTED, Pin as GpioPin, PselBits, SealedPin as _};
+use crate::gpio::{self, DISCONNECTED, Flex, OutputDrive, PselBits, convert_drive};
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
 use crate::pac::gpio::vals as gpiovals;
 use crate::pac::uarte::regs::RxMaxcnt;
 use crate::pac::uarte::vals;
-use crate::ppi::{AnyConfigurableChannel, ConfigurableChannel, Event, Ppi, Task};
+use crate::ppi::{ConfigurableChannel, Event, Ppi, Task};
 use crate::timer::{Frequency, Instance as TimerInstance, Timer};
 use crate::util::slice_in_ram_or;
 use crate::{interrupt, pac};
@@ -40,20 +41,87 @@ use crate::{interrupt, pac};
 pub const DMA_SIZE: usize = crate::util::easy_dma_max!(RxMaxcnt, set_maxcnt, maxcnt);
 
 /// UARTE config.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct Config {
     /// Parity bit.
     pub parity: Parity,
-    /// Baud rate.
-    pub baudrate: Baudrate,
+    /// Baud rate, in bits per second.
+    ///
+    /// The UARTE divides its clock by an integer to get the bit time, so the actual baud rate
+    /// is the closest one the hardware can produce. Most UARTEs are clocked at 16 MHz and
+    /// support up to 1 Mbaud. On nRF54L, UARTE00 is clocked at the CPU frequency and supports
+    /// up to 4 Mbaud.
+    pub baudrate: u32,
+    /// Number of stop bits.
+    #[cfg(not(feature = "nrf52832"))]
+    pub stop_bits: StopBits,
+    /// Number of data bits.
+    #[cfg(feature = "_nrf54l")]
+    pub data_bits: DataBits,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            parity: Parity::Excluded,
-            baudrate: Baudrate::Baud115200,
+            parity: Parity::ParityNone,
+            baudrate: 115_200,
+            #[cfg(not(feature = "nrf52832"))]
+            stop_bits: StopBits::One,
+            #[cfg(feature = "_nrf54l")]
+            data_bits: DataBits::Eight,
+        }
+    }
+}
+
+/// Parity bit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum Parity {
+    /// No parity.
+    ParityNone,
+    /// Even parity.
+    ParityEven,
+    /// Odd parity.
+    #[cfg(any(
+        feature = "nrf52820",
+        feature = "nrf52833",
+        feature = "_nrf5340",
+        feature = "_nrf54l"
+    ))]
+    ParityOdd,
+}
+
+/// Number of data bits in a frame.
+///
+/// FRAMESIZE's 9-bit mode is not supported: it is the UARTE's address (multidrop) mode, and the
+/// driver's byte buffers can't hold a ninth data bit.
+#[cfg(feature = "_nrf54l")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
+pub enum DataBits {
+    /// 4 data bits.
+    Four,
+    /// 5 data bits.
+    Five,
+    /// 6 data bits.
+    Six,
+    /// 7 data bits.
+    Seven,
+    /// 8 data bits.
+    Eight,
+}
+
+#[cfg(feature = "_nrf54l")]
+impl DataBits {
+    fn framesize(self) -> vals::Framesize {
+        match self {
+            Self::Four => vals::Framesize::_4bit,
+            Self::Five => vals::Framesize::_5bit,
+            Self::Six => vals::Framesize::_6bit,
+            Self::Seven => vals::Framesize::_7bit,
+            Self::Eight => vals::Framesize::_8bit,
         }
     }
 }
@@ -125,6 +193,28 @@ impl core::fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
+/// UARTE config error.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
+pub enum ConfigError {
+    /// The baud rate is below the slowest one the UARTE can produce from its clock.
+    BaudrateTooLow,
+    /// The baud rate is above the fastest one the UARTE supports.
+    BaudrateTooHigh,
+}
+
+impl core::fmt::Display for ConfigError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::BaudrateTooLow => f.write_str("baud rate too low"),
+            Self::BaudrateTooHigh => f.write_str("baud rate too high"),
+        }
+    }
+}
+
+impl core::error::Error for ConfigError {}
+
 /// Interrupt handler.
 pub struct InterruptHandler<T: Instance> {
     _phantom: PhantomData<T>,
@@ -178,6 +268,7 @@ pub struct UarteTx<'d, M: Mode> {
 pub struct UarteRx<'d, M: Mode> {
     r: pac::uarte::Uarte,
     state: &'static State,
+    clk: u32,
     _p: PhantomData<(&'d (), M)>,
 }
 
@@ -185,36 +276,36 @@ impl<'d> Uarte<'d, Async> {
     /// Create a new UARTE without hardware flow control
     pub fn new<T: Instance>(
         uarte: Peri<'d, T>,
-        txd: Peri<'d, impl GpioPin>,
-        rxd: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<T>>,
+        rxd: Peri<'d, impl RxPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         config: Config,
-    ) -> Self {
-        let this = Self::new_inner(uarte, txd.into(), rxd.into(), None, None, config);
+    ) -> Result<Self, ConfigError> {
+        let this = Self::new_inner(uarte, Flex::new(txd), Flex::new(rxd), None, None, config)?;
         enable_irq::<T>();
-        this
+        Ok(this)
     }
 
     /// Create a new UARTE with hardware flow control (RTS/CTS)
     pub fn new_with_rtscts<T: Instance>(
         uarte: Peri<'d, T>,
-        txd: Peri<'d, impl GpioPin>,
-        rxd: Peri<'d, impl GpioPin>,
-        cts: Peri<'d, impl GpioPin>,
-        rts: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<T>>,
+        rxd: Peri<'d, impl RxPin<T>>,
+        cts: Peri<'d, impl CtsPin<T>>,
+        rts: Peri<'d, impl RtsPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let this = Self::new_inner(
             uarte,
-            txd.into(),
-            rxd.into(),
-            Some(cts.into()),
-            Some(rts.into()),
+            Flex::new(txd),
+            Flex::new(rxd),
+            Some(Flex::new(cts)),
+            Some(Flex::new(rts)),
             config,
-        );
+        )?;
         enable_irq::<T>();
-        this
+        Ok(this)
     }
 
     /// Read bytes until the buffer is filled.
@@ -242,28 +333,28 @@ impl<'d> Uarte<'d, Blocking> {
     /// Create a new blocking UARTE without hardware flow control
     pub fn new_blocking<T: Instance>(
         uarte: Peri<'d, T>,
-        txd: Peri<'d, impl GpioPin>,
-        rxd: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<T>>,
+        rxd: Peri<'d, impl RxPin<T>>,
         config: Config,
-    ) -> Self {
-        Self::new_inner(uarte, txd.into(), rxd.into(), None, None, config)
+    ) -> Result<Self, ConfigError> {
+        Self::new_inner(uarte, Flex::new(txd), Flex::new(rxd), None, None, config)
     }
 
     /// Create a new blocking UARTE with hardware flow control (RTS/CTS)
     pub fn new_blocking_with_rtscts<T: Instance>(
         uarte: Peri<'d, T>,
-        txd: Peri<'d, impl GpioPin>,
-        rxd: Peri<'d, impl GpioPin>,
-        cts: Peri<'d, impl GpioPin>,
-        rts: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<T>>,
+        rxd: Peri<'d, impl RxPin<T>>,
+        cts: Peri<'d, impl CtsPin<T>>,
+        rts: Peri<'d, impl RtsPin<T>>,
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         Self::new_inner(
             uarte,
-            txd.into(),
-            rxd.into(),
-            Some(cts.into()),
-            Some(rts.into()),
+            Flex::new(txd),
+            Flex::new(rxd),
+            Some(Flex::new(cts)),
+            Some(Flex::new(rts)),
             config,
         )
     }
@@ -272,20 +363,21 @@ impl<'d> Uarte<'d, Blocking> {
 impl<'d, M: Mode> Uarte<'d, M> {
     fn new_inner<T: Instance>(
         _uarte: Peri<'d, T>,
-        txd: Peri<'d, AnyPin>,
-        rxd: Peri<'d, AnyPin>,
-        cts: Option<Peri<'d, AnyPin>>,
-        rts: Option<Peri<'d, AnyPin>>,
+        txd: Flex<'d>,
+        rxd: Flex<'d>,
+        cts: Option<Flex<'d>>,
+        rts: Option<Flex<'d>>,
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let r = T::regs();
+        let clk = T::clk();
 
         let hardware_flow_control = match (rts.is_some(), cts.is_some()) {
             (false, false) => false,
             (true, true) => true,
             _ => panic!("RTS and CTS pins must be either both set or none set."),
         };
-        configure(r, config, hardware_flow_control);
+        configure(r, config, hardware_flow_control, clk)?;
         configure_rx_pins(r, rxd, rts);
         configure_tx_pins(r, txd, cts);
 
@@ -295,7 +387,7 @@ impl<'d, M: Mode> Uarte<'d, M> {
         s.tx_rx_refcount.store(2, Ordering::Relaxed);
         s.rx_on.store(false, Ordering::Relaxed);
 
-        Self {
+        Ok(Self {
             tx: UarteTx {
                 r: T::regs(),
                 state: T::state(),
@@ -304,9 +396,10 @@ impl<'d, M: Mode> Uarte<'d, M> {
             rx: UarteRx {
                 r: T::regs(),
                 state: T::state(),
+                clk,
                 _p: PhantomData,
             },
-        }
+        })
     }
 
     /// Split the Uarte into the transmitter and receiver parts.
@@ -368,78 +461,130 @@ pub(crate) fn enable_irq<T: Instance>() {
     unsafe { T::Interrupt::enable() };
 }
 
-pub(crate) fn configure_tx_pins(r: pac::uarte::Uarte, txd: Peri<'_, AnyPin>, cts: Option<Peri<'_, AnyPin>>) {
+pub(crate) fn configure_tx_pins(r: pac::uarte::Uarte, mut txd: Flex<'_>, mut cts: Option<Flex<'_>>) {
     txd.set_high();
-    txd.conf().write(|w| {
-        w.set_dir(gpiovals::Dir::Output);
-        w.set_input(gpiovals::Input::Disconnect);
-        #[cfg(not(feature = "_nrf54l"))]
-        w.set_drive(gpiovals::Drive::H0h1);
-        #[cfg(feature = "_nrf54l")]
-        {
-            w.set_drive0(gpiovals::Drive::H);
-            w.set_drive1(gpiovals::Drive::H);
-        }
-    });
+    txd.set_as_output(OutputDrive::HighDrive);
     r.psel().txd().write_value(txd.psel_bits());
 
-    if let Some(pin) = &cts {
-        pin.conf().write(|w| {
+    if let Some(pin) = &mut cts {
+        pin.set_cnf(|w| {
             w.set_dir(gpiovals::Dir::Input);
             w.set_input(gpiovals::Input::Connect);
-            #[cfg(not(feature = "_nrf54l"))]
-            w.set_drive(gpiovals::Drive::H0h1);
-            #[cfg(feature = "_nrf54l")]
-            {
-                w.set_drive0(gpiovals::Drive::H);
-                w.set_drive1(gpiovals::Drive::H);
-            }
+            convert_drive(w, OutputDrive::HighDrive);
         });
     }
     r.psel().cts().write_value(cts.psel_bits());
+
+    // Disconnected on drop by reading back PSEL.
+    txd.persist();
+    if let Some(pin) = cts {
+        pin.persist();
+    }
 }
 
-pub(crate) fn configure_rx_pins(r: pac::uarte::Uarte, rxd: Peri<'_, AnyPin>, rts: Option<Peri<'_, AnyPin>>) {
-    rxd.conf().write(|w| {
+pub(crate) fn configure_rx_pins(r: pac::uarte::Uarte, mut rxd: Flex<'_>, mut rts: Option<Flex<'_>>) {
+    rxd.set_cnf(|w| {
         w.set_dir(gpiovals::Dir::Input);
         w.set_input(gpiovals::Input::Connect);
-        #[cfg(not(feature = "_nrf54l"))]
-        w.set_drive(gpiovals::Drive::H0h1);
-        #[cfg(feature = "_nrf54l")]
-        {
-            w.set_drive0(gpiovals::Drive::H);
-            w.set_drive1(gpiovals::Drive::H);
-        }
+        convert_drive(w, OutputDrive::HighDrive);
     });
     r.psel().rxd().write_value(rxd.psel_bits());
 
-    if let Some(pin) = &rts {
+    if let Some(pin) = &mut rts {
         pin.set_high();
-        pin.conf().write(|w| {
-            w.set_dir(gpiovals::Dir::Output);
-            w.set_input(gpiovals::Input::Disconnect);
-            #[cfg(not(feature = "_nrf54l"))]
-            w.set_drive(gpiovals::Drive::H0h1);
-            #[cfg(feature = "_nrf54l")]
-            {
-                w.set_drive0(gpiovals::Drive::H);
-                w.set_drive1(gpiovals::Drive::H);
-            }
-        });
+        pin.set_as_output(OutputDrive::HighDrive);
     }
     r.psel().rts().write_value(rts.psel_bits());
+
+    // Disconnected on drop by reading back PSEL.
+    rxd.persist();
+    if let Some(pin) = rts {
+        pin.persist();
+    }
 }
 
-pub(crate) fn configure(r: pac::uarte::Uarte, config: Config, hardware_flow_control: bool) {
+/// The fastest baud rate any UARTE supports (UARTE00 on nRF54L).
+const MAX_BAUDRATE: u32 = 4_000_000;
+
+/// The BAUDRATE register value closest to `baudrate` on a UARTE clocked at `clk` Hz.
+///
+/// The UARTE's bit time is `floor(2^32 / BAUDRATE)` clock cycles, and the hardware does not store
+/// the low 12 bits of BAUDRATE. So the bit times it can produce are `floor(2^20 / k)` cycles, with
+/// BAUDRATE = `k << 12`. This matches the "actual rate" of every precalculated value in the
+/// datasheets, and was measured on UARTE00 at 64 and 128 MHz.
+///
+/// For high baud rates every integer divider is reachable; for low ones (dividers above 1024),
+/// the closest reachable ones are next to `k = 2^20 * baudrate / clk`.
+fn baudrate_register(baudrate: u32, clk: u32) -> Result<u32, ConfigError> {
+    // 16 clock cycles per bit is the minimum (1 Mbaud at 16 MHz).
+    if baudrate > MAX_BAUDRATE.min(clk / 16) {
+        return Err(ConfigError::BaudrateTooHigh);
+    }
+    // The slowest is k = 1: 2^20 clock cycles per bit.
+    if ((baudrate as u64) << 20) < clk as u64 {
+        return Err(ConfigError::BaudrateTooLow);
+    }
+
+    let divider = |k: u32| (1 << 20) / k;
+    let error = |k: u32| (clk / divider(k)).abs_diff(baudrate);
+
+    let d = clk / baudrate;
+    let mut best = 1;
+    for k in [(1 << 20) / d, (1 << 20) / (d + 1)] {
+        for k in [k, k + 1] {
+            let k = k.clamp(1, (1 << 20) - 1);
+            if error(k) < error(best) {
+                best = k;
+            }
+        }
+    }
+    Ok(best << 12)
+}
+
+/// The number of 16 MHz ticks in 20 bits (two bytes with 1 start bit, 8 data bits and 1 stop bit
+/// each) for BAUDRATE register value `register_value` on a UARTE clocked at `clk` Hz.
+fn idle_timeout(register_value: u32, clk: u32) -> u32 {
+    let bit_cycles = (1u64 << 32) / register_value as u64;
+    (20 * bit_cycles * 16_000_000 / clk as u64) as u32
+}
+
+pub(crate) fn set_baudrate(r: pac::uarte::Uarte, baudrate: u32, clk: u32) -> Result<(), ConfigError> {
+    let value = baudrate_register(baudrate, clk)?;
+    r.baudrate().write(|w| w.0 = value);
+    Ok(())
+}
+
+pub(crate) fn configure(
+    r: pac::uarte::Uarte,
+    config: Config,
+    hardware_flow_control: bool,
+    clk: u32,
+) -> Result<(), ConfigError> {
+    set_baudrate(r, config.baudrate, clk)?;
+
     r.config().write(|w| {
         w.set_hwfc(hardware_flow_control);
-        w.set_parity(config.parity);
+        w.set_parity(match config.parity {
+            Parity::ParityNone => vals::ConfigParity::Excluded,
+            _ => vals::ConfigParity::Included,
+        });
+        #[cfg(not(feature = "nrf52832"))]
+        w.set_stop(config.stop_bits);
+        #[cfg(any(
+            feature = "nrf52820",
+            feature = "nrf52833",
+            feature = "_nrf5340",
+            feature = "_nrf54l"
+        ))]
+        w.set_paritytype(match config.parity {
+            Parity::ParityOdd => vals::Paritytype::Odd,
+            _ => vals::Paritytype::Even,
+        });
         #[cfg(feature = "_nrf54l")]
-        w.set_framesize(vals::Framesize::_8bit);
+        w.set_framesize(config.data_bits.framesize());
         #[cfg(feature = "_nrf54l")]
         w.set_frametimeout(true);
     });
-    r.baudrate().write(|w| w.set_baudrate(config.baudrate));
 
     // Disable all interrupts
     r.intenclr().write(|w| w.0 = 0xFFFF_FFFF);
@@ -456,32 +601,34 @@ pub(crate) fn configure(r: pac::uarte::Uarte, config: Config, hardware_flow_cont
     r.psel().rts().write_value(DISCONNECTED);
 
     apply_workaround_for_enable_anomaly(r);
+
+    Ok(())
 }
 
 impl<'d> UarteTx<'d, Async> {
     /// Create a new tx-only UARTE without hardware flow control
     pub fn new<T: Instance>(
         uarte: Peri<'d, T>,
-        txd: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         config: Config,
-    ) -> Self {
-        let this = Self::new_inner(uarte, txd.into(), None, config);
+    ) -> Result<Self, ConfigError> {
+        let this = Self::new_inner(uarte, Flex::new(txd), None, config)?;
         enable_irq::<T>();
-        this
+        Ok(this)
     }
 
     /// Create a new tx-only UARTE with hardware flow control (CTS)
     pub fn new_with_cts<T: Instance>(
         uarte: Peri<'d, T>,
-        txd: Peri<'d, impl GpioPin>,
-        cts: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<T>>,
+        cts: Peri<'d, impl CtsPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         config: Config,
-    ) -> Self {
-        let this = Self::new_inner(uarte, txd.into(), Some(cts.into()), config);
+    ) -> Result<Self, ConfigError> {
+        let this = Self::new_inner(uarte, Flex::new(txd), Some(Flex::new(cts)), config)?;
         enable_irq::<T>();
-        this
+        Ok(this)
     }
 
     /// Write all bytes in the buffer.
@@ -515,7 +662,7 @@ impl<'d> UarteTx<'d, Async> {
         let r = self.r;
         let s = self.state;
 
-        let drop = OnDrop::new(move || {
+        let drop = DropGuard::new((), move |()| {
             trace!("write drop: stopping");
 
             r.intenclr().write(|w| w.set_dmatxend(true));
@@ -549,7 +696,7 @@ impl<'d> UarteTx<'d, Async> {
 
         compiler_fence(Ordering::SeqCst);
         r.events_dma().tx().ready().write_value(0);
-        drop.defuse();
+        DropGuard::dismiss(drop);
 
         Ok(())
     }
@@ -557,31 +704,35 @@ impl<'d> UarteTx<'d, Async> {
 
 impl<'d> UarteTx<'d, Blocking> {
     /// Create a new blocking tx-only UARTE without hardware flow control
-    pub fn new_blocking<T: Instance>(uarte: Peri<'d, T>, txd: Peri<'d, impl GpioPin>, config: Config) -> Self {
-        Self::new_inner(uarte, txd.into(), None, config)
+    pub fn new_blocking<T: Instance>(
+        uarte: Peri<'d, T>,
+        txd: Peri<'d, impl TxPin<T>>,
+        config: Config,
+    ) -> Result<Self, ConfigError> {
+        Self::new_inner(uarte, Flex::new(txd), None, config)
     }
 
     /// Create a new blocking tx-only UARTE with hardware flow control (CTS)
     pub fn new_blocking_with_cts<T: Instance>(
         uarte: Peri<'d, T>,
-        txd: Peri<'d, impl GpioPin>,
-        cts: Peri<'d, impl GpioPin>,
+        txd: Peri<'d, impl TxPin<T>>,
+        cts: Peri<'d, impl CtsPin<T>>,
         config: Config,
-    ) -> Self {
-        Self::new_inner(uarte, txd.into(), Some(cts.into()), config)
+    ) -> Result<Self, ConfigError> {
+        Self::new_inner(uarte, Flex::new(txd), Some(Flex::new(cts)), config)
     }
 }
 
 impl<'d, M: Mode> UarteTx<'d, M> {
     fn new_inner<T: Instance>(
         _uarte: Peri<'d, T>,
-        txd: Peri<'d, AnyPin>,
-        cts: Option<Peri<'d, AnyPin>>,
+        txd: Flex<'d>,
+        cts: Option<Flex<'d>>,
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let r = T::regs();
 
-        configure(r, config, cts.is_some());
+        configure(r, config, cts.is_some(), T::clk())?;
         configure_tx_pins(r, txd, cts);
 
         r.enable().write(|w| w.set_enable(vals::Enable::Enabled));
@@ -589,11 +740,11 @@ impl<'d, M: Mode> UarteTx<'d, M> {
         let s = T::state();
         s.tx_rx_refcount.store(1, Ordering::Relaxed);
 
-        Self {
+        Ok(Self {
             r: T::regs(),
             state: T::state(),
             _p: PhantomData,
-        }
+        })
     }
 
     /// Borrow the transmitter, yielding an owned half valid for the borrow.
@@ -678,26 +829,26 @@ impl<'d> UarteRx<'d, Async> {
     /// Create a new rx-only UARTE without hardware flow control
     pub fn new<T: Instance>(
         uarte: Peri<'d, T>,
-        rxd: Peri<'d, impl GpioPin>,
+        rxd: Peri<'d, impl RxPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         config: Config,
-    ) -> Self {
-        let this = Self::new_inner(uarte, rxd.into(), None, config);
+    ) -> Result<Self, ConfigError> {
+        let this = Self::new_inner(uarte, Flex::new(rxd), None, config)?;
         enable_irq::<T>();
-        this
+        Ok(this)
     }
 
     /// Create a new rx-only UARTE with hardware flow control (RTS)
     pub fn new_with_rts<T: Instance>(
         uarte: Peri<'d, T>,
-        rxd: Peri<'d, impl GpioPin>,
-        rts: Peri<'d, impl GpioPin>,
+        rxd: Peri<'d, impl RxPin<T>>,
+        rts: Peri<'d, impl RtsPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         config: Config,
-    ) -> Self {
-        let this = Self::new_inner(uarte, rxd.into(), Some(rts.into()), config);
+    ) -> Result<Self, ConfigError> {
+        let this = Self::new_inner(uarte, Flex::new(rxd), Some(Flex::new(rts)), config)?;
         enable_irq::<T>();
-        this
+        Ok(this)
     }
 
     /// Read bytes until the buffer is filled.
@@ -715,7 +866,7 @@ impl<'d> UarteRx<'d, Async> {
         let r = self.r;
         let s = self.state;
 
-        let drop = OnDrop::new(move || {
+        let drop = DropGuard::new((), move |()| {
             trace!("read drop: stopping");
 
             r.intenclr().write(|w| {
@@ -763,7 +914,7 @@ impl<'d> UarteRx<'d, Async> {
 
         compiler_fence(Ordering::SeqCst);
         r.events_dma().rx().ready().write_value(0);
-        drop.defuse();
+        DropGuard::dismiss(drop);
 
         result
     }
@@ -780,7 +931,7 @@ impl<'d> UarteRx<'d, Async> {
         let s = self.state;
 
         // If the future is dropped, disable the RXTO interrupt.
-        let drop = OnDrop::new(move || {
+        let drop = DropGuard::new((), move |()| {
             r.intenclr().write(|w| {
                 w.set_rxto(true);
             });
@@ -818,7 +969,7 @@ impl<'d> UarteRx<'d, Async> {
             w.set_rxto(true);
         });
 
-        drop.defuse();
+        DropGuard::dismiss(drop);
     }
 
     /// Flush the RX FIFO to RAM without activating the receiver.
@@ -836,7 +987,7 @@ impl<'d> UarteRx<'d, Async> {
         let r = self.r;
         let s = self.state;
 
-        let drop = OnDrop::new(move || {
+        let drop = DropGuard::new((), move |()| {
             trace!("flush_rx drop: stopping");
 
             r.intenclr().write(|w| {
@@ -875,7 +1026,7 @@ impl<'d> UarteRx<'d, Async> {
         compiler_fence(Ordering::SeqCst);
         r.events_dma().rx().ready().write_value(0);
         let amount = r.dma().rx().amount().read().amount();
-        drop.defuse();
+        DropGuard::dismiss(drop);
 
         Ok(amount as usize)
     }
@@ -883,18 +1034,22 @@ impl<'d> UarteRx<'d, Async> {
 
 impl<'d> UarteRx<'d, Blocking> {
     /// Create a new blocking rx-only UARTE without hardware flow control
-    pub fn new_blocking<T: Instance>(uarte: Peri<'d, T>, rxd: Peri<'d, impl GpioPin>, config: Config) -> Self {
-        Self::new_inner(uarte, rxd.into(), None, config)
+    pub fn new_blocking<T: Instance>(
+        uarte: Peri<'d, T>,
+        rxd: Peri<'d, impl RxPin<T>>,
+        config: Config,
+    ) -> Result<Self, ConfigError> {
+        Self::new_inner(uarte, Flex::new(rxd), None, config)
     }
 
     /// Create a new blocking rx-only UARTE with hardware flow control (RTS)
     pub fn new_blocking_with_rts<T: Instance>(
         uarte: Peri<'d, T>,
-        rxd: Peri<'d, impl GpioPin>,
-        rts: Peri<'d, impl GpioPin>,
+        rxd: Peri<'d, impl RxPin<T>>,
+        rts: Peri<'d, impl RtsPin<T>>,
         config: Config,
-    ) -> Self {
-        Self::new_inner(uarte, rxd.into(), Some(rts.into()), config)
+    ) -> Result<Self, ConfigError> {
+        Self::new_inner(uarte, Flex::new(rxd), Some(Flex::new(rts)), config)
     }
 }
 
@@ -909,13 +1064,14 @@ impl<'d, M: Mode> UarteRx<'d, M> {
 
     fn new_inner<T: Instance>(
         _uarte: Peri<'d, T>,
-        rxd: Peri<'d, AnyPin>,
-        rts: Option<Peri<'d, AnyPin>>,
+        rxd: Flex<'d>,
+        rts: Option<Flex<'d>>,
         config: Config,
-    ) -> Self {
+    ) -> Result<Self, ConfigError> {
         let r = T::regs();
+        let clk = T::clk();
 
-        configure(r, config, rts.is_some());
+        configure(r, config, rts.is_some(), clk)?;
         configure_rx_pins(r, rxd, rts);
 
         r.enable().write(|w| w.set_enable(vals::Enable::Enabled));
@@ -924,11 +1080,12 @@ impl<'d, M: Mode> UarteRx<'d, M> {
         s.tx_rx_refcount.store(1, Ordering::Relaxed);
         s.rx_on.store(false, Ordering::Relaxed);
 
-        Self {
+        Ok(Self {
             r: T::regs(),
             state: T::state(),
+            clk,
             _p: PhantomData,
-        }
+        })
     }
 
     /// Borrow the receiver, yielding an owned half valid for the borrow.
@@ -937,6 +1094,7 @@ impl<'d, M: Mode> UarteRx<'d, M> {
         UarteRx {
             r: self.r,
             state: self.state,
+            clk: self.clk,
             _p: PhantomData,
         }
     }
@@ -952,14 +1110,8 @@ impl<'d, M: Mode> UarteRx<'d, M> {
 
         let r = self.r;
 
-        // BAUDRATE register values are `baudrate * 2^32 / 16000000`
-        // source: https://devzone.nordicsemi.com/f/nordic-q-a/391/uart-baudrate-register-values
-        //
         // We want to stop RX if line is idle for 2 bytes worth of time
-        // That is 20 bits (each byte is 1 start bit + 8 data bits + 1 stop bit)
-        // This gives us the amount of 16M ticks for 20 bits.
-        let baudrate = r.baudrate().read().baudrate();
-        let timeout = 0x8000_0000 / (baudrate.to_bits() / 40);
+        let timeout = idle_timeout(r.baudrate().read().0, self.clk);
 
         timer.set_frequency(Frequency::F16MHz);
         timer.cc(0).write(timeout);
@@ -967,7 +1119,7 @@ impl<'d, M: Mode> UarteRx<'d, M> {
         timer.cc(0).short_compare_stop();
 
         let mut ppi_ch1 = Ppi::new_one_to_two(
-            ppi_ch1.into(),
+            ppi_ch1,
             Event::from_reg(r.events_rxdrdy()),
             timer.task_clear(),
             timer.task_start(),
@@ -975,7 +1127,7 @@ impl<'d, M: Mode> UarteRx<'d, M> {
         ppi_ch1.enable();
 
         let mut ppi_ch2 = Ppi::new_one_to_one(
-            ppi_ch2.into(),
+            ppi_ch2,
             timer.cc(0).event_compare(),
             Task::from_reg(r.tasks_dma().rx().stop()),
         );
@@ -1117,8 +1269,8 @@ impl<'d, M: Mode> Drop for UarteRx<'d, M> {
 pub struct UarteRxWithIdle<'d, M: Mode> {
     rx: UarteRx<'d, M>,
     timer: Timer<'d>,
-    ppi_ch1: Ppi<'d, AnyConfigurableChannel, 1, 2>,
-    _ppi_ch2: Ppi<'d, AnyConfigurableChannel, 1, 1>,
+    ppi_ch1: Ppi<'d, 1, 2>,
+    _ppi_ch2: Ppi<'d, 1, 1>,
     r: pac::uarte::Uarte,
     state: &'static State,
 }
@@ -1165,7 +1317,7 @@ impl<'d> UarteRxWithIdle<'d, Async> {
 
         self.ppi_ch1.enable();
 
-        let drop = OnDrop::new(|| {
+        let drop = DropGuard::new((), |()| {
             self.timer.stop();
 
             r.intenclr().write(|w| {
@@ -1215,7 +1367,7 @@ impl<'d> UarteRxWithIdle<'d, Async> {
         self.timer.stop();
         r.events_dma().rx().ready().write_value(0);
 
-        drop.defuse();
+        DropGuard::dismiss(drop);
 
         result.map(|_| n)
     }
@@ -1387,6 +1539,8 @@ pub(crate) trait SealedInstance {
     fn regs() -> pac::uarte::Uarte;
     fn state() -> &'static State;
     fn buffered_state() -> &'static crate::buffered_uarte::State;
+    /// The UARTE clock in Hz.
+    fn clk() -> u32;
 }
 
 /// UARTE peripheral instance.
@@ -1396,8 +1550,32 @@ pub trait Instance: SealedInstance + PeripheralType + 'static + Send {
     type Interrupt: interrupt::typelevel::Interrupt;
 }
 
+pin_trait!(
+    /// TX pin trait.
+    TxPin,
+    Instance
+);
+
+pin_trait!(
+    /// RX pin trait.
+    RxPin,
+    Instance
+);
+
+pin_trait!(
+    /// CTS pin trait.
+    CtsPin,
+    Instance
+);
+
+pin_trait!(
+    /// RTS pin trait.
+    RtsPin,
+    Instance
+);
+
 macro_rules! impl_uarte {
-    ($type:ident, $pac_type:ident, $irq:ident) => {
+    ($type:ident, $pac_type:ident, $irq:ident, $clk:expr) => {
         impl crate::uarte::SealedInstance for peripherals::$type {
             fn regs() -> pac::uarte::Uarte {
                 pac::$pac_type
@@ -1410,10 +1588,17 @@ macro_rules! impl_uarte {
                 static STATE: crate::buffered_uarte::State = crate::buffered_uarte::State::new();
                 &STATE
             }
+            fn clk() -> u32 {
+                $clk
+            }
         }
         impl crate::uarte::Instance for peripherals::$type {
             type Interrupt = crate::interrupt::typelevel::$irq;
         }
+    };
+
+    ($type:ident, $pac_type:ident, $irq:ident) => {
+        impl_uarte!($type, $pac_type, $irq, 16_000_000);
     };
 }
 
@@ -1509,5 +1694,77 @@ mod _embedded_io {
         fn flush(&mut self) -> Result<(), Self::Error> {
             Ok(())
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// UARTE clock cycles per bit for a BAUDRATE register value.
+    fn bit_cycles(baudrate: u32, clk: u32) -> u32 {
+        ((1u64 << 32) / baudrate_register(baudrate, clk).unwrap() as u64) as u32
+    }
+
+    #[test]
+    fn baudrate_matches_datasheet_actual_rates_at_16mhz() {
+        // The "actual rate" column of the BAUDRATE register in the datasheets.
+        for (baudrate, actual) in [
+            (1200, 1205),
+            (9600, 9598),
+            (14400, 14401),
+            (28800, 28777),
+            (115200, 115108),
+            (230400, 231884),
+            (460800, 457143),
+            (921600, 941176),
+            (1_000_000, 1_000_000),
+        ] {
+            let cycles = bit_cycles(baudrate, 16_000_000);
+            assert_eq!((16_000_000 + cycles / 2) / cycles, actual);
+        }
+    }
+
+    #[test]
+    fn baudrate_at_mcu_clock() {
+        // The low 12 bits of BAUDRATE are not stored, so 1200 baud at 128 MHz can only be
+        // 1098 (k = 9) or 1220 (k = 10).
+        assert_eq!(baudrate_register(1200, 128_000_000), Ok(10 << 12));
+        assert_eq!(bit_cycles(115_200, 64_000_000), 556);
+        assert_eq!(bit_cycles(115_200, 128_000_000), 1111);
+        assert_eq!(bit_cycles(2_000_000, 64_000_000), 32);
+        assert_eq!(bit_cycles(3_000_000, 64_000_000), 21);
+        assert_eq!(bit_cycles(3_000_000, 128_000_000), 43);
+        assert_eq!(bit_cycles(4_000_000, 64_000_000), 16);
+        assert_eq!(bit_cycles(4_000_000, 128_000_000), 32);
+    }
+
+    #[test]
+    fn baudrate_limits() {
+        assert_eq!(
+            baudrate_register(1_000_001, 16_000_000),
+            Err(ConfigError::BaudrateTooHigh)
+        );
+        assert_eq!(
+            baudrate_register(4_000_001, 64_000_000),
+            Err(ConfigError::BaudrateTooHigh)
+        );
+        assert_eq!(
+            baudrate_register(4_000_001, 128_000_000),
+            Err(ConfigError::BaudrateTooHigh)
+        );
+        assert_eq!(baudrate_register(15, 16_000_000), Err(ConfigError::BaudrateTooLow));
+        assert_eq!(baudrate_register(16, 16_000_000), Ok(1 << 12));
+        assert_eq!(baudrate_register(122, 128_000_000), Err(ConfigError::BaudrateTooLow));
+        assert_eq!(baudrate_register(123, 128_000_000), Ok(1 << 12));
+    }
+
+    #[test]
+    fn idle_timeout_is_20_bits_in_16mhz_ticks() {
+        let at = |baudrate, clk| idle_timeout(baudrate_register(baudrate, clk).unwrap(), clk);
+        // 139 cycles per bit at 16 MHz
+        assert_eq!(at(115_200, 16_000_000), 20 * 139);
+        // 1111 cycles per bit at 128 MHz
+        assert_eq!(at(115_200, 128_000_000), 20 * 1111 / 8);
     }
 }

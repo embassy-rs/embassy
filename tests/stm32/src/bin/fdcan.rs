@@ -6,12 +6,10 @@
 #[path = "../common.rs"]
 mod common;
 use common::*;
-use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::peripherals::*;
 use embassy_stm32::{Config, bind_interrupts, can};
 use embassy_time::Duration;
-use panic_probe as _;
 
 #[path = "../can_common.rs"]
 mod can_common;
@@ -117,11 +115,7 @@ fn options() -> (Config, TestOptions) {
     )
 }
 
-#[cfg_attr(
-    feature = "stop",
-    embassy_executor::main(executor = "embassy_stm32::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "stop"), embassy_executor::main)]
+#[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     //let peripherals = init();
 
@@ -157,6 +151,19 @@ async fn main(_spawner: Spawner) {
     let (mut tx2, mut rx2, _props) = can2.split();
     run_split_can_tests(&mut tx, &mut rx, &options).await;
     run_split_can_tests(&mut tx2, &mut rx2, &options).await;
+
+    // re-condigure the CAN interfaces to normal mode and test mailbox full behavior
+    #[cfg(feature = "fdcan")]
+    {
+        let can = can::Can::join(tx, rx).into_config_mode();
+        let can2 = can::Can::join(tx2, rx2).into_config_mode();
+
+        let mut can = can.into_normal_mode();
+        let mut can2 = can2.into_normal_mode();
+
+        run_mailbox_full_test(&mut can).await;
+        run_mailbox_full_test(&mut can2).await;
+    }
 
     info!("Test OK");
     cortex_m::asm::bkpt();

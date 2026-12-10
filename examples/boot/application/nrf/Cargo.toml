@@ -6,10 +6,10 @@ license = "MIT OR Apache-2.0"
 publish = false
 
 [dependencies]
-embassy-sync = { version = "0.8.0", path = "../../../../embassy-sync" }
-embassy-executor = { version = "0.10.0", path = "../../../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "platform-cortex-m", "executor-thread"] }
-embassy-time = { version = "0.5.1", path = "../../../../embassy-time", features = [] }
-embassy-nrf = { version = "0.11.0", path = "../../../../embassy-nrf", features = ["gpiote", ] }
+embassy-sync = { version = "0.9.0", path = "../../../../embassy-sync" }
+embassy-executor = { version = "0.10.0", path = "../../../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "executor-interrupt", "platform-cortex-m", "executor-thread"] }
+embassy-time = { version = "0.5.2", path = "../../../../embassy-time", features = [] }
+embassy-nrf = { version = "0.11.0", path = "../../../../embassy-nrf", features = [] }
 embassy-boot = { version = "0.7.0", path = "../../../../embassy-boot", features = [] }
 embassy-boot-nrf = { version = "0.12.0", path = "../../../../embassy-boot-nrf", features = [] }
 embassy-embedded-hal = { version = "0.6.0", path = "../../../../embassy-embedded-hal" }
@@ -17,7 +17,7 @@ embassy-embedded-hal = { version = "0.6.0", path = "../../../../embassy-embedded
 defmt = { version = "1.0.1", optional = true }
 defmt-rtt = { version = "1.0.0", optional = true }
 
-cortex-m = { version = "0.7.6", features = ["inline-asm", "critical-section-single-core"] }
+cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.0"
 
 [features]
@@ -30,13 +30,18 @@ defmt = [
       "embassy-sync/defmt",
 ]
 nrf54 = ["embassy-nrf/time-driver-grtc"]
+nrf91 = []
+
+[profile.release]
+debug = 2
+opt-level = "s"
 
 [package.metadata.embassy]
 build = [
   { target = "thumbv7em-none-eabi", features = ["embassy-nrf/nrf52840", "embassy-nrf/time-driver-rtc1", "skip-include"], artifact-dir = "out/examples/boot/application/nrf/nrf52840" },
-  { target = "thumbv8m.main-none-eabihf", features = ["embassy-nrf/nrf9160-ns", "embassy-nrf/time-driver-rtc1", "skip-include"], artifact-dir = "out/examples/boot/application/nrf/nrf9160" },
-  { target = "thumbv8m.main-none-eabihf", features = ["embassy-nrf/nrf9120-ns", "embassy-nrf/time-driver-rtc1", "skip-include"], artifact-dir = "out/examples/boot/application/nrf/nrf9120" },
-  { target = "thumbv8m.main-none-eabihf", features = ["embassy-nrf/nrf9151-ns", "embassy-nrf/time-driver-rtc1", "skip-include"], artifact-dir = "out/examples/boot/application/nrf/nrf9151" },
-  { target = "thumbv8m.main-none-eabihf", features = ["embassy-nrf/nrf9161-ns", "embassy-nrf/time-driver-rtc1", "skip-include"], artifact-dir = "out/examples/boot/application/nrf/nrf9161" },
+  { target = "thumbv8m.main-none-eabihf", features = ["embassy-nrf/nrf9160-ns", "embassy-nrf/time-driver-rtc1", "nrf91", "skip-include"], artifact-dir = "out/examples/boot/application/nrf/nrf9160" },
+  { target = "thumbv8m.main-none-eabihf", features = ["embassy-nrf/nrf9120-ns", "embassy-nrf/time-driver-rtc1", "nrf91", "skip-include"], artifact-dir = "out/examples/boot/application/nrf/nrf9120" },
+  { target = "thumbv8m.main-none-eabihf", features = ["embassy-nrf/nrf9151-ns", "embassy-nrf/time-driver-rtc1", "nrf91", "skip-include"], artifact-dir = "out/examples/boot/application/nrf/nrf9151" },
+  { target = "thumbv8m.main-none-eabihf", features = ["embassy-nrf/nrf9161-ns", "embassy-nrf/time-driver-rtc1", "nrf91", "skip-include"], artifact-dir = "out/examples/boot/application/nrf/nrf9161" },
   { target = "thumbv8m.main-none-eabihf", features = ["embassy-nrf/nrf54l15-app-s", "nrf54", "skip-include"], artifact-dir = "out/examples/boot/application/nrf/nrf54l15" }
 ]

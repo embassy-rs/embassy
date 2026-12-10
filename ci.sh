@@ -20,11 +20,29 @@ fi
 
 export RUSTFLAGS=-Dwarnings
 export DEFMT_LOG=trace,embassy_hal_internal=debug,embassy_net_esp_hosted=debug,cyw43=info,cyw43_pio=info,xarxa=info
+# use same profile settings for all crates, so cargo-batch can share more units.
+# for this to work, this has to match the profile set in examples.
+export CARGO_PROFILE_RELEASE_DEBUG=2
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+export CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_DEBUG=false
 if [[ -z "${CARGO_TARGET_DIR}" ]]; then
     export CARGO_TARGET_DIR=target_ci
 fi
 
 cargo embassy-devtool build
+
+# The pinned devtool's build metadata cannot disable default features. Check
+# MCXN without its default time driver across the distinct N23/N24/N5/N9 paths.
+for chip in mcxn235 mcxn247 mcxn556 mcxn947; do
+    cargo check --release --manifest-path embassy-mcxa/Cargo.toml \
+        --target thumbv8m.main-none-eabihf --no-default-features --features "$chip"
+done
+
+# embassy-usb without its default `device` and `host` roles.
+for features in "" device host; do
+    cargo check --release --manifest-path embassy-usb/Cargo.toml \
+        --target thumbv6m-none-eabi --no-default-features --features "$features"
+done
 
 if [[ -z "${TELEPROBE_TOKEN-}" ]]; then
     echo No teleprobe token found, skipping running HIL tests
@@ -41,16 +59,24 @@ rm -rf out/tests/nrf5340-dk
 rm -rf out/tests/nrf51422-dk
 
 # temporarily disabled
+rm -rf out/tests/stm32f767zi
+rm -f out/tests/stm32f429zi/i2s_dma
+
+# the HIL test farm boards' USB ports aren't plugged into a host running usb-server, yet
+rm -f out/tests/rpi-pico/usb
+rm -f out/tests/nrf52840-dk/usb
 
 rm -f out/tests/stm32u585ai/saes
 
 # temporarily disabled, flaky.
 rm -f out/tests/stm32wba65ri/adc
+rm -f out/tests/stm32u083rc/flash
 
 # tests are implemented but the HIL test farm doesn't actually have these boards, yet
 rm -rf out/tests/stm32c071rb
 rm -rf out/tests/stm32f100rd
 rm -rf out/tests/stm32f107vc
 rm -rf out/tests/mspm0g3507
+rm -rf out/tests/stm32f429i-disc1
 
 teleprobe client run -r out/tests

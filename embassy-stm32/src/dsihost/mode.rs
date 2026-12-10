@@ -281,7 +281,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
 
     fn set_color<Panel: DsiPanel>(&mut self, color: DsiColor) {
         T::regs().lcolcr().modify(|w| {
-            w.set_colc(color as u8);
+            w.set_colc(crate::pac::dsihost::vals::ColorCoding::from_bits(color as u8));
             w.set_lpe(match color {
                 DsiColor::Rgb666Config1 | DsiColor::Rgb666Config2 => Panel::LOOSELY_PACKED,
                 _ => false,
@@ -290,7 +290,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
 
         // Set color coding in DSI wrapper COLMUX
         T::regs().wcfgr().modify(|w| {
-            w.set_colmux(color as u8);
+            w.set_colmux(crate::pac::dsihost::vals::ColorMux::from_bits(color as u8));
         });
     }
 
@@ -304,7 +304,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
         T::regs().wcfgr().modify(|w| w.set_dsim(false));
 
         T::regs().vmcr().modify(|w| {
-            w.set_vmt(config.mode as u8);
+            w.set_vmt(crate::pac::dsihost::vals::VideoModeType::from_bits(config.mode as u8));
             w.set_lpvsae(config.lpvsa);
             w.set_lpvbpe(config.lpvbp);
             w.set_lpvfpe(config.lpvfp);
@@ -427,30 +427,5 @@ impl<'d, T: Instance> DsiHost<'d, T> {
             w.set_pgo(false);
             w.set_pge(enable);
         });
-    }
-
-    /// Debug dump registers to defmt
-    #[cfg(feature = "defmt")]
-    pub fn debug_registers() {
-        debug!("{}", T::regs().mcr().read());
-        debug!("{}", T::regs().wcfgr().read());
-        debug!("{}", T::regs().vmcr().read());
-        debug!("{}", T::regs().wcr().read());
-        debug!("{}", T::regs().vpcr().read());
-        debug!("{}", T::regs().vccr().read());
-        debug!("{}", T::regs().vnpcr().read());
-        debug!("{}", T::regs().vhsacr().read());
-        debug!("{}", T::regs().vhbpcr().read());
-        debug!("{}", T::regs().vlcr().read());
-        debug!("{}", T::regs().vvsacr().read());
-        debug!("{}", T::regs().vvbpcr().read());
-        debug!("{}", T::regs().vvfpcr().read());
-        debug!("{}", T::regs().vvacr().read());
-        debug!("{}", T::regs().lcolcr().read());
-        debug!("{}", T::regs().gpsr().read());
-        debug!("{}", T::regs().wisr().read());
-        debug!("{}", T::regs().isr0().read());
-        debug!("{}", T::regs().isr1().read());
-        debug!("{}", T::regs().cr().read());
     }
 }
