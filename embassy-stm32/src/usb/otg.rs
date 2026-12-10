@@ -1,10 +1,8 @@
 use core::marker::PhantomData;
 
-use embassy_futures::select::{Either, select};
 use embassy_hal_internal::PeripheralType;
 use embassy_usb_driver::{
-    Bus as _, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, Event,
-    Unsupported,
+    EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, Event, Unsupported,
 };
 use embassy_usb_synopsys_otg::otg_v1::Otg;
 use embassy_usb_synopsys_otg::otg_v1::vals::Dspd;
@@ -13,11 +11,9 @@ use embassy_usb_synopsys_otg::{
 };
 pub use embassy_usb_synopsys_otg::{Config, Endpoint, In, Out};
 
-use crate::exti::ExtiInput;
 use crate::gpio::{AfType, OutputType, Speed};
 use crate::interrupt::typelevel::Interrupt;
-use crate::mode::Async;
-use crate::rcc::{self, MaybeWakeGuard, PowerMode, RccPeripheral};
+use crate::rcc::{self, RccPeripheral};
 use crate::{Peri, interrupt};
 
 /// Interrupt handler.
@@ -27,35 +23,8 @@ pub struct InterruptHandler<T: Instance> {
 
 impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
     unsafe fn on_interrupt() {
-        #[cfg(all(feature = "low-power", stm32l4))]
-        clear_wakeup_exti::<T>();
         let r = T::regs();
         on_interrupt_impl(r, &T::state());
-    }
-}
-
-#[cfg(all(feature = "low-power", feature = "rt", any(stm32f4, stm32f7)))]
-foreach_interrupt! {
-    (USB_OTG_FS, otg, $block:ident, WKUP, $irq:ident) => {
-        #[interrupt]
-        #[allow(non_snake_case)]
-        unsafe fn $irq() {
-            clear_wakeup_exti::<crate::peripherals::USB_OTG_FS>();
-        }
-    };
-    (USB_OTG_HS, otg, $block:ident, WKUP, $irq:ident) => {
-        #[interrupt]
-        #[allow(non_snake_case)]
-        unsafe fn $irq() {
-            clear_wakeup_exti::<crate::peripherals::USB_OTG_HS>();
-        }
-    };
-}
-
-#[cfg(all(feature = "low-power", any(all(feature = "rt", any(stm32f4, stm32f7)), stm32l4)))]
-fn clear_wakeup_exti<T: Instance>() {
-    if let Some(line) = wakeup_exti_line::<T>() {
-        crate::pac::EXTI.pr(0).write(|w| w.set_line(line, true));
     }
 }
 
@@ -75,185 +44,13 @@ macro_rules! config_ulpi_pins {
 // The following numbers are pessimistic and were figured out empirically.
 const RX_FIFO_EXTRA_SIZE_WORDS: u16 = 30;
 
-/// VBUS detection strategy for [`Driver`].
-///
-/// Defaults to `()`, which assumes VBUS is always present with zero runtime or code-size overhead.
-/// Calling [`Driver::with_vbus`] switches the driver to `ExtiInput<'d, Async>`.
-pub trait VbusDetect: Sized {
-    #[doc(hidden)]
-    fn poll_bus<'a, 'd: 'a, T: Instance>(
-        bus: &'a mut Bus<'d, T, Self>,
-    ) -> impl core::future::Future<Output = Event> + 'a;
-    #[doc(hidden)]
-    fn enable_bus<'a, 'd: 'a, T: Instance>(
-        bus: &'a mut Bus<'d, T, Self>,
-    ) -> impl core::future::Future<Output = ()> + 'a;
-    #[doc(hidden)]
-    fn control_data_out<'a, 'b, 'd: 'a>(
-        &'a mut self,
-        inner: &'a mut OtgBus<'d>,
-        buf: &'b mut [u8],
-    ) -> impl core::future::Future<Output = Result<usize, EndpointError>> + use<'a, 'b, 'd, Self>;
-    #[doc(hidden)]
-    fn control_data_in<'a, 'b, 'd: 'a>(
-        &'a mut self,
-        inner: &'a mut OtgBus<'d>,
-        data: &'b [u8],
-        needs_zlp: bool,
-    ) -> impl core::future::Future<Output = Result<(), EndpointDisabledError>> + use<'a, 'b, 'd, Self>;
-    #[doc(hidden)]
-    fn control_accept<'a, 'd: 'a>(
-        &'a mut self,
-        inner: &'a mut OtgBus<'d>,
-    ) -> impl core::future::Future<Output = ()> + 'a;
-    #[doc(hidden)]
-    fn control_accept_set_address<'a, 'd: 'a>(
-        &'a mut self,
-        inner: &'a mut OtgBus<'d>,
-        addr: u8,
-    ) -> impl core::future::Future<Output = ()> + 'a;
-}
-
-impl VbusDetect for () {
-    fn poll_bus<'a, 'd: 'a, T: Instance>(
-        bus: &'a mut Bus<'d, T, Self>,
-    ) -> impl core::future::Future<Output = Event> + 'a {
-        if !bus.inited {
-            bus.init();
-        }
-        #[cfg(feature = "low-power")]
-        return async move {
-            let event = bus.inner.poll().await;
-            bus.handle_event(&event);
-            event
-        };
-        #[cfg(not(feature = "low-power"))]
-        bus.inner.poll()
-    }
-
-    fn enable_bus<'a, 'd: 'a, T: Instance>(
-        bus: &'a mut Bus<'d, T, Self>,
-    ) -> impl core::future::Future<Output = ()> + 'a {
-        if !bus.inited {
-            bus.init();
-        }
-        #[cfg(feature = "low-power")]
-        bus.enter_active();
-        bus.inner.enable()
-    }
-
-    fn control_data_out<'a, 'b, 'd: 'a>(
-        &'a mut self,
-        inner: &'a mut OtgBus<'d>,
-        buf: &'b mut [u8],
-    ) -> impl core::future::Future<Output = Result<usize, EndpointError>> + use<'a, 'b, 'd> {
-        inner.control_data_out(buf)
-    }
-
-    fn control_data_in<'a, 'b, 'd: 'a>(
-        &'a mut self,
-        inner: &'a mut OtgBus<'d>,
-        data: &'b [u8],
-        needs_zlp: bool,
-    ) -> impl core::future::Future<Output = Result<(), EndpointDisabledError>> + use<'a, 'b, 'd> {
-        inner.control_data_in(data, needs_zlp)
-    }
-
-    fn control_accept<'a, 'd: 'a>(
-        &'a mut self,
-        inner: &'a mut OtgBus<'d>,
-    ) -> impl core::future::Future<Output = ()> + 'a {
-        inner.control_accept()
-    }
-
-    fn control_accept_set_address<'a, 'd: 'a>(
-        &'a mut self,
-        inner: &'a mut OtgBus<'d>,
-        addr: u8,
-    ) -> impl core::future::Future<Output = ()> + 'a {
-        inner.control_accept_set_address(addr)
-    }
-}
-
-impl VbusDetect for ExtiInput<'_, Async> {
-    async fn poll_bus<'a, 'd: 'a, T: Instance>(bus: &'a mut Bus<'d, T, Self>) -> Event {
-        if !bus.power_present {
-            Bus::disable(bus);
-            if bus.vbus.is_low() {
-                bus.vbus.wait_for_high().await;
-            }
-            bus.power_present = true;
-            bus.init();
-            bus.inner.init_device();
-            trace!("VBUS detected");
-            return Event::PowerDetected;
-        }
-
-        if bus.vbus.is_low() {
-            return bus.handle_vbus_removed();
-        }
-
-        match select(bus.inner.poll(), bus.vbus.wait_for_low()).await {
-            Either::First(event) => {
-                #[cfg(feature = "low-power")]
-                bus.handle_event(&event);
-                event
-            }
-            Either::Second(()) => bus.handle_vbus_removed(),
-        }
-    }
-
-    async fn enable_bus<'a, 'd: 'a, T: Instance>(bus: &'a mut Bus<'d, T, Self>) {
-        if bus.power_present {
-            if !bus.inited {
-                bus.init();
-            }
-            #[cfg(feature = "low-power")]
-            bus.enter_active();
-            bus.inner.enable().await;
-        }
-    }
-
-    async fn control_data_out<'a, 'b, 'd: 'a>(
-        &'a mut self,
-        inner: &'a mut OtgBus<'d>,
-        buf: &'b mut [u8],
-    ) -> Result<usize, EndpointError> {
-        match select(inner.control_data_out(buf), self.wait_for_low()).await {
-            Either::First(r) => r,
-            Either::Second(()) => Err(EndpointError::Disabled),
-        }
-    }
-
-    async fn control_data_in<'a, 'b, 'd: 'a>(
-        &'a mut self,
-        inner: &'a mut OtgBus<'d>,
-        data: &'b [u8],
-        needs_zlp: bool,
-    ) -> Result<(), EndpointDisabledError> {
-        match select(inner.control_data_in(data, needs_zlp), self.wait_for_low()).await {
-            Either::First(r) => r,
-            Either::Second(()) => Err(EndpointDisabledError),
-        }
-    }
-
-    async fn control_accept<'a, 'd: 'a>(&'a mut self, inner: &'a mut OtgBus<'d>) {
-        let _ = select(inner.control_accept(), self.wait_for_low()).await;
-    }
-
-    async fn control_accept_set_address<'a, 'd: 'a>(&'a mut self, inner: &'a mut OtgBus<'d>, addr: u8) {
-        let _ = select(inner.control_accept_set_address(addr), self.wait_for_low()).await;
-    }
-}
-
 /// USB driver.
-pub struct Driver<'d, T: Instance, V: VbusDetect = ()> {
+pub struct Driver<'d, T: Instance> {
     phantom: PhantomData<&'d mut T>,
     inner: OtgDriver<'d>,
-    vbus: V,
 }
 
-impl<'d, T: Instance> Driver<'d, T, ()> {
+impl<'d, T: Instance> Driver<'d, T> {
     fn new_inner(phy_type: PhyType, ep_out_buffer: &'d mut [u8], config: Config) -> Self {
         let instance = OtgInstance {
             regs: T::regs(),
@@ -268,7 +65,6 @@ impl<'d, T: Instance> Driver<'d, T, ()> {
 
         Self {
             inner: OtgDriver::new(ep_out_buffer, instance, config),
-            vbus: (),
             phantom: PhantomData,
         }
     }
@@ -417,27 +213,12 @@ impl<'d, T: Instance> Driver<'d, T, ()> {
 
         Self::new_inner(PhyType::ExternalHighSpeed, ep_out_buffer, config)
     }
-
-    /// Attach an external VBUS sense pin (`ExtiInput`) to power down the OTG peripheral
-    /// while disconnected.
-    ///
-    /// While `vbus` is low, OTG clocks, PHY power, and Stop blockers are released so the
-    /// chip can enter deep Stop modes (e.g. Stop 2). When `vbus` goes high, the core is
-    /// initialized and `Event::PowerDetected` is emitted; when `vbus` goes low, active
-    /// transfers are aborted, OTG is powered down, and `Event::PowerRemoved` is emitted.
-    pub fn with_vbus(self, vbus: ExtiInput<'d, Async>) -> Driver<'d, T, ExtiInput<'d, Async>> {
-        Driver {
-            phantom: self.phantom,
-            inner: self.inner,
-            vbus,
-        }
-    }
 }
 
-impl<'d, T: Instance, V: VbusDetect + 'd> embassy_usb_driver::Driver<'d> for Driver<'d, T, V> {
+impl<'d, T: Instance> embassy_usb_driver::Driver<'d> for Driver<'d, T> {
     type EndpointOut = Endpoint<'d, Out>;
     type EndpointIn = Endpoint<'d, In>;
-    type Bus = Bus<'d, T, V>;
+    type Bus = Bus<'d, T>;
 
     fn max_speed(&self) -> embassy_usb_driver::Speed {
         self.inner.max_speed()
@@ -458,117 +239,19 @@ impl<'d, T: Instance, V: VbusDetect + 'd> embassy_usb_driver::Driver<'d> for Dri
             phantom: PhantomData,
             inner: bus,
             inited: false,
-            vbus: self.vbus,
-            power_present: false,
-            active_wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
         }
     }
-}
-
-#[cfg(feature = "low-power")]
-fn supports_stop1_suspend<T: Instance>(phy_type: PhyType) -> bool {
-    phy_type.internal() && (cfg!(any(stm32f4, stm32f7, stm32l4)) || (cfg!(stm32u5) && !T::HIGH_SPEED))
-}
-
-#[cfg(feature = "low-power")]
-#[cfg(any(stm32f4, stm32f7, stm32l4))]
-fn wakeup_exti_line<T: Instance>() -> Option<usize> {
-    #[cfg(any(stm32f4, stm32f7))]
-    return Some(if T::HIGH_SPEED { 20 } else { 18 });
-    #[cfg(stm32l4)]
-    return Some(17);
-}
-
-#[cfg(feature = "low-power")]
-fn set_wakeup_line<T: Instance>(enable: bool) {
-    #[cfg(any(stm32f4, stm32f7, stm32l4))]
-    if let Some(line) = wakeup_exti_line::<T>() {
-        critical_section::with(|_| {
-            use crate::pac::EXTI;
-
-            if enable {
-                #[cfg(any(stm32f4, stm32f7))]
-                EXTI.rtsr(0).modify(|w| w.set_line(line, true));
-                EXTI.pr(0).write(|w| w.set_line(line, true));
-            }
-            EXTI.imr(0).modify(|w| w.set_line(line, enable));
-            if !enable {
-                EXTI.pr(0).write(|w| w.set_line(line, true));
-            }
-        });
-    }
-
-    #[cfg(any(stm32f4, stm32f7))]
-    foreach_interrupt! {
-        (USB_OTG_FS, otg, $block:ident, WKUP, $irq:ident) => {
-            if !T::HIGH_SPEED {
-                if enable {
-                    crate::interrupt::typelevel::$irq::unpend();
-                    unsafe { crate::interrupt::typelevel::$irq::enable() };
-                } else {
-                    crate::interrupt::typelevel::$irq::disable();
-                }
-            }
-        };
-        (USB_OTG_HS, otg, $block:ident, WKUP, $irq:ident) => {
-            if T::HIGH_SPEED {
-                if enable {
-                    crate::interrupt::typelevel::$irq::unpend();
-                    unsafe { crate::interrupt::typelevel::$irq::enable() };
-                } else {
-                    crate::interrupt::typelevel::$irq::disable();
-                }
-            }
-        };
-    }
-    let _ = enable;
 }
 
 /// USB bus.
-pub struct Bus<'d, T: Instance, V: VbusDetect = ()> {
+pub struct Bus<'d, T: Instance> {
     phantom: PhantomData<&'d mut T>,
     inner: OtgBus<'d>,
     inited: bool,
-    vbus: V,
-    power_present: bool,
-    active_wake_guard: crate::rcc::MaybeWakeGuard,
 }
 
-impl<'d, T: Instance, V: VbusDetect> Bus<'d, T, V> {
-    #[cfg(feature = "low-power")]
-    fn enter_active(&mut self) {
-        set_wakeup_line::<T>(false);
-        self.active_wake_guard.enable();
-    }
-
-    #[cfg(feature = "low-power")]
-    fn enter_suspend(&mut self) {
-        if supports_stop1_suspend::<T>(self.inner.phy_type()) {
-            set_wakeup_line::<T>(true);
-            self.active_wake_guard.disable();
-        }
-    }
-
-    #[cfg(feature = "low-power")]
-    fn handle_event(&mut self, event: &Event) {
-        match event {
-            Event::Suspend => self.enter_suspend(),
-            Event::Resume | Event::Reset(_) => self.enter_active(),
-            _ => {}
-        }
-    }
-
-    fn handle_vbus_removed(&mut self) -> Event {
-        self.power_present = false;
-        self.inner.deinit_device();
-        Bus::disable(self);
-        trace!("VBUS removed");
-        Event::PowerRemoved
-    }
-
+impl<'d, T: Instance> Bus<'d, T> {
     fn init(&mut self) {
-        #[cfg(feature = "low-power")]
-        self.enter_active();
         super::common_init::<T>();
 
         // Enable ULPI clock if external PHY is used
@@ -634,34 +317,24 @@ impl<'d, T: Instance, V: VbusDetect> Bus<'d, T, V> {
             0x0000_5000 | 0x0000_6100 => self.inner.config_v5(),
             _ => unimplemented!("Unknown USB core id {:X}", core_id),
         }
-
-        self.inited = true;
     }
 
     fn disable(&mut self) {
-        #[cfg(feature = "low-power")]
-        set_wakeup_line::<T>(false);
-        self.active_wake_guard.disable();
-
         if !self.inited {
             return;
         }
 
         T::Interrupt::disable();
 
-        #[cfg(any(all(stm32wba, peri_usb_otg_hs), all(stm32u5, peri_usb_otg_hs)))]
-        if T::HIGH_SPEED {
+        #[cfg(all(stm32wba, peri_usb_otg_hs))]
+        {
             debug!("disabling OTG clocks");
             crate::pac::SYSCFG.otghsphycr().modify(|w| w.set_en(false));
             critical_section::with(|_| {
-                #[cfg(stm32wba)]
                 crate::pac::RCC.ahb2enr().modify(|w| w.set_usb_otg_hs_phyen(false));
-                #[cfg(stm32u5)]
-                crate::pac::RCC.ahb2enr1().modify(|w| w.set_usb_otg_hs_phyen(false));
                 crate::pac::PWR.vosr().modify(|w| {
                     w.set_usbboosten(false);
                     w.set_usbpwren(false);
-                    #[cfg(stm32wba)]
                     w.set_vdd11usbdis(true);
                 });
             });
@@ -676,68 +349,58 @@ impl<'d, T: Instance, V: VbusDetect> Bus<'d, T, V> {
     }
 }
 
-impl<'d, T: Instance, V: VbusDetect> embassy_usb_driver::Bus for Bus<'d, T, V> {
-    fn poll(&mut self) -> impl core::future::Future<Output = Event> {
-        V::poll_bus(self)
+impl<'d, T: Instance> embassy_usb_driver::Bus for Bus<'d, T> {
+    async fn poll(&mut self) -> Event {
+        if !self.inited {
+            self.init();
+            self.inited = true;
+        }
+
+        self.inner.poll().await
     }
 
     fn control_max_packet_size(&self) -> usize {
         self.inner.control_max_packet_size()
     }
 
-    fn control_data_out<'s, 'b>(
-        &'s mut self,
-        buf: &'b mut [u8],
-    ) -> impl core::future::Future<Output = Result<usize, EndpointError>> + use<'s, 'b, 'd, T, V> {
-        self.vbus.control_data_out(&mut self.inner, buf)
+    async fn control_data_out(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        self.inner.control_data_out(buf).await
     }
 
-    fn control_data_in<'s, 'b>(
-        &'s mut self,
-        data: &'b [u8],
-        needs_zlp: bool,
-    ) -> impl core::future::Future<Output = Result<(), EndpointDisabledError>> + use<'s, 'b, 'd, T, V> {
-        self.vbus.control_data_in(&mut self.inner, data, needs_zlp)
+    async fn control_data_in(&mut self, data: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
+        self.inner.control_data_in(data, needs_zlp).await
     }
 
-    fn control_accept(&mut self) -> impl core::future::Future<Output = ()> {
-        self.vbus.control_accept(&mut self.inner)
+    async fn control_accept(&mut self) {
+        self.inner.control_accept().await
     }
 
-    fn control_reject(&mut self) -> impl core::future::Future<Output = ()> {
-        self.inner.control_reject()
+    async fn control_reject(&mut self) {
+        self.inner.control_reject().await
     }
 
-    fn control_accept_set_address(&mut self, addr: u8) -> impl core::future::Future<Output = ()> {
-        self.vbus.control_accept_set_address(&mut self.inner, addr)
+    async fn control_accept_set_address(&mut self, addr: u8) {
+        self.inner.control_accept_set_address(addr).await
     }
 
-    fn endpoint_set_stalled(
-        &mut self,
-        ep_addr: EndpointAddress,
-        stalled: bool,
-    ) -> impl core::future::Future<Output = ()> {
-        self.inner.endpoint_set_stalled(ep_addr, stalled)
+    async fn endpoint_set_stalled(&mut self, ep_addr: EndpointAddress, stalled: bool) {
+        self.inner.endpoint_set_stalled(ep_addr, stalled).await
     }
 
     fn endpoint_is_stalled(&mut self, ep_addr: EndpointAddress) -> bool {
         self.inner.endpoint_is_stalled(ep_addr)
     }
 
-    fn endpoint_set_enabled(
-        &mut self,
-        ep_addr: EndpointAddress,
-        enabled: bool,
-    ) -> impl core::future::Future<Output = ()> {
-        self.inner.endpoint_set_enabled(ep_addr, enabled)
+    async fn endpoint_set_enabled(&mut self, ep_addr: EndpointAddress, enabled: bool) {
+        self.inner.endpoint_set_enabled(ep_addr, enabled).await
     }
 
     fn endpoint_is_enabled(&mut self, ep_addr: EndpointAddress) -> bool {
         self.inner.endpoint_is_enabled(ep_addr)
     }
 
-    fn enable(&mut self) -> impl core::future::Future<Output = ()> {
-        V::enable_bus(self)
+    async fn enable(&mut self) {
+        self.inner.enable().await
     }
 
     async fn disable(&mut self) {
@@ -745,14 +408,12 @@ impl<'d, T: Instance, V: VbusDetect> embassy_usb_driver::Bus for Bus<'d, T, V> {
         Bus::disable(self);
     }
 
-    fn remote_wakeup(&mut self) -> impl core::future::Future<Output = Result<(), Unsupported>> {
-        #[cfg(feature = "low-power")]
-        self.enter_active();
-        self.inner.remote_wakeup()
+    async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
+        self.inner.remote_wakeup().await
     }
 }
 
-impl<'d, T: Instance, V: VbusDetect> Drop for Bus<'d, T, V> {
+impl<'d, T: Instance> Drop for Bus<'d, T> {
     fn drop(&mut self) {
         Bus::disable(self);
     }

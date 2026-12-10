@@ -38,7 +38,7 @@ all = [
     "embassy-crypto-sha384", "embassy-crypto-sha512", "embassy-crypto-sha512-224", "embassy-crypto-sha512-256",
     "embassy-crypto-sha3-224", "embassy-crypto-sha3-256", "embassy-crypto-sha3-384", "embassy-crypto-sha3-512",
     "embassy-crypto-hmac-sha1", "embassy-crypto-hmac-sha224", "embassy-crypto-hmac-sha256", "embassy-crypto-hmac-sha384",
-    "embassy-crypto-hmac-sha512", "embassy-crypto-hmac-sha512-224", "embassy-crypto-hmac-sha512-256", "embassy-crypto-poly1305",
+    "embassy-crypto-hmac-sha512", "embassy-crypto-hmac-sha512-224", "embassy-crypto-hmac-sha512-256",
     "embassy-crypto-hmac-sha3-224", "embassy-crypto-hmac-sha3-256", "embassy-crypto-hmac-sha3-384", "embassy-crypto-hmac-sha3-512",
     "embassy-crypto-shake128", "embassy-crypto-shake256",
     "embassy-crypto-aes128-ecb", "embassy-crypto-aes128-cbc", "embassy-crypto-aes128-ctr",
@@ -48,7 +48,7 @@ all = [
     "embassy-crypto-p256-arith", "embassy-crypto-p256-ecdh", "embassy-crypto-p256-ecdsa",
     "embassy-crypto-p384-arith", "embassy-crypto-p384-ecdh", "embassy-crypto-p384-ecdsa",
     "embassy-crypto-chacha8", "embassy-crypto-chacha12", "embassy-crypto-chacha20",
-    "embassy-crypto-chacha8-poly1305", "embassy-crypto-chacha12-poly1305", "embassy-crypto-chacha20-poly1305", "embassy-crypto-chacha20-djb",
+    "embassy-crypto-chacha8-poly1305", "embassy-crypto-chacha12-poly1305", "embassy-crypto-chacha20-poly1305",
     "embassy-crypto-x25519", "embassy-crypto-ed25519",
     "embassy-crypto-ml-kem-768",
 ]
@@ -82,7 +82,6 @@ embassy-crypto-hmac-sha3-384 = []
 embassy-crypto-hmac-sha3-512 = []
 embassy-crypto-shake128 = []
 embassy-crypto-shake256 = []
-embassy-crypto-poly1305 = []
 embassy-crypto-aes128-ecb = []
 embassy-crypto-aes128-cbc = []
 embassy-crypto-aes128-ctr = []
@@ -101,7 +100,6 @@ embassy-crypto-chacha20 = []
 embassy-crypto-chacha8-poly1305 = []
 embassy-crypto-chacha12-poly1305 = []
 embassy-crypto-chacha20-poly1305 = []
-embassy-crypto-chacha20-djb = []
 embassy-crypto-p256-arith = []
 embassy-crypto-p256-ecdh = []
 embassy-crypto-p256-ecdsa = []

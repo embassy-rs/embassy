@@ -5,26 +5,19 @@
 //! WBA65 low-power self-test.
 //!
 //! No external wiring is needed: it exercises Stop entry/exit, crypto/RNG
-//! lifetime blockers, HSI+HSIKERON LPTIM wake, and the SPI3 clock-in-Stop RX
-//! path. Actual SPI/I2C/LPUART RX needs a peer and is covered by the separate
-//! loopback tests where wiring is available.
+//! lifetime blockers and HSI+HSIKERON LPTIM wake. Actual SPI/I2C/LPUART RX
+//! needs a peer and is covered by the separate loopback tests where wiring is
+//! available.
 
 #[path = "../common.rs"]
 mod common;
 use common::*;
 use defmt::assert;
 use embassy_executor::Spawner;
-use embassy_futures::select::{Either, select};
 use embassy_stm32::rcc::{LsConfig, PowerMode, allowed_power_mode, mux};
-use embassy_stm32::spi::{self, Spi};
-use embassy_stm32::{bind_interrupts, peripherals};
 use embassy_time::{Instant, Timer};
 
 teleprobe_meta::timeout!(120);
-
-bind_interrupts!(struct Irqs {
-    SPI3 => spi::LowPowerInterruptHandler<peripherals::SPI3>;
-});
 
 fn stop2_ready() -> bool {
     critical_section::with(|cs| allowed_power_mode(cs) == PowerMode::Stop2)
@@ -50,9 +43,8 @@ async fn main(_spawner: Spawner) {
     config.rcc.hsi_keron = true;
     config.rcc.mux.lptim1sel = mux::Lptimsel::Hsi;
     config.rcc.mux.lptim2sel = mux::Lptim2sel::Hsi;
-    config.rcc.mux.spi3sel = mux::Spi3sel::Hsi;
 
-    let p = init_with_config(config);
+    let _p = init_with_config(config);
     info!("init done, stop2_ready={}", stop2_ready());
     assert!(stop2_ready(), "idle chip cannot enter Stop2");
 
@@ -82,24 +74,6 @@ async fn main(_spawner: Spawner) {
     embassy_crypto::rng_fill_bytes(&mut after);
     assert!(before != after, "RNG did not reinitialize after Stop");
     assert!(stop2_ready(), "RNG reinit left Stop blocked");
-
-    // SPI3 RX-only slave on HSI. read_low_power waits for the RX interrupt;
-    // the chip can enter Stop2 while waiting.
-    let spi_config = spi::Config::default();
-    let mut spi = Spi::new_rxonly_slave_low_power(p.SPI3, p.PA0, p.PB8, spi_config);
-    let mut buf = [0u8; 1];
-    let checker = async {
-        Timer::after_millis(100).await;
-        assert!(stop2_ready(), "SPI3 read_low_power should allow Stop2");
-    };
-    match select(spi.read_low_power::<peripherals::SPI3, u8>(Irqs, &mut buf), checker).await {
-        Either::First(res) => {
-            info!("SPI3 RX: {:?}", res);
-            assert!(res.is_ok(), "SPI3 read_low_power failed");
-        }
-        Either::Second(()) => info!("SPI3 RX timed out (no master attached)"),
-    }
-    assert!(stop2_ready(), "SPI3 read_low_power left Stop2 blocked");
 
     info!("WBA65 low-power self-test OK");
     cortex_m::asm::bkpt();

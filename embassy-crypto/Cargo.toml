@@ -47,7 +47,6 @@ large-contexts = [
     "large-hmac-sha1", "large-hmac-sha224", "large-hmac-sha256", "large-hmac-sha384", "large-hmac-sha512-224", "large-hmac-sha512-256", "large-hmac-sha512",
     "large-hmac-sha3-224", "large-hmac-sha3-256", "large-hmac-sha3-384", "large-hmac-sha3-512",
     "large-shake128", "large-shake256",
-    "large-poly1305",
 ]
 
 ## The `large-*` features enlarge the opaque driver context of one operation, for
@@ -84,4 +83,3 @@ large-hmac-sha3-384 = []
 large-hmac-sha3-512 = []
 large-shake128 = []
 large-shake256 = []
-large-poly1305 = []

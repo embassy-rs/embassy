@@ -10,9 +10,8 @@ use embassy_usb_driver::{
 };
 
 use crate::control::Request;
-use crate::host::class::ClassMatch;
 use crate::host::control::{ControlType, Recipient, RequestType, SetupPacket};
-use crate::host::descriptor::{ClassCode, ConfigurationDescriptorChain, InterfaceDescriptor};
+use crate::host::descriptor::ConfigurationDescriptorChain;
 use crate::host::handler::EnumerationInfo;
 
 pub mod embassy_net;
@@ -38,19 +37,6 @@ pub mod filter {
     pub const BROADCAST: u16 = 1 << 3;
     /// Accept multicast frames matching multicast filter.
     pub const MULTICAST: u16 = 1 << 4;
-}
-
-/// Matcher for CDC-ECM network control interface.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct EcmMatcher;
-
-impl ClassMatch for EcmMatcher {
-    const NAME: &'static str = "CDC-ECM";
-    const CODE: Option<ClassCode> = Some(ClassCode::new(0x02, 0x06, 0x00));
-
-    fn matches(iface: &InterfaceDescriptor) -> bool {
-        iface.interface_class == USB_CLASS_CDC && iface.interface_subclass == CDC_SUBCLASS_ECM
-    }
 }
 
 /// CDC-ECM host driver error.
@@ -362,35 +348,5 @@ impl<'d, A: UsbHostAllocator<'d>> EcmHostReceiver<'d, A> {
     /// Read an incoming Ethernet frame.
     pub async fn read_packet(&mut self, buf: &mut [u8]) -> Result<usize, EcmError> {
         Ok(self.in_ch.request_in(buf).await?)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_ecm_matcher() {
-        let iface = InterfaceDescriptor {
-            interface_number: 0,
-            alternate_setting: 0,
-            num_endpoints: 1,
-            interface_class: 0x02,
-            interface_subclass: 0x06,
-            interface_protocol: 0x00,
-            interface_name: 0,
-        };
-        assert!(EcmMatcher::matches(&iface));
-
-        let non_ecm = InterfaceDescriptor {
-            interface_number: 0,
-            alternate_setting: 0,
-            num_endpoints: 1,
-            interface_class: 0x02,
-            interface_subclass: 0x02, // ACM
-            interface_protocol: 0x00,
-            interface_name: 0,
-        };
-        assert!(!EcmMatcher::matches(&non_ecm));
     }
 }
