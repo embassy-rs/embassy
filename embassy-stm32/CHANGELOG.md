@@ -75,7 +75,6 @@ DTS:
 - change: stm32/dts n6: the driver is no longer available on N6, whose DTS is a different peripheral (breaking change).
 
 VREFBUF:
-- feat: stm32/vrefbuf g0x1: enable the VREFBUF clock. On G0x1, including G0B1, it is `SYSCFGEN` in `RCC_APBENR2`, shared with SYSCFG and COMP (RM0444 5.4.16). Without it `VoltageReferenceBuffer::new` never sees `VRR` and waits forever.
 - feat: stm32/vrefbuf: enable the driver on STM32U0.
 
 USB:
