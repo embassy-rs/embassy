@@ -197,6 +197,11 @@ fn fetch_tarball(root: &Path) -> Result<(), String> {
     let url = format!("{WYCHEPROOF_TARBALL}/{WYCHEPROOF_COMMIT}");
     let agent = ureq::Agent::config_builder()
         .timeout_global(Some(WYCHEPROOF_TIMEOUT))
+        .tls_config(
+            ureq::tls::TlsConfig::builder()
+                .provider(ureq::tls::TlsProvider::NativeTls)
+                .build(),
+        )
         .build()
         .new_agent();
     let response = agent.get(&url).call().map_err(|e| format!("GET {url}: {e}"))?;
