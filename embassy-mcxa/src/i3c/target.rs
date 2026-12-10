@@ -682,12 +682,26 @@ impl<'d> I3c<'d> {
     /// A peripheral reset also clears the dynamic address, so the controller
     /// must assign a new address before directed I3C traffic resumes.
     ///
-    /// Per NXP, if SCL or SDA is active when reset is released, the peripheral
-    /// enters Hot-Join mode and remains inactive. This method recovers the
-    /// peripheral from that state by reinitializing it. Alternatively, the
-    /// controller may recover it by handling the Hot-Join, but this method does
-    /// not rely on that path.
+    /// If the bus may be active, use [`Self::reset_and_hot_join`] to synchronize
+    /// with the bus and queue Hot-Join before re-enabling the target.
     pub fn reset(&mut self) {
+        self.reset_inner(false);
+    }
+
+    /// Reset and queue Hot-Join before enabling the target with OFFLINE.
+    ///
+    /// Like [`Self::reset`], this aborts transfers, discards unread RX data,
+    /// and clears the dynamic address. While the target is disabled, Hot-Join
+    /// is queued, then OFFLINE and target enable are set together.
+    ///
+    /// Hardware waits for 60 us of bus quiet or the HDR exit sequence before
+    /// resuming SDR monitoring. OFFLINE remains set; this method does not wait
+    /// for Hot-Join acknowledgement or dynamic address assignment.
+    pub fn reset_and_hot_join(&mut self) {
+        self.reset_inner(true);
+    }
+
+    fn reset_inner(&mut self, offline_hot_join: bool) {
         // Disable the I3C IRQ so we can safely manipulate the peripheral and BBQ state.
         (self.info.disable_interrupt)();
 
@@ -704,7 +718,6 @@ impl<'d> I3c<'d> {
             .sdmactrl()
             .modify(|w| w.set_dmatb(SdmactrlDmatb::NotUsed));
 
-        let _ = self.info.regs().sdmactrl().read();
         // Stop any in-flight TX DMA transfer.
         self.tx_dma.stop();
 
@@ -718,8 +731,7 @@ impl<'d> I3c<'d> {
         //
         // SAFETY: This driver exclusively owns the peripheral, its IRQ is masked
         // and both DMA channels are stopped. The bus itself may still be active,
-        // which has defined hardware behavior at reset release; the
-        // reinitialization below recovers the peripheral from that state.
+        // so reset-and-rejoin uses OFFLINE synchronization before monitoring.
         unsafe { (self.info.reset_peripheral)() };
 
         // Reconfigure the peripheral with the same settings as before.
@@ -731,11 +743,21 @@ impl<'d> I3c<'d> {
         // bbq_state is only used by the I3C IRQ and this method, and the IRQ is disabled above.
         unsafe { self.bbq_state.rearm_rx(self.info) };
 
-        // Re-enable the I3C IRQ and target.
+        if offline_hot_join {
+            // The RM requires Hot-Join to be queued before SLVENA is set.
+            self.info
+                .regs()
+                .sctrl()
+                .modify(|w| w.set_event(SctrlEvent::HotJoinRequest));
+        }
+
+        // RX DMA is ready before the target can receive bus traffic.
         (self.info.enable_interrupt)();
 
-        // Re-enable the target.
-        self.enable_target();
+        self.info.regs().sconfig().modify(|w| {
+            w.set_offline(offline_hot_join);
+            w.set_slvena(true);
+        });
     }
 }
 
