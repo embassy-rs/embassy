@@ -2141,3 +2141,83 @@ unitrait::unitrait! {
     /// Register the global [`MlKem768`] implementation.
     macro ml_kem_768_impl(path = $crate::driver);
 }
+
+// ===========================================================================
+// ML-DSA-65
+// ===========================================================================
+
+/// ML-DSA-65 signing key, as its seed `ξ`: `32` bytes (FIPS 204
+/// `ML-DSA.KeyGen_internal`).
+///
+/// The seed is the key: drivers expand it to `ρ ‖ K ‖ tr ‖ s1 ‖ s2 ‖ t0` as
+/// they need it. Every seed gives a valid key pair, so there is nothing to
+/// validate, and the expanded encoding of FIPS 204 `skEncode` never crosses
+/// this boundary.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct MlDsa65SigningKey(pub [u8; 32]);
+
+/// ML-DSA-65 verifying key `pk`: `ρ ‖ t1`, `1952` bytes (FIPS 204 Table 2,
+/// `pkEncode`). Every byte string of this length decodes.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct MlDsa65VerifyingKey(pub [u8; 1952]);
+
+/// ML-DSA-65 signature `σ`: `c̃ ‖ z ‖ h`, `3309` bytes (FIPS 204 Table 2,
+/// `sigEncode`).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct MlDsa65Signature(pub [u8; 3309]);
+
+unitrait::unitrait! {
+    /// ML-DSA-65 (FIPS 204) driver.
+    ///
+    /// Pure ML-DSA only: `HashML-DSA` (the pre-hash variant) is not offered.
+    /// The external-`μ` entry points sign and verify a message representative
+    /// `μ` computed by the caller, as FIPS 204 section 6.2 permits.
+    ///
+    /// ## Contract
+    ///
+    /// - Signing keys are seeds `ξ` (see [`MlDsa65SigningKey`]): each call
+    ///   runs `ML-DSA.KeyGen_internal(ξ)` for the part of the key it needs.
+    /// - Signatures are hedged by default: `rnd` of `ML-DSA.Sign_internal` is
+    ///   drawn from the registered [`Rng`]. Hardware that generates it
+    ///   on-chip from its own entropy source may not use [`Rng`], and must
+    ///   document it.
+    ///   With `deterministic` set, `rnd` is all zero instead: the
+    ///   deterministic variant of FIPS 204, which is what makes known-answer
+    ///   tests possible.
+    /// - A context string longer than 255 bytes is rejected with
+    ///   [`Error::InvalidInput`], by signing and verification alike.
+    /// - Verification failure of any kind, malformed signature encodings
+    ///   included, is [`Error::InvalidSignature`]. Only public data is
+    ///   handled there, so it may be variable-time.
+    /// - No secret-dependent timing with respect to `ξ` and `rnd`.
+    /// - Implementations wipe copies of secrets they materialize in RAM.
+    #[symbol_prefix = "_embassy_crypto_ml_dsa_65"]
+    pub trait MlDsa65 {
+        /// The verifying key of the pair `ξ` generates: `pk` of
+        /// `ML-DSA.KeyGen_internal(ξ)`.
+        fn public_key(sk: &MlDsa65SigningKey) -> Result<MlDsa65VerifyingKey, Error>;
+
+        /// `ML-DSA.Sign(sk, M, ctx)`: the signature of `msg` under the
+        /// context string `ctx`, hedged unless `deterministic`.
+        fn sign(sk: &MlDsa65SigningKey, ctx: &[u8], msg: &[u8], deterministic: bool) -> Result<MlDsa65Signature, Error>;
+
+        /// `ML-DSA.Sign_internal` on the message representative `μ` (64
+        /// bytes), hedged unless `deterministic`.
+        fn sign_mu(sk: &MlDsa65SigningKey, mu: &[u8; 64], deterministic: bool) -> Result<MlDsa65Signature, Error>;
+
+        /// `ML-DSA.Verify(pk, M, σ, ctx)`.
+        fn verify(pk: &MlDsa65VerifyingKey, ctx: &[u8], msg: &[u8], sig: &MlDsa65Signature) -> Result<(), Error>;
+
+        /// `ML-DSA.Verify_internal` on the message representative `μ`.
+        fn verify_mu(pk: &MlDsa65VerifyingKey, mu: &[u8; 64], sig: &MlDsa65Signature) -> Result<(), Error>;
+    }
+
+    /// The global [`MlDsa65`] implementation.
+    pub(crate) struct MlDsa65Impl;
+
+    /// Register the global [`MlDsa65`] implementation.
+    macro ml_dsa_65_impl(path = $crate::driver);
+}

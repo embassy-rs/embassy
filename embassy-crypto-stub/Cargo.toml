@@ -50,7 +50,7 @@ all = [
     "embassy-crypto-chacha8", "embassy-crypto-chacha12", "embassy-crypto-chacha20",
     "embassy-crypto-chacha8-poly1305", "embassy-crypto-chacha12-poly1305", "embassy-crypto-chacha20-poly1305", "embassy-crypto-chacha20-djb",
     "embassy-crypto-x25519", "embassy-crypto-ed25519",
-    "embassy-crypto-ml-kem-768",
+    "embassy-crypto-ml-kem-768", "embassy-crypto-ml-dsa-65",
 ]
 
 ## One feature per `embassy-crypto` driver. Enabling it registers this crate's
@@ -111,3 +111,4 @@ embassy-crypto-p384-ecdsa = []
 embassy-crypto-x25519 = []
 embassy-crypto-ed25519 = []
 embassy-crypto-ml-kem-768 = []
+embassy-crypto-ml-dsa-65 = []

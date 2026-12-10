@@ -2055,6 +2055,213 @@ pub mod ml_kem {
 }
 
 // =============================================================================
+// ML-DSA
+// =============================================================================
+
+/// ML-DSA-65 suites.
+pub mod ml_dsa {
+    use embassy_crypto::ml_dsa::{MAX_CONTEXT_SIZE, MU_SIZE, Signature, SigningKey, VerifyingKey};
+
+    use super::*;
+
+    /// Run the signing suite: deterministic signatures from the vectors'
+    /// seeds, checked byte for byte, against the verifying key where the
+    /// vector has one, and through the external-`μ` entry points where it
+    /// carries `μ`. The driver draws hedged randomness itself, so a vector
+    /// with an explicit `rnd` cannot be reproduced: its key signs hedged and
+    /// the signature must verify. Malformed seeds and contexts must be
+    /// rejected. Then a generated pair signs and verifies round trip.
+    pub fn sign(suite: &Suite<DsaSign>) -> Outcome {
+        let stats = run(
+            suite,
+            |_, c| c.tc_id,
+            |case| {
+                let Ok(seed) = <&[u8; SigningKey::SEED_SIZE]>::try_from(case.seed) else {
+                    return judge(case.result, false);
+                };
+                let sk = SigningKey::from_seed(seed);
+                let deterministic = case.rnd.is_empty();
+                let mu = <&[u8; MU_SIZE]>::try_from(case.mu).ok();
+
+                let signed = match (case.msg, mu, deterministic) {
+                    (Some(msg), _, true) => sk.sign_deterministic(msg, case.ctx),
+                    (Some(msg), _, false) => sk.sign_with_context(msg, case.ctx),
+                    (None, Some(mu), true) => sk.sign_mu_deterministic(mu),
+                    (None, Some(mu), false) => sk.sign_mu(mu),
+                    (None, None, _) => return Err("neither msg nor mu"),
+                };
+                let Ok(sig) = signed else {
+                    return judge(case.result, false);
+                };
+                if case.result != Expected::Valid {
+                    return judge(case.result, true);
+                }
+
+                if deterministic {
+                    if sig.as_bytes() != case.sig {
+                        return Err("signature mismatch");
+                    }
+                    // `μ` is the message representative of `msg`: signing it
+                    // directly gives the same signature.
+                    if let (Some(_), Some(mu)) = (case.msg, mu) {
+                        let via_mu = sk.sign_mu_deterministic(mu).map_err(|_| "external mu signing failed")?;
+                        if via_mu != sig {
+                            return Err("external mu signature mismatch");
+                        }
+                    }
+                } else if case.pk.is_empty() {
+                    return Err("hedged vector without a verifying key");
+                }
+
+                if let Ok(pk) = <&[u8; VerifyingKey::KEY_SIZE]>::try_from(case.pk) {
+                    let vk = sk.verifying_key().map_err(|_| "verifying key derivation failed")?;
+                    if vk.as_bytes() != pk {
+                        return Err("verifying key mismatch");
+                    }
+                    let verified = match (case.msg, mu) {
+                        (Some(msg), _) => vk.verify_with_context(msg, case.ctx, &sig),
+                        (None, Some(mu)) => vk.verify_mu(mu, &sig),
+                        (None, None) => unreachable!(),
+                    };
+                    if verified.is_err() {
+                        return Err("own signature rejected");
+                    }
+                }
+                Ok(Verdict::Pass)
+            },
+        )?;
+        roundtrip(suite.name)?;
+        Ok(stats)
+    }
+
+    /// A generated pair: hedged signatures differ and verify, under the right
+    /// context and key only; deterministic signatures repeat; a tampered
+    /// signature, message or `μ` is rejected with [`Error::InvalidSignature`];
+    /// an overlong context is [`Error::InvalidInput`] on both sides; and the
+    /// signing key survives its serialization as a seed.
+    fn roundtrip(name: &'static str) -> Result<(), Failure> {
+        let fail = |what| Failure {
+            suite: name,
+            tc_id: u32::MAX,
+            what,
+        };
+
+        let sk = SigningKey::generate().map_err(|_| fail("key generation failed"))?;
+        let vk = sk
+            .verifying_key()
+            .map_err(|_| fail("verifying key derivation failed"))?;
+        let msg = b"embassy-crypto ML-DSA round trip";
+
+        // Hedged: two signatures of the same message differ, and both verify.
+        let sig = sk.sign(msg).map_err(|_| fail("signing failed"))?;
+        vk.verify(msg, &sig).map_err(|_| fail("own signature rejected"))?;
+        let sig2 = sk.sign(msg).map_err(|_| fail("signing failed"))?;
+        if sig2 == sig {
+            return Err(fail("two hedged signatures of the same message are equal"));
+        }
+        vk.verify(msg, &sig2).map_err(|_| fail("own signature rejected"))?;
+
+        // Deterministic: the same signature twice.
+        let det = sk
+            .sign_deterministic(msg, &[])
+            .map_err(|_| fail("deterministic signing failed"))?;
+        let det2 = sk
+            .sign_deterministic(msg, &[])
+            .map_err(|_| fail("deterministic signing failed"))?;
+        if det != det2 {
+            return Err(fail("deterministic signatures differ"));
+        }
+        vk.verify(msg, &det)
+            .map_err(|_| fail("own deterministic signature rejected"))?;
+
+        if vk.verify(&msg[1..], &sig) != Err(Error::InvalidSignature) {
+            return Err(fail("signature verified for another message"));
+        }
+        let mut tampered = sig.to_bytes();
+        tampered[0] ^= 1;
+        if vk.verify(msg, &Signature::from_bytes(&tampered)) != Err(Error::InvalidSignature) {
+            return Err(fail("tampered signature verified"));
+        }
+
+        // Another key pair does not accept the signature.
+        let other = SigningKey::generate()
+            .and_then(|k| k.verifying_key())
+            .map_err(|_| fail("key generation failed"))?;
+        if other.verify(msg, &sig) != Err(Error::InvalidSignature) {
+            return Err(fail("signature verified under another key"));
+        }
+
+        // Contexts: bound into the signature, and at most 255 bytes.
+        let sig = sk
+            .sign_with_context(msg, b"ctx")
+            .map_err(|_| fail("signing with a context failed"))?;
+        vk.verify_with_context(msg, b"ctx", &sig)
+            .map_err(|_| fail("own signature rejected under its context"))?;
+        if vk.verify(msg, &sig) != Err(Error::InvalidSignature) {
+            return Err(fail("signature verified under another context"));
+        }
+        let long = [0u8; 256];
+        if sk.sign_with_context(msg, &long).err() != Some(Error::InvalidInput) {
+            return Err(fail("overlong context accepted by signing"));
+        }
+        if vk.verify_with_context(msg, &long, &sig) != Err(Error::InvalidInput) {
+            return Err(fail("overlong context accepted by verification"));
+        }
+        let max = [0u8; MAX_CONTEXT_SIZE];
+        let sig = sk
+            .sign_with_context(msg, &max)
+            .map_err(|_| fail("signing with a 255-byte context failed"))?;
+        vk.verify_with_context(msg, &max, &sig)
+            .map_err(|_| fail("own signature rejected under a 255-byte context"))?;
+
+        // External `μ`: verifies for its own `μ` only, and a tampered
+        // signature is rejected.
+        let mu = [0x5a; MU_SIZE];
+        let sig = sk.sign_mu(&mu).map_err(|_| fail("external mu signing failed"))?;
+        vk.verify_mu(&mu, &sig)
+            .map_err(|_| fail("own external mu signature rejected"))?;
+        let mut other_mu = mu;
+        other_mu[MU_SIZE - 1] ^= 1;
+        if vk.verify_mu(&other_mu, &sig) != Err(Error::InvalidSignature) {
+            return Err(fail("external mu signature verified for another mu"));
+        }
+        let mut tampered = sig.to_bytes();
+        tampered[Signature::SIGNATURE_SIZE / 2] ^= 1;
+        if vk.verify_mu(&mu, &Signature::from_bytes(&tampered)) != Err(Error::InvalidSignature) {
+            return Err(fail("tampered external mu signature verified"));
+        }
+
+        let loaded = SigningKey::from_seed(&sk.to_seed());
+        let sig = loaded.sign(msg).map_err(|_| fail("reloaded key rejected"))?;
+        vk.verify(msg, &sig)
+            .map_err(|_| fail("reloaded key signs for another verifying key"))?;
+
+        Ok(())
+    }
+
+    /// Run the verification suite. Malformed keys, signatures and contexts
+    /// are part of the vectors: the fixed-size parsing and the signature
+    /// checks must reject them.
+    pub fn verify(suite: &Suite<DsaVerify>) -> Outcome {
+        run(
+            suite,
+            |_, c| c.tc_id,
+            |case| {
+                let (Ok(pk), Ok(sig)) = (
+                    <&[u8; VerifyingKey::KEY_SIZE]>::try_from(case.pk),
+                    <&[u8; Signature::SIGNATURE_SIZE]>::try_from(case.sig),
+                ) else {
+                    return judge(case.result, false);
+                };
+                let verified =
+                    VerifyingKey::from_bytes(pk).verify_with_context(case.msg, case.ctx, &Signature::from_bytes(sig));
+                judge(case.result, verified.is_ok())
+            },
+        )
+    }
+}
+
+// =============================================================================
 // Named suites
 // =============================================================================
 
@@ -2204,4 +2411,9 @@ named! {
     mlkem_768_decaps => ml_kem::decaps(&MLKEM_768_DECAPS);
     /// ML-KEM-768 decapsulation from an expanded key (Wycheproof `mlkem_768_semi_expanded_decaps_test`).
     mlkem_768_decaps_expanded => ml_kem::decaps(&MLKEM_768_DECAPS_EXPANDED);
+
+    /// ML-DSA-65 signing from a seed (Wycheproof `mldsa_65_sign_seed_test`).
+    mldsa_65_sign_seed => ml_dsa::sign(&MLDSA_65_SIGN_SEED);
+    /// ML-DSA-65 verification (Wycheproof `mldsa_65_verify_test`).
+    mldsa_65_verify => ml_dsa::verify(&MLDSA_65_VERIFY);
 }

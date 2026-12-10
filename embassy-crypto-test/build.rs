@@ -511,6 +511,56 @@ fn kem_decaps(out: &mut Out, w: &Wycheproof, file: &str, suite: &str) {
     out.suite(suite, "KemDecaps", cases);
 }
 
+/// ML-DSA-65 signing (Wycheproof `mldsa_65_sign_seed_test`): the group holds
+/// the key as its seed, and the verifying key when the seed is well formed.
+/// The `Internal` cases carry `mu` and no `msg`.
+///
+/// `mldsa_65_sign_noseed_test` is left out: its keys are in the expanded
+/// FIPS 204 encoding, which the API does not take.
+fn dsa_sign(out: &mut Out, w: &Wycheproof) {
+    let cases: Vec<String> = w
+        .tests("mldsa_65_sign_seed")
+        .iter()
+        .map(|(g, t)| {
+            let (seed, pk) = (
+                out.bytes(&opt_field(g, "privateSeed")),
+                out.bytes(&opt_field(g, "publicKey")),
+            );
+            let msg = match t["msg"].as_str() {
+                Some(m) => format!("Some({})", out.bytes(&hex(m))),
+                None => "None".into(),
+            };
+            let mut f = |n| out.bytes(&opt_field(t, n));
+            let (ctx, mu, rnd, sig) = (f("ctx"), f("mu"), f("rnd"), f("sig"));
+            format!(
+                "DsaSign {{ tc_id: {}, seed: {seed}, pk: {pk}, msg: {msg}, ctx: {ctx}, mu: {mu}, rnd: {rnd}, sig: {sig}, result: {} }}",
+                tc_id(t),
+                expected(t["result"].as_str().unwrap())
+            )
+        })
+        .collect();
+    out.suite("mldsa_65_sign_seed", "DsaSign", cases);
+}
+
+/// ML-DSA-65 verification (Wycheproof `mldsa_65_verify_test`).
+fn dsa_verify(out: &mut Out, w: &Wycheproof) {
+    let cases: Vec<String> = w
+        .tests("mldsa_65_verify")
+        .iter()
+        .map(|(g, t)| {
+            let pk = out.bytes(&opt_field(g, "publicKey"));
+            let mut f = |n| out.bytes(&opt_field(t, n));
+            let (msg, ctx, sig) = (f("msg"), f("ctx"), f("sig"));
+            format!(
+                "DsaVerify {{ tc_id: {}, pk: {pk}, msg: {msg}, ctx: {ctx}, sig: {sig}, result: {} }}",
+                tc_id(t),
+                expected(t["result"].as_str().unwrap())
+            )
+        })
+        .collect();
+    out.suite("mldsa_65_verify", "DsaVerify", cases);
+}
+
 // =============================================================================
 // Generated vectors
 // =============================================================================
@@ -1772,6 +1822,9 @@ fn main() {
         "mlkem_768_semi_expanded_decaps",
         "mlkem_768_decaps_expanded",
     );
+
+    dsa_sign(&mut out, &w);
+    dsa_verify(&mut out, &w);
 
     let mut src = String::new();
     writeln!(

@@ -29,4 +29,5 @@ suites! {
     x25519_dh, x25519_keygen,
     ed25519_verify, ed25519_sign,
     mlkem_768_keygen, mlkem_768_encaps, mlkem_768_decaps, mlkem_768_decaps_expanded,
+    mldsa_65_sign_seed, mldsa_65_verify,
 }

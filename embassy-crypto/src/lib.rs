@@ -13,6 +13,7 @@ mod hkdf;
 mod poly1305;
 
 pub mod ed25519;
+pub mod ml_dsa;
 pub mod ml_kem;
 pub mod p256;
 pub mod p384;
@@ -79,6 +80,19 @@ mod tests {
         let _: fn(&[u8; x25519::SecretKey::KEY_SIZE]) -> x25519::SecretKey = x25519::SecretKey::from_bytes;
         let _: fn(&[u8; x25519::PublicKey::KEY_SIZE]) -> x25519::PublicKey = x25519::PublicKey::from_bytes;
         let _: fn(&x25519::SharedSecret) -> &[u8; x25519::SharedSecret::SECRET_SIZE] = x25519::SharedSecret::as_bytes;
+    }
+
+    #[test]
+    fn ml_dsa_sizes() {
+        assert_eq!(ml_dsa::SigningKey::SEED_SIZE, 32);
+        assert_eq!(ml_dsa::VerifyingKey::KEY_SIZE, 1952);
+        assert_eq!(ml_dsa::Signature::SIGNATURE_SIZE, 3309);
+        assert_eq!(ml_dsa::MU_SIZE, 64);
+        assert_eq!(ml_dsa::MAX_CONTEXT_SIZE, 255);
+        let _: fn(&[u8; ml_dsa::SigningKey::SEED_SIZE]) -> ml_dsa::SigningKey = ml_dsa::SigningKey::from_seed;
+        let _: fn(&ml_dsa::SigningKey) -> [u8; ml_dsa::SigningKey::SEED_SIZE] = ml_dsa::SigningKey::to_seed;
+        let _: fn(&[u8; ml_dsa::VerifyingKey::KEY_SIZE]) -> ml_dsa::VerifyingKey = ml_dsa::VerifyingKey::from_bytes;
+        let _: fn(&[u8; ml_dsa::Signature::SIGNATURE_SIZE]) -> ml_dsa::Signature = ml_dsa::Signature::from_bytes;
     }
 
     #[test]

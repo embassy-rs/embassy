@@ -271,4 +271,35 @@ pub struct KemDecaps {
     pub result: Expected,
 }
 
+/// An ML-DSA signing case. The key pair is derived from the seed `seed`,
+/// which may have the wrong length, in which case it must be rejected. With
+/// `msg` set, `msg` is signed under `ctx`; without, the case signs `mu`
+/// directly (external `μ`). `mu` is the message representative of `msg` when
+/// both are set. `rnd` is the signing randomness the vector used, empty for
+/// deterministic signing; the API does not take it, so only the
+/// deterministic cases reproduce `sig`. `pk` is the verifying key of the
+/// pair, for the cases that carry it.
+pub struct DsaSign {
+    pub tc_id: u32,
+    pub seed: &'static [u8],
+    pub pk: &'static [u8],
+    pub msg: Option<&'static [u8]>,
+    pub ctx: &'static [u8],
+    pub mu: &'static [u8],
+    pub rnd: &'static [u8],
+    pub sig: &'static [u8],
+    pub result: Expected,
+}
+
+/// An ML-DSA verification case: `sig` over `msg` under `ctx` with `pk`.
+/// Keys and signatures of the wrong length must be rejected.
+pub struct DsaVerify {
+    pub tc_id: u32,
+    pub pk: &'static [u8],
+    pub msg: &'static [u8],
+    pub ctx: &'static [u8],
+    pub sig: &'static [u8],
+    pub result: Expected,
+}
+
 include!(concat!(env!("OUT_DIR"), "/vectors.rs"));
