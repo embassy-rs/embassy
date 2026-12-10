@@ -19,11 +19,6 @@ defmt = { version = "1.2.0", optional = true }
 
 [build-dependencies]
 serde_json = "1"
-# Fetching the Wycheproof vectors: the tarball of the pinned commit, with a
-# shallow `git` clone as the fallback when it cannot be fetched.
-tar = "0.4"
-flate2 = "1"
-ureq = "3"
 # Reference implementations for the vectors Wycheproof does not cover.
 md-5 = "0.11"
 sha1 = "0.11"
