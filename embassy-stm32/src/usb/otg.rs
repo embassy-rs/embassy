@@ -773,15 +773,9 @@ foreach_interrupt!(
                 let fsel = fsel_from_freq(<Self as crate::rcc::SealedRccPeripheral>::frequency());
                 let rcc = crate::pac::RCC;
 
-                // The sequence of ST's own NUCLEO-N657X0-Q USB device example
-                // (STM32CubeN6, Ux_Device_CDC_ACM, `HAL_PCD_MspInit` + `RESET_USB_MACRO`).
-                // On silicon, USBPHYC_CR is only reachable with the OTG1 core clocked
-                // and with the USBPHYC block itself out of reset: touching it with
-                // OTG1EN off, or with bit 23 of AHB5RSTR held, stalls the bus and drops
-                // the debug port until a power cycle. Bit 23 is OTG1PHYCTLRST in the
-                // PAC and OTG1PHYCTLRST in ST's HAL: it resets the USBPHYC registers,
-                // while OTGPHY1RST resets the PHY, which is what has to stay under reset
-                // while it is programmed (RM0486 Rev 4, §74.4.4, p. 3928).
+                // The reset sequence of RM0486 Rev 4, §72.2.2. USBPHYC_CR is only
+                // reachable with the OTG1 core clocked and OTG1PHYCTLRST released:
+                // touching it otherwise stalls the bus until a power cycle.
                 //
                 // Clocking by hand skips the RCC refcount. That is fine here: the PHY
                 // is private to its OTG core, and `common_init` enables and resets the
@@ -796,15 +790,12 @@ foreach_interrupt!(
                     w.set_otgphy1rsts(true);
                 });
                 rcc.ahb5rstcr().write(|w| w.set_otg1phyctlrstc(true));
-                // "Required few clock cycles before accessing USB PHY Controller
-                // Registers" (ST's example waits 1 ms).
-                crate::wait::block_for_us(1000);
                 // The trims (TRIM1CR / TRIM2CR) keep their reset values, which are the
                 // recommended ones (RM0486 Rev 4, §74.5, pp. 3930-3934).
                 crate::pac::OTG1PHYCTL.cr().modify(|w| w.set_fsel(fsel));
                 rcc.ahb5rstcr().write(|w| w.set_otgphy1rstc(true));
-                // "Required few clock cycles before Releasing Reset" (1 ms again).
-                crate::wait::block_for_us(1000);
+                // PHY PLL lock time.
+                crate::wait::block_for_us(50);
                 rcc.ahb5rstcr().write(|w| w.set_otg1rstc(true));
             }
         }
@@ -868,10 +859,9 @@ foreach_interrupt!(
                     w.set_otgphy2rsts(true);
                 });
                 rcc.ahb5rstcr().write(|w| w.set_otg2phyctlrstc(true));
-                crate::wait::block_for_us(1000);
                 crate::pac::OTG2PHYCTL.cr().modify(|w| w.set_fsel(fsel));
                 rcc.ahb5rstcr().write(|w| w.set_otgphy2rstc(true));
-                crate::wait::block_for_us(1000);
+                crate::wait::block_for_us(50);
                 rcc.ahb5rstcr().write(|w| w.set_otg2rstc(true));
             }
         }
