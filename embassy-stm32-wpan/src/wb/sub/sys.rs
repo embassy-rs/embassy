@@ -51,7 +51,11 @@ pub enum SysError {
 /// `PacketHeader` (matching ST's `shci_tl.c`), whereas the wireless stack may write it
 /// after `PacketHeader` in place of `CmdSerial`. Clearing the header stub before sending
 /// lets us accept either layout cleanly by checking `TlPacketType::SysRsp`.
-unsafe fn read_sys_cc_payload(cmd_buf: *const CmdPacket, out: &mut [u8; 255]) -> Result<usize, SysError> {
+unsafe fn read_sys_cc_payload(
+    cmd_buf: *const CmdPacket,
+    _cmd_code: u16,
+    out: &mut [u8; 255],
+) -> Result<usize, SysError> {
     const CC_EVT_HEADER_LEN: usize = offset_of!(CcEvt, payload);
 
     compiler_fence(Ordering::Acquire);
@@ -69,6 +73,15 @@ unsafe fn read_sys_cc_payload(cmd_buf: *const CmdPacket, out: &mut [u8; 255]) ->
             return Err(SysError::Decode);
         }
     };
+
+    // The MAC firmware acknowledges a successful init with a header-only SysRsp instead of a
+    // Command Complete event. The old parser read the zeroed status byte and accepted this
+    // response, so retain that behavior without weakening validation for other commands.
+    #[cfg(feature = "wb-mac")]
+    if _cmd_code == Mac802154Init::OPCODE && stub.evt_code == 0 && stub.payload_len == 0 {
+        out[0] = ShciStatus::Success as u8;
+        return Ok(1);
+    }
 
     if stub.evt_code != CC_EVT_OPCODE {
         return Err(SysError::Decode);
@@ -210,7 +223,7 @@ impl<'a> Sys<'a> {
         self.write(C::OPCODE, &payload[..len]).await;
         self.ipcc_system_cmd_rsp_channel.flush().await;
 
-        let rsp_len = unsafe { read_sys_cc_payload(SYS_CMD_BUF.as_ptr(), &mut payload) }?;
+        let rsp_len = unsafe { read_sys_cc_payload(SYS_CMD_BUF.as_ptr(), C::OPCODE, &mut payload) }?;
         C::decode_response(&payload[..rsp_len]).map_err(|_| SysError::Decode)
     }
 
