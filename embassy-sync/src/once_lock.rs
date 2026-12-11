@@ -107,6 +107,10 @@ impl<T> OnceLock<T> {
     }
 
     /// Get a reference to the underlying value, initializing it if it does not exist.
+    ///
+    /// # Panics
+    ///
+    /// Panics if `f` initializes the `OnceLock`.
     pub fn get_or_init<F>(&self, f: F) -> &T
     where
         F: FnOnce() -> T,
@@ -116,7 +120,14 @@ impl<T> OnceLock<T> {
         critical_section::with(|_| {
             // If the value is not set, set it.
             if !self.init.load(Ordering::Relaxed) {
-                self.data.set(MaybeUninit::new(f()));
+                let value = f();
+                // `f` must not set the value itself: overwriting it would change a value that
+                // `f` may hold references to.
+                assert!(
+                    !self.init.load(Ordering::Relaxed),
+                    "OnceLock initialized by its own initialization function"
+                );
+                self.data.set(MaybeUninit::new(value));
                 self.init.store(true, Ordering::Release);
             }
         });
@@ -166,6 +177,16 @@ impl<T> OnceLock<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[should_panic(expected = "OnceLock initialized by its own initialization function")]
+    fn once_lock_reentrant_init() {
+        let lock = OnceLock::new();
+        lock.get_or_init(|| {
+            lock.init(1).unwrap();
+            2
+        });
+    }
 
     #[test]
     fn once_lock() {
