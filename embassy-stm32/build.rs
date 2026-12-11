@@ -2183,7 +2183,7 @@ fn main() {
                 key = (
                     "octospi",
                     match signal {
-                        // OCTOSPI_CR.CSSEL is left at its reset value, which selects NCS1.
+                        // The ospi driver sets OCTOSPI_CR.CSSEL to NCS1.
                         "NCS1" => "NCS",
                         "NCS2" => continue,
                         signal => signal,
