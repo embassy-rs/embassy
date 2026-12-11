@@ -111,6 +111,8 @@ fn addresses(range: core::ops::Range<u8>) -> AddressSet {
 
 /// Frame numbers wrap around at this (SOF_RD.COUNT).
 const FRAME_MASK: u16 = 0x7ff;
+/// Longest interval in frames: < half the 11-bit frame counter.
+const MAX_INTERVAL: u16 = 512;
 
 /// Default control timeout, overriding the trait's 50 ms: devices may overrun the
 /// USB 2.0 §9.2.6.4 response requirement while configuring.
@@ -144,6 +146,9 @@ struct EpxArbiter {
     /// second SOF with no completion in between can stop it.
     #[cfg(feature = "rp2040")]
     switch_requested: bool,
+    /// RP2040 only: SOF stops deferred by a busy bus.
+    #[cfg(feature = "rp2040")]
+    stop_deferrals: u8,
 }
 
 impl EpxArbiter {
@@ -158,6 +163,8 @@ impl EpxArbiter {
             last: 0,
             #[cfg(feature = "rp2040")]
             switch_requested: false,
+            #[cfg(feature = "rp2040")]
+            stop_deferrals: 0,
         }
     }
 
@@ -535,7 +542,7 @@ pub struct Channel<'d, T: SealedHostInstance, E, D> {
     ep_addr: u8,
 
     /// Interrupt endpoint poll interval, isochronous service interval, in frames.
-    interval: u8,
+    interval: u16,
     /// Isochronous pipes: the frame of the next service interval.
     next_frame: Option<u16>,
     /// Isochronous pipes: the frame of the last transaction.
@@ -615,7 +622,7 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
             max_packet_size: ep_info.max_packet_size,
             // The register carries the endpoint number; direction is configured separately.
             ep_addr: u8::from(ep_info.addr) & 0x0f,
-            interval: ep_info.interval.frames().min(255) as u8,
+            interval: ep_info.interval.frames().min(MAX_INTERVAL.into()) as u16,
             pid: false,
             pre,
             timeout: default_timeout(),
@@ -1351,7 +1358,7 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
     ///
     fn set_data_in(&mut self, len: u16, pid: bool) {
         assert!(E::ep_type() != EndpointType::Interrupt);
-        let sof_sync = self.iso_sof_sync();
+        let sof_sync = self.iso_sof_sync(self.max_packet_size.into());
         let pid = if E::ep_type() == EndpointType::Isochronous {
             false
         } else {
@@ -1379,7 +1386,7 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
     /// Returns count of copied bytes
     fn set_data_out(&mut self, data: &[u8], pid: bool) -> usize {
         assert!(E::ep_type() != EndpointType::Interrupt);
-        let sof_sync = self.iso_sof_sync();
+        let sof_sync = self.iso_sof_sync(data.len().min(self.max_packet_size.into()));
         let pid = if E::ep_type() == EndpointType::Isochronous {
             false
         } else {
@@ -1573,16 +1580,17 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
     /// clear of it (RP2040 datasheet §4.1.2.9). So it waits for the SOF, unless the pipe
     /// sends every frame and its last transaction was in the previous one. Then this one
     /// starts right after that one, early in the frame, and doesn't wait: other EPX pipes,
-    /// like the other direction of an audio stream, can then use the same frame.
+    /// like the other direction of an audio stream, can then use the same frame. A packet of over
+    /// 64 bytes always waits to not overrun SOF.
     ///
     /// Reading the frame number acknowledges the SOF interrupt on RP2040, which only delays
     /// an EPX yield by a frame.
-    fn iso_sof_sync(&mut self) -> bool {
+    fn iso_sof_sync(&mut self, len: usize) -> bool {
         if E::ep_type() != EndpointType::Isochronous {
             return false;
         }
         let now = T::regs().sof_rd().read().count() & FRAME_MASK;
-        let sync = self.interval > 1 || self.last_frame != Some(now.wrapping_sub(1) & FRAME_MASK);
+        let sync = len > 64 || self.interval > 1 || self.last_frame != Some(now.wrapping_sub(1) & FRAME_MASK);
         self.last_frame = Some(if sync { now.wrapping_add(1) & FRAME_MASK } else { now });
         sync
     }
@@ -1595,7 +1603,7 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
     /// frames in between. If the caller is late, the transaction goes out in the next service
     /// interval, keeping their phase.
     async fn wait_service_interval(&mut self) {
-        let interval = u16::from(self.interval);
+        let interval = self.interval;
         if E::ep_type() != EndpointType::Isochronous || interval <= 1 {
             return;
         }
@@ -2477,6 +2485,11 @@ fn on_host_sof<T: SealedHostInstance>() -> &'static str {
         } else if state.with_arbiter(|a| a.switch_requested) {
             // Two frame boundaries with no completion between them means the
             // holder is retrying NAKs: safe to stop it here.
+            // Stop between transactions: cutting one can lose or resend a packet.
+            if !epx_bus_idle::<T>() && state.with_arbiter(|a| a.stop_deferrals) < MAX_STOP_DEFERRALS {
+                state.with_arbiter(|a| a.stop_deferrals += 1);
+                return "sof stop deferred";
+            }
             regs.sie_ctrl().modify(|w| w.set_stop_trans(true));
             while regs.sie_ctrl().read().stop_trans() {}
 
@@ -2487,10 +2500,26 @@ fn on_host_sof<T: SealedHostInstance>() -> &'static str {
                 "sof stop raced a completion; packet kept"
             }
         } else {
-            state.with_arbiter(|a| a.switch_requested = true);
+            state.with_arbiter(|a| {
+                a.switch_requested = true;
+                a.stop_deferrals = 0;
+            });
             "sof armed EPx yield"
         }
     }
+}
+
+/// Max SOFs an EPX stop is deferred while the bus is busy.
+#[cfg(feature = "rp2040")]
+const MAX_STOP_DEFERRALS: u8 = 3;
+
+/// Bus idle, and no EPX completion pending.
+#[cfg(feature = "rp2040")]
+fn epx_bus_idle<T: SealedHostInstance>() -> bool {
+    let sie = T::regs().sie_status().read();
+    // J: D- high at low speed, D+ high at full speed.
+    let j = if sie.speed() == 1 { 2 } else { 1 };
+    sie.line_state() == j && !sie.trans_complete() && T::regs().buff_status().read().0 & 0b11 == 0
 }
 
 /// USB interrupt handler.
