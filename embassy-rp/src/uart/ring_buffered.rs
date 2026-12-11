@@ -54,6 +54,8 @@ pub struct RingBufferedUartRx<'d> {
     info: &'static Info,
     dma_state: &'static DmaState,
     ring: RxRing<'d>,
+    // Last, so the pin is released only after `Drop` and the ring have stopped the DMA.
+    _rx: Flex<'d>,
 }
 
 impl<'d> RingBufferedUartRx<'d> {
@@ -74,7 +76,8 @@ impl<'d> RingBufferedUartRx<'d> {
         rx_buffer: &'d mut [u8],
         config: Config,
     ) -> Self {
-        super::Uart::<'d, Async>::init(T::info(), None, Some(rx.into()), None, None, config);
+        let mut rx = Flex::new_unconfigured(rx);
+        super::Uart::<'d, Async>::init(T::info(), None, Some(&mut rx), None, None, config);
 
         let data = Channel::new(rx_dma, irq);
         // The control channel never raises an interrupt, so it does not need a binding.
@@ -84,6 +87,7 @@ impl<'d> RingBufferedUartRx<'d> {
             T::info(),
             T::dma_state(),
             T::ring_buffered_state(),
+            rx,
             data,
             control,
             rx_buffer,
@@ -94,6 +98,7 @@ impl<'d> RingBufferedUartRx<'d> {
         info: &'static Info,
         dma_state: &'static DmaState,
         state: &'static State,
+        rx: Flex<'d>,
         data: Channel<'d, Async>,
         control: Channel<'d, Blocking>,
         buf: &'d mut [u8],
@@ -127,7 +132,12 @@ impl<'d> RingBufferedUartRx<'d> {
             buf,
         );
 
-        Self { info, dma_state, ring }
+        Self {
+            info,
+            dma_state,
+            ring,
+            _rx: rx,
+        }
     }
 
     /// Take and classify any UART error the interrupt handler has latched.
@@ -275,6 +285,8 @@ impl<'d> embedded_io_async::ReadReady for RingBufferedUartRx<'d> {
 pub struct RingBufferedUartTx<'d> {
     info: &'static Info,
     ring: TxRing<'d>,
+    // Last, so the pin is released only after `Drop` and the ring have stopped the DMA.
+    _tx: Flex<'d>,
 }
 
 impl<'d> RingBufferedUartTx<'d> {
@@ -291,14 +303,16 @@ impl<'d> RingBufferedUartTx<'d> {
         config: Config,
     ) -> Self {
         let info = T::info();
-        super::Uart::<'d, Async>::init(info, Some(tx.into()), None, None, None, config);
+        let mut tx = Flex::new_unconfigured(tx);
+        super::Uart::<'d, Async>::init(info, Some(&mut tx), None, None, None, config);
 
-        Self::new_inner(info, tx_dma, irq, tx_buffer)
+        Self::new_inner(info, tx, tx_dma, irq, tx_buffer)
     }
 
     /// Everything but the UART setup, which a combined driver does once for both halves.
     fn new_inner<TxDma: ChannelInstance>(
         info: &'static Info,
+        tx: Flex<'d>,
         tx_dma: Peri<'d, TxDma>,
         irq: impl Binding<TxDma::Interrupt, TxInterruptHandler<TxDma>> + 'd,
         tx_buffer: &'d mut [u8],
@@ -312,7 +326,7 @@ impl<'d> RingBufferedUartTx<'d> {
         );
         info.regs.uartdmacr().write_set(|w| w.set_txdmae(true));
 
-        Self { info, ring }
+        Self { info, ring, _tx: tx }
     }
 
     /// Queue as much of `buf` as fits and return how much that was, without waiting.
@@ -429,14 +443,24 @@ impl<'d> RingBufferedUart<'d> {
         config: Config,
     ) -> Self {
         let info = T::info();
-        super::Uart::<'d, Async>::init(info, Some(tx.into()), Some(rx.into()), None, None, config);
+        let mut tx = Flex::new_unconfigured(tx);
+        let mut rx = Flex::new_unconfigured(rx);
+        super::Uart::<'d, Async>::init(info, Some(&mut tx), Some(&mut rx), None, None, config);
 
         let data = Channel::new(rx_dma, irq);
         let control = Channel::new_no_interrupt(ctrl_dma);
 
         Self {
-            rx: RingBufferedUartRx::new_inner(info, T::dma_state(), T::ring_buffered_state(), data, control, rx_buffer),
-            tx: RingBufferedUartTx::new_inner(info, tx_dma, irq, tx_buffer),
+            rx: RingBufferedUartRx::new_inner(
+                info,
+                T::dma_state(),
+                T::ring_buffered_state(),
+                rx,
+                data,
+                control,
+                rx_buffer,
+            ),
+            tx: RingBufferedUartTx::new_inner(info, tx, tx_dma, irq, tx_buffer),
         }
     }
 
