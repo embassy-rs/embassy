@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Fix `LazyLock` running its initialization function again when that function accesses the same `LazyLock`, and dropping it twice when it panics. Accessing the `LazyLock` from its initialization function, or after it panicked, now panics.
+
 ## 0.9.0 - 2026-12-07
 
 New mutex trait, `AtomicWaker` is lock-free, and there is a new `RpcService` primitive.
