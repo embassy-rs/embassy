@@ -81,7 +81,7 @@ where
                     s.waker.register(cx.waker());
                     false
                 } else {
-                    s.readers += 1;
+                    s.readers = s.readers.checked_add(1).expect("too many RwLock readers");
                     true
                 }
             });
@@ -126,7 +126,7 @@ where
                 if s.writer {
                     return Err(());
                 }
-                s.readers += 1;
+                s.readers = s.readers.checked_add(1).expect("too many RwLock readers");
                 Ok(())
             })
             .map_err(|_| TryLockError)?;

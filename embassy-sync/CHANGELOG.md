@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- `RwLock` panics if its reader count overflows, which needs `usize::MAX` leaked read guards, instead of letting a writer in while a reader is alive.
 - Breaking: `MutexGuard<M, T>` is `Sync` only if `T: Sync`.
 - Breaking: `RwLock<M, T>` is `Sync` only if `T: Send + Sync`.
 - Breaking: `LazyLock<T, F>` is `Sync` only if `T: Send + Sync` and `F: Send`, and `OnceLock<T>` only if `T: Send + Sync`.
