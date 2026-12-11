@@ -7,7 +7,7 @@ publish = false
 
 [dependencies]
 embassy-msp = { version = "0.1.0", path = "../../embassy-msp", features = ["mspm0l1306rhb", "defmt", "rt", "time-driver-any"] }
-embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] }
+embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-cortex-m", "executor-thread"] }
 embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt"] }
 cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.0"}

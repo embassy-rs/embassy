@@ -1,3 +1,8 @@
+// A wake sends the SGI to the core that wakes the task, so the interrupt
+// executor only works if the program runs on a single core.
+#[cfg(all(feature = "executor-interrupt", not(feature = "unsafe-assume-single-core")))]
+compile_error!("`executor-interrupt` requires the `unsafe-assume-single-core` feature.");
+
 #[cfg(arm_profile = "legacy")]
 compile_error!("`platform-aarch32` does not support the legacy ARM profile, WFE/SEV are not available.");
 
@@ -192,6 +197,9 @@ mod interrupt {
     ///
     /// It is somewhat more complex to use, it's recommended to use the thread-mode
     /// [`Executor`](crate::Executor) instead, if it works for your use case.
+    ///
+    /// It requires the `unsafe-assume-single-core` feature: a wake pends the interrupt on the
+    /// core that wakes the task, so it only works if the program runs on a single core.
     pub struct InterruptExecutor {
         started: Mutex<Cell<bool>>,
         inner: UnsafeCell<MaybeUninit<Inner>>,

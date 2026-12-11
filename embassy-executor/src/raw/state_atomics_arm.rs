@@ -17,7 +17,8 @@
 //! Mixing atomic widths on ARM-M is well-defined and does what you'd expect.
 //!
 //! ARMv8-M uses LDAEX/STREX
-//! ARMv7-M uses LDREX/STREX + DMB
+//! ARMv7-M uses LDREX/STREX + DMB, except if `unsafe-assume-single-core` is enabled the
+//! DMB is skipped, which saves a few cycles.
 
 use core::arch::asm;
 use core::cell::UnsafeCell;
@@ -74,7 +75,7 @@ impl State {
                 "strex {tmp}, {new}, [{ptr}]",
                 "cmp {tmp}, #0",
                 "bne 2b",
-                #[cfg(not(armv8m))]
+                #[cfg(not(any(armv8m, feature = "unsafe-assume-single-core")))]
                 "dmb",
                 ptr = in(reg) self.state.get(),
                 new = in(reg) STATE_SPAWNED | STATE_RUN_QUEUED,
@@ -99,7 +100,7 @@ impl State {
         let old: u32;
         unsafe {
             asm!(
-                #[cfg(not(armv8m))]
+                #[cfg(not(any(armv8m, feature = "unsafe-assume-single-core")))]
                 "dmb",
                 "2:",
                 #[cfg(armv8m)]
@@ -112,7 +113,7 @@ impl State {
                 "strexb {tmp}, {one}, [{ptr}]",
                 "cmp {tmp}, #0",
                 "bne 2b",
-                #[cfg(not(armv8m))]
+                #[cfg(not(any(armv8m, feature = "unsafe-assume-single-core")))]
                 "dmb",
                 ptr = in(reg) self.state.get(),
                 one = in(reg) 1u32,
@@ -132,6 +133,7 @@ impl State {
     pub fn run_dequeue(&self) {
         unsafe {
             store_release_zero::<0>(self.state.get());
+            #[cfg(not(feature = "unsafe-assume-single-core"))]
             asm!("dmb", options(nostack, preserves_flags));
         }
     }
@@ -151,6 +153,7 @@ unsafe fn store_release_zero<const OFFSET: usize>(state: *mut u32) {
         );
         #[cfg(not(armv8m))]
         asm!(
+            #[cfg(not(feature = "unsafe-assume-single-core"))]
             "dmb",
             "strb {zero}, [{ptr}, #{offset}]",
             ptr = in(reg) state,
