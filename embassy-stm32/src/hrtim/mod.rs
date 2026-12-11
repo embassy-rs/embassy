@@ -4,18 +4,18 @@ use embassy_hal_internal::PeripheralType;
 
 mod bridge_converter;
 mod fullbridge;
-mod hrtim;
+pub mod hrtim;
 mod resonant_converter;
-mod timer_unit;
+pub mod timing_unit;
 
 use core::marker::PhantomData;
 
 pub use bridge_converter::BridgeConverter;
 use embassy_hal_internal::Peri;
 pub use fullbridge::FullBridgeConverter;
-pub use hrtim::Hrtim;
+pub use hrtim::{Config, Hrtim};
 pub use resonant_converter::ResonantConverter;
-pub use timer_unit::{Config, TimingUnit};
+pub use timing_unit::TimingUnit;
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::rcc::RccPeripheral;
@@ -426,8 +426,7 @@ impl Prescaler {
             Prescaler::Div128,
         ]
         .iter()
-        .skip_while(|psc| **psc as u32 <= val)
-        .next()
+        .find(|psc| **psc as u32 >= val)
         .unwrap()
     }
 
@@ -435,8 +434,7 @@ impl Prescaler {
     pub fn compute_min_low_res(val: u32) -> Self {
         *[Prescaler::Div32, Prescaler::Div64, Prescaler::Div128]
             .iter()
-            .skip_while(|psc| **psc as u32 <= val)
-            .next()
+            .find(|psc| **psc as u32 >= val)
             .unwrap()
     }
 }

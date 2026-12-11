@@ -54,10 +54,14 @@ impl From<FaultSamplingDiv> for stm32_metapac::hrtim::vals::Samplingdiv {
     }
 }
 
+/// Config for the HRTIM block
 #[non_exhaustive]
 pub struct Config {
+    /// Fault sampling prescaler
     pub fault_sampling_div: FaultSamplingDiv,
+    /// Config for each fault
     pub fault_configs: [Option<FaultConfig>; FAULT_COUNT],
+    /// Fault when the core is halted
     pub fault_when_halted: bool,
 }
 
@@ -279,6 +283,17 @@ impl<'d, H: Instance> Hrtim<'d, H> {
     /// Calibrate the HRTIM DLL
     #[cfg(not(stm32h7))]
     pub fn calibrate(&mut self) {
+        // HRTIM's DLL needs a minimum kernel clock speed to be able to lock
+        {
+            #[cfg(stm32f334)]
+            let f_min = crate::time::Hertz(128_000_000);
+            #[cfg(stm32g4)]
+            let f_min = crate::time::Hertz(100_000_000);
+            #[cfg(stm32g5)]
+            let f_min = crate::time::Hertz(150_000_000);
+            assert!(rcc::frequency::<H>() >= f_min);
+        }
+
         let regs = H::regs();
 
         // Enable and and stabilize the DLL
@@ -373,30 +388,55 @@ impl<'d, H: Instance> Hrtim<'d, H> {
 }
 
 bitflags::bitflags! {
+    /// Set of faults
+    ///
+    /// This is used for for methods like [Common::get_fault_flags]
+    /// which may indicate multiple active faults
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub struct Faults: u16 {
+        /// Fault 1
         const FAULT1 = 1 << 0;
+        /// Fault 2
         const FAULT2 = 1 << 1;
+        /// Fault 3
         const FAULT3 = 1 << 2;
+        /// Fault 4
         const FAULT4 = 1 << 3;
+        /// Fault 5
         const FAULT5 = 1 << 4;
+        /// Fault 6
         #[cfg(not(hrtim_v1))]
         const FAULT6 = 1 << 5;
+        /// Fault 7
         #[cfg(hrtim_g5)]
         const FAULT7 = 1 << 6;
+        /// Fault 8
         #[cfg(hrtim_g5)]
         const FAULT8 = 1 << 7;
-
+        /// System fault
+        ///
+        /// Can be triggered due to a halted core etc if
+        /// [Config::fault_when_halted] has been set
         const SYSFAULT = 1 << 15;
     }
 
+    /// Set of timing units
+    ///
+    /// This is used for methods like [Common::start_timers]
+    /// to select what set of timing units to start
     #[derive(Clone, Copy, PartialEq, Eq)]
     pub struct TimerIds: u8 {
+        /// Timing unit A
         const TIMA = 1 << 0;
+        /// Timing unit B
         const TIMB = 1 << 1;
+        /// Timing unit C
         const TIMC = 1 << 2;
+        /// Timing unit D
         const TIMD = 1 << 3;
+        /// Timing unit E
         const TIME = 1 << 4;
+        /// Timing unit F
         #[cfg(not(hrtim_v1))]
         const TIMF = 1 << 5;
     }
@@ -408,6 +448,13 @@ impl Faults {
     fn from_fault_idx(idx: usize) -> Self {
         assert!(idx < FAULT_COUNT);
         Faults::from_bits_retain(1 << idx)
+    }
+
+    /// Iterator over FLT1, FLT2, ... etc but not SYSFLT
+    ///
+    /// Each item is a typle with a zero based index and bool for indicating if the fault is set
+    pub(crate) fn numeric_faults(&self) -> impl Iterator<Item = (usize, bool)> {
+        (0..FAULT_COUNT).map(|n| (n, self.contains(Faults::from_fault_idx(n))))
     }
 }
 
@@ -428,6 +475,7 @@ pub struct Common<'d, H: Instance> {
 }
 
 impl<'d, H: Instance> Common<'d, H> {
+    /// Get active fault flags
     pub fn get_fault_flags(&self) -> Faults {
         let isr = H::regs().isr().read();
 
@@ -451,8 +499,7 @@ impl<'d, H: Instance> Common<'d, H> {
     pub fn clear_fault_flags(&self, faults_to_clear: Faults) {
         // Write only register
         H::regs().icr().write(|w| {
-            for n in 0..FAULT_COUNT {
-                let should_clear = faults_to_clear.contains(Faults::from_fault_idx(n));
+            for (n, should_clear) in faults_to_clear.numeric_faults() {
                 w.set_flt(n, should_clear);
             }
 
@@ -463,8 +510,8 @@ impl<'d, H: Instance> Common<'d, H> {
     /// Enable fault interrupts
     pub fn enable_fault_interrupts(&mut self, faults_to_enable: Faults) {
         H::regs().ier().modify(|w| {
-            for n in 0..FAULT_COUNT {
-                if faults_to_enable.contains(Faults::from_fault_idx(n)) {
+            for (n, should_enable) in faults_to_enable.numeric_faults() {
+                if should_enable {
                     w.set_flt(n, true);
                 }
             }
@@ -478,8 +525,8 @@ impl<'d, H: Instance> Common<'d, H> {
     /// Disable fault interrupts
     pub fn disable_fault_interrupts(&mut self, faults_to_disable: Faults) {
         H::regs().ier().modify(|w| {
-            for n in 0..FAULT_COUNT {
-                if faults_to_disable.contains(Faults::from_fault_idx(n)) {
+            for (n, should_disable) in faults_to_disable.numeric_faults() {
+                if should_disable {
                     w.set_flt(n, false);
                 }
             }
@@ -526,6 +573,30 @@ impl<'d, H: Instance> Common<'d, H> {
             for n in 0..TIMER_COUNT {
                 if timers.contains(TimerIds::from_idx(n)) {
                     w.set_tswu(n, true)
+                }
+            }
+        });
+    }
+
+    /// Start multiple timers at the exact same time
+    ///
+    /// NOTE: the timers prescalers can not be changed once they have been started
+    pub fn start_timers(&mut self, timers: TimerIds) {
+        H::regs().mcr().modify(|w| {
+            for n in 0..TIMER_COUNT {
+                if timers.contains(TimerIds::from_idx(n)) {
+                    w.set_tcen(n, true);
+                }
+            }
+        });
+    }
+
+    /// Stop multiple timers at the exact same time
+    pub fn stop_timers(&mut self, timers: TimerIds) {
+        H::regs().mcr().modify(|w| {
+            for n in 0..TIMER_COUNT {
+                if timers.contains(TimerIds::from_idx(n)) {
+                    w.set_tcen(n, false);
                 }
             }
         });

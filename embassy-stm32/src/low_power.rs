@@ -154,20 +154,13 @@ fn enter_stop(mode: PowerMode) -> Result<(), ()> {
 
 /// Clear any previous stop flags
 fn clear_flags() {
-    #[cfg(stm32wl)]
+    #[cfg(any(stm32wl, stm32wb))]
     crate::pac::PWR.extscr().modify(|w| {
         #[cfg(not(feature = "_core-cm0p"))]
         w.set_c1cssf(true);
         #[cfg(feature = "_core-cm0p")]
         w.set_c2cssf(true);
     });
-    #[cfg(stm32wb)]
-    // CPU1 clears its own Stop/Standby flags (each core owns its own bits, as on
-    // stm32wl). C1STOPF is only ever set when the system actually entered Stop mode,
-    // so clearing it before each entry is what lets `exit_stop` distinguish a real
-    // system Stop (clocks gone) from a mere CPU1 deepsleep in which the clocks were
-    // left untouched. CPU2's flags are left alone - they belong to CPU2.
-    crate::pac::PWR.extscr().modify(|w| w.set_c1cssf(true));
     #[cfg(stm32wba)]
     crate::pac::PWR.sr().modify(|w| w.set_cssf(true));
     #[cfg(stm32wba)]
@@ -185,18 +178,6 @@ fn clear_flags() {
 
     #[cfg(stm32f3)]
     crate::pac::PWR.cr().modify(|w| w.set_cwuf(true));
-
-    #[cfg(stm32g4)]
-    // G4 keeps its wake-up flags (WUF1..WUF5) in PWR_SR1 and the standby flag (SBF) there
-    // too; both are cleared by writing ones to PWR_SCR. A stale flag left over from a
-    // previous wake must not survive into the next entry. Writes are used rather than
-    // `modify` so we don't depend on the read-back value of a write-one-to-clear register.
-    crate::pac::PWR.scr().write(|w| {
-        for i in 0..5 {
-            w.set_cwuf(i, true);
-        }
-        w.set_csbf(true);
-    });
 }
 
 /// Exit stop mode: restore the clocks, clear the flags, reinitialize the timer if required and resume time.
@@ -241,7 +222,7 @@ fn exit_stop(cs: CriticalSection) {
         #[cfg(stm32wba)]
         let es = crate::pac::PWR.sr().read();
 
-        #[cfg(any(stm32wl, stm32wb, stm32wba))]
+        #[cfg(any(stm32wl, stm32wba))]
         let re_initialize_timer = {
             #[cfg(all(stm32wl, not(feature = "_core-cm0p")))]
             {
@@ -250,15 +231,6 @@ fn exit_stop(cs: CriticalSection) {
             #[cfg(all(stm32wl, feature = "_core-cm0p"))]
             {
                 es.c2stop2f()
-            }
-            #[cfg(stm32wb)]
-            {
-                // C1STOPF is only set when the system as a whole entered Stop (RM0473),
-                // i.e. exactly when HSE/PLL are gone and the clocks were restored above:
-                // the GPTIM is then parked and its prescaler must be recomputed for the
-                // restored timer clock. LPTIM keeps running from LSI/LSE through Stop and
-                // is skipped by the cfg inside the block below.
-                es.c1stopf()
             }
             #[cfg(stm32wba)]
             {
@@ -300,7 +272,7 @@ fn exit_stop(cs: CriticalSection) {
 
         clear_flags();
 
-        #[cfg(any(stm32wl, stm32wb, stm32wba))]
+        #[cfg(any(stm32wl, stm32wba))]
         if re_initialize_timer {
             trace!("low power: re-initializing timer");
             // when we wake from STOP2, we need to re-initialize the time driver
@@ -309,7 +281,7 @@ fn exit_stop(cs: CriticalSection) {
         }
     }
 
-    #[cfg(any(stm32l0, stm32l1, stm32l4, stm32l5, stm32u0, stm32f3, stm32f4, stm32g4))]
+    #[cfg(any(stm32l0, stm32l1, stm32l4, stm32l5, stm32u0, stm32f3, stm32f4))]
     clear_flags();
 
     get_driver().resume_time(cs);

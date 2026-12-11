@@ -21,12 +21,14 @@ Low-power:
 - change: stm32/low-power: `rcc::get_stop_mode` is replaced by `rcc::allowed_power_mode`, which returns `PowerMode::Sleep` instead of `None` when no Stop mode is allowed.
 - change: stm32/low-power: Stop 3 (U3, U5, WBA2) is never entered.
 - feat: stm32/low-power (L4, L5, U0, U3, U5, WB, WL, WBA): enabled peripherals that keep working in Stop 2 (for example LPUART1, LPTIM1, I2C3 and the comparators) no longer keep the chip out of Stop 2.
-- change: stm32/low-power: DMA transfers and driver operations keep the chip in Sleep. Only USART reception with wake-up from Stop, I2C `listen_low_power`, SPI `read_low_power` and HSEM/IPCC waits let it enter Stop, as deep as the peripheral keeps working with its kernel clock.
+- change: stm32/low-power: DMA transfers and driver operations keep the chip in Sleep. Only USART reception with wake-up from Stop, I2C `listen_low_power` and HSEM/IPCC waits let it enter Stop, as deep as the peripheral keeps working with its kernel clock.
 - fix: stm32/aes, stm32/hash, stm32/saes, stm32/cryp: the drivers now disable their RCC clock on `Drop`, releasing the low-power Stop blocker. Previously a constructed driver (and, for `aes`, `hash`, `saes` and `cryp`, even one that had been dropped) kept `REFCOUNT_STOP2` elevated for the rest of the program, so the chip stayed in Stop1 instead of Stop2. `suspend` now gates the clock, and `resume` re-enables it without resetting the peripheral.
 - fix: stm32/aes, stm32/hash, stm32/saes, stm32/cryp: a live driver no longer holds a Stop blocker; each operation's context holds a `WakeGuard` while work is in flight. PKA already resumes per operation.
+- change: stm32/low-power: DMA transfers and driver operations keep the chip in Sleep. Only USART reception with wake-up from Stop, I2C `listen_low_power` and HSEM/IPCC waits let it enter Stop, as deep as the peripheral keeps working with its kernel clock.
+- fix: stm32/aes, stm32/hash, stm32/saes, stm32/cryp: the drivers now disable their RCC clock on `Drop`, releasing the low-power Stop blocker. Previously a constructed driver (and, for `aes`, `hash`, `saes` and `cryp`, even one that had been dropped) kept `REFCOUNT_STOP2` elevated for the rest of the program, so the chip stayed in Stop1 instead of Stop2.
+- fix: stm32/aes, stm32/hash, stm32/saes, stm32/cryp: neither a live driver nor an unfinished operation keeps the chip out of Stop 2. The peripheral is disabled between calls, and async calls keep the chip in Sleep while they wait.
 - feat: stm32/low-power (WBA): add `Config::hsi_keron` to keep HSI running in Stop, and let the LPTIM time driver use HSI when it is set.
 - fix: stm32/i2c: `listen_low_power` now requires a kernel clock that survives Stop, so it fails early instead of arming a wake source that cannot fire.
-- feat: stm32/spi: add `Spi::new_rxonly_slave_low_power` and `Spi::read_low_power`: an RX-only slave that keeps receiving in Stop and wakes on the RX interrupt.
 - fix: stm32/rng: the `embassy-crypto-rng` shared driver enables the RNG clock without a Stop blocker, so an idle RNG no longer holds `REFCOUNT_STOP2` for the life of the program. The RNG stays clocked between draws; when Stop is actually entered it is marked invalid and reinitialized on the next draw. This also lets the STM32WBA BLE stack, whose link layer draws random numbers through `embassy_crypto::rng_fill_bytes`, enter Stop2 while idle.
 - change: stm32/low-power: `Config::min_stop_pause` defaults to `Duration::from_micros(0)` instead of 250 ms, so the executor enters Stop whenever the next alarm allows it, whatever the pause length. Raise it to bias towards lower power, and hold a `WakeGuard` around a region whose timing must be precise instead of tuning this value.
 - fix: stm32/low-power (TIM+RTC time driver): a pause shorter than one RTC subsecond tick is no longer spent in Stop, and a Stop that comes back without advancing the clock is not retried. Neither can be measured from the RTC calendar, and one such Stop was accounted as ~100 ms: a 100 ms sleep took 199 ms on STM32G4 and failed the `timer` HIL test.
@@ -73,7 +75,6 @@ DTS:
 - change: stm32/dts n6: the driver is no longer available on N6, whose DTS is a different peripheral (breaking change).
 
 VREFBUF:
-- feat: stm32/vrefbuf g0x1: enable the VREFBUF clock. On G0x1, including G0B1, it is `SYSCFGEN` in `RCC_APBENR2`, shared with SYSCFG and COMP (RM0444 5.4.16). Without it `VoltageReferenceBuffer::new` never sees `VRR` and waits forever.
 - feat: stm32/vrefbuf: enable the driver on STM32U0.
 
 USB:
@@ -222,7 +223,7 @@ Low power:
 - change: stm32/low-power: remove the `low-power-debug-with-sleep` feature.
 
 Align to API guidelines:
-- change: stm32/gpio: rename `get_level()` to `level()` and `get_output_level()` to `output_level()` on `Input`, `Output`, `OutputOpenDrain`, `Flex` and `ExtiInput`. `lpgpio::LpGpio::get_level()` is now `level()`.
+- change: stm32/gpio: rename `get_level()` to `level()` and `get_output_level()` to `output_level()` on `Input`, `Output`, `OutputOpenDrain`, `Flex` and `ExtiInput`.
 - add: stm32/gpio: `Flex::set_as_disconnected`, `Flex::is_input`, `Flex::is_output` and `Flex::is_disconnected`.
 - removal: stm32/gpio: `AnyPin` is no longer public. Hold a type-erased pin as a `Flex`, `Input` or `Output` instead. `gpio::Pin` no longer has an `Into<AnyPin>` bound.
 - removal: stm32/gpio: the `gpio::PinNumber` type alias. `Pin::pin()`, `Pin::port()` and `exti::Channel::number()` return `u8`.
@@ -252,12 +253,16 @@ Align to API guidelines:
 - change: stm32: the interrupt binding argument now comes after all peripheral arguments in `eth`, `usb`, `sdmmc`, `ltdc`, `ucpd`, `dac`, `dcmi`, `adf`, `mdf`, `spdifrx`, `i2s`, `sai`, `spi` and `tsc` constructors.
 
 Crypto:
-- feat: stm32/hash, stm32/aes, stm32/cryp: the `embassy-crypto` drivers are now registered per operation behind `embassy-crypto-<operation>` features (`embassy-crypto-sha256`, `embassy-crypto-aes128-gcm`, ...) instead of unconditionally.
+- feat: stm32/aes (WB30, WB35, WB50, WB55): add the `AES1` and `AES2` peripherals (`AES2` only on WB30 and WB50). The `embassy-crypto` AES driver uses `AES1` where the chip has it, since the wireless stack on CPU2 can lock `AES2`.
+- feat: stm32/hash, stm32/aes, stm32/cryp: the `embassy-crypto` drivers are now registered per operation behind `embassy-crypto-<operation>` features (`embassy-crypto-sha256`, `embassy-crypto-aes128-gcm`, ...) instead of unconditionally. Enabling one for a chip whose peripheral cannot serve the operation is a compile error. `embassy-crypto` is a dependency only when one of these features is enabled, and each feature enlarges only the `embassy-crypto` context of its own operation, where the hardware driver needs it, instead of all of them.
 - feat: stm32/aes: enable the driver on STM32U3 and STM32U5
 - feat: stm32/aes f423, l4, l4+: support 256-bit keys, GCM, GMAC and CCM.
 - feat: stm32/hash: enable the driver on STM32C5 and STM32H7P.
 - feat: stm32/saes: enable the driver on STM32H7R/S.
 - change: stm32/cryp h7a3, h7b0, h7b3, n6: the DES and TDES ciphers are removed; this CRYP has no DES (breaking change).
+- change: stm32/aes, stm32/saes: an operation's state is kept in its `Context` between calls, and the peripheral is disabled between calls. Operations can be interleaved on one driver, and a `Context` can be cloned. The `Context` fields are private (breaking change).
+- change: stm32/saes: GCM and GMAC operations, and operations on a hardware key, run in one call with `Saes::run_blocking` and `Saes::run_with_hw_key_blocking`. `Saes::start` only takes ECB, CBC, CTR and CCM (breaking change).
+- change: stm32/saes: remove `Saes::start_with_hw_key`, `Saes::share_key_with`, `KeyMode` and `KeyShareTarget` (breaking change).
 
 CAN:
 - fix: stm32/fdcan: `set_bitrate` and `set_fd_data_bitrate` accepted prescalers up to 1024, the bxCAN limit, but NBRP holds 1 to 512 and DBRP 1 to 32, so a larger prescaler was cut to its low bits and the bus ran at a different bitrate (10 kbit/s nominal at a 100 MHz kernel clock became 55.3 kbit/s). They now fail like any other unreachable bitrate. The largest valid values of a `NominalBitTiming` or `DataBitTiming` (prescaler 512 or 32, and so on) no longer overflow when they are written.
@@ -284,13 +289,11 @@ USB:
 - fix: OTG_FS on STM32H7RS uses 6 endpoints and 320 FIFO words.
 - fix: OTG_HS on STM32U5 sets the PHY's disconnect and squelch thresholds to the values RM0456 recommends before enabling the PHY, as on WBA. Applies to both device and host mode.
 - fix: OTG_HS on STM32N6 no longer hangs the bus while bringing up the USB HS PHY: USBPHYC is now programmed with the OTG core clocked and the USBPHYC block out of reset, as in ST's own example.
-- feat: support double-buffered bulk endpoints on USB v1 (STM32F1, F3 and L1).
-- feat: support double-buffered bulk endpoints on USB v4 (STM32G0, C0, H5, U0, U3, U5 with the 32-bit packet memory); tested on an STM32G0B1.
-- feat: support double-buffered bulk endpoints on USB v3 (STM32F0, G4, L0, L4, L5 and WB with the 16-bit packet memory); tested on an STM32L552ZE.
+- feat: the `usb` driver (not OTG) supports double-buffered bulk endpoints, allocated with `EndpointConfig::buffers` of 2 or more.
+- change: the `usb` driver (not OTG) returns `EndpointAllocError` instead of panicking when an endpoint doesn't fit in the packet memory.
 - fix: `ClearFeature(ENDPOINT_HALT)` on an endpoint that was not halted looped forever and hung the device; on a halted endpoint it left the halt set, and setting a halt while a transfer completed could disable the endpoint. Halt requests now apply only to bulk and interrupt endpoints.
 - fix: reset the data toggle to DATA0 when a halt is cleared and when `SET_CONFIGURATION` or `SET_INTERFACE` enables an endpoint (USB 2.0 §9.4.5, §9.1.1.5).
-- fix: the USB errata delay before reading a received packet now waits at least 800 ns, counted in CPU cycles, covers EP0 SETUP and control OUT data, and also applies to STM32U3, which has the same erratum. On STM32H5 it could end after less than 800 ns with the `time` feature and busy-waited 800 µs on every packet without it.
-- fix: the USB errata delay before reading a received packet also applies to STM32C5 and STM32U535/U545, whose errata sheets list the same erratum.
+- fix: the USB errata delay before reading a received packet now waits at least 800 ns, counted in CPU cycles, covers EP0 SETUP and control OUT data, and applies to every chip with the erratum: STM32C0, C5, G0, H5, U0, U3, U535/U545 (also G5 and WBA2, which have the same USB peripheral). On STM32H5 it could end after less than 800 ns with the `time` feature and busy-waited 800 µs on every packet without it.
 - fix: a bus reset during a control transfer no longer wedges the device until power is removed. The EP0 data and status stages end on a bus reset as they do on a new SETUP, `SET_ADDRESS` keeps the old address when its status stage does not complete, and the reset discards a SETUP and a suspend received before it, so the device enumerates again.
 
 DMA:
@@ -338,7 +341,6 @@ RNG:
 - fix: stm32/rng g4, wb: use that same seed-error recovery. RM0440 and the WB manuals (RM0434, RM0471, RM0473, RM0478) specify the same clear-SEIS, discard-12-words sequence.
 - fix: stm32/rng h7, g4, wb: the seed-error recovery waits for DRDY before each of the 12 discards (bounded). Plain back-to-back reads return zero once the 8-word output buffer is empty and take nothing out, so the last 4 pipeline words reached the caller.
 - fix: stm32/rng h7, g4, wb: the `embassy-crypto` RNG driver uses the seed-error recovery too. It still reset the RNG, which discards 1 word.
-- feat: stm32/rng: add configurable initialization policy (`RngConfig`) with `new_with_config` and health-test profile control
 - change: stm32/rng: `Rng` implements the `rand_core` 0.10 traits instead of the 0.6 and 0.9 ones.
 
 COMP:
@@ -370,6 +372,7 @@ PKA:
 - feat: stm32/pka: add `EcdsaCurveParams::nist_p384()`
 - feat: stm32/pka: add `Pka::is_limited()`, reporting a PKA that only verifies ECDSA signatures
 - feat: stm32/pka: enable the driver on STM32U3 and STM32U5
+- change: stm32/pka: the engine is only enabled during an operation, so an idle `Pka` no longer keeps the chip out of Stop 2. The RNG must be running during operations, not only when the driver is created.
 - fix: stm32/pka: `point_check` writes the Montgomery parameter the operation needs, and no longer reports points off the curve as on it
 
 CRYP:
@@ -379,7 +382,7 @@ CRYP:
 - perf: stm32/cryp: aad/payload async API takes a faster path when user buffers are 4-byte aligned
 
 SAES:
-- feat: stm32/saes: expose explicit key-mode starters (`start_with_mode`, `start_wrapped_key`, `start_shared_key`) and async `aad`/`payload`/`finish` parity methods
+- feat: stm32/saes: add async `aad`, `payload` and `finish` methods
 
 OSPI:
 - feat: stm32/ospi: add `Ospi::configure_hyperbus` + `HyperbusConfig`/`HyperbusLatencyMode` to program the HyperBus latency register (HLCR), enabling HyperBus/HyperRAM memory-mapped bring-up without reaching for `unstable-pac`
@@ -546,7 +549,6 @@ STM32N6:
 - feat: stm32n6: add LTDC support
 - feat: stm32n6: rewrite RISAF access from raw pointer to PAC
 - feat: stm32n6: implement ClockCalculations for IC1 and IC2
-- feat: stm32/npu: add `npu::epoch` software epochs (softmax, dequantization, argmax) behind the new `npu-nn` feature, backed by `embedded-nn`
 
 STM32H7RS:
 - feat: stm32h7rs: add SYSCFG control for internal flash config

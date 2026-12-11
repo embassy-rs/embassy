@@ -43,40 +43,33 @@ async fn main(_spawner: embassy_executor::Spawner) {
     let iv = [0u8; 12];
     let pt = [0u8; 16];
 
+    // The SAES cannot save a GCM operation between calls, so it runs in one.
     let cipher = AesGcm::new(&key, &iv);
-    let mut ctx = saes.start(&cipher, Direction::Encrypt);
     let mut ct = [0u8; 16];
-    match saes.payload_blocking(&mut ctx, &pt, &mut ct, true) {
-        Ok(()) => info!("Ciphertext: {:02x}", ct),
+    let enc_tag = match saes.run_blocking(&cipher, Direction::Encrypt, &[], &pt, &mut ct) {
+        Ok(Some(tag)) => {
+            info!("Ciphertext: {:02x}", ct);
+            info!("Encrypt tag: {:02x}", tag);
+            tag
+        }
+        Ok(None) => {
+            error!("✗ No tag");
+            loop {
+                cortex_m::asm::wfi();
+            }
+        }
         Err(e) => {
             error!("✗ Encrypt failed: {:?}", e);
             loop {
                 cortex_m::asm::wfi();
             }
         }
-    }
-    let enc_tag = match saes.finish_blocking(ctx) {
-        Ok(Some(tag)) => {
-            info!("Encrypt tag: {:02x}", tag);
-            tag
-        }
-        _ => {
-            error!("✗ No tag");
-            loop {
-                cortex_m::asm::wfi();
-            }
-        }
     };
 
-    let cipher = AesGcm::new(&key, &iv);
-    let mut ctx = saes.start(&cipher, Direction::Decrypt);
     let mut recovered = [0u8; 16];
-    match saes.payload_blocking(&mut ctx, &ct, &mut recovered, true) {
-        Ok(()) => info!("Recovered:  {:02x}", recovered),
-        Err(e) => error!("✗ Decrypt failed: {:?}", e),
-    }
-    match saes.finish_blocking(ctx) {
+    match saes.run_blocking(&cipher, Direction::Decrypt, &[], &ct, &mut recovered) {
         Ok(Some(dec_tag)) => {
+            info!("Recovered:  {:02x}", recovered);
             info!("Decrypt tag: {:02x}", dec_tag);
             if recovered == pt && dec_tag == enc_tag {
                 info!("✓ GCM no-AAD round-trip PASSED (plaintext + tag both match)");
@@ -90,7 +83,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
             }
         }
         Ok(None) => error!("✗ No tag returned"),
-        Err(e) => error!("✗ Finish failed: {:?}", e),
+        Err(e) => error!("✗ Decrypt failed: {:?}", e),
     }
 
     // ─── GCM round-trip: larger plaintext, no AAD ────────────────────────────
@@ -107,10 +100,8 @@ async fn main(_spawner: embassy_executor::Spawner) {
     ];
 
     let cipher = AesGcm::new(&key2, &iv2);
-    let mut ctx = saes.start(&cipher, Direction::Encrypt);
     let mut ct2 = [0u8; 60];
-    saes.payload_blocking(&mut ctx, &pt2, &mut ct2, true).ok();
-    let enc_tag2 = match saes.finish_blocking(ctx) {
+    let enc_tag2 = match saes.run_blocking(&cipher, Direction::Encrypt, &[], &pt2, &mut ct2) {
         Ok(Some(tag)) => {
             info!("Encrypt tag: {:02x}", tag);
             tag
@@ -123,11 +114,8 @@ async fn main(_spawner: embassy_executor::Spawner) {
         }
     };
 
-    let cipher = AesGcm::new(&key2, &iv2);
-    let mut ctx = saes.start(&cipher, Direction::Decrypt);
     let mut recovered2 = [0u8; 60];
-    saes.payload_blocking(&mut ctx, &ct2, &mut recovered2, true).ok();
-    match saes.finish_blocking(ctx) {
+    match saes.run_blocking(&cipher, Direction::Decrypt, &[], &ct2, &mut recovered2) {
         Ok(Some(dec_tag)) => {
             if recovered2 == pt2 && dec_tag == enc_tag2 {
                 info!("✓ GCM 60-byte no-AAD round-trip PASSED");

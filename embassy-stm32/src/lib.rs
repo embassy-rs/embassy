@@ -22,8 +22,6 @@ include!(concat!(env!("OUT_DIR"), "/_macros.rs"));
 mod atomic;
 mod macros;
 pub mod time;
-#[cfg(feature = "trustzone-secure")]
-pub mod trustzone;
 mod wait;
 /// Operating modes for peripherals.
 pub mod mode {
@@ -115,42 +113,161 @@ pub mod comp;
 pub mod cordic;
 #[cfg(any(aes, saes, cryp))]
 mod crypto;
-#[cfg(any(
-    all(
-        aes,
-        any(
-            feature = "embassy-crypto-aes128-ecb",
-            feature = "embassy-crypto-aes128-cbc",
-            feature = "embassy-crypto-aes128-ctr",
-            feature = "embassy-crypto-aes128-gcm",
-            feature = "embassy-crypto-aes128-ccm",
-            feature = "embassy-crypto-aes128-cmac",
-            feature = "embassy-crypto-aes256-ecb",
-            feature = "embassy-crypto-aes256-cbc",
-            feature = "embassy-crypto-aes256-ctr",
-            feature = "embassy-crypto-aes256-gcm",
-            feature = "embassy-crypto-aes256-ccm",
-        )
-    ),
-    all(
-        cryp,
-        any(
-            feature = "embassy-crypto-aes128-ecb",
-            feature = "embassy-crypto-aes128-cbc",
-            feature = "embassy-crypto-aes128-ctr",
-            feature = "embassy-crypto-aes128-gcm",
-            feature = "embassy-crypto-aes128-ccm",
-            feature = "embassy-crypto-aes128-cmac",
-            feature = "embassy-crypto-aes256-ecb",
-            feature = "embassy-crypto-aes256-cbc",
-            feature = "embassy-crypto-aes256-ctr",
-            feature = "embassy-crypto-aes256-gcm",
-            feature = "embassy-crypto-aes256-ccm",
-            feature = "embassy-crypto-aes256-cmac",
-        )
-    ),
+#[cfg(all(
+    any(aes, cryp),
+    any(
+        feature = "embassy-crypto-aes128-ecb",
+        feature = "embassy-crypto-aes128-cbc",
+        feature = "embassy-crypto-aes128-ctr",
+        feature = "embassy-crypto-aes128-gcm",
+        feature = "embassy-crypto-aes128-ccm",
+        feature = "embassy-crypto-aes128-cmac",
+        feature = "embassy-crypto-aes256-ecb",
+        feature = "embassy-crypto-aes256-cbc",
+        feature = "embassy-crypto-aes256-ctr",
+        feature = "embassy-crypto-aes256-gcm",
+        feature = "embassy-crypto-aes256-ccm",
+        feature = "embassy-crypto-aes256-cmac",
+    )
 ))]
 mod crypto_driver;
+
+// Each `embassy-crypto-*` feature registers a hardware driver for one
+// `embassy-crypto` operation. Enabling one the chip cannot serve is an error,
+// not a silent fallback to nothing.
+macro_rules! require_crypto_feature {
+    ([$($feature:literal),* $(,)?], $cfg:meta, $msg:literal) => {
+        $(
+            #[cfg(all(feature = $feature, not($cfg)))]
+            compile_error!(concat!("the `", $feature, "` feature is enabled, but ", $msg));
+        )*
+    };
+}
+
+// HASH. `hash_v1` (F2, F415, F417) has SHA-1 and MD5 only, `hash_v3` has no MD5.
+require_crypto_feature!(
+    ["embassy-crypto-md5"],
+    any(hash_v1, hash_v2, hash_v4),
+    "this chip has no HASH peripheral with MD5"
+);
+require_crypto_feature!(
+    ["embassy-crypto-sha1", "embassy-crypto-hmac-sha1"],
+    hash,
+    "this chip has no HASH peripheral"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-sha224",
+        "embassy-crypto-sha256",
+        "embassy-crypto-hmac-sha224",
+        "embassy-crypto-hmac-sha256",
+    ],
+    any(hash_v2, hash_v3, hash_v4),
+    "this chip has no HASH peripheral with SHA-224 and SHA-256"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-sha384",
+        "embassy-crypto-sha512",
+        "embassy-crypto-sha512-224",
+        "embassy-crypto-sha512-256",
+        "embassy-crypto-hmac-sha384",
+        "embassy-crypto-hmac-sha512",
+        "embassy-crypto-hmac-sha512-224",
+        "embassy-crypto-hmac-sha512-256",
+    ],
+    hash_v3,
+    "this chip has no HASH peripheral with SHA-512"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-sha3-224",
+        "embassy-crypto-sha3-256",
+        "embassy-crypto-sha3-384",
+        "embassy-crypto-sha3-512",
+        "embassy-crypto-hmac-sha3-224",
+        "embassy-crypto-hmac-sha3-256",
+        "embassy-crypto-hmac-sha3-384",
+        "embassy-crypto-hmac-sha3-512",
+        "embassy-crypto-shake128",
+        "embassy-crypto-shake256",
+    ],
+    stm32h5ef,
+    "this chip has no HASH peripheral with SHA-3"
+);
+
+require_crypto_feature!(
+    ["embassy-crypto-saes"],
+    all(aes, saes),
+    "this chip does not have both an AES and a SAES peripheral"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-aes128-ecb",
+        "embassy-crypto-aes128-cbc",
+        "embassy-crypto-aes128-ctr",
+        "embassy-crypto-aes128-gcm",
+        "embassy-crypto-aes128-ccm",
+        "embassy-crypto-aes128-cmac",
+        "embassy-crypto-aes256-ecb",
+        "embassy-crypto-aes256-cbc",
+        "embassy-crypto-aes256-ctr",
+        "embassy-crypto-aes256-gcm",
+        "embassy-crypto-aes256-ccm",
+        "embassy-crypto-aes256-cmac",
+    ],
+    any(aes, cryp),
+    "this chip has no AES or CRYP peripheral"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-aes256-ecb",
+        "embassy-crypto-aes256-cbc",
+        "embassy-crypto-aes256-ctr",
+        "embassy-crypto-aes256-gcm",
+        "embassy-crypto-aes256-ccm",
+        "embassy-crypto-aes256-cmac",
+    ],
+    not(aes_v1),
+    "the AES peripheral of this chip has no 256-bit keys"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-aes128-gcm",
+        "embassy-crypto-aes128-ccm",
+        "embassy-crypto-aes256-gcm",
+        "embassy-crypto-aes256-ccm",
+    ],
+    not(any(aes_v1, cryp_v1)),
+    "the AES or CRYP peripheral of this chip has no GCM or CCM"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-aes128-gcm",
+        "embassy-crypto-aes128-ccm",
+        "embassy-crypto-aes256-gcm",
+        "embassy-crypto-aes256-ccm",
+        "embassy-crypto-aes128-ctr",
+        "embassy-crypto-aes256-ctr",
+    ],
+    not(all(feature = "embassy-crypto-saes", saes_v1b)),
+    "the SAES peripheral of this chip has no GCM, CCM or CTR (without `embassy-crypto-saes` the AES peripheral serves them)"
+);
+
+// RNG and PKA.
+require_crypto_feature!(["embassy-crypto-rng"], rng, "this chip has no RNG peripheral");
+require_crypto_feature!(
+    [
+        "embassy-crypto-p256-arith",
+        "embassy-crypto-p256-ecdh",
+        "embassy-crypto-p256-ecdsa",
+        "embassy-crypto-p384-arith",
+        "embassy-crypto-p384-ecdh",
+        "embassy-crypto-p384-ecdsa",
+    ],
+    pka,
+    "this chip has no PKA peripheral"
+);
 
 #[cfg(not(any(comp_u5, comp_v1, comp_v2, comp_u0)))]
 pub mod comp {
@@ -176,8 +293,6 @@ macro_rules! impl_comp_inp_pin {
 macro_rules! impl_comp_inm_pin {
     ($inst:ident, $pin:ident, $ch:expr) => {};
 }
-#[cfg(cacheaxi)]
-pub mod cacheaxi;
 #[cfg(any(ipcc, hsem))]
 pub mod cpu;
 #[cfg(crc)]
@@ -192,8 +307,6 @@ pub mod dac;
 pub mod dcmi;
 #[cfg(dcmipp)]
 pub mod dcmipp;
-#[cfg(dfsdm)]
-pub mod dfsdm;
 #[cfg(dlybsd)]
 pub mod dlyb;
 #[cfg(all(dma2d, not(stm32h5ef)))]
@@ -213,10 +326,6 @@ pub mod fmac;
 pub mod fmc;
 #[cfg(any(gfxmmu_v2, gfxmmu_n6))]
 pub mod gfxmmu;
-#[cfg(gfxtim)]
-pub mod gfxtim;
-#[cfg(gpu2d)]
-pub mod gpu2d;
 #[cfg(hash)]
 pub mod hash;
 #[cfg(hrtim)]
@@ -229,13 +338,10 @@ pub mod hspi;
 pub mod i2c;
 #[cfg(any(spi_v1_i2s, spi_v2_i2s, spi_v3_i2s, spi_v4_i2s, spi_v5_i2s))]
 pub mod i2s;
-#[cfg(all(i3c, any(stm32n6, stm32h5, stm32u3, stm32c5, stm32h7rs)))]
-pub mod i3c;
 #[cfg(all(icache, not(stm32c5)))]
 pub mod icache;
 #[cfg(any(stm32wb, stm32wl5x))]
 pub mod ipcc;
-pub mod suspend;
 // JPEG is unavailable on some families (e.g. H7 uses different DMA signal names).
 #[cfg(all(jpeg, any(stm32n6, stm32u5f9, stm32u5g9)))]
 pub mod jpeg;
@@ -243,18 +349,12 @@ pub mod jpeg;
 pub mod lcd;
 #[cfg(feature = "low-power")]
 pub mod low_power;
-#[cfg(lpgpio)]
-pub mod lpgpio;
 #[cfg(lptim)]
 pub mod lptim;
 #[cfg(ltdc)]
 pub mod ltdc;
-#[cfg(mce)]
-pub mod mce;
 #[cfg(mdf)]
 pub mod mdf;
-#[cfg(mdios)]
-pub mod mdios;
 #[cfg(npu)]
 pub mod npu;
 #[cfg(opamp)]
@@ -263,12 +363,8 @@ pub mod opamp;
 pub mod ospi;
 #[cfg(pka)]
 pub mod pka;
-#[cfg(pssi)]
-pub mod pssi;
 #[cfg(quadspi)]
 pub mod qspi;
-#[cfg(ramcfg_wba)]
-pub mod ramcfg;
 #[cfg(rifsc)]
 pub mod rif;
 #[cfg(rng)]

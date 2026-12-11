@@ -10,8 +10,6 @@
 //! |------------------|---------------|------------------------------------|
 //! | Key Sources      | Software only | Software + Hardware (DHUK, BHK)    |
 //! | Key Protection   | Basic         | KEYPROT + isolation                |
-//! | Key Sharing      | No            | Yes (with AES, other peripherals)  |
-//! | Key Wrapping     | No            | Yes (wrapped/encrypted keys)       |
 //! | Security Context | Standard      | Enhanced/Secure                    |
 //!
 //! # Hardware Key Sources
@@ -27,15 +25,25 @@
 //! ## Using Software Keys (Same as AES)
 //!
 //! ```no_run
-//! use embassy_stm32::saes::{Saes, AesGcm, Direction};
+//! use embassy_stm32::saes::{Saes, AesCbc, Direction};
 //!
 //! let key = [0u8; 16];
-//! let iv = [0u8; 12];
-//! let cipher = AesGcm::new(&key, &iv);
+//! let iv = [0u8; 16];
+//! let cipher = AesCbc::new(&key, &iv);
 //!
 //! let mut saes = Saes::new_blocking(p.SAES, Irqs);
 //! let mut ctx = saes.start(&cipher, Direction::Encrypt);
 //! // ... same as AES
+//! ```
+//!
+//! The SAES cannot save the state of GCM and GMAC operations, nor of
+//! operations on a hardware key, so those run in one call:
+//!
+//! ```no_run
+//! use embassy_stm32::saes::{Saes, AesGcm, Direction};
+//!
+//! let cipher = AesGcm::new(&key, &iv);
+//! let tag = saes.run_blocking(&cipher, Direction::Encrypt, aad, &plaintext, &mut ciphertext)?;
 //! ```
 //!
 //! ## Using Hardware-Derived Keys
@@ -48,41 +56,28 @@
 //!
 //! let mut saes = Saes::new_blocking(p.SAES, Irqs);
 //!
-//! // Use device-unique hardware key
-//! let mut ctx = saes.start_with_hw_key(
+//! // Use device-unique hardware key, never exposed to software
+//! let tag = saes.run_with_hw_key_blocking(
 //!     HardwareKeySource::DHUK,
 //!     &cipher,
-//!     Direction::Encrypt
-//! );
-//!
-//! // Hardware key is used automatically - never exposed to software
-//! saes.payload_blocking(&mut ctx, &plaintext, &mut ciphertext, true);
-//! saes.finish_blocking(ctx);
-//! ```
-//!
-//! ## Key Sharing Between Peripherals
-//!
-//! ```no_run
-//! use embassy_stm32::saes::{Saes, KeyShareTarget};
-//!
-//! // After unwrapping a key with SAES, share it with AES peripheral
-//! saes.share_key_with(KeyShareTarget::AES);
-//! // Now AES peripheral can use the unwrapped key
+//!     Direction::Encrypt,
+//!     &[],
+//!     &plaintext,
+//!     &mut ciphertext,
+//! )?;
 //! ```
 //!
 //! # Security Features
 //!
 //! - **Key Protection**: KEYPROT flag prevents key readback
 //! - **Hardware Keys**: Never exposed to software, immune to memory dumps
-//! - **Key Wrapping**: Import encrypted keys securely
-//! - **Peripheral Isolation**: Keys can be shared without software access
 //!
 //! # Hardware revisions
 //!
 //! - **`saes_v1a`** (STM32H5, WBA5x/WBA6x, C5, G5, U3): ECB, CBC, CTR, GCM, GMAC and CCM.
 //! - **`saes_v1b`** (STM32U5): ECB and CBC only. CTR is accepted by the
 //!   hardware but behaves as ECB, and the authenticated modes do not exist, so
-//!   [`start`](Saes::start) panics if given anything else.
+//!   [`run_blocking`](Saes::run_blocking) panics if given anything else.
 //! - **`saes_n6`** (STM32N6, H7R/S).
 //!
 //! # RNG dependency
@@ -94,8 +89,7 @@
 //! a parameter.
 //!
 //! On STM32U5 the SAES also runs off a kernel clock of its own, the SHSI
-//! oscillator, which the driver turns on. Stop mode turns it off again, so a
-//! `Saes` must not be used across a stop.
+//! oscillator, which the driver turns on, again after each Stop.
 //!
 //! # `embassy-crypto`
 //!
@@ -121,7 +115,6 @@ pub use crate::crypto::{
 use crate::dma::ChannelAndRequest;
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
-use crate::rcc::{PowerMode, WakeGuard};
 use crate::{interrupt, pac, peripherals, rcc};
 
 static SAES_WAKER: AtomicWaker = AtomicWaker::new();
@@ -158,13 +151,6 @@ fn set_keysize(p: pac::saes::Saes, keysize: KeySize) {
     });
 }
 
-#[inline]
-fn set_kmod(p: pac::saes::Saes, key_mode: KeyMode) {
-    p.cr().modify(|w| {
-        w.set_kmod(pac::saes::vals::Kmod::from_bits(key_mode as u8));
-    });
-}
-
 /// Select a GCM/CCM phase. `saes_v1b` has no such phases.
 #[cfg(not(saes_v1b))]
 #[inline]
@@ -178,13 +164,6 @@ fn set_gcmph(p: pac::saes::Saes, phase: u8) {
 fn set_keysel(p: pac::saes::Saes, hw_key_src: HardwareKeySource) {
     p.cr().modify(|w| {
         w.set_keysel(pac::saes::vals::Keysel::from_bits(hw_key_src as u8));
-    });
-}
-
-#[inline]
-fn set_kshareid(p: pac::saes::Saes, target: KeyShareTarget) {
-    p.cr().modify(|w| {
-        w.set_kshareid(pac::saes::vals::Kshareid::from_bits(target as u8));
     });
 }
 
@@ -265,26 +244,6 @@ pub enum HardwareKeySource {
     XorDhukBhk = 3,
 }
 
-/// Key mode for SAES
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum KeyMode {
-    /// Normal software key mode
-    Normal = 0,
-    /// Wrapped key mode (encrypted key)
-    WrappedKey = 1,
-    /// Shared key mode (key shared between peripherals)
-    SharedKey = 2,
-}
-
-/// Peripheral to share key with
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum KeyShareTarget {
-    /// Share with AES peripheral
-    AES = 0,
-}
-
 /// SAES driver.
 pub struct Saes<'d, T: Instance, M: Mode> {
     _peripheral: Peri<'d, T>,
@@ -308,52 +267,29 @@ impl<'d, T: Instance> Saes<'d, T, Blocking> {
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         #[cfg(any(rng_wba6, rng_v4))] _rng: &crate::rng::Rng<'rng, RM>, // On WBA6 and C5, SAES fetches a random seed from the RNG on every reset/enable.
     ) -> Self {
-        enable_and_reset::<T>();
-
-        // After reset, SAES sets BUSY while it fetches a random number from the internal RNG.
-        // Writing CR before BUSY clears is forbidden (HAL: CRYP_FLAG_BUSY check at init).
-        wait_ready(T::regs());
-
-        let instance = Self {
-            _peripheral: peripheral,
-            _marker: PhantomData,
-            dma_in: (),
-            dma_out: (),
-        };
+        let instance = Self::new_inner(peripheral);
 
         T::Interrupt::unpend();
         unsafe { T::Interrupt::enable() };
 
         instance
     }
-}
 
-impl<'d, T: Instance> crate::suspend::SealedSuspendablePeripheral for Saes<'d, T, Blocking> {
-    type InternalState = Peri<'d, T>;
+    /// Like `new_blocking`, without the interrupt, which the blocking API
+    /// doesn't use. The RNG must be running.
+    pub(crate) fn new_inner(peripheral: Peri<'d, T>) -> Self {
+        enable_and_reset::<T>();
 
-    fn resume(state: Self::InternalState) -> Self {
-        #[cfg(rcc_u5)]
-        {
-            let rcc = crate::pac::RCC;
-            rcc.cr().modify(|w| w.set_shsion(true));
-            while !rcc.cr().read().shsirdy() {}
-        }
-        // Re-enable the clock without resetting and without taking a Stop blocker:
-        // the operation context holds its own guard while work is in flight.
-        critical_section::with(|cs| rcc::enable_with_cs_no_refcount::<T>(cs));
+        // After reset, SAES sets BUSY while it fetches a random number from the internal RNG.
+        // Writing CR before BUSY clears is forbidden (HAL: CRYP_FLAG_BUSY check at init).
         wait_ready(T::regs());
 
         Self {
-            _peripheral: state,
+            _peripheral: peripheral,
             _marker: PhantomData,
             dma_in: (),
             dma_out: (),
         }
-    }
-
-    fn suspend(self) -> Self::InternalState {
-        // `self` is dropped at the end of this function; its `Drop` impl gates the clock.
-        unsafe { self._peripheral.clone_unchecked() }
     }
 }
 
@@ -395,267 +331,47 @@ impl<'d, T: Instance> Saes<'d, T, Async> {
 }
 
 impl<'d, T: Instance, M: Mode> Saes<'d, T, M> {
-    /// Starts a new cipher operation with a software key.
+    /// Starts a new cipher operation with a software key, and returns its context.
+    ///
+    /// Only for the modes whose state the SAES can save between calls (see
+    /// [`Resumable`]); run the others with [`run_blocking`](Self::run_blocking).
+    /// The peripheral is only set up by the first call that has data for it.
     pub fn start<'c, C>(&mut self, cipher: &'c C, dir: Direction) -> Context<'c, C>
     where
-        C: Cipher<'c> + CipherSized + IVSized,
+        C: Cipher<'c> + CipherSized + IVSized + Resumable,
     {
-        self.start_with_key_mode(cipher, dir, KeyMode::Normal, None)
+        Context::new(cipher, dir)
     }
 
-    /// Starts a new cipher operation with a hardware-derived key.
-    pub fn start_with_hw_key<'c, C>(
-        &mut self,
-        key_source: HardwareKeySource,
-        cipher: &'c C,
-        dir: Direction,
-    ) -> Context<'c, C>
-    where
-        C: Cipher<'c> + CipherSized + IVSized,
-    {
-        self.start_with_key_mode(cipher, dir, KeyMode::Normal, Some(key_source))
-    }
-
-    /// Starts a new cipher operation with an explicit SAES key mode.
-    ///
-    /// This enables wrapped-key/shared-key workflows in addition to normal mode.
-    /// When `hw_key` is provided, SAES selects a hardware key source.
-    pub fn start_with_mode<'c, C>(
-        &mut self,
-        key_mode: KeyMode,
-        hw_key: Option<HardwareKeySource>,
-        cipher: &'c C,
-        dir: Direction,
-    ) -> Context<'c, C>
-    where
-        C: Cipher<'c> + CipherSized + IVSized,
-    {
-        self.start_with_key_mode(cipher, dir, key_mode, hw_key)
-    }
-
-    /// Starts a new cipher operation in wrapped-key mode.
-    pub fn start_wrapped_key<'c, C>(&mut self, cipher: &'c C, dir: Direction) -> Context<'c, C>
-    where
-        C: Cipher<'c> + CipherSized + IVSized,
-    {
-        self.start_with_key_mode(cipher, dir, KeyMode::WrappedKey, None)
-    }
-
-    /// Starts a new cipher operation in shared-key mode.
-    pub fn start_shared_key<'c, C>(&mut self, cipher: &'c C, dir: Direction) -> Context<'c, C>
-    where
-        C: Cipher<'c> + CipherSized + IVSized,
-    {
-        self.start_with_key_mode(cipher, dir, KeyMode::SharedKey, None)
-    }
-
-    /// Internal start method with full control over key mode.
-    fn start_with_key_mode<'c, C>(
-        &mut self,
-        cipher: &'c C,
-        dir: Direction,
-        key_mode: KeyMode,
-        hw_key: Option<HardwareKeySource>,
-    ) -> Context<'c, C>
-    where
-        C: Cipher<'c> + CipherSized + IVSized,
-    {
-        let p = T::regs();
-
-        let is_gcm_ccm = cipher.uses_gcm_phases();
-        #[cfg(saes_v1b)]
-        assert!(cipher.chmod_bits() < 2, "this SAES only does ECB and CBC");
-
-        // Disable the peripheral, then wait for BUSY to clear before touching CR.
-        // The HAL checks BUSY before every CR write (SetConfig, Encrypt, Decrypt).
-        p.cr().modify(|w| w.set_en(false));
-        while p.sr().read().busy() {}
-
-        // Software reset (IPRST): clears KEYVALID and all internal key state.
-        // Without this, KEYVALID from a previous 128-bit operation stays set when
-        // switching to 256-bit, causing the KEYVALID wait to exit before all 8 key
-        // registers are written (producing silent wrong-key encryption).
-        // Mirrors HAL_CRYP_DeInit(): SET_BIT(CR, IPRST) then CLEAR_BIT(CR, IPRST).
-        p.cr().modify(|w| w.set_iprst(true));
-        p.cr().modify(|w| w.set_iprst(false));
-
-        // Clear all pending flags — in particular KEIF, which if left set will permanently
-        // block KEYVALID from being asserted, making the key load silently fail.
-        clear_flags(p);
-
-        // Configure data type based on cipher mode (NO_SWAP, BYTE_SWAP, or BIT_SWAP)
-        set_datatype(p, cipher.datatype());
-
-        // Configure key size
-        let keysize = cipher.key_size();
-        set_keysize(p, keysize);
-        // Changing KEYSIZE may trigger a new RNG mask fetch (BUSY=1) inside SAES,
-        // particularly when switching from 128-bit to 256-bit, which needs a larger mask.
-        while p.sr().read().busy() {}
-
-        // Set cipher mode using SAES-compatible method
-        set_chmod(p, cipher.chmod_bits());
-
-        // Set direction
-        set_mode(p, dir as u8);
-
-        // Set key mode
-        set_kmod(p, key_mode);
-
-        // For GCM/CCM (authenticated) modes, set GCMPH=0 (init phase) BEFORE loading the key.
-        #[cfg(not(saes_v1b))]
-        if is_gcm_ccm {
-            set_gcmph(p, 0);
-            // Like NPBLB, which the hardware keeps from one operation to the next.
-            p.cr().modify(|w| w.set_npblb(0));
-        }
-
-        // Configure and load the key (after GCMPH is set).
-        if let Some(hw_key_src) = hw_key {
-            set_keysel(p, hw_key_src);
-            p.cr().modify(|w| w.set_keyprot(true));
-            // For hardware keys (non-SW), SAES fetches the key autonomously: wait for KEYVALID.
-            while !p.sr().read().keyvalid() {}
-        } else {
-            // Load software key, then wait for KEYVALID.
-            // Unlike plain AES, SAES validates the key register write sequence; KEYVALID must
-            // be set before EN can be asserted (RM: "EN cannot be set as long as KEYVALID = 0").
-            self.load_key(cipher.key());
-            while !p.sr().read().keyvalid() {}
-        }
-
-        // For ECB/CBC decryption, perform key derivation (MODE=1) before the actual operation.
-        // CTR, GCM, and CCM use the encryption key schedule in both directions - no derivation.
-        let needs_key_derivation = dir == Direction::Decrypt && matches!(cipher.chmod_bits(), 0 | 1);
-        if needs_key_derivation {
-            set_mode(p, 1);
-            p.cr().modify(|w| w.set_en(true));
-            wait_ccf_blocking(p);
-            // Restore decrypt mode for the actual operation
-            set_mode(p, dir as u8);
-        }
-
-        // Load IV
-        self.load_iv(cipher.iv());
-
-        if is_gcm_ccm {
-            // Perform init phase for GCM/CCM (hash-key H calculation, phase 0).
-            // MODE is already ENCRYPTION here (set above) — correct for H = AES_ENCRYPT(K, 0).
-            p.cr().modify(|w| w.set_en(true));
-            wait_ccf_blocking(p);
-        } else {
-            // For non-GCM/CCM modes, just enable the peripheral. BUSY is not waited
-            // for here: in CTR mode it stays set while the engine holds a keystream
-            // block ready, and the data writes below are what it is waiting for.
-            p.cr().modify(|w| w.set_en(true));
-        }
-
-        // Create context (peripheral is now enabled)
-        Context {
-            cipher,
-            dir,
-            last_block_processed: false,
-            is_gcm_ccm,
-            header_processed: false,
-            header_len: 0,
-            payload_len: 0,
-            aad_buffer: [0; 16],
-            aad_buffer_len: 0,
-            cr: p.cr().read().0,
-            iv: [p.ivr(0).read(), p.ivr(1).read(), p.ivr(2).read(), p.ivr(3).read()],
-            suspr: [0; 8],
-            _wake_guard: WakeGuard::new(PowerMode::Sleep),
-        }
-    }
-
-    /// Share the current unwrapped key with another peripheral.
-    /// This must be called after a decryption operation that unwrapped a key.
-    pub fn share_key_with(&mut self, target: KeyShareTarget) {
-        set_kshareid(T::regs(), target);
-    }
-
-    /// Process authenticated additional data (AAD) for GCM/CCM modes.
+    /// Process authenticated additional data (AAD) for CCM.
     /// Must be called after `start` and before `payload_blocking`.
     /// Set `last` to true for the final AAD block.
     #[cfg(not(saes_v1b))]
     pub fn aad_blocking<'c, C, const TAG_SIZE: usize>(
         &mut self,
         ctx: &mut Context<'c, C>,
-        aad: &[u8],
+        mut aad: &[u8],
         last: bool,
     ) -> Result<(), Error>
     where
         C: Cipher<'c> + CipherAuthenticated<TAG_SIZE>,
     {
         let p = T::regs();
-
-        if ctx.header_processed && last {
+        ctx.check_aad(aad)?;
+        if ctx.header_processed {
             return Ok(());
         }
-
-        // Set GCM phase to header (phase 1), then re-enable.
-        // After the init phase SAES auto-clears EN, so we must set EN=1 here.
-        set_gcmph(p, 1);
-        p.cr().modify(|w| w.set_en(true));
-
-        // CCM's first header block starts with the encoded associated-data length.
-        if ctx.header_len == 0 && ctx.aad_buffer_len == 0 {
-            let (header, len) = ctx.cipher.ccm_aad_header();
-            ctx.aad_buffer[..len].copy_from_slice(&header[..len]);
-            ctx.aad_buffer_len = len;
+        if ctx.queue_aad(aad, last) {
+            resume(p, ctx);
+            let res = aad_blocks(p, ctx, &mut aad, last);
+            suspend(p, ctx);
+            res?;
+        } else {
+            while ctx.next_aad_block(&mut aad, last).is_some() {}
         }
-
-        let mut aad_remaining = aad.len();
-        let mut aad_index = 0;
-
-        // Process buffered AAD first if any
-        if ctx.aad_buffer_len > 0 {
-            let space_available = 16 - ctx.aad_buffer_len;
-            let to_copy = core::cmp::min(space_available, aad_remaining);
-            ctx.aad_buffer[ctx.aad_buffer_len..ctx.aad_buffer_len + to_copy].copy_from_slice(&aad[..to_copy]);
-            ctx.aad_buffer_len += to_copy;
-            aad_index += to_copy;
-            aad_remaining -= to_copy;
-
-            if ctx.aad_buffer_len == 16 {
-                // No output is read in the header phase.
-                self.write_block_blocking(&ctx.aad_buffer)?;
-                wait_ccf_blocking(p);
-                ctx.header_len += 16;
-                ctx.aad_buffer_len = 0;
-            }
-        }
-
-        // Process complete blocks
-        while aad_remaining >= 16 {
-            self.write_block_blocking(&aad[aad_index..aad_index + 16])?;
-            wait_ccf_blocking(p);
-            ctx.header_len += 16;
-            aad_index += 16;
-            aad_remaining -= 16;
-        }
-
-        // Buffer any remaining partial block
-        if aad_remaining > 0 {
-            ctx.aad_buffer[..aad_remaining].copy_from_slice(&aad[aad_index..aad_index + aad_remaining]);
-            ctx.aad_buffer_len = aad_remaining;
-        }
-
-        // If this is the last AAD block, pad and process
         if last {
-            if ctx.aad_buffer_len > 0 {
-                // Pad partial block with zeros (NPBLB is payload-phase-only, not set here)
-                for i in ctx.aad_buffer_len..16 {
-                    ctx.aad_buffer[i] = 0;
-                }
-                self.write_block_blocking(&ctx.aad_buffer)?;
-                wait_ccf_blocking(p);
-                ctx.header_len += ctx.aad_buffer_len as u64;
-                ctx.aad_buffer_len = 0;
-            }
             ctx.header_processed = true;
         }
-
         Ok(())
     }
 
@@ -674,210 +390,450 @@ impl<'d, T: Instance, M: Mode> Saes<'d, T, M> {
         C: Cipher<'c>,
     {
         let p = T::regs();
-        #[cfg(saes_v1b)]
-        let _ = p;
+        let data = crate::crypto::copy_input(input, output)?;
+        ctx.check_payload(data.len(), last)?;
+        ctx.header_processed = true;
+        if data.is_empty() {
+            return Ok(());
+        }
+        resume(p, ctx);
+        let res = payload_blocks(p, ctx, data);
+        suspend(p, ctx);
+        res
+    }
 
-        if output.len() < input.len() {
-            return Err(Error::ConfigError);
+    /// Finishes the cipher operation and returns the authentication tag (for CCM).
+    pub fn finish_blocking<'c, C>(&mut self, mut ctx: Context<'c, C>) -> Result<Option<[u8; 16]>, Error>
+    where
+        C: Cipher<'c>,
+    {
+        // The other modes are done with the last payload block.
+        if !ctx.cipher.uses_gcm_phases() {
+            return Ok(None);
+        }
+        let p = T::regs();
+        ctx.check_payload(0, true)?;
+        resume(p, &mut ctx);
+        let res = final_tag(p, &ctx);
+        p.cr().modify(|w| w.set_en(false));
+        res.map(Some)
+    }
+
+    /// Runs a whole operation in one call with a software key: authenticates
+    /// `aad`, encrypts or decrypts `input` into `output`, and returns the tag
+    /// block of the authenticated modes.
+    ///
+    /// Takes every mode, including GCM and GMAC, whose state the SAES cannot
+    /// save between calls.
+    pub fn run_blocking<'c, C>(
+        &mut self,
+        cipher: &'c C,
+        dir: Direction,
+        aad: &[u8],
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<Option<[u8; 16]>, Error>
+    where
+        C: Cipher<'c> + CipherSized + IVSized,
+    {
+        let data = crate::crypto::copy_input(input, output)?;
+        run::<T, C>(cipher, dir, None, aad, data)
+    }
+
+    /// Runs a whole operation in one call, like [`run_blocking`](Self::run_blocking),
+    /// with a hardware key instead of the cipher's. The key never reaches software.
+    pub fn run_with_hw_key_blocking<'c, C>(
+        &mut self,
+        key: HardwareKeySource,
+        cipher: &'c C,
+        dir: Direction,
+        aad: &[u8],
+        input: &[u8],
+        output: &mut [u8],
+    ) -> Result<Option<[u8; 16]>, Error>
+    where
+        C: Cipher<'c> + CipherSized + IVSized,
+    {
+        let data = crate::crypto::copy_input(input, output)?;
+        run::<T, C>(cipher, dir, Some(key), aad, data)
+    }
+}
+
+/// Turn the SHSI back on: Stop turns it off, and the SAES of the STM32U5 runs on it.
+fn enable_shsi() {
+    #[cfg(rcc_u5)]
+    {
+        let rcc = crate::pac::RCC;
+        if !rcc.cr().read().shsirdy() {
+            rcc.cr().modify(|w| w.set_shsion(true));
+            while !rcc.cr().read().shsirdy() {}
+        }
+    }
+}
+
+/// Reset the peripheral, ahead of setting it up for an operation.
+fn reset(p: pac::saes::Saes) {
+    enable_shsi();
+
+    // Disable the peripheral, then wait for BUSY to clear before touching CR.
+    // The HAL checks BUSY before every CR write (SetConfig, Encrypt, Decrypt).
+    p.cr().modify(|w| w.set_en(false));
+    while p.sr().read().busy() {}
+
+    // Software reset (IPRST): clears KEYVALID and all internal key state.
+    // Without this, KEYVALID from a previous 128-bit operation stays set when
+    // switching to 256-bit, causing the KEYVALID wait to exit before all 8 key
+    // registers are written (producing silent wrong-key encryption).
+    // Mirrors HAL_CRYP_DeInit(): SET_BIT(CR, IPRST) then CLEAR_BIT(CR, IPRST).
+    p.cr().modify(|w| w.set_iprst(true));
+    p.cr().modify(|w| w.set_iprst(false));
+
+    // Clear all pending flags — in particular KEIF, which if left set will permanently
+    // block KEYVALID from being asserted, making the key load silently fail.
+    clear_flags(p);
+}
+
+/// Run the ECB/CBC decryption-key derivation (MODE = 1), then select `dir` again.
+fn derive_key(p: pac::saes::Saes, dir: Direction) {
+    set_mode(p, 1);
+    p.cr().modify(|w| w.set_en(true));
+    wait_ccf_blocking(p);
+    set_mode(p, dir as u8);
+}
+
+/// Whether ECB/CBC decryption, which runs on the derived decryption key. CTR,
+/// GCM, and CCM use the encryption key schedule in both directions.
+fn needs_key_derivation<'c, C: Cipher<'c>>(cipher: &C, dir: Direction) -> bool {
+    dir == Direction::Decrypt && matches!(cipher.chmod_bits(), 0 | 1)
+}
+
+/// Set the peripheral up for an operation from scratch, and enable it (after
+/// the GCM/CCM init phase, which leaves it disabled).
+fn setup<'c, C: Cipher<'c>>(p: pac::saes::Saes, cipher: &C, dir: Direction, hw_key: Option<HardwareKeySource>) {
+    let is_gcm_ccm = cipher.uses_gcm_phases();
+    #[cfg(saes_v1b)]
+    assert!(cipher.chmod_bits() < 2, "this SAES only does ECB and CBC");
+
+    reset(p);
+
+    // Configure data type based on cipher mode (NO_SWAP, BYTE_SWAP, or BIT_SWAP)
+    set_datatype(p, cipher.datatype());
+
+    // Configure key size
+    set_keysize(p, cipher.key_size());
+    // Changing KEYSIZE may trigger a new RNG mask fetch (BUSY=1) inside SAES,
+    // particularly when switching from 128-bit to 256-bit, which needs a larger mask.
+    while p.sr().read().busy() {}
+
+    set_chmod(p, cipher.chmod_bits());
+    set_mode(p, dir as u8);
+
+    // For GCM/CCM (authenticated) modes, set GCMPH=0 (init phase) BEFORE loading the key.
+    #[cfg(not(saes_v1b))]
+    if is_gcm_ccm {
+        set_gcmph(p, 0);
+        // Like NPBLB, which the hardware keeps from one operation to the next.
+        p.cr().modify(|w| w.set_npblb(0));
+    }
+
+    // Configure and load the key (after GCMPH is set).
+    if let Some(hw_key_src) = hw_key {
+        set_keysel(p, hw_key_src);
+        p.cr().modify(|w| w.set_keyprot(true));
+        // For hardware keys (non-SW), SAES fetches the key autonomously: wait for KEYVALID.
+        while !p.sr().read().keyvalid() {}
+    } else {
+        // Unlike plain AES, SAES validates the key register write sequence; KEYVALID must
+        // be set before EN can be asserted (RM: "EN cannot be set as long as KEYVALID = 0").
+        load_key(p, cipher.key());
+        while !p.sr().read().keyvalid() {}
+    }
+
+    if needs_key_derivation(cipher, dir) {
+        derive_key(p, dir);
+    }
+
+    load_iv(p, cipher.iv());
+
+    // GCM/CCM: the init phase (hash-key H calculation, phase 0), after which
+    // the hardware clears EN. MODE is already ENCRYPTION here (set above) —
+    // correct for H = AES_ENCRYPT(K, 0). Other modes: BUSY is not waited for
+    // here: in CTR mode it stays set while the engine holds a keystream block
+    // ready, and the data writes are what it is waiting for.
+    p.cr().modify(|w| w.set_en(true));
+    if is_gcm_ccm {
+        wait_ccf_blocking(p);
+    }
+}
+
+/// Load an operation into the peripheral and enable it: the whole setup on its
+/// first call, the state `suspend` saved after, following the RM resume
+/// sequences (normal key mode).
+fn resume<'c, C: Cipher<'c>>(p: pac::saes::Saes, ctx: &mut Context<'c, C>) {
+    if !ctx.started {
+        setup(p, ctx.cipher, ctx.dir, None);
+        ctx.started = true;
+        return;
+    }
+
+    reset(p);
+    while p.sr().read().busy() {}
+
+    // CCM: suspend registers and IV before CR and key.
+    #[cfg(not(saes_v1b))]
+    if ctx.cipher.uses_gcm_phases() {
+        for i in 0..8 {
+            p.suspr(i).write_value(ctx.suspr[i]);
+        }
+        write_iv(p, &ctx.iv);
+    }
+
+    p.cr().write(|w| w.0 = ctx.cr);
+    // A key size different from the one at reset fetches a new RNG mask.
+    while p.sr().read().busy() {}
+    load_key(p, ctx.cipher.key());
+    while !p.sr().read().keyvalid() {}
+
+    // ECB/CBC/CTR: the decryption key, then IV.
+    if !ctx.cipher.uses_gcm_phases() {
+        if needs_key_derivation(ctx.cipher, ctx.dir) {
+            derive_key(p, ctx.dir);
+        }
+        write_iv(p, &ctx.iv);
+    }
+
+    p.cr().modify(|w| w.set_en(true));
+}
+
+/// Save the operation's state into the context and disable the peripheral.
+/// Every block written must have completed.
+fn suspend<'c, C: Cipher<'c>>(p: pac::saes::Saes, ctx: &mut Context<'c, C>) {
+    #[cfg(not(saes_v1b))]
+    if ctx.cipher.uses_gcm_phases() {
+        for i in 0..8 {
+            ctx.suspr[i] = p.suspr(i).read();
+        }
+    }
+    for i in 0..4 {
+        ctx.iv[i] = p.ivr(i).read();
+    }
+    p.cr().modify(|w| w.set_en(false));
+    ctx.cr = p.cr().read().0;
+}
+
+/// Run a whole operation in place, without saving the state in between.
+fn run<'c, T: Instance, C: Cipher<'c>>(
+    cipher: &'c C,
+    dir: Direction,
+    hw_key: Option<HardwareKeySource>,
+    mut aad: &[u8],
+    data: &mut [u8],
+) -> Result<Option<[u8; 16]>, Error> {
+    let p = T::regs();
+    let mut ctx = Context::new(cipher, dir);
+    if !aad.is_empty() && !cipher.uses_gcm_phases() {
+        return Err(Error::ConfigError);
+    }
+    ctx.check_payload(data.len(), true)?;
+    setup(p, cipher, dir, hw_key);
+    let res = (|| {
+        #[cfg(not(saes_v1b))]
+        if ctx.queue_aad(aad, true) {
+            aad_blocks(p, &mut ctx, &mut aad, true)?;
+        }
+        #[cfg(saes_v1b)]
+        let _ = &mut aad;
+        if !data.is_empty() {
+            payload_blocks(p, &mut ctx, data)?;
+        }
+        if cipher.uses_gcm_phases() {
+            return final_tag(p, &ctx).map(Some);
+        }
+        Ok(None)
+    })();
+    p.cr().modify(|w| w.set_en(false));
+    res
+}
+
+/// Feed the queued header blocks to the resumed peripheral.
+#[cfg(not(saes_v1b))]
+fn aad_blocks<'c, C: Cipher<'c>>(
+    p: pac::saes::Saes,
+    ctx: &mut Context<'c, C>,
+    aad: &mut &[u8],
+    last: bool,
+) -> Result<(), Error> {
+    // Set GCM phase to header (phase 1), then re-enable.
+    // After the init phase SAES auto-clears EN, so we must set EN=1 here.
+    set_gcmph(p, 1);
+    p.cr().modify(|w| w.set_en(true));
+    while let Some(block) = ctx.next_aad_block(aad, last) {
+        // No output is read in the header phase.
+        write_block(p, &block)?;
+        wait_ccf_blocking(p);
+    }
+    Ok(())
+}
+
+/// Encrypt or decrypt `data` in place on the resumed peripheral.
+fn payload_blocks<'c, C: Cipher<'c>>(
+    p: pac::saes::Saes,
+    ctx: &mut Context<'c, C>,
+    data: &mut [u8],
+) -> Result<(), Error> {
+    // For GCM/CCM, switch to payload phase. Enabling matters when the header
+    // phase was skipped: the init phase leaves the peripheral disabled.
+    #[cfg(not(saes_v1b))]
+    if ctx.cipher.uses_gcm_phases() {
+        set_gcmph(p, 2);
+        p.cr().modify(|w| w.set_npblb(0));
+        p.cr().modify(|w| w.set_en(true));
+    }
+
+    for chunk in data.chunks_mut(16) {
+        let mut block = [0u8; 16];
+        block[..chunk.len()].copy_from_slice(chunk);
+
+        // NPBLB, the number of padding bytes in the last block: GCM sets it
+        // for both directions, CCM only for decryption.
+        #[cfg(not(saes_v1b))]
+        if chunk.len() < 16
+            && ctx.cipher.uses_gcm_phases()
+            && (!ctx.cipher.is_ccm_mode() || ctx.dir == Direction::Decrypt)
+        {
+            p.cr().modify(|w| w.set_npblb((16 - chunk.len()) as u8));
         }
 
-        // For GCM/CCM, switch to payload phase.
-        // SAES requires EN=0→1 at every GCMPH transition; without re-enabling here,
-        // the GHASH state from the header phase is not properly transferred and the
-        // encrypt/decrypt tags diverge (observed on SAES v1a / WBA65RI with AAD).
-        #[cfg(not(saes_v1b))]
-        if ctx.is_gcm_ccm {
-            if !ctx.header_processed {
-                ctx.header_processed = true;
-            }
+        write_block(p, &block)?;
+        read_block(p, &mut block)?;
+        chunk.copy_from_slice(&block[..chunk.len()]);
+        ctx.payload_len += chunk.len() as u64;
+    }
+    Ok(())
+}
+
+/// Run the GCM/CCM final phase on the resumed peripheral and read the tag.
+fn final_tag<'c, C: Cipher<'c>>(p: pac::saes::Saes, ctx: &Context<'c, C>) -> Result<[u8; 16], Error> {
+    #[cfg(saes_v1b)]
+    {
+        let _ = (p, ctx);
+        unreachable!()
+    }
+    #[cfg(not(saes_v1b))]
+    {
+        // Without payload, go through an empty payload phase: from the init
+        // phase this enables the peripheral.
+        if p.cr().read().gcmph().to_bits() != 2 {
             set_gcmph(p, 2);
             p.cr().modify(|w| w.set_npblb(0));
             p.cr().modify(|w| w.set_en(true));
         }
 
-        let block_size = C::BLOCK_SIZE;
-        let mut processed = 0;
+        // SAES may set BUSY during GCM payload encryption. The PAC document states:
+        // "When GCM encryption is selected, the flag must be at zero before selecting
+        // the GCM final phase." The HAL (HAL_CRYPEx_AESGCM_GenerateAuthTAG) also
+        // checks BUSY before setting the final phase.
+        while p.sr().read().busy() {}
 
-        // Intermediate chunks must be block-aligned (all modes).
-        if !last && input.len() % block_size != 0 {
-            return Err(Error::ConfigError);
+        set_gcmph(p, 3);
+
+        if ctx.cipher.is_ccm_mode() {
+            // CCM computes the tag from the state it holds: enabling starts it.
+            p.cr().modify(|w| w.set_en(true));
+        } else {
+            // Write lengths (in bits) as final block
+            let mut length_block = [0u8; 16];
+            length_block[0..8].copy_from_slice(&(ctx.header_len * 8).to_be_bytes());
+            length_block[8..16].copy_from_slice(&(ctx.payload_len * 8).to_be_bytes());
+            write_block(p, &length_block)?;
         }
 
-        let complete_blocks = input.len() / block_size;
-
-        for _ in 0..complete_blocks {
-            let block = &input[processed..processed + block_size];
-            let out_block = &mut output[processed..processed + block_size];
-            self.write_block_blocking(block)?;
-            self.read_block_blocking(out_block)?;
-            processed += block_size;
-            ctx.payload_len += block_size as u64;
-        }
-
-        // Handle partial block if last
-        if last && processed < input.len() {
-            if C::REQUIRES_PADDING {
-                return Err(Error::ConfigError);
-            }
-
-            let remaining = input.len() - processed;
-            let mut partial_block = [0u8; 16];
-            partial_block[..remaining].copy_from_slice(&input[processed..]);
-
-            // NPBLB, the number of padding bytes in the last block: GCM sets it
-            // for both directions, CCM only for decryption.
-            #[cfg(not(saes_v1b))]
-            {
-                let should_set_npblb = if ctx.cipher.is_ccm_mode() {
-                    ctx.dir == Direction::Decrypt
-                } else {
-                    ctx.is_gcm_ccm
-                };
-                if should_set_npblb {
-                    p.cr().modify(|w| w.set_npblb((16 - remaining) as u8));
-                }
-            }
-
-            self.write_block_blocking(&partial_block)?;
-            self.read_block_blocking(&mut partial_block)?;
-
-            output[processed..processed + remaining].copy_from_slice(&partial_block[..remaining]);
-            ctx.payload_len += remaining as u64;
-        }
-
-        if last {
-            ctx.last_block_processed = true;
-        }
-
-        Ok(())
-    }
-
-    /// Finishes the cipher operation and returns the authentication tag (for GCM/CCM).
-    pub fn finish_blocking<'c, C>(&mut self, ctx: Context<'c, C>) -> Result<Option<[u8; 16]>, Error>
-    where
-        C: Cipher<'c>,
-    {
-        let p = T::regs();
-
-        #[cfg(saes_v1b)]
-        let _ = &ctx;
-        #[cfg(not(saes_v1b))]
-        if ctx.is_gcm_ccm {
-            // SAES may set BUSY during GCM payload encryption. The PAC document states:
-            // "When GCM encryption is selected, the flag must be at zero before selecting
-            // the GCM final phase." The HAL (HAL_CRYPEx_AESGCM_GenerateAuthTAG) also
-            // checks BUSY before setting the final phase.
-            while p.sr().read().busy() {}
-
-            // Set GCM phase to final (phase 3)
-            set_gcmph(p, 3);
-
-            if ctx.cipher.is_ccm_mode() {
-                // CCM computes the tag from the state it holds: enabling starts it.
-                p.cr().modify(|w| w.set_en(true));
-            } else {
-                // Write lengths (in bits) as final block
-                let header_bits = ctx.header_len * 8;
-                let payload_bits = ctx.payload_len * 8;
-
-                let mut length_block = [0u8; 16];
-                length_block[0..8].copy_from_slice(&header_bits.to_be_bytes());
-                length_block[8..16].copy_from_slice(&payload_bits.to_be_bytes());
-
-                self.write_block_blocking(&length_block)?;
-            }
-
-            // Read the authentication tag
-            let mut tag = [0u8; 16];
-            self.read_block_blocking(&mut tag)?;
-
-            // Disable peripheral
-            p.cr().modify(|w| w.set_en(false));
-
-            return Ok(Some(tag));
-        }
-
-        // For non-authenticated modes, just disable
-        p.cr().modify(|w| w.set_en(false));
-        Ok(None)
-    }
-
-    /// Load key into SAES peripheral.
-    fn load_key(&mut self, key: &[u8]) {
-        let p = T::regs();
-
-        // Keys are loaded as 32-bit words (big-endian byte order), high register first.
-        // KEYR7 = key MSB (key[0..3]), KEYR0 = key LSB (key[28..31]) for 256-bit.
-        // This order matches the STM32Cube HAL's CRYP_SetKey() function.
-        let key_words = key.len() / 4;
-        for i in 0..key_words {
-            let word = u32::from_be_bytes([key[i * 4], key[i * 4 + 1], key[i * 4 + 2], key[i * 4 + 3]]);
-            p.keyr(key_words - 1 - i).write_value(word); // KEYR(N-1-i): descending from MSB
-        }
-    }
-
-    /// Load IV into SAES peripheral.
-    fn load_iv(&mut self, iv: &[u8]) {
-        if iv.is_empty() {
-            return;
-        }
-
-        let p = T::regs();
-
-        // Like the key, the IV goes in as big-endian words, high register first:
-        // IVR3 = iv[0..4], IVR0 = iv[12..16] (HAL CRYP_SetIV).
-        let iv_words = core::cmp::min(iv.len(), 16) / 4;
-        for i in 0..iv_words {
-            let word = u32::from_be_bytes([iv[i * 4], iv[i * 4 + 1], iv[i * 4 + 2], iv[i * 4 + 3]]);
-            p.ivr(iv_words - 1 - i).write_value(word);
-        }
-    }
-
-    /// Write a block to the SAES peripheral (blocking).
-    fn write_block_blocking(&mut self, block: &[u8]) -> Result<(), Error> {
-        let p = T::regs();
-
-        // Check for write error before starting
-        if p.sr().read().wrerr() {
-            return Err(Error::WriteError);
-        }
-
-        // Write all 4 words of the block (big-endian byte order)
-        for i in 0..4 {
-            let word = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
-            p.dinr().write_value(word);
-        }
-
-        Ok(())
-    }
-
-    /// Read a block from the SAES peripheral (blocking).
-    fn read_block_blocking(&mut self, block: &mut [u8]) -> Result<(), Error> {
-        let p = T::regs();
-
-        // Wait for CCF (Computation Complete Flag) in ISR — BUSY is not a reliable completion
-        // signal as it also clears during init/RNG-fetch/key-transfer.
-        while !p.isr().read().ccf() {}
-
-        // Check for read/write error flag in ISR before reading output
-        if p.isr().read().rweif() {
-            clear_flags(p);
-            return Err(Error::ReadError);
-        }
-
-        // Read as 32-bit words and convert to big-endian byte arrays
-        for i in 0..4 {
-            let word = p.doutr().read();
-            let bytes = word.to_be_bytes();
-            block[i * 4..i * 4 + 4].copy_from_slice(&bytes);
-        }
-
-        // Clear flags after successful read
-        clear_flags(p);
-
-        Ok(())
+        let mut tag = [0u8; 16];
+        read_block(p, &mut tag)?;
+        Ok(tag)
     }
 }
+
+/// Load a key, as 32-bit big-endian words, high register first: KEYR7 = key
+/// MSB (key[0..3]), KEYR0 = key LSB (key[28..31]) for 256-bit. This order
+/// matches the STM32Cube HAL's CRYP_SetKey() function.
+fn load_key(p: pac::saes::Saes, key: &[u8]) {
+    let key_words = key.len() / 4;
+    for i in 0..key_words {
+        let word = u32::from_be_bytes([key[i * 4], key[i * 4 + 1], key[i * 4 + 2], key[i * 4 + 3]]);
+        p.keyr(key_words - 1 - i).write_value(word);
+    }
+}
+
+/// Load an IV. Like the key, it goes in as big-endian words, high register
+/// first: IVR3 = iv[0..4], IVR0 = iv[12..16] (HAL CRYP_SetIV).
+fn load_iv(p: pac::saes::Saes, iv: &[u8]) {
+    let iv_words = core::cmp::min(iv.len(), 16) / 4;
+    for i in 0..iv_words {
+        let word = u32::from_be_bytes([iv[i * 4], iv[i * 4 + 1], iv[i * 4 + 2], iv[i * 4 + 3]]);
+        p.ivr(iv_words - 1 - i).write_value(word);
+    }
+}
+
+/// Write back IV registers saved by `suspend`.
+fn write_iv(p: pac::saes::Saes, iv: &[u32; 4]) {
+    for i in 0..4 {
+        p.ivr(i).write_value(iv[i]);
+    }
+}
+
+/// Write a block to the peripheral.
+fn write_block(p: pac::saes::Saes, block: &[u8; 16]) -> Result<(), Error> {
+    if p.sr().read().wrerr() {
+        return Err(Error::WriteError);
+    }
+    for i in 0..4 {
+        let word = u32::from_be_bytes([block[i * 4], block[i * 4 + 1], block[i * 4 + 2], block[i * 4 + 3]]);
+        p.dinr().write_value(word);
+    }
+    Ok(())
+}
+
+/// Read a block from the peripheral, waiting for it.
+fn read_block(p: pac::saes::Saes, block: &mut [u8; 16]) -> Result<(), Error> {
+    // Wait for CCF (Computation Complete Flag) in ISR — BUSY is not a reliable completion
+    // signal as it also clears during init/RNG-fetch/key-transfer.
+    while !p.isr().read().ccf() {}
+
+    if p.isr().read().rweif() {
+        clear_flags(p);
+        return Err(Error::ReadError);
+    }
+
+    for i in 0..4 {
+        block[i * 4..i * 4 + 4].copy_from_slice(&p.doutr().read().to_be_bytes());
+    }
+
+    clear_flags(p);
+    Ok(())
+}
+
+/// Cipher modes whose state the SAES can save and restore, so that their
+/// operations can be split over several calls with [`Saes::start`].
+///
+/// The SAES cannot suspend GCM and GMAC: run those in one call with
+/// [`Saes::run_blocking`]. Neither can it suspend an operation on a hardware
+/// key ([`Saes::run_with_hw_key_blocking`]).
+#[allow(private_bounds)]
+pub trait Resumable: SealedResumable {}
+trait SealedResumable {}
+impl<'c, const K: usize> SealedResumable for AesEcb<'c, K> {}
+impl<'c, const K: usize> Resumable for AesEcb<'c, K> {}
+impl<'c, const K: usize> SealedResumable for AesCbc<'c, K> {}
+impl<'c, const K: usize> Resumable for AesCbc<'c, K> {}
+#[cfg(not(saes_v1b))]
+impl<'c, const K: usize> SealedResumable for AesCtr<'c, K> {}
+#[cfg(not(saes_v1b))]
+impl<'c, const K: usize> Resumable for AesCtr<'c, K> {}
+#[cfg(not(saes_v1b))]
+impl<'c, const K: usize, const I: usize, const G: usize> SealedResumable for AesCcm<'c, K, I, G> {}
+#[cfg(not(saes_v1b))]
+impl<'c, const K: usize, const I: usize, const G: usize> Resumable for AesCcm<'c, K, I, G> {}
 
 #[cfg(any(
     feature = "embassy-crypto-aes128-ecb",
@@ -897,39 +853,13 @@ impl<'d, 'c, T: Instance, C> crate::crypto::BlockingCipherOps<'c, C> for Saes<'d
 where
     C: Cipher<'c> + CipherSized + IVSized + 'c,
 {
-    type Context = Context<'c, C>;
-
-    fn start(&mut self, cipher: &'c C, dir: Direction) -> Result<Self::Context, Error> {
-        Ok(self.start(cipher, dir))
-    }
-
-    fn aad(&mut self, ctx: &mut Self::Context, aad: &[u8], last: bool) -> Result<(), Error>
-    where
-        C: CipherAuthenticated<16>,
-    {
-        // `saes_v1b` has no GCM/CCM phases, so this never runs there.
-        #[cfg(not(saes_v1b))]
-        {
-            self.aad_blocking::<C, 16>(ctx, aad, last)
-        }
-        #[cfg(saes_v1b)]
-        {
-            let _ = (ctx, aad, last);
-            unreachable!()
-        }
-    }
-
-    fn payload(&mut self, ctx: &mut Self::Context, input: &[u8], output: &mut [u8], last: bool) -> Result<(), Error> {
-        self.payload_blocking(ctx, input, output, last)
-    }
-
-    fn finish(&mut self, ctx: Self::Context) -> Result<Option<[u8; 16]>, Error> {
-        self.finish_blocking(ctx)
+    fn run(&mut self, cipher: &'c C, dir: Direction, aad: &[u8], data: &mut [u8]) -> Result<Option<[u8; 16]>, Error> {
+        run::<T, C>(cipher, dir, None, aad, data)
     }
 }
 
 impl<'d, T: Instance> Saes<'d, T, Async> {
-    /// Process authenticated additional data (AAD) for GCM/CCM modes (async facade).
+    /// Process authenticated additional data (AAD) for CCM (async facade).
     #[cfg(not(saes_v1b))]
     pub async fn aad<'c, C, const TAG_SIZE: usize>(
         &mut self,
@@ -957,7 +887,7 @@ impl<'d, T: Instance> Saes<'d, T, Async> {
         self.payload_blocking(ctx, input, output, last)
     }
 
-    /// Finish cipher operation and return authentication tag for authenticated modes (async facade).
+    /// Finish cipher operation and return authentication tag for CCM (async facade).
     pub async fn finish<'c, C>(&mut self, ctx: Context<'c, C>) -> Result<Option<[u8; 16]>, Error>
     where
         C: Cipher<'c>,

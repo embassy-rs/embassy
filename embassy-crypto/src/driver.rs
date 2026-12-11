@@ -22,6 +22,7 @@ pub enum Error {
 }
 
 impl Display for Error {
+    #[inline]
     fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
             Self::Unsupported => "Unsupported",
@@ -54,6 +55,7 @@ pub struct InOutBuf<'inp, 'out, T> {
 }
 
 impl<'a, T> From<&'a mut [T]> for InOutBuf<'a, 'a, T> {
+    #[inline]
     fn from(buf: &'a mut [T]) -> Self {
         let p = buf.as_mut_ptr();
         Self {
@@ -67,6 +69,7 @@ impl<'a, T> From<&'a mut [T]> for InOutBuf<'a, 'a, T> {
 
 impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     /// Create an in/out buffer from separate input and output slices of equal length.
+    #[inline]
     pub fn new(in_buf: &'inp [T], out_buf: &'out mut [T]) -> Result<Self, NotEqualError> {
         if in_buf.len() != out_buf.len() {
             return Err(NotEqualError);
@@ -87,6 +90,7 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     /// `in_ptr` must be valid for reads and `out_ptr` for writes of `len`
     /// elements for the respective lifetimes. They may be equal; otherwise the
     /// regions must not overlap.
+    #[inline]
     pub unsafe fn from_raw(in_ptr: *const T, out_ptr: *mut T, len: usize) -> Self {
         Self {
             in_ptr,
@@ -97,16 +101,19 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     }
 
     /// The input side.
+    #[inline]
     pub fn get_in(&self) -> &[T] {
         unsafe { core::slice::from_raw_parts(self.in_ptr, self.len) }
     }
 
     /// The output side.
+    #[inline]
     pub fn get_out(&mut self) -> &mut [T] {
         unsafe { core::slice::from_raw_parts_mut(self.out_ptr, self.len) }
     }
 
     /// Whether the input and output are the same buffer.
+    #[inline]
     pub fn is_in_place(&self) -> bool {
         core::ptr::eq(self.in_ptr, self.out_ptr)
     }
@@ -120,6 +127,7 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     /// # Safety
     ///
     /// The caller must not use both slices when [`is_in_place`](Self::is_in_place).
+    #[inline]
     pub unsafe fn split(self) -> (&'inp [T], &'out mut [T]) {
         unsafe {
             (
@@ -132,6 +140,7 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     /// Return the output slice, after copying the input into it when they differ.
     ///
     /// The natural entry point for drivers that only operate in place.
+    #[inline]
     pub fn into_out_with_copied_in(self) -> &'out mut [T]
     where
         T: Copy,
@@ -143,6 +152,7 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     }
 
     /// Reborrow a sub-range of the buffer.
+    #[inline]
     pub fn reborrow_range(&mut self, start: usize, end: usize) -> InOutBuf<'_, '_, T> {
         assert!(start <= end && end <= self.len);
         InOutBuf {
@@ -154,16 +164,19 @@ impl<'inp, 'out, T> InOutBuf<'inp, 'out, T> {
     }
 
     /// Consume the buffer and return the raw pointers.
+    #[inline]
     pub fn into_raw(self) -> (*const T, *mut T) {
         (self.in_ptr, self.out_ptr)
     }
 
     /// Length of the buffer.
+    #[inline]
     pub fn len(&self) -> usize {
         self.len
     }
 
     /// Whether the buffer is empty.
+    #[inline]
     pub fn is_empty(&self) -> bool {
         self.len == 0
     }
@@ -871,46 +884,6 @@ unitrait::unitrait! {
 }
 
 // ===========================================================================
-// Poly1305
-// ===========================================================================
-
-unitrait::unitrait! {
-    /// Poly1305 one-time authenticator driver.
-    ///
-    /// The key is single-use: authenticating two messages under the same key
-    /// breaks the algorithm. The implementation must not retain the key past
-    /// `finalize`.
-    #[symbol_prefix = "_embassy_crypto_poly1305"]
-    pub trait Poly1305 {
-        /// Opaque storage for the implementation's MAC state.
-        #[cfg_attr(
-            any(target_pointer_width = "64", feature = "large-poly1305"),
-            opaque(size = 640, align = 32)
-        )]
-        #[opaque(size = 96, align = 16)]
-        pub type Context: Send + Sync + Drop;
-
-        /// Start a new MAC computation with the 256-bit one-time `key`.
-        fn init(key: &[u8; 32]) -> Self::Context;
-
-        /// Absorb `data`.
-        ///
-        /// `data` may be of any length and need not be aligned to any block
-        /// boundary.
-        fn update(ctx: &mut Self::Context, data: &[u8]);
-
-        /// Finish the computation, writing the tag to `out`.
-        fn finalize(ctx: Self::Context, out: &mut [u8; 16]);
-    }
-
-    /// The global [`Poly1305`] implementation.
-    pub(crate) struct Poly1305Impl;
-
-    /// Register the global [`Poly1305`] implementation.
-    macro poly1305_impl(path = $crate::driver);
-}
-
-// ===========================================================================
 // AES
 // ===========================================================================
 
@@ -1411,34 +1384,6 @@ unitrait::unitrait! {
 
     /// Register the global [`ChaCha20`] implementation.
     macro chacha20_impl(path = $crate::driver);
-}
-
-unitrait::unitrait! {
-    /// ChaCha20 (20 rounds, original DJB layout) stream cipher driver.
-    ///
-    /// Unlike the RFC 8439 variant ([`ChaCha20`]), this uses a 64-bit nonce and
-    /// a 64-bit block counter, as in the original ChaCha20 paper.
-    #[symbol_prefix = "_embassy_crypto_chacha20_djb"]
-    pub trait ChaCha20Djb {
-        /// Opaque storage for the key, nonce, block counter and partial keystream.
-        #[opaque(size = 128, align = 16)]
-        pub type Context: Send + Sync + Clone + Drop;
-
-        /// Initialize with a 256-bit key, a 64-bit nonce and the initial 64-bit block counter.
-        fn init(key: &[u8; 32], nonce: &[u8; 8], counter: u64) -> Self::Context;
-
-        /// XOR the keystream into `buf`.
-        ///
-        /// The counter and any unused keystream are carried in the context, so
-        /// `buf` need not be block-aligned.
-        fn apply_keystream(ctx: &mut Self::Context, buf: InOutBuf<'_, '_, u8>);
-    }
-
-    /// The global [`ChaCha20Djb`] implementation.
-    pub(crate) struct ChaCha20DjbImpl;
-
-    /// Register the global [`ChaCha20Djb`] implementation.
-    macro chacha20_djb_impl(path = $crate::driver);
 }
 
 unitrait::unitrait! {

@@ -53,14 +53,8 @@ pub trait CipherAuthenticated<const TAG_SIZE: usize> {
     const TAG_SIZE: usize = TAG_SIZE;
 }
 
-/// Blocking operation flow shared by the AES/SAES and CRYP driver shells.
-///
-/// A cipher operation is a sequence of phases — start, optional associated
-/// data, payload, finish — which both peripheral families implement with the
-/// same shapes; they differ only in error behavior (the CRYP shell is
-/// infallible at this level, panicking on misuse instead). The cipher type
-/// carries all mode-specific knowledge, so the hardware only ever sees the
-/// generic [`Cipher`] description.
+/// One whole blocking cipher operation, as the `embassy-crypto` drivers use it,
+/// implemented by the AES, SAES and CRYP driver shells.
 ///
 /// Only compiled with an `embassy-crypto-aes*` feature: without one, nothing
 /// implements or uses it.
@@ -78,26 +72,14 @@ pub trait CipherAuthenticated<const TAG_SIZE: usize> {
     feature = "embassy-crypto-aes256-ccm",
     feature = "embassy-crypto-aes256-cmac",
 ))]
-pub trait BlockingCipherOps<'c, C>
+pub(crate) trait BlockingCipherOps<'c, C>
 where
     C: Cipher<'c> + CipherSized + IVSized + 'c,
 {
-    /// Operation state carried between the phases.
-    type Context;
-
-    /// Starts an operation: loads the key and IV and enters the cipher's init phase.
-    fn start(&mut self, cipher: &'c C, dir: Direction) -> Result<Self::Context, Error>;
-
-    /// Processes associated data (authenticated ciphers only).
-    fn aad(&mut self, ctx: &mut Self::Context, aad: &[u8], last: bool) -> Result<(), Error>
-    where
-        C: CipherAuthenticated<16>;
-
-    /// Processes payload data; `last` marks the final chunk, which may be partial.
-    fn payload(&mut self, ctx: &mut Self::Context, input: &[u8], output: &mut [u8], last: bool) -> Result<(), Error>;
-
-    /// Completes the operation, returning the full tag block for authenticated ciphers.
-    fn finish(&mut self, ctx: Self::Context) -> Result<Option<[u8; 16]>, Error>;
+    /// Encrypts or decrypts `data` in place, after authenticating `aad`, which
+    /// must be empty for the unauthenticated ciphers. Returns the full tag block
+    /// of the authenticated ciphers.
+    fn run(&mut self, cipher: &'c C, dir: Direction, aad: &[u8], data: &mut [u8]) -> Result<Option<[u8; 16]>, Error>;
 }
 
 /// AES block size in bytes (128 bits).
@@ -545,36 +527,125 @@ mod authenticated {
 #[cfg(not(any(aes_v1, cryp_v1)))]
 pub use authenticated::*;
 
-/// Stores the state of the AES peripheral for a cipher operation.
+/// The state of an AES or SAES cipher operation.
+///
+/// The state lives here, not in the peripheral: each call loads it into the
+/// peripheral and saves it back, and the peripheral is disabled between calls.
+/// Operations can therefore be interleaved on one driver, and the chip can
+/// enter Stop between calls.
 ///
 /// Only the AES/SAES shells use this; CRYP has its own context type.
 #[cfg(any(aes, saes))]
 #[derive(Clone)]
 pub struct Context<'c, C: Cipher<'c>> {
-    /// The cipher configuration
-    pub cipher: &'c C,
-    /// Encryption or decryption direction
-    pub dir: Direction,
-    /// Whether the last block has been processed
-    pub last_block_processed: bool,
-    /// Whether this is a GCM/CCM authenticated mode
-    pub is_gcm_ccm: bool,
-    /// Whether the header (AAD) has been processed
-    pub header_processed: bool,
-    /// Total length of additional authenticated data
-    pub header_len: u64,
-    /// Total length of payload data
-    pub payload_len: u64,
-    /// Buffer for partial AAD blocks
-    pub aad_buffer: [u8; 16],
-    /// Number of bytes in the AAD buffer
-    pub aad_buffer_len: usize,
-    /// Control register state
-    pub cr: u32,
-    /// Initialization vector state
-    pub iv: [u32; 4],
-    /// Suspend registers for GCM/CCM
-    pub suspr: [u32; 8],
-    /// Holds Stop off for the duration of the operation.
-    pub(crate) _wake_guard: crate::rcc::WakeGuard,
+    pub(crate) cipher: &'c C,
+    pub(crate) dir: Direction,
+    /// Whether the peripheral was set up for this operation: the saved
+    /// registers below hold its state.
+    pub(crate) started: bool,
+    /// Whether the associated data is complete.
+    pub(crate) header_processed: bool,
+    /// Length of the associated data fed to the peripheral so far.
+    #[cfg(not(aes_v1))]
+    pub(crate) header_len: u64,
+    /// Length of the payload processed so far.
+    pub(crate) payload_len: u64,
+    /// Associated data held back until it fills a block.
+    #[cfg(not(aes_v1))]
+    pub(crate) aad_buffer: [u8; 16],
+    pub(crate) aad_buffer_len: usize,
+    /// Saved `CR`, with `EN` cleared.
+    pub(crate) cr: u32,
+    /// Saved `IVR0..3`.
+    pub(crate) iv: [u32; 4],
+    /// Saved `SUSPR0..7` (GCM/CCM).
+    #[cfg(not(aes_v1))]
+    pub(crate) suspr: [u32; 8],
+}
+
+#[cfg(any(aes, saes))]
+impl<'c, C: Cipher<'c>> Context<'c, C> {
+    pub(crate) fn new(cipher: &'c C, dir: Direction) -> Self {
+        Self {
+            cipher,
+            dir,
+            started: false,
+            header_processed: false,
+            #[cfg(not(aes_v1))]
+            header_len: 0,
+            payload_len: 0,
+            #[cfg(not(aes_v1))]
+            aad_buffer: [0; 16],
+            aad_buffer_len: 0,
+            cr: 0,
+            iv: [0; 4],
+            #[cfg(not(aes_v1))]
+            suspr: [0; 8],
+        }
+    }
+
+    /// Checks the associated data can still be added.
+    #[cfg(not(aes_v1))]
+    pub(crate) fn check_aad(&self, aad: &[u8]) -> Result<(), Error> {
+        if self.header_processed && !aad.is_empty() {
+            return Err(Error::ConfigError);
+        }
+        Ok(())
+    }
+
+    /// Queues associated data, and returns whether a header block is ready
+    /// for the peripheral: whether the call needs the hardware at all.
+    #[cfg(not(aes_v1))]
+    pub(crate) fn queue_aad(&mut self, aad: &[u8], last: bool) -> bool {
+        // CCM's first header block starts with the encoded associated-data length.
+        if !self.header_processed && self.header_len == 0 && self.aad_buffer_len == 0 {
+            let (header, len) = self.cipher.ccm_aad_header();
+            self.aad_buffer[..len].copy_from_slice(&header[..len]);
+            self.aad_buffer_len = len;
+        }
+        let pending = self.aad_buffer_len + aad.len();
+        pending >= 16 || (last && pending > 0)
+    }
+
+    /// Takes the next header block to feed out of the buffered and the new
+    /// associated data, zero-padding the last one. `aad` is advanced past what
+    /// was taken; what is left of a partial block is buffered.
+    #[cfg(not(aes_v1))]
+    pub(crate) fn next_aad_block(&mut self, aad: &mut &[u8], last: bool) -> Option<[u8; 16]> {
+        let n = core::cmp::min(16 - self.aad_buffer_len, aad.len());
+        self.aad_buffer[self.aad_buffer_len..self.aad_buffer_len + n].copy_from_slice(&aad[..n]);
+        self.aad_buffer_len += n;
+        *aad = &aad[n..];
+        if self.aad_buffer_len == 16 || (last && self.aad_buffer_len > 0) {
+            let mut block = [0; 16];
+            block[..self.aad_buffer_len].copy_from_slice(&self.aad_buffer[..self.aad_buffer_len]);
+            self.header_len += self.aad_buffer_len as u64;
+            self.aad_buffer_len = 0;
+            Some(block)
+        } else {
+            None
+        }
+    }
+
+    /// Checks a payload chunk, before it goes to the peripheral.
+    pub(crate) fn check_payload(&self, len: usize, last: bool) -> Result<(), Error> {
+        // Associated data is complete only once given with `last`.
+        if self.aad_buffer_len > 0 && !self.header_processed {
+            return Err(Error::ConfigError);
+        }
+        // Intermediate chunks must be whole blocks, and ECB/CBC can't do a partial one.
+        if len % C::BLOCK_SIZE != 0 && (!last || C::REQUIRES_PADDING) {
+            return Err(Error::ConfigError);
+        }
+        Ok(())
+    }
+}
+
+/// Copies `input` to the start of `output`, for the drivers to process it there
+/// in place. Fails if `output` is too short.
+#[cfg(any(aes, saes))]
+pub(crate) fn copy_input<'a>(input: &[u8], output: &'a mut [u8]) -> Result<&'a mut [u8], Error> {
+    let data = output.get_mut(..input.len()).ok_or(Error::ConfigError)?;
+    data.copy_from_slice(input);
+    Ok(data)
 }

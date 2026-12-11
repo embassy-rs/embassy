@@ -6,12 +6,10 @@ use embassy_usb_driver::host::{PipeError, UsbHostAllocator, UsbPipe, pipe};
 use embassy_usb_driver::{Direction as UsbDirection, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType};
 
 use super::{
-    CDC_PROTOCOL_NONE, CDC_SUBCLASS_ACM, LineCoding, REQ_SET_CONTROL_LINE_STATE, REQ_SET_LINE_CODING, USB_CLASS_CDC,
-    USB_CLASS_CDC_DATA,
+    CDC_SUBCLASS_ACM, LineCoding, REQ_SET_CONTROL_LINE_STATE, REQ_SET_LINE_CODING, USB_CLASS_CDC, USB_CLASS_CDC_DATA,
 };
-use crate::host::class::{ClassError, HostClass};
 use crate::host::control::SetupPacket;
-use crate::host::descriptor::{ClassCode, ClassMatch, ConfigurationDescriptorChain, InterfaceDescriptor};
+use crate::host::descriptor::ConfigurationDescriptorChain;
 use crate::host::handler::EnumerationInfo;
 
 /// CDC ACM host class driver error.
@@ -43,16 +41,6 @@ impl core::fmt::Display for CdcAcmError {
 }
 
 impl core::error::Error for CdcAcmError {}
-
-impl From<CdcAcmError> for ClassError {
-    fn from(e: CdcAcmError) -> Self {
-        match e {
-            CdcAcmError::Transfer(e) => Self::Transfer(e),
-            CdcAcmError::NoInterface => Self::NoMatch,
-            CdcAcmError::NoPipe => Self::NoPipe,
-        }
-    }
-}
 
 impl embedded_io_async::Error for CdcAcmError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
@@ -87,30 +75,17 @@ pub struct CdcAcmInfo {
     pub bulk_out_mps: u16,
 }
 
-/// Matches the CDC ACM communication interface.
-///
-/// A CDC ACM function is split across a communication interface and a data
-/// interface, so this matcher only identifies the former. [`find_cdc_acm`]
-/// finds the associated data interface and endpoints.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct CdcAcmMatcher;
-
-impl ClassMatch for CdcAcmMatcher {
-    const NAME: &'static str = "CDC ACM";
-    const CODE: Option<ClassCode> = Some(ClassCode::new(USB_CLASS_CDC, CDC_SUBCLASS_ACM, CDC_PROTOCOL_NONE));
-
-    fn matches(iface: &InterfaceDescriptor) -> bool {
-        iface.interface_class == USB_CLASS_CDC && iface.interface_subclass == CDC_SUBCLASS_ACM
-    }
-}
-
 /// Find CDC ACM interfaces in a configuration descriptor.
 pub fn find_cdc_acm(config_desc: &[u8]) -> Option<CdcAcmInfo> {
     let cfg = ConfigurationDescriptorChain::try_from_slice(config_desc).ok()?;
 
     // Pick the last matching communication interface, preserving the behavior
     // of the original scan when a device exposes several CDC ACM functions.
-    let comm_interface = cfg.find_interfaces::<CdcAcmMatcher>().last()?.interface_number;
+    let comm_interface = cfg
+        .iter_interface()
+        .filter(|iface| iface.interface_class == USB_CLASS_CDC && iface.interface_subclass == CDC_SUBCLASS_ACM)
+        .last()?
+        .interface_number;
 
     let mut data_iface: Option<u8> = None;
     let mut bulk_in: Option<(u8, u16)> = None;
@@ -167,8 +142,8 @@ impl<'d, A: UsbHostAllocator<'d>> CdcAcmHost<'d, A> {
 
     /// Create a CDC ACM host driver from an already-probed [`CdcAcmInfo`].
     ///
-    /// This is the allocation half of [`HostClass::open`]; it does not parse the
-    /// configuration descriptor again.
+    /// Use this with [`find_cdc_acm`] to check for the interface before allocating pipes; it does
+    /// not parse the configuration descriptor again.
     pub fn new_with_info(alloc: &A, info: CdcAcmInfo, enum_info: &EnumerationInfo) -> Result<Self, CdcAcmError> {
         let ctrl_ep_info = EndpointInfo::new(
             EndpointAddress::from_parts(0, UsbDirection::In),
@@ -243,19 +218,6 @@ impl<'d, A: UsbHostAllocator<'d>> CdcAcmHost<'d, A> {
     }
 }
 
-impl<'d, A: UsbHostAllocator<'d>> HostClass<'d, A> for CdcAcmHost<'d, A> {
-    const NAME: &'static str = "CDC ACM";
-    type Info = CdcAcmInfo;
-
-    fn probe(_enum_info: &EnumerationInfo, cfg: &[u8]) -> Option<Self::Info> {
-        find_cdc_acm(cfg)
-    }
-
-    async fn open(alloc: &A, _cfg: &[u8], info: Self::Info, enum_info: &EnumerationInfo) -> Result<Self, ClassError> {
-        Self::new_with_info(alloc, info, enum_info).map_err(Into::into)
-    }
-}
-
 impl<'d, A: UsbHostAllocator<'d>> embedded_io_async::ErrorType for CdcAcmHost<'d, A> {
     type Error = CdcAcmError;
 }
@@ -294,38 +256,12 @@ mod tests {
     }
 
     #[test]
-    fn matcher_matches_only_the_communication_interface() {
-        let cfg = ConfigurationDescriptorChain::try_from_slice(CONFIG).unwrap();
-        let comm = cfg.find_interface::<CdcAcmMatcher>().expect("communication interface");
-        assert_eq!(comm.interface_number, 0);
-        assert!(CdcAcmMatcher::matches(&comm.descriptor));
-
-        let data = cfg.iter_interface().nth(1).expect("data interface");
-        assert!(!CdcAcmMatcher::matches(&data.descriptor));
-    }
-
-    #[test]
     fn iad_group_is_found_for_member_interfaces() {
         let cfg = ConfigurationDescriptorChain::try_from_slice(CONFIG).unwrap();
         let iad = cfg.find_iad_group(1).expect("IAD should cover interface 1");
         assert_eq!(iad.first_interface, 0);
         assert_eq!(iad.interface_count, 2);
         assert_eq!(iad.function_class, USB_CLASS_CDC);
-    }
-
-    fn probe_host<'d>(alloc: &MockHost<'d>, enum_info: &EnumerationInfo) -> Option<CdcAcmInfo> {
-        let _ = alloc;
-        <CdcAcmHost<'d, MockHost<'d>> as HostClass<'d, MockHost<'d>>>::probe(enum_info, CONFIG)
-    }
-
-    fn open_host<'d>(
-        alloc: &MockHost<'d>,
-        info: CdcAcmInfo,
-        enum_info: &EnumerationInfo,
-    ) -> Result<CdcAcmHost<'d, MockHost<'d>>, ClassError> {
-        embassy_futures::block_on(<CdcAcmHost<'d, MockHost<'d>> as HostClass<'d, MockHost<'d>>>::open(
-            alloc, CONFIG, info, enum_info,
-        ))
     }
 
     #[test]
@@ -336,8 +272,8 @@ mod tests {
         let alloc = MockHost::new(&state);
         let enum_info = enumeration_info();
 
-        let info = probe_host(&alloc, &enum_info).expect("CDC ACM should be present");
-        let mut host = open_host(&alloc, info, &enum_info).expect("CDC ACM should open");
+        let info = find_cdc_acm(CONFIG).expect("CDC ACM should be present");
+        let mut host = CdcAcmHost::new_with_info(&alloc, info, &enum_info).expect("CDC ACM should open");
 
         block_on(host.write(b"hello")).unwrap();
         assert_eq!(state.loopback_len(), 5);

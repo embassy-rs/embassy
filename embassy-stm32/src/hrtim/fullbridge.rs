@@ -1,9 +1,9 @@
 //! Fixed-frequency bridge converter driver.
 
 use super::{Instance, Prescaler, TimingUnit};
-use crate::hrtim::timer_unit::{CountingMode, DeadtimeConfig, OperatingMode, UpdateSource};
+use crate::hrtim::timing_unit::{CountingMode, DeadtimeConfig, OperatingMode, UpdateSource};
 use crate::hrtim::{
-    CompareRegister, CrossbarTriggerSource, HrPin1, HrPin2, Output, SubTimer, TimingUnitInstance, timer_unit,
+    CompareRegister, CrossbarTriggerSource, HrPin1, HrPin2, Output, SubTimer, TimingUnitInstance, timing_unit,
 };
 use crate::time::Hertz;
 use crate::timer::low_level::OutputPolarity;
@@ -29,7 +29,7 @@ impl<'d, H: Instance> FullBridgeConverter<'d, H> {
         frequency: Hertz,
     ) -> Self {
         let config = {
-            let mut cfg = timer_unit::Config::default();
+            let mut cfg = timing_unit::Config::default();
             cfg.counting_mode = CountingMode::Up;
             cfg.operating_mode = OperatingMode::Continuous;
             cfg.update_source = UpdateSource::RepetitionCounter;

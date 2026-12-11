@@ -27,19 +27,19 @@ stm32h723zg = ["embassy-stm32/stm32h723zg", "not-stop", "spi-v345", "jiff", "not
 stm32l073rz = ["embassy-stm32/stm32l073rz", "stop", "jiff", "cm0", "not-gpdma", "rng", "eeprom", "adc"]
 stm32l152re = ["embassy-stm32/stm32l152re", "stop", "spi-v1", "jiff", "not-gpdma", "eeprom", "adc"]
 stm32l496zg = ["embassy-stm32/stm32l496zg", "stop", "jiff", "not-gpdma", "rng", "adc"]
-stm32l4a6zg = ["embassy-stm32/stm32l4a6zg", "stop", "jiff", "not-gpdma", "rng", "hash", "aes-basic", "adc"]
+stm32l4a6zg = ["embassy-stm32/stm32l4a6zg", "stop", "jiff", "not-gpdma", "rng", "hash", "aes-basic", "aes-driver", "adc"]
 stm32l4r5zi = ["embassy-stm32/stm32l4r5zi", "stop", "jiff", "not-gpdma", "rng", "dual-bank", "adc"]
 stm32l552ze = ["embassy-stm32/stm32l552ze", "stop", "jiff", "not-gpdma", "rng", "hash", "dual-bank", "adc"]
-stm32u585ai = ["embassy-stm32/stm32u585ai", "stop", "spi-v345", "jiff", "rng", "hash", "cordic", "pka", "aes-via-saes", "saes", "adc", "adf"]
-stm32u5a5zj = ["embassy-stm32/stm32u5a5zj", "stop", "spi-v345", "jiff", "rng", "hash", "cordic", "pka", "aes", "adc", "adf"] # the SAES of this board never leaves its busy state
-stm32wb55rg = ["embassy-stm32/stm32wb55rg", "embassy-stm32-wpan?/stm32wb55rg", "stop", "jiff", "not-gpdma", "ble", "mac" , "rng", "hsem", "pka", "adc", "mem2mem", "mem2mem-bdma"]
-stm32wba52cg = ["embassy-stm32/stm32wba52cg", "stop", "spi-v345", "jiff", "rng", "hash", "adc", "pka", "aes", "saes-full"]
-stm32wba65ri = ["embassy-stm32/stm32wba65ri", "stop", "spi-v345", "jiff", "rng", "hash", "adc", "aes"]
-stm32wl55jc = ["embassy-stm32/stm32wl55jc-cm4", "stop", "not-gpdma", "rng", "jiff", "hsem", "aes", "pka", "adc", "adc-dac"]
+stm32u585ai = ["embassy-stm32/stm32u585ai", "stop", "spi-v345", "jiff", "rng", "hash", "cordic", "pka", "aes-via-saes", "saes", "aes-driver", "adc", "adf"]
+stm32u5a5zj = ["embassy-stm32/stm32u5a5zj", "stop", "spi-v345", "jiff", "rng", "hash", "cordic", "pka", "aes", "aes-driver", "adc", "adf"] # the SAES of this board never leaves its busy state
+stm32wb55rg = ["embassy-stm32/stm32wb55rg", "embassy-stm32-wpan?/stm32wb55rg", "stop", "jiff", "not-gpdma", "ble", "mac" , "rng", "hsem", "pka", "aes", "aes-driver", "adc", "mem2mem", "mem2mem-bdma"]
+stm32wba52cg = ["embassy-stm32/stm32wba52cg", "stop", "spi-v345", "jiff", "rng", "hash", "aes-driver", "adc", "pka", "aes", "saes-full"]
+stm32wba65ri = ["embassy-stm32/stm32wba65ri", "stop", "spi-v345", "jiff", "rng", "hash", "aes-driver", "adc", "aes"]
+stm32wl55jc = ["embassy-stm32/stm32wl55jc-cm4", "stop", "not-gpdma", "rng", "jiff", "hsem", "aes", "pka", "aes-driver", "adc", "adc-dac"]
 stm32f091rc = ["embassy-stm32/stm32f091rc", "not-stop", "cm0", "not-gpdma", "jiff", "adc"]
 stm32h503rb = ["embassy-stm32/stm32h503rb", "stop", "jiff", "spi-v345", "rng", "hash-v34", "adc"]
 stm32h7s3l8 = ["embassy-stm32/stm32h7s3l8", "not-stop", "spi-v345", "rng", "cordic", "hash-v34", "cryp", "pka", "adc"] # TODO: fdcan crashes.
-stm32u083rc = ["embassy-stm32/stm32u083rc", "stop", "cm0", "rng", "jiff", "aes", "adc"]
+stm32u083rc = ["embassy-stm32/stm32u083rc", "stop", "cm0", "rng", "jiff", "aes", "aes-driver", "adc"]
 # Boards that aren't a Nucleo with the chip of the same name.
 stm32f429i-disc1 = ["embassy-stm32/stm32f429zi", "not-stop", "spi-v1", "not-gpdma", "usb"]
 
@@ -67,6 +67,8 @@ aes = [
 aes-via-saes = ["aes-ecb-cbc", "embassy-stm32/embassy-crypto-saes"]
 # The CRYP peripheral itself, on top of the drivers it serves.
 cryp = ["aes"]
+# The AES peripheral itself, through its own API.
+aes-driver = []
 # The SAES peripheral itself, through its own API; `saes-full` where it has CTR
 # and the authenticated modes (not on STM32U5).
 saes = []
@@ -179,6 +181,11 @@ required-features = [ "adc",]
 name = "adf_lpdma"
 path = "src/bin/adf_lpdma.rs"
 required-features = [ "adf",]
+
+[[bin]]
+name = "aes"
+path = "src/bin/aes.rs"
+required-features = [ "aes-driver",]
 
 [[bin]]
 name = "afio"

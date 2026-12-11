@@ -20,9 +20,6 @@ fn power_mode_ident(mode: PowerMode) -> Ident {
 #[path = "./build_common.rs"]
 mod common;
 
-#[path = "./src/dfsdm/codegen.rs"]
-mod dfsdm_codegen;
-
 /// Helper function to handle peripheral versions with underscores.
 /// For a version like "v1_foo_bar", this generates all prefix combinations:
 /// - "kind_v1"
@@ -221,6 +218,7 @@ fn main() {
             || r.kind == "otg"
             || r.kind == "octospi"
             || r.kind == "xspi"
+            || r.kind == "aes"
         {
             // TODO: should we emit this for all peripherals? if so, we will need a list of all
             // possible peripherals across all chips, so that we can declare the configs
@@ -299,6 +297,9 @@ fn main() {
         "peri_usb2_otg_hs",
         "peri_octospi2",
         "peri_xspi2",
+        "peri_aes",
+        "peri_aes1",
+        "peri_aes2",
     ]);
     cfgs.declare_all(&["mco", "mco1", "mco2"]);
 
@@ -1527,8 +1528,6 @@ fn main() {
         (("spi", "I2S_ext_SD"), quote!(crate::spi::SdExtPin)),
         (("i2c", "SDA"), quote!(crate::i2c::SdaPin)),
         (("i2c", "SCL"), quote!(crate::i2c::SclPin)),
-        (("i3c", "SDA"), quote!(crate::i3c::SdaPin)),
-        (("i3c", "SCL"), quote!(crate::i3c::SclPin)),
         (("rcc", "MCO_1"), quote!(crate::rcc::McoPin)),
         (("rcc", "MCO_2"), quote!(crate::rcc::McoPin)),
         (("rcc", "MCO"), quote!(crate::rcc::McoPin)),
@@ -1550,27 +1549,6 @@ fn main() {
         (("dcmi", "HSYNC"), quote!(crate::dcmi::HSyncPin)),
         (("dcmi", "VSYNC"), quote!(crate::dcmi::VSyncPin)),
         (("dcmi", "PIXCLK"), quote!(crate::dcmi::PixClkPin)),
-        (("pssi", "D0"), quote!(crate::pssi::D0Pin)),
-        (("pssi", "D1"), quote!(crate::pssi::D1Pin)),
-        (("pssi", "D2"), quote!(crate::pssi::D2Pin)),
-        (("pssi", "D3"), quote!(crate::pssi::D3Pin)),
-        (("pssi", "D4"), quote!(crate::pssi::D4Pin)),
-        (("pssi", "D5"), quote!(crate::pssi::D5Pin)),
-        (("pssi", "D6"), quote!(crate::pssi::D6Pin)),
-        (("pssi", "D7"), quote!(crate::pssi::D7Pin)),
-        (("pssi", "D8"), quote!(crate::pssi::D8Pin)),
-        (("pssi", "D9"), quote!(crate::pssi::D9Pin)),
-        (("pssi", "D10"), quote!(crate::pssi::D10Pin)),
-        (("pssi", "D11"), quote!(crate::pssi::D11Pin)),
-        (("pssi", "D12"), quote!(crate::pssi::D12Pin)),
-        (("pssi", "D13"), quote!(crate::pssi::D13Pin)),
-        (("pssi", "D14"), quote!(crate::pssi::D14Pin)),
-        (("pssi", "D15"), quote!(crate::pssi::D15Pin)),
-        (("pssi", "PDCK"), quote!(crate::pssi::PdckPin)),
-        (("pssi", "DE"), quote!(crate::pssi::DePin)),
-        (("pssi", "RDY"), quote!(crate::pssi::RdyPin)),
-        (("mdios", "MDC"), quote!(crate::mdios::MdcPin)),
-        (("mdios", "MDIO"), quote!(crate::mdios::MdioPin)),
         (("dsihost", "TE"), quote!(crate::dsihost::TePin)),
         (("ltdc", "CLK"), quote!(crate::ltdc::ClkPin)),
         (("ltdc", "HSYNC"), quote!(crate::ltdc::HsyncPin)),
@@ -2133,40 +2111,8 @@ fn main() {
         (("mdf", "SDI3"), quote!(crate::mdf::SdiPin)),
         (("mdf", "SDI4"), quote!(crate::mdf::SdiPin)),
         (("mdf", "SDI5"), quote!(crate::mdf::SdiPin)),
-        (("dfsdm", "CKOUT"), quote!(crate::dfsdm::CkoutPin)),
-        (("dfsdm", "DATIN0"), quote!(crate::dfsdm::Datin0Pin)),
-        (("dfsdm", "CKIN0"), quote!(crate::dfsdm::Ckin0Pin)),
-        (("dfsdm", "DATIN1"), quote!(crate::dfsdm::Datin1Pin)),
-        (("dfsdm", "CKIN1"), quote!(crate::dfsdm::Ckin1Pin)),
-        (("dfsdm", "DATIN2"), quote!(crate::dfsdm::Datin2Pin)),
-        (("dfsdm", "CKIN2"), quote!(crate::dfsdm::Ckin2Pin)),
-        (("dfsdm", "DATIN3"), quote!(crate::dfsdm::Datin3Pin)),
-        (("dfsdm", "CKIN3"), quote!(crate::dfsdm::Ckin3Pin)),
-        (("dfsdm", "DATIN4"), quote!(crate::dfsdm::Datin4Pin)),
-        (("dfsdm", "CKIN4"), quote!(crate::dfsdm::Ckin4Pin)),
-        (("dfsdm", "DATIN5"), quote!(crate::dfsdm::Datin5Pin)),
-        (("dfsdm", "CKIN5"), quote!(crate::dfsdm::Ckin5Pin)),
-        (("dfsdm", "DATIN6"), quote!(crate::dfsdm::Datin6Pin)),
-        (("dfsdm", "CKIN6"), quote!(crate::dfsdm::Ckin6Pin)),
-        (("dfsdm", "DATIN7"), quote!(crate::dfsdm::Datin7Pin)),
-        (("dfsdm", "CKIN7"), quote!(crate::dfsdm::Ckin7Pin)),
     ] {
         signals.entry(key).or_default().push(value);
-    }
-
-    // The `i3c` module is only compiled in for STM32N6, STM32H5, STM32U3,
-    // STM32C5, and STM32H7R/H7S today; on other families that also expose an
-    // "i3c" peripheral kind, `crate::i3c` doesn't exist, so drop these
-    // signals there to avoid generating unresolvable pin_trait_impl!s.
-    if !(chip_name.starts_with("stm32n6")
-        || chip_name.starts_with("stm32h5")
-        || chip_name.starts_with("stm32u3")
-        || chip_name.starts_with("stm32c5")
-        || chip_name.starts_with("stm32h7r")
-        || chip_name.starts_with("stm32h7s"))
-    {
-        signals.remove(&("i3c", "SDA"));
-        signals.remove(&("i3c", "SCL"));
     }
 
     // STM32U5 maps the external memory controller as kind "fsmc" (v5x1) but uses
@@ -2518,7 +2464,6 @@ fn main() {
         (("i2c", "TX"), quote!(crate::i2c::TxDma)),
         (("dcmi", "DCMI"), quote!(crate::dcmi::FrameDma)),
         (("dcmi", "PSSI"), quote!(crate::dcmi::FrameDma)),
-        (("pssi", "PSSI"), quote!(crate::pssi::Dma)),
         // SDMMCv1 uses the same channel for both directions, so just implement for RX
         (("sdmmc", "RX"), quote!(crate::sdmmc::SdmmcDma)),
         (("quadspi", "QUADSPI"), quote!(crate::qspi::QuadDma)),
@@ -2551,14 +2496,6 @@ fn main() {
         (("xspi", "XSPI1"), quote!(crate::xspi::XDma)),
         (("xspi", "XSPI2"), quote!(crate::xspi::XDma)),
         (("xspi", "XSPI3"), quote!(crate::xspi::XDma)),
-        (("dfsdm", "FLT0"), quote!(crate::dfsdm::Dma<Flt0>)),
-        (("dfsdm", "FLT1"), quote!(crate::dfsdm::Dma<Flt1>)),
-        (("dfsdm", "FLT2"), quote!(crate::dfsdm::Dma<Flt2>)),
-        (("dfsdm", "FLT3"), quote!(crate::dfsdm::Dma<Flt3>)),
-        (("dfsdm", "FLT4"), quote!(crate::dfsdm::Dma<Flt4>)),
-        (("dfsdm", "FLT5"), quote!(crate::dfsdm::Dma<Flt5>)),
-        (("dfsdm", "FLT6"), quote!(crate::dfsdm::Dma<Flt6>)),
-        (("dfsdm", "FLT7"), quote!(crate::dfsdm::Dma<Flt7>)),
     ]
     .into();
 
@@ -2596,15 +2533,7 @@ fn main() {
         }
     }
 
-    let mut has_dfsdm_adc = false;
     for (p, regs) in &peripheral_list {
-        if regs.kind == "dfsdm" {
-            g.extend(dfsdm_codegen::gen_instance(p.name, regs.block));
-            if dfsdm_codegen::parse(regs.block).map_or(false, |s| s.adc) {
-                has_dfsdm_adc = true;
-            }
-        }
-
         for trigger in p.triggers {
             let (signal, idx) = split_trailing_number(trigger.signal)
                 .unwrap_or_else(|| panic!("trigger signal without index: {}", trigger.signal));
@@ -2614,11 +2543,6 @@ fn main() {
 
             let source = format_ident!("{}", trigger.source);
             let idx_q = quote!(#idx);
-
-            if regs.kind == "dfsdm" {
-                g.extend(dfsdm_codegen::gen_trigger_source(p.name, regs.block, &source, idx));
-                continue;
-            }
 
             if let Some(tr) = triggers.get(&(regs.kind, signal)) {
                 let peri = format_ident!("{}", p.name);
@@ -2719,8 +2643,6 @@ fn main() {
             }
         }
     }
-
-    cfgs.set("dfsdm_adc", has_dfsdm_adc);
 
     // ========
     // Generate Triggers mod
@@ -3207,8 +3129,6 @@ fn main() {
         }
     });
 
-    g.extend(dfsdm_codegen::gen_shapes());
-
     let mut dmas = TokenStream::new();
     let has_dmamux = METADATA
         .peripherals
@@ -3611,7 +3531,6 @@ fn main() {
     }
 
     println!("cargo:rerun-if-changed=build.rs");
-    println!("cargo:rerun-if-changed=src/dfsdm/codegen.rs");
 
     if cfg!(feature = "memory-x") {
         gen_memory_x(memory, out_dir);

@@ -10,7 +10,7 @@ use core::f32::consts::PI;
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::mathacl::{IQType, Mathacl, Precision};
+use embassy_msp::mathacl::{IQType, Mathacl, Precision};
 use embassy_time::Timer;
 use panic_probe as _;
 
@@ -18,7 +18,7 @@ use panic_probe as _;
 async fn main(_spawner: Spawner) -> ! {
     info!("Hello world!");
 
-    let d = embassy_mspm0::init(Default::default());
+    let d = embassy_msp::init(Default::default());
 
     let mut macl = Mathacl::new(d.MATHACL);
 

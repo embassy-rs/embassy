@@ -8,8 +8,8 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::gpio::{Level, Output};
-use embassy_mspm0::wwdt::{ClosedWindowPercentage, Config, Timeout, Watchdog};
+use embassy_msp::gpio::{Level, Output};
+use embassy_msp::wwdt::{ClosedWindowPercentage, Config, Timeout, Watchdog};
 use embassy_time::Timer;
 use panic_probe as _;
 
@@ -17,7 +17,7 @@ use panic_probe as _;
 async fn main(_spawner: Spawner) -> ! {
     info!("Hello world!");
 
-    let p = embassy_mspm0::init(Default::default());
+    let p = embassy_msp::init(Default::default());
     let mut conf = Config::default();
     conf.timeout = Timeout::Sec1;
 

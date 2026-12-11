@@ -39,9 +39,6 @@ use embassy_crypto_test as _;
 ))]
 mod hash;
 
-#[cfg(feature = "embassy-crypto-poly1305")]
-mod poly1305;
-
 #[cfg(any(
     feature = "embassy-crypto-aes128-ecb",
     feature = "embassy-crypto-aes128-cbc",
@@ -78,7 +75,6 @@ mod ec;
     feature = "embassy-crypto-chacha8-poly1305",
     feature = "embassy-crypto-chacha12-poly1305",
     feature = "embassy-crypto-chacha20-poly1305",
-    feature = "embassy-crypto-chacha20-djb",
 ))]
 mod chacha;
 

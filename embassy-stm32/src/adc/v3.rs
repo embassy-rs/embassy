@@ -537,17 +537,9 @@ impl AdcRegs for Regs {
         });
         self.cfgr().modify(|w| {
             w.set_discen(false);
-            #[cfg(dfsdm_adc)]
-            let dfsdm_cont = matches!(mode, ConversionMode::Dfsdm(None));
-            #[cfg(not(dfsdm_adc))]
-            let dfsdm_cont = false;
             #[cfg(not(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5, adc_v3_g5)))]
             {
-                #[cfg(dfsdm_adc)]
-                let dfsdm = matches!(mode, ConversionMode::Dfsdm(_));
-                #[cfg(not(dfsdm_adc))]
-                let dfsdm = false;
-                w.set_dmaen(!matches!(mode, ConversionMode::NoDma) && !dfsdm);
+                w.set_dmaen(!matches!(mode, ConversionMode::NoDma));
                 #[cfg(not(adc_v3_f3))]
                 w.set_dmacfg(match mode {
                     ConversionMode::Repeated(_) => Dmacfg::Circular,
@@ -558,26 +550,17 @@ impl AdcRegs for Regs {
                     ConversionMode::Repeated(_) => Dmacfg::Circular,
                     _ => Dmacfg::OneShot,
                 });
-                #[cfg(all(dfsdm_adc, adc_v3_l4))]
-                w.set_dfsdmcfg(dfsdm);
             }
             #[cfg(any(adc_v3_h7, adc_v3_u5, adc_v3_u3, adc_v3_n6, adc_v3_c5, adc_v3_g5))]
             w.set_dmngt(match mode {
                 ConversionMode::NoDma => Dmngt::Dr,
                 ConversionMode::Singular => Dmngt::DmaOneShot,
-                #[cfg(all(dfsdm_adc, adc_v3_h7))]
-                ConversionMode::Dfsdm(_) => Dmngt::Dfsdm,
                 ConversionMode::Repeated(_) => Dmngt::DmaCircular,
             });
-            w.set_cont(matches!(mode, ConversionMode::Repeated(None)) || dfsdm_cont);
+            w.set_cont(matches!(mode, ConversionMode::Repeated(None)));
             w.set_ovrmod(matches!(mode, ConversionMode::Repeated(_)));
             match mode {
                 ConversionMode::Repeated(Some((trigger, edge))) => {
-                    w.set_extsel(trigger);
-                    w.set_exten(edge);
-                }
-                #[cfg(dfsdm_adc)]
-                ConversionMode::Dfsdm(Some((trigger, edge))) => {
                     w.set_extsel(trigger);
                     w.set_exten(edge);
                 }
@@ -851,22 +834,22 @@ fn set_oversampling(regs: Regs, oversampling: Option<Oversampling>) {
 /// STM32N6 reference manual 32.4.8: software procedure to calibrate the ADC.
 #[cfg(adc_v3_n6)]
 fn calibrate_n6(regs: Regs) {
-    const ADC_MIDPOINT: u64 = 0x7ff;
+    const ADC_MIDPOINT: u32 = 0x7ff;
     // Steps 4 to 8
-    let sample_and_average = || -> u64 {
-        let mut data = [0u64; 8];
+    let sample_and_average = || -> u32 {
+        let mut data = [0u32; 8];
         for reading in &mut data {
             // 4. Set the ADSTART bit in the ADC_CR register.
             regs.cr().modify(|w| w.set_adstart(true));
             // 5. Wait until the ADSTART bit is cleared or the EOC flag is set.
             while regs.cr().read().adstart() && !regs.isr().read().eoc() {}
             // 6. Read the ADC_DR register, then copy the converted data to the memory.
-            *reading = regs.dr().read().rdata() as u64;
+            *reading = regs.dr().read().rdata() as u32;
             // 7. Repeat from step 4 several times (for example eight times).
         }
         // 8. Average the data stored in memory by dividing the accumulated data by the
-        // number of the conversions
-        data.iter().sum::<u64>() / data.len() as u64
+        // number of the conversions. Eight 16-bit readings always fit in a u32.
+        data.iter().sum::<u32>() / data.len() as u32
     };
     // 1. Ensure DEEPPWD = 0, ADEN = 1 and wait until the ADRDY bit is set.
     regs.cr().modify(|reg| reg.set_deeppwd(false));
