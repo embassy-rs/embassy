@@ -100,7 +100,7 @@ embassy_executor_timer_queue::timer_queue_item_provider_impl!(TimerQueueItemProv
 ///
 /// Transitions:
 /// - 1: Task is spawned - `AvailableTask::claim -> Executor::spawn`
-/// - 2: During poll - `RunQueue::dequeue_all -> State::run_dequeue`
+/// - 2: During poll - `SyncExecutor::poll -> State::run_dequeue`
 /// - 3: Task wakes itself, waker wakes task, or task exits - `Waker::wake -> wake_task -> State::run_enqueue`
 /// - 4: A run-queued task exits - `TaskStorage::poll -> Poll::Ready`
 /// - 5: Task is dequeued. The task's future is not polled, because exiting the task replaces its `poll_fn`.
@@ -514,8 +514,14 @@ impl SyncExecutor {
             #[cfg(feature = "trace")]
             trace::TraceImpl::task_exec_begin(self.id(), p);
 
+            // Read `poll_fn` before clearing RUN_QUEUED. If the task has exited, clearing
+            // RUN_QUEUED makes it free, and another context can spawn it again and write
+            // `poll_fn` immediately.
+            let poll_fn = task.poll_fn.get().unwrap_unchecked();
+            run_queue::run_dequeue(&p);
+
             // Run the task
-            task.poll_fn.get().unwrap_unchecked()(p);
+            poll_fn(p);
 
             #[cfg(feature = "trace")]
             trace::TraceImpl::task_exec_end(self.id(), p);
