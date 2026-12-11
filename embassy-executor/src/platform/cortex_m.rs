@@ -1,3 +1,8 @@
+// A wake pends the interrupt on the core that wakes the task, so the interrupt
+// executor only works if the program runs on a single core.
+#[cfg(all(feature = "executor-interrupt", not(feature = "unsafe-assume-single-core")))]
+compile_error!("`executor-interrupt` requires the `unsafe-assume-single-core` feature.");
+
 #[cfg(any(feature = "executor-thread", feature = "executor-interrupt"))]
 struct CortexMPender;
 
@@ -152,6 +157,9 @@ mod interrupt {
     ///
     /// It is somewhat more complex to use, it's recommended to use the thread-mode
     /// [`Executor`](crate::Executor) instead, if it works for your use case.
+    ///
+    /// It requires the `unsafe-assume-single-core` feature: a wake pends the interrupt on the
+    /// core that wakes the task, so it only works if the program runs on a single core.
     pub struct InterruptExecutor {
         started: Mutex<Cell<bool>>,
         executor: UnsafeCell<MaybeUninit<raw::Executor>>,
@@ -205,15 +213,18 @@ mod interrupt {
         ///
         /// [`SendSpawner`]: crate::SendSpawner
         pub fn start(&'static self, irq: impl InterruptNumber) -> crate::SendSpawner {
-            if critical_section::with(|cs| self.started.borrow(cs).replace(true)) {
-                panic!("InterruptExecutor::start() called multiple times on the same executor.");
-            }
-
-            unsafe {
-                (&mut *self.executor.get())
-                    .as_mut_ptr()
-                    .write(raw::Executor::new(irq.number() as *mut ()))
-            }
+            // Initialize the executor in the same critical section that sets `started`, so that
+            // `spawner()` never sees `started` before the executor is written.
+            critical_section::with(|cs| {
+                if self.started.borrow(cs).replace(true) {
+                    panic!("InterruptExecutor::start() called multiple times on the same executor.");
+                }
+                unsafe {
+                    (&mut *self.executor.get())
+                        .as_mut_ptr()
+                        .write(raw::Executor::new(irq.number() as *mut ()))
+                }
+            });
 
             let executor = unsafe { (&*self.executor.get()).assume_init_ref() };
 

@@ -1,3 +1,8 @@
+// A wake sends the SGI to the core that wakes the task, so the interrupt
+// executor only works if the program runs on a single core.
+#[cfg(all(feature = "executor-interrupt", not(feature = "unsafe-assume-single-core")))]
+compile_error!("`executor-interrupt` requires the `unsafe-assume-single-core` feature.");
+
 #[cfg(arm_profile = "legacy")]
 compile_error!("`platform-aarch32` does not support the legacy ARM profile, WFE/SEV are not available.");
 
@@ -192,6 +197,9 @@ mod interrupt {
     ///
     /// It is somewhat more complex to use, it's recommended to use the thread-mode
     /// [`Executor`](crate::Executor) instead, if it works for your use case.
+    ///
+    /// It requires the `unsafe-assume-single-core` feature: a wake pends the interrupt on the
+    /// core that wakes the task, so it only works if the program runs on a single core.
     pub struct InterruptExecutor {
         started: Mutex<Cell<bool>>,
         inner: UnsafeCell<MaybeUninit<Inner>>,
@@ -265,18 +273,21 @@ mod interrupt {
         pub fn start(&'static self, gicd_base: usize, sgi_id: u8) -> crate::SendSpawner {
             assert!(sgi_id < 16, "SGI interrupt ID must be in the range 0..=15");
 
-            if critical_section::with(|cs| self.started.borrow(cs).replace(true)) {
-                panic!("InterruptExecutor::start() called multiple times on the same executor.");
-            }
-
-            let inner = unsafe {
-                let inner = (*self.inner.get()).as_mut_ptr();
-                // Initialize the target first: the executor's pender context points to it.
-                (&raw mut (*inner).target).write(SgiTarget::new(gicd_base, sgi_id));
-                let target = &raw const (*inner).target;
-                (&raw mut (*inner).executor).write(raw::Executor::new(target as *mut ()));
-                &*inner
-            };
+            // Initialize the executor in the same critical section that sets `started`, so that
+            // `spawner()` never sees `started` before the executor is written.
+            let inner = critical_section::with(|cs| {
+                if self.started.borrow(cs).replace(true) {
+                    panic!("InterruptExecutor::start() called multiple times on the same executor.");
+                }
+                unsafe {
+                    let inner = (*self.inner.get()).as_mut_ptr();
+                    // Initialize the target first: the executor's pender context points to it.
+                    (&raw mut (*inner).target).write(SgiTarget::new(gicd_base, sgi_id));
+                    let target = &raw const (*inner).target;
+                    (&raw mut (*inner).executor).write(raw::Executor::new(target as *mut ()));
+                    &*inner
+                }
+            });
 
             inner.target.enable();
 
