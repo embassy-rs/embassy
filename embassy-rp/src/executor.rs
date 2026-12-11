@@ -226,16 +226,20 @@ mod interrupt {
         ///
         /// [`SendSpawner`]: embassy_executor::SendSpawner
         pub fn start(&'static self, irq: impl InterruptNumber) -> embassy_executor::SendSpawner {
-            if critical_section::with(|cs| self.started.borrow(cs).replace(true)) {
-                panic!("InterruptExecutor::start() called multiple times on the same executor.");
-            }
+            let context = (irq.number() as usize | (current_core() as usize) << 16) as *mut ();
 
-            unsafe {
-                let context = (irq.number() as usize | (current_core() as usize) << 16) as *mut ();
-                (&mut *self.executor.get())
-                    .as_mut_ptr()
-                    .write(raw::Executor::new(context))
-            }
+            // Initialize the executor in the same critical section that sets `started`, so that
+            // `spawner()` never sees `started` before the executor is written.
+            critical_section::with(|cs| {
+                if self.started.borrow(cs).replace(true) {
+                    panic!("InterruptExecutor::start() called multiple times on the same executor.");
+                }
+                unsafe {
+                    (&mut *self.executor.get())
+                        .as_mut_ptr()
+                        .write(raw::Executor::new(context))
+                }
+            });
 
             let executor = unsafe { (&*self.executor.get()).assume_init_ref() };
 

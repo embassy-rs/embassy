@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Fix `InterruptExecutor::spawner()` returning a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
 - Fix a task's future being polled again after its destructor panicked, when the panic is caught and the executor is polled again.
 - Fix a race where an executor could poll a task that another executor or interrupt had just spawned again in the same task storage.
 - Expose `raw::try_task_from_waker` to identify the task in a trace callback that accepts arbitrary wakers.
