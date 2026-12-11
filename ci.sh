@@ -59,14 +59,11 @@ rm -rf out/tests/nrf5340-dk
 rm -rf out/tests/nrf51422-dk
 
 # temporarily disabled
-rm -rf out/tests/stm32f767zi
 rm -f out/tests/stm32f429zi/i2s_dma
 
 # the HIL test farm boards' USB ports aren't plugged into a host running usb-server, yet
 rm -f out/tests/rpi-pico/usb
 rm -f out/tests/nrf52840-dk/usb
-
-rm -f out/tests/stm32u585ai/saes
 
 # temporarily disabled, flaky.
 rm -f out/tests/stm32wba65ri/adc

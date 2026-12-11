@@ -125,8 +125,6 @@ async fn main(spawner: Spawner) {
     // Add the network interface to the stack.
     static DEVICE: StaticCell<cyw43::NetDriver<'static>> = StaticCell::new();
     let iface = unwrap!(stack.add_iface_borrowed(DEVICE.init(net_device)));
-    unwrap!(iface.set_dhcpv4(Some(Default::default())));
-
     spawner.spawn(unwrap!(net_task(runner)));
 
     info!("mac: {:02x}", control.address().await);
@@ -145,37 +143,46 @@ async fn main(spawner: Spawner) {
         panic!("scan found no networks");
     }
 
-    // Connecting depends on the AP, so retry a few times before skipping perf.
+    // Connecting depends on the AP, so retry a few times.
     let mut connected = false;
     for attempt in 1..=3 {
         let join = control.join(WIFI_NETWORK, JoinOptions::new(WIFI_PASSWORD.as_bytes()));
-        connected = with_timeout(Duration::from_secs(10), join)
-            .await
-            .is_ok_and(|r| r.is_ok())
-            && with_timeout(Duration::from_secs(10), iface.wait_config_up())
-                .await
-                .is_ok();
-        if connected {
-            break;
+        match with_timeout(Duration::from_secs(10), join).await {
+            Ok(Ok(())) => {
+                // The farm's AP drops what a station sends in the first ~100 ms after
+                // the handshake, and the DHCP client only resends a lost DISCOVER
+                // after 10 s, so start it a bit later.
+                Timer::after_millis(500).await;
+                unwrap!(iface.set_dhcpv4(Some(Default::default())));
+                match with_timeout(Duration::from_secs(20), iface.wait_config_up()).await {
+                    Ok(()) => {
+                        connected = true;
+                        break;
+                    }
+                    Err(_) => warn!("connect attempt {}/3: DHCP timed out", attempt),
+                }
+                unwrap!(iface.set_dhcpv4(None));
+            }
+            Ok(Err(e)) => warn!("connect attempt {}/3: join failed: {}", attempt, e),
+            Err(_) => warn!("connect attempt {}/3: join timed out", attempt),
         }
-        warn!("connect attempt {}/3 failed, retrying", attempt);
         control.leave().await;
         Timer::after_secs(2).await;
     }
 
-    if connected {
-        perf_client::run(
-            iface,
-            perf_client::Expected {
-                down_kbps: 25,
-                up_kbps: 25,
-                updown_kbps: 25,
-            },
-        )
-        .await;
-    } else {
-        warn!("not connected, skipping perf");
+    if !connected {
+        panic!("failed to connect to {}", WIFI_NETWORK);
     }
+
+    perf_client::run(
+        iface,
+        perf_client::Expected {
+            down_kbps: 25,
+            up_kbps: 25,
+            updown_kbps: 25,
+        },
+    )
+    .await;
 
     info!("Test OK");
     cortex_m::asm::bkpt();

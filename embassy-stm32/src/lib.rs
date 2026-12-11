@@ -307,8 +307,6 @@ pub mod dac;
 pub mod dcmi;
 #[cfg(dcmipp)]
 pub mod dcmipp;
-#[cfg(dfsdm)]
-pub mod dfsdm;
 #[cfg(dlybsd)]
 pub mod dlyb;
 #[cfg(all(dma2d, not(stm32h5ef)))]
