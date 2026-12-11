@@ -45,7 +45,8 @@ where
 }
 
 unsafe impl<M: RawMutex + Send, T: ?Sized + Send> Send for RwLock<M, T> {}
-unsafe impl<M: RawMutex + Sync, T: ?Sized + Send> Sync for RwLock<M, T> {}
+// Readers on different threads share `&T`, so `T` must be `Sync`.
+unsafe impl<M: RawMutex + Sync, T: ?Sized + Send + Sync> Sync for RwLock<M, T> {}
 
 /// Async read-write lock.
 impl<M, T> RwLock<M, T>
