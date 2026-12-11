@@ -21,14 +21,16 @@ mod consts;
 pub(crate) mod evt;
 pub mod fus;
 pub mod lhci;
-pub mod shci;
+pub use stm32wb_hci::shci;
 pub mod sub;
 pub(crate) mod tables;
 mod unsafe_linked_list;
 
-use crate::shci::SchiSysEventReady;
 #[cfg(feature = "wb-ble")]
-use crate::shci::ShciBleInitCmdParam;
+use stm32wb_hci::shci::BleInitParams;
+use stm32wb_hci::shci::ReadyResponse;
+use stm32wb_hci::wire::OrUnknown;
+
 #[cfg(feature = "wb-ble")]
 use crate::sub::ble::Ble;
 #[cfg(feature = "wb-mac")]
@@ -284,17 +286,18 @@ impl<'d> TlMbox<'d> {
 
         let sys_event = with_timeout(Duration::from_millis(500), this.sys.read_ready())
             .await
-            .map_err(|_| ())??;
+            .map_err(|_| ())?
+            .map_err(|_| ())?;
 
         match sys_event {
-            SchiSysEventReady::WirelessFwRunning => Ok(this),
+            OrUnknown::Known(ReadyResponse::WirelessFwRunning) => Ok(this),
             _ => Err(()),
         }
     }
 
     #[cfg(feature = "wb-ble")]
     /// Initialise the BLE subsystem
-    pub async fn init_ble(mut self, param: ShciBleInitCmdParam) -> Result<(Ble<'d>, MemoryManager<'d>), ()> {
+    pub async fn init_ble(mut self, param: BleInitParams) -> Result<(Ble<'d>, MemoryManager<'d>), ()> {
         debug!("starting ble...");
         with_timeout(Duration::from_millis(500), async {
             match select(self.mm.run_queue(), self.sys.shci_c2_ble_init(param)).await {
@@ -303,13 +306,14 @@ impl<'d> TlMbox<'d> {
             }
         })
         .await
-        .map_err(|_| ())??;
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
 
         Ok((self.ble, self.mm))
     }
 
     #[cfg(feature = "wb-mac")]
-    /// Initialise the BLE subsystem
+    /// Initialise the MAC 802.15.4 subsystem
     pub async fn init_mac(mut self) -> Result<(Mac<'d>, MemoryManager<'d>), ()> {
         debug!("starting mac...");
         with_timeout(Duration::from_millis(500), async {
@@ -319,13 +323,14 @@ impl<'d> TlMbox<'d> {
             }
         })
         .await
-        .map_err(|_| ())??;
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
 
         Ok((self.mac, self.mm))
     }
 
     #[cfg(feature = "wb-thread")]
-    /// Initialise the BLE subsystem
+    /// Initialise the Thread subsystem
     pub async fn init_thread(mut self) -> Result<(Thread<'d>, MemoryManager<'d>), ()> {
         debug!("starting thread...");
         with_timeout(Duration::from_millis(500), async {
@@ -335,7 +340,8 @@ impl<'d> TlMbox<'d> {
             }
         })
         .await
-        .map_err(|_| ())??;
+        .map_err(|_| ())?
+        .map_err(|_| ())?;
 
         Ok((self.thread, self.mm))
     }
