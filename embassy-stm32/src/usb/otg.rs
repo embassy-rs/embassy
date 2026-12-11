@@ -297,14 +297,8 @@ impl<'d, T: Instance> Bus<'d, T> {
 
         // Bring up the PHY that feeds OTG_HS. The core clock is already on: `common_init`
         // enabled and reset the instance just above, which sets `USB_OTG_HSEN`.
-        #[cfg(any(all(stm32u5, peri_usb_otg_hs), all(stm32wba, peri_usb_otg_hs)))]
-        otghs_phy_enable();
-
-        // H5E/F also has an OTG_FS, with its own PHY.
-        #[cfg(all(stm32h5ef, peri_usb_otg_hs))]
-        if T::HIGH_SPEED {
-            otghs_phy_enable_h5(T::frequency());
-        }
+        #[cfg(all(any(stm32u5, stm32wba, stm32h5ef), peri_usb_otg_hs))]
+        otghs_phy_enable::<T>();
 
         let r = T::regs();
         let core_id = r.cid().read().0;
@@ -334,25 +328,21 @@ impl<'d, T: Instance> Bus<'d, T> {
 
         T::Interrupt::disable();
 
-        #[cfg(all(stm32wba, peri_usb_otg_hs))]
-        {
+        #[cfg(all(any(stm32wba, stm32h5ef), peri_usb_otg_hs))]
+        if T::HIGH_SPEED {
             debug!("disabling OTG clocks");
+            #[cfg(stm32wba)]
             crate::pac::SYSCFG.otghsphycr().modify(|w| w.set_en(false));
             critical_section::with(|_| {
+                #[cfg(stm32h5ef)]
+                crate::pac::PWR.usbscr().modify(|w| w.set_otghsen(false));
                 crate::pac::RCC.ahb2enr().modify(|w| w.set_usb_otg_hs_phyen(false));
+                #[cfg(stm32wba)]
                 crate::pac::PWR.vosr().modify(|w| {
                     w.set_usbboosten(false);
                     w.set_usbpwren(false);
                     w.set_vdd11usbdis(true);
                 });
-            });
-        }
-
-        #[cfg(all(stm32h5ef, peri_usb_otg_hs))]
-        if T::HIGH_SPEED {
-            critical_section::with(|_| {
-                crate::pac::PWR.usbscr().modify(|w| w.set_otghsen(false));
-                crate::pac::RCC.ahb2enr().modify(|w| w.set_usb_otg_hs_phyen(false));
             });
         }
 
@@ -473,18 +463,41 @@ pub(super) fn fsel_from_freq(freq: crate::time::Hertz) -> crate::pac::usbphyc::v
 /// The core's own clock is not touched here: `common_init` enables and resets the instance
 /// through `rcc::enable_and_reset`, which sets `USB_OTG_HSEN`. The PHY has a separate kernel
 /// clock gate (`USB_OTG_HS_PHYEN`) that nothing else opens, so it is opened here first
-/// (RM0456 §15.2.3 step 1, RM0515 §15.2.2 step 1).
+/// (RM0456 §15.2.3 step 1, RM0515 §15.2.2 step 1, RM0517 §14.3.4 step 1).
 ///
-/// Both manuals require the thresholds to be adjusted before `SYSCFG_OTGHSPHYCR.EN` is set,
-/// so those writes must stay in that order. Enabling the PHY with its reset thresholds gives
-/// 0% on both fields instead of +5.9% and +15%.
-#[cfg(any(all(stm32u5, peri_usb_otg_hs), all(stm32wba, peri_usb_otg_hs)))]
-fn otghs_phy_enable() {
+/// The manuals require the thresholds to be adjusted before the PHY is enabled, so those
+/// writes must stay in that order. Enabling the PHY with its reset thresholds gives 0% on
+/// both fields instead of +5.9% and +15%.
+///
+/// H5E/F has no `SYSCFG_OTGHSPHYCR`: the PHY is told the frequency of its reference clock in
+/// `RCC_CCIPR4.OTGPHYREFCKSEL` (U5 and WBA set `SYSCFG_OTGHSPHYCR.CLKSEL` in RCC init), and
+/// it is enabled by `PWR_USBSCR.OTGHSEN`. H5E/F also has an OTG_FS, with its own PHY.
+#[cfg(all(any(stm32u5, stm32wba, stm32h5ef), peri_usb_otg_hs))]
+fn otghs_phy_enable<T: Instance>() {
+    if !T::HIGH_SPEED {
+        return;
+    }
+
     critical_section::with(|_| {
         #[cfg(stm32u5)]
         crate::pac::RCC.ahb2enr1().modify(|w| w.set_usb_otg_hs_phyen(true));
-        #[cfg(stm32wba)]
+        #[cfg(any(stm32wba, stm32h5ef))]
         crate::pac::RCC.ahb2enr().modify(|w| w.set_usb_otg_hs_phyen(true));
+
+        #[cfg(stm32h5ef)]
+        crate::pac::RCC.ccipr4().modify(|w| {
+            use crate::pac::rcc::vals::Otgphyrefcksel;
+            w.set_otgphyrefcksel(match T::frequency().0 {
+                16_000_000 => Otgphyrefcksel::Mhz16,
+                19_200_000 => Otgphyrefcksel::Mhz19_2,
+                20_000_000 => Otgphyrefcksel::Mhz20,
+                24_000_000 => Otgphyrefcksel::Mhz24,
+                26_000_000 => Otgphyrefcksel::Mhz26,
+                32_000_000 => Otgphyrefcksel::Mhz32,
+                // Checked by `common_init`.
+                _ => unreachable!(),
+            })
+        });
     });
 
     crate::pac::SYSCFG.otghsphytuner2().modify(|w| {
@@ -492,40 +505,11 @@ fn otghs_phy_enable() {
         w.set_sqrxtune(crate::pac::syscfg::vals::Sqrxtune::Plus15percent);
     });
 
+    #[cfg(any(stm32u5, stm32wba))]
     crate::pac::SYSCFG.otghsphycr().modify(|w| {
         w.set_en(true);
     });
-}
-
-/// H5E/F: enable the OTG_HS PHY, following RM0517 §14.3.4 "Configuring the OTG_HS PHY".
-///
-/// Unlike U5 and WBA, the PHY is told the frequency of its reference clock, `refclk`, in
-/// `RCC_CCIPR4.OTGPHYREFCKSEL`, and it's enabled by `PWR_USBSCR.OTGHSEN`.
-#[cfg(all(stm32h5ef, peri_usb_otg_hs))]
-fn otghs_phy_enable_h5(refclk: crate::time::Hertz) {
-    use crate::pac::rcc::vals::Otgphyrefcksel;
-
-    let refcksel = match refclk.0 {
-        16_000_000 => Otgphyrefcksel::Mhz16,
-        19_200_000 => Otgphyrefcksel::Mhz19_2,
-        20_000_000 => Otgphyrefcksel::Mhz20,
-        24_000_000 => Otgphyrefcksel::Mhz24,
-        26_000_000 => Otgphyrefcksel::Mhz26,
-        32_000_000 => Otgphyrefcksel::Mhz32,
-        // Checked by `common_init`.
-        _ => unreachable!(),
-    };
-    critical_section::with(|_| {
-        crate::pac::RCC.ahb2enr().modify(|w| w.set_usb_otg_hs_phyen(true));
-        crate::pac::RCC.ccipr4().modify(|w| w.set_otgphyrefcksel(refcksel));
-    });
-
-    // Recommended values: +5.9% disconnect threshold, +15% squelch threshold.
-    crate::pac::SYSCFG.otghsphytuner2().modify(|w| {
-        w.set_compdistune(0b010);
-        w.set_sqrxtune(0b000);
-    });
-
+    #[cfg(stm32h5ef)]
     critical_section::with(|_| crate::pac::PWR.usbscr().modify(|w| w.set_otghsen(true)));
 }
 
@@ -1064,7 +1048,7 @@ mod host_impl {
 
             // Same PHY bring-up as the device path, for the internal HS PHY.
             #[cfg(any(all(stm32u5, peri_usb_otg_hs), all(stm32wba, peri_usb_otg_hs)))]
-            otghs_phy_enable();
+            otghs_phy_enable::<T>();
 
             let instance = OtgHostInstance {
                 regs: T::regs(),
