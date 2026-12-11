@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Fix `RpcService` handing a call's result slot to the next call when a waker panics while the call completes and the panic is caught.
 - Breaking: `pubsub::SendDynSubscriber`, `SendDynPublisher` and `SendDynImmediatePublisher` deref to a `Sub`, `Pub` or `ImmediatePub` over `dyn PubSubBehavior<T> + Send + Sync`, so they can no longer be swapped with the non-`Send` `Dyn*` handles, and creating them requires `T: Send`.
 - `RwLock` panics if its reader count overflows, which needs `usize::MAX` leaked read guards, instead of letting a writer in while a reader is alive.
 - Breaking: `MutexGuard<M, T>` is `Sync` only if `T: Sync`.
