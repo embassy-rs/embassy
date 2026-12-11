@@ -109,6 +109,27 @@ impl core::fmt::Display for Error {
 
 impl core::error::Error for Error {}
 
+/// The ISO14443-3 state from which [`NfcT::activate`] activates the card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum ActivateFrom {
+    /// The card answers REQA and WUPA: after [`NfcT::new`], after [`Error::Deactivated`] and
+    /// after any end of a session other than a halt.
+    Idle,
+    /// The reader halted the card while its field stays on, with a HLTA before RATS or an
+    /// ISO14443-4 `S(DESELECT)` answered with [`transmit`](NfcT::transmit): the card answers
+    /// only WUPA until a field reset. Only after a select.
+    Halt,
+}
+
+/// The ISO14443-3 state the card waits in during [`NfcT::activate`].
+#[derive(PartialEq)]
+enum State {
+    PowerOff,
+    Idle,
+    Halt,
+}
+
 /// NFC tag emulator driver.
 pub struct NfcT<'d> {
     _p: Peri<'d, NFCT>,
@@ -222,19 +243,32 @@ impl<'d> NfcT<'d> {
         res
     }
 
-    /// Wait for field on and select.
+    /// Wait for a reader to select us.
     ///
-    /// This waits for the field to become on, and then for a reader to select us. The ISO14443-3
-    /// sense, anticollision and select procedure is handled entirely in hardware.
+    /// Without a field, or after a field loss, this waits for the field to come on first. With
+    /// the field on, the card goes back to the anticollision in the state given by `from`, see
+    /// [`ActivateFrom`]. The ISO14443-3 sense, anticollision and select procedure is handled
+    /// entirely in hardware.
     ///
     /// When this returns, we have successfully been selected as a card. You must then
     /// loop calling [`receive`](Self::receive) and responding with [`transmit`](Self::transmit).
-    pub async fn activate(&mut self) {
+    pub async fn activate(&mut self, from: ActivateFrom) {
         let r = pac::NFCT;
+        let mut state = match from {
+            ActivateFrom::Idle => State::Idle,
+            ActivateFrom::Halt => State::Halt,
+        };
         loop {
-            r.events_fieldlost().write_value(0);
-            r.events_fielddetected().write_value(0);
-            r.tasks_sense().write_value(1);
+            // Without a field, or after a field loss, sense for the field and activate in IDLE.
+            // A new NFCT reports no field until TASKS_SENSE.
+            if r.events_fieldlost().read() != 0 || !r.fieldpresent().read().fieldpresent() {
+                state = State::PowerOff;
+            }
+            if state == State::PowerOff {
+                r.events_fieldlost().write_value(0);
+                r.events_fielddetected().write_value(0);
+                r.tasks_sense().write_value(1);
+            }
 
             // enable autocoll
             #[cfg(not(feature = "nrf52832"))]
@@ -248,27 +282,39 @@ impl<'d> NfcT<'d> {
                 w.set_framedelaymode(vals::Framedelaymode::WindowGrid);
             });
 
-            info!("waiting for field");
-            poll_fn(|cx| {
-                WAKER.register(cx.waker());
-
-                if r.events_fielddetected().read() != 0 {
-                    r.events_fielddetected().write_value(0);
-                    return Poll::Ready(());
+            if state != State::PowerOff {
+                // The NFCT is still activated after the select, so it goes back to the
+                // anticollision directly: SENSE would wait for a FIELDDETECTED that does not
+                // come while the field stays on.
+                r.events_selected().write_value(0);
+                if state == State::Halt {
+                    r.tasks_gosleep().write_value(1);
+                } else {
+                    r.tasks_goidle().write_value(1);
                 }
+            } else {
+                info!("waiting for field");
+                poll_fn(|cx| {
+                    WAKER.register(cx.waker());
 
-                r.inten().write(|w| {
-                    w.set_fielddetected(true);
-                });
-                Poll::Pending
-            })
-            .await;
+                    if r.events_fielddetected().read() != 0 {
+                        r.events_fielddetected().write_value(0);
+                        return Poll::Ready(());
+                    }
 
-            #[cfg(feature = "time")]
-            embassy_time::Timer::after_millis(1).await; // workaround errata 190
+                    r.inten().write(|w| {
+                        w.set_fielddetected(true);
+                    });
+                    Poll::Pending
+                })
+                .await;
 
-            r.events_selected().write_value(0);
-            r.tasks_activate().write_value(1);
+                #[cfg(feature = "time")]
+                embassy_time::Timer::after_millis(1).await; // workaround errata 190
+
+                r.events_selected().write_value(0);
+                r.tasks_activate().write_value(1);
+            }
 
             trace!("Waiting to be selected");
             poll_fn(|cx| {
