@@ -56,7 +56,8 @@ impl<T> Debug for OnceLock<T> {
     }
 }
 
-unsafe impl<T> Sync for OnceLock<T> where T: Sync {}
+// `init()` moves a `T` into the lock from any thread, so `T` must be `Send`.
+unsafe impl<T> Sync for OnceLock<T> where T: Sync + Send {}
 
 impl<T> OnceLock<T> {
     /// Create a new uninitialized `OnceLock`.

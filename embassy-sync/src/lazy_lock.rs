@@ -50,10 +50,11 @@ union Data<T, F> {
     f: ManuallyDrop<F>,
 }
 
+// `get()` runs `F` and creates `T` on the calling thread, so they must be `Send`.
 unsafe impl<T, F> Sync for LazyLock<T, F>
 where
-    T: Sync,
-    F: Sync,
+    T: Sync + Send,
+    F: Send,
 {
 }
 
