@@ -1,7 +1,7 @@
 #![no_std]
 #![no_main]
 
-use cyw43::{Cyw43439, aligned_bytes};
+use cyw43::{Cyw43439, aligned_bytes, nvram_bytes};
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
@@ -76,7 +76,7 @@ async fn main(spawner: Spawner) {
 
     let fw = aligned_bytes!("../../../../cyw43-firmware/43439A0.bin");
     let clm = aligned_bytes!("../../../../cyw43-firmware/43439A0_clm.bin");
-    let nvram = aligned_bytes!("../../../../cyw43-firmware/nvram_sterling_lwb+.bin");
+    let nvram = nvram_bytes!("../../../../cyw43-firmware/nvram_sterling_lwb+.txt");
 
     let sdmmc = Sdmmc::new_4bit(
         p.SDMMC1,

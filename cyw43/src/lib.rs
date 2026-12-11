@@ -42,6 +42,7 @@ pub use crate::runner::Runner;
 pub use crate::sdio::SdioBus;
 pub use crate::spi::{SpiBus, SpiBusCyw43};
 pub use crate::structs::BssInfo;
+pub use crate::util::{nvram_output_len, nvram_render};
 
 const MTU: usize = 1514;
 
@@ -776,7 +777,21 @@ where
 macro_rules! aligned_bytes {
     ($path:expr) => {{
         {
-            static BYTES: &::cyw43::Aligned<cyw43::A4, [u8]> = &::cyw43::Aligned(*include_bytes!($path));
+            static BYTES: &$crate::Aligned<cyw43::A4, [u8]> = &$crate::Aligned(*include_bytes!($path));
+
+            BYTES
+        }
+    }};
+}
+
+/// Include an nvram script
+#[macro_export]
+macro_rules! nvram_bytes {
+    ($path:literal) => {{
+        {
+            const INPUT: &[u8] = include_bytes!($path);
+            const OUTPUT: [u8; $crate::nvram_output_len(INPUT)] = $crate::nvram_render(INPUT);
+            static BYTES: &$crate::Aligned<cyw43::A4, [u8]> = &$crate::Aligned(OUTPUT);
 
             BYTES
         }
