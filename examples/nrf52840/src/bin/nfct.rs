@@ -163,10 +163,30 @@ mod iso14443_3 {
     use defmt::info;
     use embassy_nrf::nfct::{Error, NfcT};
 
+    #[derive(PartialEq, Eq)]
+    pub enum ErrorKind {
+        Rx,
+        Other,
+    }
+
+    pub trait CardError {
+        fn kind(&self) -> ErrorKind;
+    }
+
+    impl CardError for Error {
+        fn kind(&self) -> ErrorKind {
+            match self {
+                Error::RxError => ErrorKind::Rx,
+                _ => ErrorKind::Other,
+            }
+        }
+    }
+
     pub trait Card {
-        type Error;
+        type Error: CardError;
         async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error>;
         async fn transmit(&mut self, buf: &[u8]) -> Result<(), Self::Error>;
+        fn halt(&mut self);
     }
 
     impl<'a, T: Card> Card for &'a mut T {
@@ -179,6 +199,10 @@ mod iso14443_3 {
         fn transmit(&mut self, buf: &[u8]) -> impl Future<Output = Result<(), Self::Error>> {
             T::transmit(self, buf)
         }
+
+        fn halt(&mut self) {
+            T::halt(self)
+        }
     }
 
     impl<'a> Card for NfcT<'a> {
@@ -190,6 +214,10 @@ mod iso14443_3 {
 
         fn transmit(&mut self, buf: &[u8]) -> impl Future<Output = Result<(), Self::Error>> {
             self.transmit(buf)
+        }
+
+        fn halt(&mut self) {
+            self.halt()
         }
     }
 
@@ -208,6 +236,11 @@ mod iso14443_3 {
             info!("-> {:02x}", buf);
             T::transmit(&mut self.0, buf)
         }
+
+        fn halt(&mut self) {
+            info!("halt");
+            T::halt(&mut self.0)
+        }
     }
 }
 
@@ -215,6 +248,7 @@ mod iso14443_4 {
     use defmt::info;
 
     use crate::iso14443_3;
+    use crate::iso14443_3::CardError;
 
     #[derive(defmt::Format)]
     pub enum Error<T> {
@@ -235,6 +269,9 @@ mod iso14443_4 {
         /// Block count spin bit: 0 or 1
         block_num: u8,
 
+        /// true once RATS was received: a HLTA is then ignored.
+        rats: bool,
+
         /// true if deselected. This is permanent, you must create another IsoDep
         /// instance if we get selected again.
         deselected: bool,
@@ -249,6 +286,7 @@ mod iso14443_4 {
             Self {
                 nfc,
                 block_num: 1,
+                rats: false,
                 deselected: false,
                 resp: [0u8; 256],
                 resp_len: 0,
@@ -267,7 +305,14 @@ mod iso14443_4 {
             let mut temp = [0u8; 256];
 
             loop {
-                let n = self.nfc.receive(&mut temp).await.map_err(Error::Lower)?;
+                let n = match self.nfc.receive(&mut temp).await {
+                    Ok(n) => n,
+                    Err(e) if self.rats && e.kind() == iso14443_3::ErrorKind::Rx => {
+                        info!("rx error after RATS, ignoring");
+                        continue;
+                    }
+                    Err(e) => return Err(Error::Lower(e)),
+                };
                 assert!(n != 0);
                 match temp[0] {
                     0x02 | 0x03 => {
@@ -287,8 +332,17 @@ mod iso14443_4 {
                             self.nfc.transmit(resp).await.map_err(Error::Lower)?;
                         }
                     }
+                    0x50 if n == 2 && temp[1] == 0x00 => {
+                        if !self.rats {
+                            info!("Got HLTA before RATS");
+                            self.nfc.halt();
+                            return Err(Error::Deselected);
+                        }
+                        info!("Got HLTA after RATS, ignoring");
+                    }
                     0xe0 => {
                         info!("Got RATS, tx'ing ATS");
+                        self.rats = true;
                         let resp = &[0x06, 0x77, 0x77, 0x81, 0x02, 0x80];
                         self.nfc.transmit(resp).await.map_err(Error::Lower)?;
                     }
@@ -297,6 +351,7 @@ mod iso14443_4 {
                         self.deselected = true;
                         let resp = &[0xC2];
                         self.nfc.transmit(resp).await.map_err(Error::Lower)?;
+                        self.nfc.halt();
                         return Err(Error::Deselected);
                     }
                     _ => {
