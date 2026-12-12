@@ -39,6 +39,8 @@ pub enum Error {
     ChannelInUse,
     /// CRC check failed
     CrcFailed(u16),
+    /// Received PHY header (length) is invalid
+    InvalidLength(u8),
 }
 
 impl core::fmt::Display for Error {
@@ -51,6 +53,7 @@ impl core::fmt::Display for Error {
             }
             Self::ChannelInUse => f.write_str("channel in use"),
             Self::CrcFailed(v0) => write!(f, "CRC check failed: {v0:#06x}"),
+            Self::InvalidLength(v0) => write!(f, "invalid received length: {v0}"),
         }
     }
 }
