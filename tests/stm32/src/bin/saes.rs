@@ -599,7 +599,10 @@ async fn main(_spawner: Spawner) {
 
     // The SAES draws random numbers from the RNG whenever it is reset.
     let _rng = Rng::new(p.RNG, Irqs);
+    #[cfg(not(feature = "stm32h5f5j-dk"))]
     let saes = Saes::new_blocking(p.SAES, Irqs);
+    #[cfg(feature = "stm32h5f5j-dk")]
+    let saes = Saes::new_blocking(p.SAES, Irqs, &_rng);
     critical_section::with(|cs| DRIVER.borrow_ref_mut(cs).replace(saes));
     suites!(
         aes128_ecb = embassy_crypto_test::aes_ecb::<Ecb<16>>(&vectors::AES_ECB_128),

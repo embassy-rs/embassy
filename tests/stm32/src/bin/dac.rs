@@ -35,7 +35,8 @@ async fn main(_spawner: Spawner) {
         feature = "stm32f429zi",
         feature = "stm32f446re",
         feature = "stm32g071rb",
-        feature = "stm32g491re"
+        feature = "stm32g491re",
+        feature = "stm32h5f5j-dk"
     ))]
     let normalization_factor: i32 = 16;
 

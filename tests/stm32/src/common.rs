@@ -73,6 +73,8 @@ teleprobe_meta::target!(b"nucleo-stm32wba65ri");
 teleprobe_meta::target!(b"nucleo-stm32f091rc");
 #[cfg(feature = "stm32h503rb")]
 teleprobe_meta::target!(b"nucleo-stm32h503rb");
+#[cfg(feature = "stm32h5f5j-dk")]
+teleprobe_meta::target!(b"stm32h5f5j-dk");
 #[cfg(feature = "stm32h7s3l8")]
 teleprobe_meta::target!(b"nucleo-stm32h7s3l8");
 #[cfg(feature = "stm32u083rc")]
@@ -465,6 +467,34 @@ define_peris!(
     },
     @irq ADC_IRQ = {
         ADC1 => embassy_stm32::adc::InterruptHandler<embassy_stm32::peripherals::ADC1>;
+    },
+);
+// The ARDUINO connector: UART on D0/D1, SPI on D11/D12/D13, ADC on A0.
+#[cfg(feature = "stm32h5f5j-dk")]
+define_peris!(
+    UART = UART7, UART_TX = PE8, UART_RX = PE7, UART_TX_DMA = GPDMA1_CH0, UART_RX_DMA = GPDMA1_CH1,
+    SPI = SPI1, SPI_SCK = PG11, SPI_MOSI = PB5, SPI_MISO = PG9, SPI_TX_DMA = GPDMA1_CH0, SPI_RX_DMA = GPDMA1_CH1,
+    // ADC3 (PE12 is Arduino A1) has its own internal channels and the 8-bit GPDMA request 142.
+    ADC = ADC3, ADC_PIN = PE12, ADC_DMA = GPDMA1_CH0,
+    DAC = DAC1, DAC_PIN = PA4, DAC_ADC = ADC1,
+    USB = USB_OTG_HS,
+    @irq UART = {
+        RNG => embassy_stm32::rng::InterruptHandler<embassy_stm32::peripherals::RNG>;
+        UART7 => embassy_stm32::usart::InterruptHandler<embassy_stm32::peripherals::UART7>,
+            embassy_stm32::usart::BufferedInterruptHandler<embassy_stm32::peripherals::UART7>;
+        GPDMA1_CHANNEL0 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::GPDMA1_CH0>;
+        GPDMA1_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::GPDMA1_CH1>;
+        GPDMA1_CHANNEL5 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::GPDMA1_CH5>;
+        GPDMA1_CHANNEL4 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::GPDMA1_CH4>;
+    },
+    @irq ADC = {
+        GPDMA1_CHANNEL0 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::GPDMA1_CH0>;
+    },
+    @irq ADC_IRQ = {
+        ADC3 => embassy_stm32::adc::InterruptHandler<embassy_stm32::peripherals::ADC3>;
+    },
+    @irq USB = {
+        OTG_HS => embassy_stm32::usb::InterruptHandler<embassy_stm32::peripherals::USB_OTG_HS>;
     },
 );
 #[cfg(feature = "stm32c031c6")]
@@ -1020,6 +1050,32 @@ pub fn config() -> Config {
         config.rcc.apb3_pre = APBPrescaler::Div1;
         config.rcc.sys = Sysclk::Pll1P;
         config.rcc.voltage_scale = VoltageScale::Scale0;
+    }
+
+    #[cfg(feature = "stm32h5f5j-dk")]
+    {
+        config.rcc.hsi = None;
+        config.rcc.hsi48 = Some(Default::default()); // needed for RNG
+        config.rcc.hse = Some(Hse {
+            freq: Hertz(48_000_000),
+            mode: HseMode::Oscillator,
+        });
+        config.rcc.pll1 = Some(Pll {
+            source: PllSource::Hse,
+            prediv: PllPreDiv::Div12,
+            mul: PllMul::Mul125,
+            fracn: None,
+            divp: Some(PllDiv::Div2),
+            divq: Some(PllDiv::Div2),
+            divr: None,
+        });
+        config.rcc.ahb_pre = AHBPrescaler::Div1;
+        config.rcc.apb1_pre = APBPrescaler::Div1;
+        config.rcc.apb2_pre = APBPrescaler::Div1;
+        config.rcc.apb3_pre = APBPrescaler::Div1;
+        config.rcc.sys = Sysclk::Pll1P;
+        config.rcc.voltage_scale = VoltageScale::Scale0;
+        config.rcc.mux.otghssel = mux::Otghssel::HseDiv2; // 24 MHz OTG_HS PHY reference
     }
 
     #[cfg(feature = "stm32g491re")]

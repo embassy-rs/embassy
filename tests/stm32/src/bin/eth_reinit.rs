@@ -24,6 +24,7 @@ teleprobe_meta::timeout!(120);
 
 #[cfg(not(any(
     feature = "stm32h563zi",
+    feature = "stm32h5f5j-dk",
     feature = "stm32f767zi",
     feature = "stm32f207zg",
     feature = "stm32h723zg"
@@ -34,6 +35,7 @@ bind_interrupts!(struct Irqs {
 });
 #[cfg(any(
     feature = "stm32h563zi",
+    feature = "stm32h5f5j-dk",
     feature = "stm32f767zi",
     feature = "stm32f207zg",
     feature = "stm32h723zg"
@@ -76,6 +78,8 @@ async fn main(_spawner: Spawner) {
     let n = 6;
     #[cfg(feature = "stm32h723zg")]
     let n = 7;
+    #[cfg(feature = "stm32h5f5j-dk")]
+    let n = 8;
 
     let mac_addr = [0x00, n, 0xDE, 0xAD, 0xBE, 0xEF];
 
@@ -133,6 +137,7 @@ async fn run_round<const TX: usize, const RX: usize>(
 ) {
     info!("Round {}: initializing Ethernet", round);
 
+    #[cfg(not(feature = "stm32h5f5j-dk"))]
     let mut device = unwrap!(Ethernet::new(
         packets,
         p.ETH.reborrow(),
@@ -150,6 +155,23 @@ async fn run_round<const TX: usize, const RX: usize>(
         p.ETH_SMA.reborrow(),
         p.PA2.reborrow(),
         p.PC1.reborrow(),
+        Irqs,
+    ));
+    #[cfg(feature = "stm32h5f5j-dk")]
+    let mut device = unwrap!(Ethernet::new(
+        packets,
+        p.ETH.reborrow(),
+        p.PA1.reborrow(),
+        p.PD1.reborrow(),
+        p.PC4.reborrow(),
+        p.PE5.reborrow(),
+        p.PB12.reborrow(),
+        p.PG12.reborrow(),
+        p.PB11.reborrow(),
+        mac_addr,
+        p.ETH_SMA.reborrow(),
+        p.PJ6.reborrow(),
+        p.PJ7.reborrow(),
         Irqs,
     ));
 

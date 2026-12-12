@@ -193,6 +193,7 @@ async fn main(_spawner: Spawner) {
             feature = "stm32f207zg",
             feature = "stm32wl55jc",
             feature = "stm32h503rb",
+            feature = "stm32h5f5j-dk",
             feature = "stm32wb55rg",
         ))]
         {
