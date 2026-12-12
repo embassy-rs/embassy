@@ -190,7 +190,7 @@ pub(super) fn banks_swapped() -> bool {
 /// the option bytes failed (`OPTWERR`).
 ///
 /// PLEASE READ THE REFERENCE MANUAL - there are nuances to this feature.
-#[cfg(all(flash_dual_bank, flash_v4_u5))]
+#[cfg(all(flash_dual_bank, any(flash_v4_u3, flash_v4_u5)))]
 pub fn perform_bank_swap() -> Result<core::convert::Infallible, Error> {
     const OPTKEY1: u32 = 0x0819_2A3B;
     const OPTKEY2: u32 = 0x4C5D_6E7F;
@@ -200,26 +200,26 @@ pub fn perform_bank_swap() -> Result<core::convert::Infallible, Error> {
 
     // Writing a key to an unlocked register locks it until reset.
     unsafe { unlock() };
-    if pac::FLASH.nscr().read().optlock() {
+    if regs::cr().read().optlock() {
         pac::FLASH.optkeyr().write_value(OPTKEY1);
         pac::FLASH.optkeyr().write_value(OPTKEY2);
     }
 
     let swapped = banks_swapped();
     pac::FLASH.optr().modify(|w| w.set_swap_bank(!swapped));
-    pac::FLASH.nscr().modify(|w| w.set_optstrt(true));
+    regs::cr().modify(|w| w.set_optstrt(true));
     wait_idle();
 
-    let sr = pac::FLASH.nssr().read();
+    let sr = regs::sr().read();
     if sr.optwerr() {
-        pac::FLASH.nssr().write_value(sr);
-        pac::FLASH.nscr().modify(|w| w.set_optlock(true));
+        regs::sr().write_value(sr);
+        regs::cr().modify(|w| w.set_optlock(true));
         unsafe { lock() };
         return Err(Error::Hardware);
     }
 
     // OBL_LAUNCH is ignored unless both LOCK and OPTLOCK are clear.
-    pac::FLASH.nscr().modify(|w| w.set_obl_launch(true));
+    regs::cr().modify(|w| w.set_obl_launch(true));
     loop {
         cortex_m::asm::nop();
     }
