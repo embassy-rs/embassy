@@ -313,7 +313,8 @@ impl<'d> Radio<'d> {
     ///
     /// This methods returns the `Ok` variant if the CRC included the packet was successfully
     /// validated by the hardware; otherwise it returns the `Err` variant. In either case, `packet`
-    /// will be updated with the received packet's data
+    /// will be updated with the received packet's data. If the received PHR (length) is invalid,
+    /// `Err(Error::InvalidLength)` is returned and `packet` must not be used.
     pub async fn receive(&mut self, packet: &mut Packet) -> Result<(), Error> {
         let s = self.state;
         let r = self.r;
@@ -342,6 +343,13 @@ impl<'d> Radio<'d> {
 
         dma_end_fence();
         DropGuard::dismiss(dropper);
+
+        // The PHR is checked before the CRC: with a PHR shorter than the FCS the hardware CRC
+        // compare is meaningless and can report `CrcOk`, and `Packet::len` would underflow.
+        let phr = packet.buffer[Packet::PHY_HDR];
+        if !(Packet::CRC..=Packet::MAX_PSDU_LEN).contains(&phr) {
+            return Err(Error::InvalidLength(phr));
+        }
 
         let crc = r.rxcrc().read().rxcrc() as u16;
         if r.crcstatus().read().crcstatus() == vals::Crcstatus::CrcOk {
