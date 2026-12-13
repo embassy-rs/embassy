@@ -101,11 +101,12 @@ const CONTROL_RO: u8 = 0b01;
 // Read and write
 const CONTROL_RW: u8 = 0b11;
 
+// Volume settings are 8q8 values in units of dB.
+const VOLUME_STEPS_PER_DB: i16 = 256;
 
-/// bInterval, 4.8.2.1, of the optional interrupt endpoint, in milliseconds.
-const INTERRUPT_INTERVAL_MS: u8 = 4;
-/// An interrupt data message: bInfo, bAttribute, wValue, wIndex. (6.1, 3rd paragraph)
-const INTERRUPT_MESSAGE_LEN: usize = 6;
+/// The CUR setting for silence (-∞ dB), which every volume control accepts
+/// regardless of its advertised range.
+const VOLUME_SILENCE_8Q8_DB: i16 = i16::MIN;
 
 const MAX_SAMPLE_RATE_COUNT: usize = 10;
 
@@ -170,7 +171,43 @@ pub const fn max_packet_size(
     (max_rate_hz.div_ceil(packet_rate_hz(speed)) as usize + 1) * sample_width as usize * channels
 }
 
+/// The volume range a Feature Unit advertises, in whole dB.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct VolumeRange {
+    /// Lowest volume.
+    pub min_db: i8,
+    /// Highest volume.
+    pub max_db: i8,
+    /// Step between settings.
+    pub res_db: i8,
+}
 
+impl VolumeRange {
+    /// -100 dB to 0 dB in steps of 1 dB.
+    pub const DEFAULT: Self = Self {
+        min_db: -100,
+        max_db: 0,
+        res_db: 1,
+    };
+}
+
+impl Default for VolumeRange {
+    fn default() -> Self {
+        Self::DEFAULT
+    }
+}
+
+impl VolumeRange {
+    fn contains_8q8(&self, volume: i16) -> bool {
+        (self.min_db as i16 * VOLUME_STEPS_PER_DB..=self.max_db as i16 * VOLUME_STEPS_PER_DB).contains(&volume)
+    }
+
+    /// The setting nearest to 0 dB, used until the host or the device sets one.
+    fn initial_8q8(&self) -> i16 {
+        0i16.clamp(self.min_db as i16, self.max_db as i16) * VOLUME_STEPS_PER_DB
+    }
+}
 
 /// Returns the control selector, the high byte of `wValue`, as defined in `uac2_codes`.
 fn selector(req: &Request) -> u16 {
@@ -194,8 +231,6 @@ pub struct Config<'d, const N: usize> {
     /// Controls the USB host can change on each line in channel, as
     /// [`Self::line_out_feature_unit`].
     pub line_in_feature_unit: Vec<FeatureUnitControls, N, u8>,
-    /// Add an AudioControl interrupt endpoint
-    pub interrupt_endpoint: bool,
 }
 
 impl<'d, const N: usize> Config<'d, N> {
@@ -210,7 +245,6 @@ impl<'d, const N: usize> Config<'d, N> {
             sample_width,
             line_in_channels,
             line_in_feature_unit: Vec::new(),
-            interrupt_endpoint: false,
         }
     }
 }
@@ -234,12 +268,9 @@ pub struct Microphone<'d, D: Driver<'d>, const N: usize> {
     /// Line in stream: the isochronous IN endpoint that streams audio to the host. Write one
     /// packet per transfer: the frames captured since the previous one.
     pub line_in: D::EndpointIn,
-    /// The AudioControl interrupt endpoint, if [`Config::interrupt_endpoint`] is set.
-    pub interrupt: Option<Interrupt<'d, D, N>>,
     /// Control monitor.
     pub control_monitor: ControlMonitor<'d, N>,
 }
-// TODO: Implement check that interrupt_endpoint must be false if there are no featur_units
 impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
     /// Creates a new [`IoBox`] function.
     ///
@@ -256,7 +287,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             sample_width,
             line_in_channels,
             line_in_feature_unit,
-            interrupt_endpoint,
         } = config;
 
         assert!(
@@ -285,11 +315,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
                 .all(|controls| FeatureUnitControls::all().contains(*controls)),
             "unsupported Feature Unit controls"
         );
-        assert!(
-            !(line_in_feature_unit.is_empty() && interrupt_endpoint),
-            "interrupt_endpoint requires at least 1 feature unit"
-        );
-        
         
         let line_in_max_packet_size =
             max_packet_size(speed, max_rate_hz, sample_width, line_in_channels.count()) as u16;
@@ -371,8 +396,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
         for entity in entities {
             alt.descriptor(descriptor_type::CS_INTERFACE, entity);
         }
-        let interrupt_ep = interrupt_endpoint
-            .then(|| alt.endpoint_interrupt_in(None, INTERRUPT_MESSAGE_LEN as u16, INTERRUPT_INTERVAL_MS));
         let mut in_iface = func.interface();
         in_iface.alt_setting(
             interface::AUDIO,
@@ -422,11 +445,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
 
         Self {
             line_in: in_ep,
-            interrupt: interrupt_ep.map(|ep| Interrupt {
-                ep,
-                shared: &state.shared,
-                interface: control_interface.into(),
-            }),
             control_monitor: ControlMonitor { shared: &state.shared },
         }
     }
@@ -533,60 +551,6 @@ fn iso_data_endpoint() -> [u8; 6] {
     [endpoint_descriptor::EP_GENERAL, 0x00, 0x00, 0x02, 0x08, 0x00]
 }
 
-/// The AudioControl interrupt endpoint: tells the host which controls the device changed
-/// itself, so it reads them again. Keep [`Self::run`] running.
-pub struct Interrupt<'d, D: Driver<'d>, const N: usize> {
-    ep: D::EndpointIn,
-    shared: &'d SharedControl<'d, N>,
-    interface: u8,
-}
-
-impl<'d, D: Driver<'d>, const N: usize> Interrupt<'d, D, N> {
-    /// Sends a notification for each control changed through
-    /// [`ControlMonitor::set_line_out_volume`] or [`ControlMonitor::set_line_in_volume`].
-    pub async fn run(&mut self) -> ! {
-        loop {
-            self.ep.wait_enabled().await;
-            loop {
-                let p = self.shared.pending.lock(|x| x.replace(Pending::default()));
-                if p.is_empty() {
-                    self.shared.pending_signal.wait().await;
-                    continue;
-                }
-                if self.notify(OUT_FEATURE_UNIT_ID, &p.line_out).await.is_err()
-                    || self.notify(IN_FEATURE_UNIT_ID, &p.line_in).await.is_err()
-                {
-                    break;
-                }
-            }
-        }
-    }
-
-    async fn notify(&mut self, entity: u8, changed: &[u8; N]) -> Result<(), EndpointError> {
-        for (channel, &c) in changed.iter().enumerate() {
-            for (bit, control) in [
-                (PENDING_MUTE, control_selector::feature_unit::MUTE_CONTROL),
-                (PENDING_VOLUME, control_selector::feature_unit::VOLUME_CONTROL),
-            ] {
-                if c & bit == 0 {
-                    continue;
-                }
-                // bInfo: class-specific, interface; bAttribute: CUR; wValue: CS, CN; wIndex: entity, interface
-                let msg = [
-                    0x00,
-                    request_code::CUR,
-                    channel as u8,
-                    (control >> 8) as u8,
-                    self.interface,
-                    entity,
-                ];
-                self.ep.write_transfer(&msg, false).await?;
-            }
-        }
-        Ok(())
-    }
-}
-
 /// Audio settings for a feature unit: mute and volume per channel, the master first.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -604,41 +568,10 @@ impl<const N: usize> Default for AudioSettings<N> {
     }
 }
 
-const PENDING_MUTE: u8 = 0b01;
-const PENDING_VOLUME: u8 = 0b10;
-
-/// Controls with changes for the host to read, per Feature Unit and channel (the master
-/// first): [`PENDING_MUTE`], [`PENDING_VOLUME`].
-#[derive(Clone, Copy)]
-struct Pending<const N: usize> {
-    line_out: [u8; N],
-    line_in: [u8; N],
-}
-
-impl<const N: usize> Default for Pending<N> {
-    fn default() -> Self {
-        Pending {
-            line_out: [0; N],
-            line_in: [0; N],
-        }
-    }
-}
-
-impl<const N: usize> Pending<N> {
-    fn is_empty(&self) -> bool {
-        self.line_out.iter().chain(&self.line_in).all(|&c| c == 0)
-    }
-}
-
 struct SharedControl<'d, const N: usize> {
-    line_out_settings: CriticalSectionMutex<RefCell<AudioSettings<N>>>,
     line_in_settings: CriticalSectionMutex<RefCell<AudioSettings<N>>>,
-    line_out_controls: Vec<FeatureUnitControls, N, u8>,
     line_in_controls: Vec<FeatureUnitControls, N, u8>,
-    line_out_volume_range: VolumeRange,
     line_in_volume_range: VolumeRange,
-    pending: CriticalSectionMutex<Cell<Pending<N>>>,
-    pending_signal: Signal<CriticalSectionRawMutex, ()>,
     sample_rates_hz: &'d [u32],
     sample_rate_hz: AtomicU32,
     clock_valid: AtomicBool,
@@ -648,14 +581,9 @@ struct SharedControl<'d, const N: usize> {
 impl<'d, const N: usize> Default for SharedControl<'d, N> {
     fn default() -> Self {
         SharedControl {
-            line_out_settings: CriticalSectionMutex::new(RefCell::new(AudioSettings::default())),
             line_in_settings: CriticalSectionMutex::new(RefCell::new(AudioSettings::default())),
-            line_out_controls: Vec::new(),
             line_in_controls: Vec::new(),
-            line_out_volume_range: VolumeRange::DEFAULT,
             line_in_volume_range: VolumeRange::DEFAULT,
-            pending: CriticalSectionMutex::new(Cell::new(Pending::default())),
-            pending_signal: Signal::new(),
             sample_rates_hz: &[],
             sample_rate_hz: AtomicU32::new(0),
             clock_valid: AtomicBool::new(true),
@@ -667,7 +595,6 @@ impl<'d, const N: usize> Default for SharedControl<'d, N> {
 struct FeatureUnitRef<'a, const N: usize> {
     settings: &'a CriticalSectionMutex<RefCell<AudioSettings<N>>>,
     controls: &'a [FeatureUnitControls],
-    range: VolumeRange,
 }
 
 impl<const N: usize> FeatureUnitRef<'_, N> {
@@ -716,14 +643,8 @@ impl<'d, const N: usize> ControlMonitor<'d, N> {
         ))
     }
 
-    /// A line out channel's volume with the master applied. `None` without a Feature Unit, for
+    /// A line in channel's volume with the master applied. `None` without a Feature Unit, for
     /// a channel past the last, or if neither the channel nor the master has controls.
-    pub fn line_out_volume(&self, channel: usize) -> Option<Volume> {
-        let s = self.shared;
-        Self::volume(&s.line_out_settings, &s.line_out_controls, channel)
-    }
-
-    /// A line in channel's volume with the master applied, as [`Self::line_out_volume`].
     pub fn line_in_volume(&self, channel: usize) -> Option<Volume> {
         let s = self.shared;
         Self::volume(&s.line_in_settings, &s.line_in_controls, channel)
@@ -739,89 +660,6 @@ impl<'d, const N: usize> ControlMonitor<'d, N> {
     /// invalid while it doesn't run at the selected rate, for example during a rate change.
     pub fn set_clock_valid(&self, valid: bool) {
         self.shared.clock_valid.store(valid, Ordering::Relaxed);
-    }
-
-    /// Set a line out channel's own volume (not the master's) from the device side, for
-    /// example from a front panel. The host is told through the interrupt endpoint, if there is
-    /// one; [`Self::changed`] doesn't fire. Without a mute control, [`Volume::Muted`] sets the
-    /// volume to silence. Out-of-range volumes are clamped to the advertised range.
-    pub fn set_line_out_volume(&self, channel: usize, volume: Volume) {
-        let s = self.shared;
-        let changed = Self::set_volume(
-            &s.line_out_settings,
-            &s.line_out_controls,
-            s.line_out_volume_range,
-            channel,
-            volume,
-        );
-        self.add_pending(true, channel + 1, changed);
-    }
-
-    /// Set a line in channel's own volume from the device side, as [`Self::set_line_out_volume`].
-    pub fn set_line_in_volume(&self, channel: usize, volume: Volume) {
-        let s = self.shared;
-        let changed = Self::set_volume(
-            &s.line_in_settings,
-            &s.line_in_controls,
-            s.line_in_volume_range,
-            channel,
-            volume,
-        );
-        self.add_pending(false, channel + 1, changed);
-    }
-
-    /// Returns the controls that changed: [`PENDING_MUTE`], [`PENDING_VOLUME`].
-    fn set_volume(
-        settings: &CriticalSectionMutex<RefCell<AudioSettings<N>>>,
-        controls: &[FeatureUnitControls],
-        range: VolumeRange,
-        channel: usize,
-        volume: Volume,
-    ) -> u8 {
-        let index = channel + 1;
-        let Some(&c) = controls.get(index) else {
-            return 0;
-        };
-        // (mute, volume to set) worked out before the lock, which holds interrupts off
-        let (muted, v) = match volume {
-            Volume::Muted if c.contains(FeatureUnitControls::MUTE) => (true, None),
-            Volume::Muted => (false, Some(VOLUME_SILENCE_8Q8_DB)),
-            Volume::DeciBel(db) => {
-                let db = db.clamp(range.min_db as f32, range.max_db as f32);
-                // round half away from zero (no `f32::round` in core)
-                let steps = db * VOLUME_STEPS_PER_DB as f32;
-                (false, Some((steps + if steps < 0.0 { -0.5 } else { 0.5 }) as i16))
-            }
-        };
-        settings.lock(|x| {
-            let mut s = x.borrow_mut();
-            let mut changed = 0;
-            if c.contains(FeatureUnitControls::MUTE) && s.muted[index] != muted {
-                s.muted[index] = muted;
-                changed |= PENDING_MUTE;
-            }
-            match v {
-                Some(v) if c.contains(FeatureUnitControls::VOLUME) && s.volume_8q8_db[index] != v => {
-                    s.volume_8q8_db[index] = v;
-                    changed |= PENDING_VOLUME;
-                }
-                _ => {}
-            }
-            changed
-        })
-    }
-
-    fn add_pending(&self, line_out: bool, index: usize, changed: u8) {
-        if changed == 0 {
-            return;
-        }
-        self.shared.pending.lock(|x| {
-            let mut p = x.get();
-            let unit = if line_out { &mut p.line_out } else { &mut p.line_in };
-            unit[index] |= changed;
-            x.set(p);
-        });
-        self.shared.pending_signal.signal(());
     }
 
     /// Wait for the sample rate, a volume or a mute state to change. Single consumer: await this
@@ -840,11 +678,6 @@ impl<'d, const N: usize> Control<'d, N> {
     fn feature_unit(&self, entity: u8) -> Option<FeatureUnitRef<'d, N>> {
         let s = self.shared;
         match entity {
-            OUT_FEATURE_UNIT_ID if !s.line_out_controls.is_empty() => Some(FeatureUnitRef {
-                settings: &s.line_out_settings,
-                controls: &s.line_out_controls,
-                range: s.line_out_volume_range,
-            }),
             IN_FEATURE_UNIT_ID if !s.line_in_controls.is_empty() => Some(FeatureUnitRef {
                 settings: &s.line_in_settings,
                 controls: &s.line_in_controls,
@@ -1023,13 +856,6 @@ impl<'d, const N: usize> Handler for Control<'d, N> {
             s.sample_rate_hz.store(rate, Ordering::Relaxed);
         }
         s.changed.signal(());
-    }
-
-    fn control_out(&mut self, req: control::Request, data: &[u8]) -> Option<OutResponse> {
-        match (req.request_type, req.recipient) {
-            (RequestType::Class, Recipient::Interface) => self.set_request(req, data),
-            _ => None,
-        }
     }
 
     fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
