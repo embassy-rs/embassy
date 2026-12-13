@@ -55,7 +55,7 @@
 //! let volume = io.control_monitor.line_out_volume(0);
 //! ```
 
-use core::cell::{Cell, RefCell};
+use core::cell::RefCell;
 #[cfg(target_has_atomic = "32")]
 use core::sync::atomic::AtomicU32;
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -65,12 +65,10 @@ use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_usb_driver::EndpointInterval;
 use heapless::Vec;
-#[cfg(not(target_has_atomic = "32"))]
-use portable_atomic::AtomicU32;
 
 pub use super::super::function::FeatureUnitControls;
-use super::super::{Channel, SampleWidth, feedback_len};
-pub use super::super::{Feedback, Volume};
+use super::super::{Channel, SampleWidth};
+pub use super::super::Volume;
 use super::channel_config;
 use crate::class::uac::terminal_type::TerminalType;
 use crate::class::uac::uac2_codes::{
@@ -79,7 +77,7 @@ use crate::class::uac::uac2_codes::{
 };
 use crate::control::{self, InResponse, OutResponse, Recipient, Request, RequestType};
 use crate::descriptor::{SynchronizationType, UsageType};
-use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointType};
+use crate::driver::{Driver, Endpoint, EndpointType};
 use crate::types::InterfaceNumber;
 use crate::{Builder, EndpointOptions, Handler, UsbDeviceSpeed};
 
@@ -201,11 +199,6 @@ impl Default for VolumeRange {
 impl VolumeRange {
     fn contains_8q8(&self, volume: i16) -> bool {
         (self.min_db as i16 * VOLUME_STEPS_PER_DB..=self.max_db as i16 * VOLUME_STEPS_PER_DB).contains(&volume)
-    }
-
-    /// The setting nearest to 0 dB, used until the host or the device sets one.
-    fn initial_8q8(&self) -> i16 {
-        0i16.clamp(self.min_db as i16, self.max_db as i16) * VOLUME_STEPS_PER_DB
     }
 }
 
@@ -436,7 +429,7 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
         shared.line_in_controls = line_in_feature_unit;
         shared.sample_rates_hz = sample_rates_hz;
         shared.sample_rate_hz.store(sample_rates_hz[0], Ordering::Relaxed);
-
+        
         state.control = Some(Control {
             shared: &state.shared,
             control_interface_number: control_interface,
@@ -595,6 +588,7 @@ impl<'d, const N: usize> Default for SharedControl<'d, N> {
 struct FeatureUnitRef<'a, const N: usize> {
     settings: &'a CriticalSectionMutex<RefCell<AudioSettings<N>>>,
     controls: &'a [FeatureUnitControls],
+    range: VolumeRange,
 }
 
 impl<const N: usize> FeatureUnitRef<'_, N> {
@@ -861,6 +855,13 @@ impl<'d, const N: usize> Handler for Control<'d, N> {
     fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
         match (req.request_type, req.recipient) {
             (RequestType::Class, Recipient::Interface) => self.get_request(req, buf),
+            _ => None,
+        }
+    }
+
+    fn control_out(&mut self, req: control::Request, data: &[u8]) -> Option<OutResponse> {
+        match (req.request_type, req.recipient) {
+            (RequestType::Class, Recipient::Interface) => self.set_request(req, data),
             _ => None,
         }
     }
