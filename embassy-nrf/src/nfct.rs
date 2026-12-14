@@ -231,26 +231,11 @@ impl<'d> NfcT<'d> {
         res
     }
 
-    fn set_autocolres(enabled: bool) {
-        #[cfg(not(feature = "nrf52832"))]
-        pac::NFCT
-            .autocolresconfig()
-            .write(|w| w.0 = if enabled { 0b10 } else { 0b11 });
-        // nrf52832 has AUTOCOLRESCONFIG at an undocumented address, see nrfx:
-        // https://github.com/nordicsemi/nrfx/blob/5822caf07442042310103c391dd91cbcaaaa1beb/drivers/src/nrfx_nfct.c#L979-L999
-        #[cfg(feature = "nrf52832")]
-        unsafe {
-            let autocolresconfig = 0x4000559C as *mut u32;
-            let value = autocolresconfig.read_volatile();
-            autocolresconfig.write_volatile(if enabled { value & !1 } else { value | 1 });
-        }
-    }
-
     fn anticollision_config() {
         let r = pac::NFCT;
 
         // enable autocoll
-        Self::set_autocolres(true);
+        r.autocolresconfig().modify(|w| w.set_mode(vals::Mode::Enabled));
 
         // framedelaymax=4096 is needed to make it work with phones from
         // a certain company named after some fruit.
@@ -336,15 +321,10 @@ impl<'d> NfcT<'d> {
                 continue;
             }
 
-            #[cfg(not(feature = "nrf52832"))]
             let from_halt = r.sleepstate().read().sleepstate() == vals::Sleepstate::SleepA;
-            // nrf52832 has SLEEPSTATE at an undocumented address, see nrfx:
-            // https://github.com/nordicsemi/nrfx/blob/5822caf07442042310103c391dd91cbcaaaa1beb/drivers/src/nrfx_nfct.c#L839
-            #[cfg(feature = "nrf52832")]
-            let from_halt = unsafe { (0x40005420 as *const u32).read_volatile() } & 1 != 0;
 
             // disable autocoll
-            Self::set_autocolres(false);
+            r.autocolresconfig().modify(|w| w.set_mode(vals::Mode::Disabled));
 
             // once anticoll is done, set framedelaymax to the maximum possible.
             // this gives the firmware as much time as possible to reply.
