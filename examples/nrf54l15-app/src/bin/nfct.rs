@@ -163,27 +163,8 @@ mod iso14443_3 {
     use defmt::info;
     use embassy_nrf::nfct::{Error, NfcT};
 
-    #[derive(PartialEq, Eq)]
-    pub enum ErrorKind {
-        Rx,
-        Other,
-    }
-
-    pub trait CardError {
-        fn kind(&self) -> ErrorKind;
-    }
-
-    impl CardError for Error {
-        fn kind(&self) -> ErrorKind {
-            match self {
-                Error::RxError => ErrorKind::Rx,
-                _ => ErrorKind::Other,
-            }
-        }
-    }
-
     pub trait Card {
-        type Error: CardError;
+        type Error;
         async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error>;
         async fn transmit(&mut self, buf: &[u8]) -> Result<(), Self::Error>;
         fn halt(&mut self);
@@ -248,7 +229,6 @@ mod iso14443_4 {
     use defmt::info;
 
     use crate::iso14443_3;
-    use crate::iso14443_3::CardError;
 
     #[derive(defmt::Format)]
     pub enum Error<T> {
@@ -294,7 +274,7 @@ mod iso14443_4 {
         }
     }
 
-    impl<T: iso14443_3::Card> Card for IsoDep<T> {
+    impl<T: iso14443_3::Card<Error = embassy_nrf::nfct::Error>> Card for IsoDep<T> {
         type Error = Error<T::Error>;
 
         async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
@@ -307,7 +287,7 @@ mod iso14443_4 {
             loop {
                 let n = match self.nfc.receive(&mut temp).await {
                     Ok(n) => n,
-                    Err(e) if self.rats && e.kind() == iso14443_3::ErrorKind::Rx => {
+                    Err(embassy_nrf::nfct::Error::RxError) if self.rats => {
                         info!("rx error after RATS, ignoring");
                         continue;
                     }
