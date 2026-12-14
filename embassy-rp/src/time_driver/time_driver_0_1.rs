@@ -1,30 +1,23 @@
 //! Timer driver.
 
 // TODO: TIMER1 should be implemented in this file as well
-// TODO: initialization for Timer0 or Timer1 
+// TODO: initialization for Timer0 or Timer1
 
-use critical_section::CriticalSection;
+use core::cell::{Cell, RefCell};
+
+use critical_section::{CriticalSection, Mutex};
 use embassy_time_driver::Driver;
+use embassy_time_queue_utils::Queue;
+
+use crate::interrupt;
+use crate::interrupt::InterruptExt;
 #[cfg(feature = "rp2040")]
 use crate::pac::TIMER;
-#[cfg(all(
-    feature = "_rp235x",
-    not(
-        feature = "_timer1-time-driver",
-    )
-))]
+#[cfg(all(feature = "_rp235x", not(feature = "_timer1-time-driver",)))]
 use crate::pac::TIMER0 as TIMER;
 #[cfg(all(feature = "_rp235x", feature = "_timer1-time-driver"))]
 use crate::pac::TIMER1 as TIMER;
-
-use crate::interrupt::InterruptExt;
-use crate::interrupt;
-
-use critical_section::Mutex;
-use core::cell::{Cell, RefCell};
-use embassy_time_queue_utils::Queue;
 use crate::time_driver::AlarmState;
-
 
 struct TimerDriver {
     alarms: Mutex<AlarmState>,
@@ -47,7 +40,6 @@ impl Driver for TimerDriver {
         TimerDriver::schedule_wake(self, at, waker);
     }
 }
-
 
 impl TimerDriver {
     pub(super) fn now(&self) -> u64 {
@@ -149,12 +141,10 @@ pub(crate) unsafe fn init() {
     }
 }
 
-
-
 #[cfg(all(feature = "rt", feature = "_rp235x", feature = "time-driver-timer1"))]
 #[interrupt]
 fn TIMER1_IRQ_0() {
-    DRIVER.check_alarm() 
+    DRIVER.check_alarm()
 }
 
 #[cfg(all(feature = "rt", feature = "rp2040"))]
@@ -163,9 +153,8 @@ fn TIMER_IRQ_0() {
     DRIVER.check_alarm()
 }
 
- #[cfg(any(all(feature = "rt", feature = "_rp235x"), not(feature = "_timer1-time-driver")))]
+#[cfg(any(all(feature = "rt", feature = "_rp235x"), not(feature = "_timer1-time-driver")))]
 #[interrupt]
 fn TIMER0_IRQ_0() {
     DRIVER.check_alarm()
 }
-

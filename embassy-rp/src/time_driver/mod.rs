@@ -35,6 +35,9 @@ pub(crate) struct AlarmState {
 //
 // #[cfg_attr(feature = "_lp-time-driver", path = "lptim.rs")]  // TODO
 
-#[cfg_attr(not(any(feature = "_lp-time-driver", feature = "_mtime-time-driver")), path = "time_driver_0_1.rs")] // use Timer0 or Timer1
+#[cfg_attr(
+    not(any(feature = "_lp-time-driver", feature = "_mtime-time-driver")),
+    path = "time_driver_0_1.rs"
+)] // use Timer0 or Timer1
 mod driver;
 pub(crate) use driver::*;
