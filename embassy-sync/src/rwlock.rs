@@ -45,7 +45,8 @@ where
 }
 
 unsafe impl<M: RawMutex + Send, T: ?Sized + Send> Send for RwLock<M, T> {}
-unsafe impl<M: RawMutex + Sync, T: ?Sized + Send> Sync for RwLock<M, T> {}
+// Readers on different threads share `&T`, so `T` must be `Sync`.
+unsafe impl<M: RawMutex + Sync, T: ?Sized + Send + Sync> Sync for RwLock<M, T> {}
 
 /// Async read-write lock.
 impl<M, T> RwLock<M, T>
@@ -80,7 +81,7 @@ where
                     s.waker.register(cx.waker());
                     false
                 } else {
-                    s.readers += 1;
+                    s.readers = s.readers.checked_add(1).expect("too many RwLock readers");
                     true
                 }
             });
@@ -125,7 +126,7 @@ where
                 if s.writer {
                     return Err(());
                 }
-                s.readers += 1;
+                s.readers = s.readers.checked_add(1).expect("too many RwLock readers");
                 Ok(())
             })
             .map_err(|_| TryLockError)?;
