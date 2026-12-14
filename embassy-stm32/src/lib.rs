@@ -382,7 +382,7 @@ pub mod sdmmc;
 pub mod spdifrx;
 #[cfg(spi)]
 pub mod spi;
-#[cfg(all(stm32wl, not(feature = "_core-cm0p")))]
+#[cfg(all(stm32wl, not(feature = "_core-cm0p"), feature = "time"))]
 pub mod subghz;
 #[cfg(any(
     tamp_g0, tamp_g4, tamp_g5, tamp_h5, tamp_l5, tamp_u3, tamp_u5, tamp_wba, tamp_wl, tamp_n6
