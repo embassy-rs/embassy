@@ -180,6 +180,7 @@ impl<'d, DFU: NorFlash, STATE: NorFlash> BlockingFirmwareUpdater<'d, DFU, STATE>
     ///
     /// Returns an error if the arguments are not aligned or out of bounds.
     pub fn erase_dfu(&mut self, from: u32, to: u32) -> Result<(), FirmwareUpdaterError> {
+        self.state.verify_booted()?;
         self.dfu.erase(from, to)?;
         Ok(())
     }
@@ -191,6 +192,7 @@ impl<'d, DFU: NorFlash, STATE: NorFlash> BlockingFirmwareUpdater<'d, DFU, STATE>
     ///
     /// Returns an error if the arguments are not aligned or out of bounds.
     pub fn write_dfu(&mut self, offset: u32, buf: &[u8]) -> Result<(), FirmwareUpdaterError> {
+        self.state.verify_booted()?;
         self.dfu.write(offset, buf)?;
         Ok(())
     }
