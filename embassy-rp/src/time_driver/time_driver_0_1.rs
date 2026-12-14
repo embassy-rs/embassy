@@ -1,5 +1,7 @@
 //! Timer driver.
 
+// TODO TIMER1 should be implemented in this file as well
+
 use critical_section::CriticalSection;
 use embassy_time_driver::Driver;
 #[cfg(feature = "rp2040")]
