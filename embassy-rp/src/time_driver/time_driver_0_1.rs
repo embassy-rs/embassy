@@ -11,7 +11,7 @@ use crate::interrupt::InterruptExt;
 use crate::interrupt;
 
 use critical_section::Mutex;
-use core::cell::RefCell;
+use core::cell::{Cell, RefCell};
 use embassy_time_queue_utils::Queue;
 use crate::time_driver::AlarmState;
 
@@ -19,6 +19,23 @@ use crate::time_driver::AlarmState;
 struct TimerDriver {
     alarms: Mutex<AlarmState>,
     queue: Mutex<RefCell<Queue>>,
+}
+
+embassy_time_driver::time_driver_impl!(static DRIVER: TimerDriver = TimerDriver {
+    alarms: Mutex::new(AlarmState {
+        timestamp: Cell::new(0),
+    }),
+    queue: Mutex::new(RefCell::new(Queue::new())),
+});
+
+impl Driver for TimerDriver {
+    fn now(&self) -> u64 {
+        TimerDriver::now(self)
+    }
+
+    fn schedule_wake(&self, at: u64, waker: &core::task::Waker) {
+        TimerDriver::schedule_wake(self, at, waker);
+    }
 }
 
 
@@ -101,7 +118,7 @@ impl TimerDriver {
 }
 
 /// safety: must be called exactly once at bootup
-pub(super) unsafe fn init() {
+pub(crate) unsafe fn init() {
     // init alarms
     critical_section::with(|cs| {
         let alarm = DRIVER.alarms.borrow(cs);
