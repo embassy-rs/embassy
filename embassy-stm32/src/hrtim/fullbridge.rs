@@ -1,17 +1,19 @@
 //! Fixed-frequency bridge converter driver.
 
-use super::{Instance, Prescaler, TimingUnit};
-use crate::hrtim::timing_unit::{CountingMode, DeadtimeConfig, OperatingMode, UpdateSource};
+use super::{Instance, TimingUnit};
+use crate::hrtim::hrtim::{Common, TimerIds};
+use crate::hrtim::timing_unit::{CountingMode, DeadtimeConfig, MasterUpdateSource, OperatingMode, UpdateSource};
 use crate::hrtim::{
-    CompareRegister, CrossbarTriggerSource, HrPin1, HrPin2, Output, SubTimer, TimingUnitInstance, timing_unit,
+    CompareRegister, CrossbarTriggerSource, HrPin1, HrPin2, Master, Output, SubTimer, TimingUnitInstance, timing_unit,
 };
 use crate::time::Hertz;
 use crate::timer::low_level::OutputPolarity;
 
 /// Fixed-frequency full-bridge converter driver.
-pub struct FullBridgeConverter<'d, T: Instance> {
-    ch1: TimingUnit<'d, T>,
-    ch2: TimingUnit<'d, T>,
+pub struct FullBridgeConverter<'d, H: Instance> {
+    master: TimingUnit<'d, H>,
+    ch1: TimingUnit<'d, H>,
+    ch2: TimingUnit<'d, H>,
     dead_time: u16,
     duty: u16,
     minimum_duty: u16,
@@ -20,6 +22,7 @@ pub struct FullBridgeConverter<'d, T: Instance> {
 impl<'d, H: Instance> FullBridgeConverter<'d, H> {
     /// Create a new HRTIM bridge converter driver.
     pub fn new<CH1: TimingUnitInstance, CH2: TimingUnitInstance>(
+        master: SubTimer<'d, H, Master>,
         ch1: SubTimer<'d, H, CH1>,
         ch2: SubTimer<'d, H, CH2>,
         ch1_pin1: Option<HrPin1<'d, H, CH1>>,
@@ -39,17 +42,20 @@ impl<'d, H: Instance> FullBridgeConverter<'d, H> {
             cfg
         };
 
+        let master_config = {
+            let mut cfg = timing_unit::MasterConfig::default();
+            cfg.operating_mode = OperatingMode::Continuous;
+            cfg.update_source = MasterUpdateSource::RepetitionCounter;
+            cfg
+        };
+
+        let mut master = TimingUnit::new_master(master, master_config);
         let mut ch1 = TimingUnit::new(ch1, ch1_pin1, ch1_pin2, config);
         let mut ch2 = TimingUnit::new(ch2, ch2_pin1, ch2_pin2, config);
 
+        master.set_frequency(frequency);
         ch1.set_frequency(frequency);
         ch2.set_frequency(frequency);
-
-        H::regs().mcr().modify(|w| {
-            w.set_preen(true);
-            w.set_mrepu(true);
-            w.set_cont(true);
-        });
 
         // Enable timer outputs
         ch1.enable_output(Output::One);
@@ -73,6 +79,7 @@ impl<'d, H: Instance> FullBridgeConverter<'d, H> {
         ch2.enable_counter_reset_src(super::CounterTriggerSource::MasterPeriod);
 
         Self {
+            master,
             ch1,
             ch2,
             dead_time: 0,
@@ -82,33 +89,29 @@ impl<'d, H: Instance> FullBridgeConverter<'d, H> {
     }
 
     /// Start HRTIM.
-    pub fn start(&mut self) {
-        H::regs().mcr().modify(|w| {
-            w.set_mcen(true);
-            w.set_tcen(self.ch1.index(), true);
-            w.set_tcen(self.ch2.index(), true);
-        });
+    pub fn start(&mut self, common: &mut Common<'d, H>) {
+        let ch1 = self.ch1.id();
+        let ch2 = self.ch2.id();
+        common.start_timers(TimerIds::MASTER | TimerIds::from(ch1) | TimerIds::from(ch2));
     }
 
     /// Stop HRTIM.
-    pub fn stop(&mut self) {
-        H::regs().mcr().modify(|w| {
-            w.set_mcen(false);
-            w.set_tcen(self.ch1.index(), false);
-            w.set_tcen(self.ch2.index(), false);
-        });
+    pub fn stop(&mut self, common: &mut Common<'d, H>) {
+        let ch1 = self.ch1.id();
+        let ch2 = self.ch2.id();
+        common.stop_timers(TimerIds::MASTER | TimerIds::from(ch1) | TimerIds::from(ch2));
     }
 
     /// Set duty
     fn set_duty_inner(&mut self) {
-        H::regs().mcmp(0).modify(|w| w.set_mcmp(self.duty));
+        self.master.set_compare(CompareRegister::Cmp1, self.duty);
         self.ch1.set_compare(CompareRegister::Cmp1, self.duty);
         self.ch2.set_compare(CompareRegister::Cmp1, self.duty);
     }
 
     /// Get the maximum compare value of a duty cycle
     pub fn get_max_compare_value_master(&mut self) -> u16 {
-        H::regs().mper().read().mper()
+        self.master.get_max_compare_value()
     }
 
     /// Get the maximum compare value of a duty cycle
@@ -135,7 +138,7 @@ impl<'d, H: Instance> FullBridgeConverter<'d, H> {
             .min(self.get_max_compare_value_master() - (self.dead_time + self.minimum_duty));
 
         // TODO Use the Prescaler setting to compute the minimum
-        let psc: Prescaler = H::regs().mcr().read().ckpsc().into();
+        let psc = self.master.prescaler();
 
         let fhrtim_3_clock_cycles = 0x60 / psc as u16;
         let hrtim_sound_duty = fet_sound_duty
