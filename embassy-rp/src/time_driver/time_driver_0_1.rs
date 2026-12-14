@@ -10,10 +10,20 @@ use crate::pac::TIMER0 as TIMER;
 use crate::interrupt::InterruptExt;
 use crate::interrupt;
 
-use super::{TimerDriver, DRIVER};
+use critical_section::Mutex;
+use core::cell::RefCell;
+use embassy_time_queue_utils::Queue;
+use crate::time_driver::AlarmState;
+
+
+struct TimerDriver {
+    alarms: Mutex<AlarmState>,
+    queue: Mutex<RefCell<Queue>>,
+}
+
 
 impl TimerDriver {
-    pub(super) fn now_timer_0_1(&self) -> u64 {
+    pub(super) fn now(&self) -> u64 {
         loop {
             let hi = TIMER.timerawh().read();
             let lo = TIMER.timerawl().read();
@@ -24,7 +34,7 @@ impl TimerDriver {
         }
     }
 
-    pub(super) fn schedule_wake_timer_0_1(&self, at: u64, waker: &core::task::Waker) {
+    pub(super) fn schedule_wake(&self, at: u64, waker: &core::task::Waker) {
         critical_section::with(|cs| {
             let mut queue = self.queue.borrow(cs).borrow_mut();
 
