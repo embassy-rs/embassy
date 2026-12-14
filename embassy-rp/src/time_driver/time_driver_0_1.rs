@@ -1,13 +1,21 @@
 //! Timer driver.
 
-// TODO TIMER1 should be implemented in this file as well
+// TODO: TIMER1 should be implemented in this file as well
+// TODO: initialization for Timer0 or Timer1 
 
 use critical_section::CriticalSection;
 use embassy_time_driver::Driver;
 #[cfg(feature = "rp2040")]
 use crate::pac::TIMER;
-#[cfg(feature = "_rp235x")]
+#[cfg(all(
+    feature = "_rp235x",
+    not(
+        feature = "_timer1-time-driver",
+    )
+))]
 use crate::pac::TIMER0 as TIMER;
+#[cfg(all(feature = "_rp235x", feature = "_timer1-time-driver"))]
+use crate::pac::TIMER1 as TIMER;
 
 use crate::interrupt::InterruptExt;
 use crate::interrupt;
@@ -141,13 +149,21 @@ pub(crate) unsafe fn init() {
     }
 }
 
+
+
+#[cfg(all(feature = "rt", feature = "_rp235x", feature = "time-driver-timer1"))]
+#[interrupt]
+fn TIMER1_IRQ_0() {
+    DRIVER.check_alarm() 
+}
+
 #[cfg(all(feature = "rt", feature = "rp2040"))]
 #[interrupt]
 fn TIMER_IRQ_0() {
     DRIVER.check_alarm()
 }
 
-#[cfg(all(feature = "rt", feature = "_rp235x"))]
+ #[cfg(any(all(feature = "rt", feature = "_rp235x"), not(feature = "_timer1-time-driver")))]
 #[interrupt]
 fn TIMER0_IRQ_0() {
     DRIVER.check_alarm()
