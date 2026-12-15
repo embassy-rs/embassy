@@ -81,7 +81,7 @@ impl<'d, H: Instance> BridgeConverter<'d, H> {
 
     /// Enable burst mode.
     pub fn enable_burst_mode(&mut self) {
-        let n = self.ch.id().unwrap_timing_unit().index();
+        let n = self.ch.id().index();
         H::regs().tim(n).outr().modify(|w| {
             // Enable Burst Mode
             w.set_idlem(0, true);
@@ -95,7 +95,7 @@ impl<'d, H: Instance> BridgeConverter<'d, H> {
 
     /// Disable burst mode.
     pub fn disable_burst_mode(&mut self) {
-        let n = self.ch.id().unwrap_timing_unit().index();
+        let n = self.ch.id().index();
         H::regs().tim(n).outr().modify(|w| {
             // Disable Burst Mode
             w.set_idlem(0, false);
