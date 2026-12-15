@@ -18,6 +18,10 @@ use crate::sealed;
 
 static WAKER: AtomicWaker = AtomicWaker::new();
 
+/// TRNG interrupt handler.
+///
+/// Bind this with [`crate::bind_interrupts!`] to the appropriate interrupt. Depending on the chip
+/// this may be shared on `GROUP1` or have a dedicated interrupt.
 pub struct InterruptHandler {}
 
 impl Handler<GROUP1> for InterruptHandler {
