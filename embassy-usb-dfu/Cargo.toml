@@ -15,6 +15,7 @@ categories = [
 [package.metadata.embassy]
 build = [
     { target = "thumbv7em-none-eabi", features = [ "defmt", "dfu" ] },
+    { target = "thumbv7em-none-eabi", features = [ "defmt", "dfu", "verify" ] },
     { target = "thumbv7em-none-eabi", features = [ "defmt", "application" ] },
 ]
 

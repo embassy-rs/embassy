@@ -229,9 +229,6 @@ async fn main(_spawner: Spawner) {
     config.rcc.mux.ltdcsel = Ltdcsel::Ic16;
 
     let p = embassy_stm32::init(config);
-    // The STM32N6 boot ROM can jump to SRAM applications with PRIMASK set.
-    // Timers and LTDC vblank waits need interrupts enabled explicitly.
-    unsafe { cortex_m::interrupt::enable() };
     info!("stm32n6 lcd example starting");
 
     enable_all_sram();

@@ -105,7 +105,7 @@ build = [
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32u5f9zj", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32u5f9zj", "time", "time-driver-any", "usb-host"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32u5g9nj", "time", "time-driver-any"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32n657x0", "time", "time-driver-any", "npu-nn"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32n657x0", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32wb35ce", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "low-power", "stm32wb55rg", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "low-power", "stm32wb55rg", "time", "time-driver-any", "executor-thread"]},
@@ -206,7 +206,7 @@ flavors = [
     { regex_feature = "stm32wba.*", target = "thumbv8m.main-none-eabihf" },
     { regex_feature = "stm32wb.*", target = "thumbv7em-none-eabi" },
     { regex_feature = "stm32wl.*", target = "thumbv7em-none-eabi" },
-    { regex_feature = "stm32n6.*", target = "thumbv8m.main-none-eabihf", features = ["npu-nn"] },
+    { regex_feature = "stm32n6.*", target = "thumbv8m.main-none-eabihf" },
 ]
 
 [package.metadata.docs.rs]
@@ -250,7 +250,6 @@ critical-section = { version = "1.2", default-features = false }
 
 vcell = "0.1.3"
 nb = "1.1.0"
-embedded-nn = { version = "0.2.3", optional = true, default-features = false, features = ["libm"] }
 stm32-fmc = "0.4.0"
 embedded-io = { version = "0.7.1" }
 embedded-io-async = { version = "0.7.0" }
@@ -317,9 +316,6 @@ eth-jumbo-frames = []
 ## its `critical-section` (or `unsafe-assume-single-core`) feature enabled.
 jiff = ["dep:jiff"]
 
-
-## Enable the `embedded-nn` software epochs for the Neural-ART NPU (`npu::epoch`).
-npu-nn = ["dep:embedded-nn"]
 
 ## Enable USB host mode support
 usb-host = ["embassy-usb-synopsys-otg/host"]

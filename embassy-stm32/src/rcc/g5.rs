@@ -4,7 +4,7 @@ use crate::pac::rcc::vals::{Hseext, Pllrge, Pllvcosel};
 pub use crate::pac::rcc::vals::{
     Hsidiv as HSIPrescaler, Plldiv as PllDiv, Pllm as PllPreDiv, Plln as PllMul, Pllsrc as PllSource, Sw as Sysclk,
 };
-use crate::pac::{PWR, RCC};
+use crate::pac::{FLASH, PWR, RCC};
 use crate::time::Hertz;
 
 /// HSI speed
@@ -200,7 +200,9 @@ pub(crate) unsafe fn init(config: Config) {
     let apb3 = hclk / config.apb3_pre;
     assert!(apb3 <= hclk_pclk_max);
 
-    flash_setup(hclk, config.voltage_scale);
+    // Ensure we do not adjust the flash settings for a lower
+    // clock until we have actually reduced the clock
+    flash_setup(hclk.max(HSI_FREQ), config.voltage_scale);
 
     let rtc = config.ls.init();
 
@@ -217,8 +219,14 @@ pub(crate) unsafe fn init(config: Config) {
         });
     }
 
+    // Change to the user selected clock source
     RCC.cfgr1().modify(|w| w.set_sw(config.sys));
     while RCC.cfgr1().read().sws() != config.sys {}
+
+    if hclk < HSI_FREQ {
+        // Clock was reduced, time to adjust flash settings
+        flash_setup(hclk, config.voltage_scale);
+    }
 
     // Disable HSI if not used
     if config.hsi.is_none() {
@@ -370,8 +378,8 @@ fn flash_setup(clk: Hertz, vos: VoltageScale) {
     //      0           0   0 to 20 MHz    0 to 30 MHz     0 to 34 MHz     0 to 42 MHz
     //      1           0   20 to 40 MHz   30 to 60 MHz    34 to 68 MHz    42 to 84 MHz
     //      2           1   40 to 60 MHz   60 to 90 MHz    68 to 102 MHz   84 to 126 MHz
-    //      3           1   60 to 80 MHz   90 to 120 MHz   102 to 136 MHz  126 to 168 MHz
-    //      4           2   80 to 100 MHz  120 to 150 MHz  136 to 171 MHz  168 to 210 MHz
+    //      3           1   60 to 80 MHz   90 to 120 MHz   102 to 137 MHz  126 to 168 MHz
+    //      4           2   80 to 100 MHz  120 to 150 MHz  137 to 171 MHz  168 to 210 MHz
     //      5           2                                  171 to 205 MHz  210 to 252 MHz
     //      6           3                                  205 to 240 MHz  252 to 280 MHz
     let (latency, wrhighfreq) = match (vos, clk.0) {
@@ -386,7 +394,7 @@ fn flash_setup(clk: Hertz, vos: VoltageScale) {
         (VoltageScale::Scale1, ..=34_000_000) => (0, 0),
         (VoltageScale::Scale1, ..=68_000_000) => (1, 0),
         (VoltageScale::Scale1, ..=102_000_000) => (2, 1),
-        (VoltageScale::Scale1, ..=136_000_000) => (3, 1),
+        (VoltageScale::Scale1, ..=137_000_000) => (3, 1),
         (VoltageScale::Scale1, ..=171_000_000) => (4, 2),
         (VoltageScale::Scale1, ..=205_000_000) => (5, 2),
         (VoltageScale::Scale1, ..=240_000_000) => (6, 3),
@@ -403,9 +411,9 @@ fn flash_setup(clk: Hertz, vos: VoltageScale) {
 
     debug!("flash: latency={} wrhighfreq={}", latency, wrhighfreq);
 
-    /*FLASH.acr().write(|w| {
+    FLASH.acr().modify(|w| {
         w.set_wrhighfreq(wrhighfreq);
         w.set_latency(latency);
     });
-    while FLASH.acr().read().latency() != latency {}*/
+    while FLASH.acr().read().latency() != latency {}
 }

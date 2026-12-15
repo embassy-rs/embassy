@@ -103,6 +103,7 @@ use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::{interrupt, pac, peripherals, rcc};
 
 #[cfg(any(
@@ -870,17 +871,32 @@ impl<'d, T: Instance, M: Mode> Pka<'d, T, M> {
     const SUCCESS: u32 = 0;
 
     fn new_inner(peripheral: Peri<'d, T>) -> Self {
-        rcc::enable_and_reset::<T>();
+        // The engine is only enabled during operations, so an idle driver
+        // doesn't keep the chip out of Stop.
+        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
 
         T::Interrupt::unpend();
         unsafe { T::Interrupt::enable() };
 
-        let mut s = Self {
+        Self {
             _peripheral: peripheral,
             _marker: PhantomData,
+        }
+    }
+
+    /// Enable and initialize the engine for one operation. Dropping the guard
+    /// disables it again, which holds it in reset and aborts an operation
+    /// still running: the reference manual requires peripherals that don't
+    /// work in Stop 2 to be disabled there. The guard also keeps the chip out
+    /// of Stop until then. Operations made of others call their `_inner`
+    /// versions, which run inside the operation already started.
+    fn operation(&mut self) -> Result<Operation<T>, Error> {
+        let op = Operation {
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
+            _marker: PhantomData,
         };
-        s.ensure_init_blocking().expect("PKA initialization failed");
-        s
+        self.ensure_init_blocking()?;
+        Ok(op)
     }
 
     // ========================================================================
@@ -1776,9 +1792,12 @@ impl<'d, T: Instance, M: Mode> Pka<'d, T, M> {
     ///
     /// Some parts have such a PKA, meant for secure boot: the STM32H56x, as
     /// opposed to the STM32H57x.
+    ///
+    /// The flag is only valid with the engine enabled, which takes the RNG.
     #[cfg(any(pka_v1a, pka_c5))]
-    pub fn is_limited(&self) -> bool {
-        T::regs().sr().read().lmf()
+    pub fn is_limited(&mut self) -> Result<bool, Error> {
+        let _op = self.operation()?;
+        Ok(T::regs().sr().read().lmf())
     }
 
     /// Zero out the PKA RAM (basic hygiene scrub).
@@ -2032,6 +2051,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         signature: &EcdsaSignature,
         message_hash: &[u8],
     ) -> Result<bool, Error> {
+        let _op = self.operation()?;
         self.prepare_ecdsa_verify(curve, public_key, signature, message_hash)?;
         self.start_and_wait_blocking()?;
         self.read_ecdsa_verify()
@@ -2103,6 +2123,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         signature_r: &mut [u8],
         signature_s: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let order_size = curve.order.len();
         self.prepare_ecdsa_sign(curve, private_key, k, message_hash, signature_r, signature_s)?;
         self.start_and_wait_blocking()?;
@@ -2128,6 +2149,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         point_y: &[u8],
         result: &mut EccPoint,
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let modulus_size = curve.p_modulus.len();
         self.prepare_ecc_mul(curve, k, point_x, point_y, result.size)?;
         self.start_and_wait_blocking()?;
@@ -2144,11 +2166,12 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         point_x: &[u8],
         point_y: &[u8],
     ) -> Result<bool, Error> {
+        let _op = self.operation()?;
         #[cfg_attr(pka_v1c, allow(unused_mut))]
         let mut r2 = [0u32; MAX_ECC_BYTES / 4];
         let words = curve.p_modulus.len().div_ceil(4);
         #[cfg(not(pka_v1c))]
-        self.montgomery_param_blocking(curve.p_modulus, &mut r2[..words])?;
+        self.montgomery_param_blocking_inner(curve.p_modulus, &mut r2[..words])?;
         self.prepare_point_check(curve, point_x, point_y, &r2[..words])?;
         self.start_and_wait_blocking()?;
         self.read_point_check()
@@ -2174,6 +2197,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         modulus: &[u8],
         result: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let mod_size = modulus.len();
         self.prepare_modular_exp(base, exponent, modulus, result.len())?;
         self.start_and_wait_blocking()?;
@@ -2195,6 +2219,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         params: &RsaCrtParams,
         result: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let mod_size = params.prime_p.len() + params.prime_q.len();
         self.prepare_rsa_crt_exp(ciphertext, params, result.len())?;
         self.start_and_wait_blocking()?;
@@ -2203,6 +2228,12 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
 
     /// Compute modular inverse: result = a^(-1) mod n.
     pub fn modular_inv_blocking(&mut self, a: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
+        self.modular_inv_blocking_inner(a, modulus, result)
+    }
+
+    /// [`Self::modular_inv_blocking`], inside an operation already started.
+    fn modular_inv_blocking_inner(&mut self, a: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
         let size = modulus.len();
         self.prepare_modular_inv(a, modulus, result.len())?;
         self.start_and_wait_blocking()?;
@@ -2211,6 +2242,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
 
     /// Compute modular addition: result = (a + b) mod n.
     pub fn modular_add_blocking(&mut self, a: &[u8], b: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
         self.prepare_arithmetic_op(PkaMode::ModularAdd, a, b, Some(modulus))?;
         self.start_and_wait_blocking()?;
         self.read_arithmetic_op(PkaMode::ModularAdd, a.len(), result)
@@ -2218,6 +2250,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
 
     /// Compute modular subtraction: result = (a - b) mod n.
     pub fn modular_sub_blocking(&mut self, a: &[u8], b: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
         self.prepare_arithmetic_op(PkaMode::ModularSub, a, b, Some(modulus))?;
         self.start_and_wait_blocking()?;
         self.read_arithmetic_op(PkaMode::ModularSub, a.len(), result)
@@ -2225,6 +2258,12 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
 
     /// Compute arithmetic multiplication: result = a * b.
     pub fn arithmetic_mul_blocking(&mut self, a: &[u8], b: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
+        self.arithmetic_mul_blocking_inner(a, b, result)
+    }
+
+    /// [`Self::arithmetic_mul_blocking`], inside an operation already started.
+    fn arithmetic_mul_blocking_inner(&mut self, a: &[u8], b: &[u8], result: &mut [u8]) -> Result<(), Error> {
         self.prepare_arithmetic_op(PkaMode::ArithmeticMul, a, b, None)?;
         self.start_and_wait_blocking()?;
         self.read_arithmetic_op(PkaMode::ArithmeticMul, a.len(), result)
@@ -2241,6 +2280,12 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
     /// * `result` -- Output buffer for `R^2 mod n` (must be at least
     ///   `ceil(modulus.len() / 4)` `u32` words).
     pub fn montgomery_param_blocking(&mut self, modulus: &[u8], result: &mut [u32]) -> Result<(), Error> {
+        let _op = self.operation()?;
+        self.montgomery_param_blocking_inner(modulus, result)
+    }
+
+    /// [`Self::montgomery_param_blocking`], inside an operation already started.
+    fn montgomery_param_blocking_inner(&mut self, modulus: &[u8], result: &mut [u32]) -> Result<(), Error> {
         let word_count = modulus.len().div_ceil(4);
         self.prepare_montgomery_param(modulus, result.len())?;
         self.start_and_wait_blocking()?;
@@ -2268,6 +2313,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         montgomery_param: &[u32],
         result: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let mod_size = modulus.len();
         self.prepare_modular_exp_fast(base, exponent, modulus, montgomery_param, result.len())?;
         self.start_and_wait_blocking()?;
@@ -2288,6 +2334,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         params: &ModExpProtectParams,
         result: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let mod_size = params.modulus.len();
         self.prepare_modular_exp_protect(params, result.len())?;
         self.start_and_wait_blocking()?;
@@ -2304,6 +2351,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         modulus: &[u8],
         result: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         self.prepare_arithmetic_op(PkaMode::MontgomeryMul, a, b, Some(modulus))?;
         self.start_and_wait_blocking()?;
         self.read_arithmetic_op(PkaMode::MontgomeryMul, a.len(), result)
@@ -2313,6 +2361,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
     ///
     /// Note: the result may be one word larger than the inputs if there is overflow.
     pub fn arithmetic_add_blocking(&mut self, a: &[u8], b: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
         let size = a.len();
         self.prepare_arithmetic_add(a, b, result.len())?;
         self.start_and_wait_blocking()?;
@@ -2323,6 +2372,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
     ///
     /// Note: if `a < b`, the result is the two's complement.
     pub fn arithmetic_sub_blocking(&mut self, a: &[u8], b: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
         let size = a.len();
         self.prepare_arithmetic_sub(a, b, result.len())?;
         self.start_and_wait_blocking()?;
@@ -2333,6 +2383,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
     ///
     /// Returns whether `a < b`, `a == b`, or `a > b`.
     pub fn comparison_blocking(&mut self, a: &[u8], b: &[u8]) -> Result<ComparisonResult, Error> {
+        let _op = self.operation()?;
         self.prepare_comparison(a, b)?;
         self.start_and_wait_blocking()?;
         self.read_comparison()
@@ -2340,6 +2391,12 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
 
     /// Compute modular reduction: result = a mod n.
     pub fn modular_red_blocking(&mut self, a: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
+        self.modular_red_blocking_inner(a, modulus, result)
+    }
+
+    /// [`Self::modular_red_blocking`], inside an operation already started.
+    fn modular_red_blocking_inner(&mut self, a: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
         let mod_size = modulus.len();
         self.prepare_modular_red(a, modulus, result.len())?;
         self.start_and_wait_blocking()?;
@@ -2371,6 +2428,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         q: &EccProjectivePoint,
         result: &mut EccProjectivePoint,
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let modulus_size = curve.p_modulus.len();
         self.prepare_ecc_complete_add(curve, p, q, result.size)?;
         self.start_and_wait_blocking()?;
@@ -2399,6 +2457,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         q: &EccProjectivePoint,
         result: &mut EccPoint,
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let modulus_size = curve.p_modulus.len();
         self.prepare_double_base_ladder(curve, k, p, m, q, result.size)?;
         self.start_and_wait_blocking()?;
@@ -2420,6 +2479,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         point: &EccProjectivePoint,
         result: &mut EccPoint,
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let modulus_size = modulus.len();
         self.prepare_projective_to_affine(modulus, montgomery_param, point, result.size)?;
         self.start_and_wait_blocking()?;
@@ -2444,6 +2504,7 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         point: &EccProjectivePoint,
         result: &mut EccPoint,
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let modulus_size = modulus.len();
         if point.size != modulus_size || result.size != modulus_size {
             return Err(Error::InvalidSize);
@@ -2460,23 +2521,23 @@ impl<'d, T: Instance> Pka<'d, T, Blocking> {
         let w = 2 * m;
 
         // Z^-1 mod p
-        self.modular_inv_blocking(&point.z[..m], modulus, &mut z_inv[..m])?;
+        self.modular_inv_blocking_inner(&point.z[..m], modulus, &mut z_inv[..m])?;
 
         // Z^-2 = Z^-1 * Z^-1 mod p
-        self.arithmetic_mul_blocking(&z_inv[..m], &z_inv[..m], &mut wide[..w])?;
-        self.modular_red_blocking(&wide[..w], modulus, &mut z_inv_sq[..m])?;
+        self.arithmetic_mul_blocking_inner(&z_inv[..m], &z_inv[..m], &mut wide[..w])?;
+        self.modular_red_blocking_inner(&wide[..w], modulus, &mut z_inv_sq[..m])?;
 
         // x_affine = X * Z^-2 mod p
-        self.arithmetic_mul_blocking(&point.x[..m], &z_inv_sq[..m], &mut wide[..w])?;
-        self.modular_red_blocking(&wide[..w], modulus, &mut result.x[..m])?;
+        self.arithmetic_mul_blocking_inner(&point.x[..m], &z_inv_sq[..m], &mut wide[..w])?;
+        self.modular_red_blocking_inner(&wide[..w], modulus, &mut result.x[..m])?;
 
         // Z^-3 = Z^-2 * Z^-1 mod p
-        self.arithmetic_mul_blocking(&z_inv_sq[..m], &z_inv[..m], &mut wide[..w])?;
-        self.modular_red_blocking(&wide[..w], modulus, &mut z_inv_cube[..m])?;
+        self.arithmetic_mul_blocking_inner(&z_inv_sq[..m], &z_inv[..m], &mut wide[..w])?;
+        self.modular_red_blocking_inner(&wide[..w], modulus, &mut z_inv_cube[..m])?;
 
         // y_affine = Y * Z^-3 mod p
-        self.arithmetic_mul_blocking(&point.y[..m], &z_inv_cube[..m], &mut wide[..w])?;
-        self.modular_red_blocking(&wide[..w], modulus, &mut result.y[..m])?;
+        self.arithmetic_mul_blocking_inner(&point.y[..m], &z_inv_cube[..m], &mut wide[..w])?;
+        self.modular_red_blocking_inner(&wide[..w], modulus, &mut result.y[..m])?;
 
         Ok(())
     }
@@ -2504,6 +2565,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         signature: &EcdsaSignature<'_>,
         message_hash: &[u8],
     ) -> Result<bool, Error> {
+        let _op = self.operation()?;
         self.prepare_ecdsa_verify(curve, public_key, signature, message_hash)?;
         self.start_and_wait_async().await?;
         self.read_ecdsa_verify()
@@ -2552,6 +2614,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         signature_r: &mut [u8],
         signature_s: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let order_size = curve.order.len();
         self.prepare_ecdsa_sign(curve, private_key, k, message_hash, signature_r, signature_s)?;
         self.start_and_wait_async().await?;
@@ -2577,6 +2640,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         point_y: &[u8],
         result: &mut EccPoint,
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let modulus_size = curve.p_modulus.len();
         self.prepare_ecc_mul(curve, k, point_x, point_y, result.size)?;
         self.start_and_wait_async().await?;
@@ -2593,11 +2657,12 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         point_x: &[u8],
         point_y: &[u8],
     ) -> Result<bool, Error> {
+        let _op = self.operation()?;
         #[cfg_attr(pka_v1c, allow(unused_mut))]
         let mut r2 = [0u32; MAX_ECC_BYTES / 4];
         let words = curve.p_modulus.len().div_ceil(4);
         #[cfg(not(pka_v1c))]
-        self.montgomery_param(curve.p_modulus, &mut r2[..words]).await?;
+        self.montgomery_param_inner(curve.p_modulus, &mut r2[..words]).await?;
         self.prepare_point_check(curve, point_x, point_y, &r2[..words])?;
         self.start_and_wait_async().await?;
         self.read_point_check()
@@ -2623,6 +2688,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         modulus: &[u8],
         result: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let mod_size = modulus.len();
         self.prepare_modular_exp(base, exponent, modulus, result.len())?;
         self.start_and_wait_async().await?;
@@ -2644,6 +2710,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         params: &RsaCrtParams<'_>,
         result: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let mod_size = params.prime_p.len() + params.prime_q.len();
         self.prepare_rsa_crt_exp(ciphertext, params, result.len())?;
         self.start_and_wait_async().await?;
@@ -2652,6 +2719,12 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
 
     /// Compute modular inverse: result = a^(-1) mod n.
     pub async fn modular_inv(&mut self, a: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
+        self.modular_inv_inner(a, modulus, result).await
+    }
+
+    /// [`Self::modular_inv`], inside an operation already started.
+    async fn modular_inv_inner(&mut self, a: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
         let size = modulus.len();
         self.prepare_modular_inv(a, modulus, result.len())?;
         self.start_and_wait_async().await?;
@@ -2660,6 +2733,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
 
     /// Compute modular addition: result = (a + b) mod n.
     pub async fn modular_add(&mut self, a: &[u8], b: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
         self.prepare_arithmetic_op(PkaMode::ModularAdd, a, b, Some(modulus))?;
         self.start_and_wait_async().await?;
         self.read_arithmetic_op(PkaMode::ModularAdd, a.len(), result)
@@ -2667,6 +2741,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
 
     /// Compute modular subtraction: result = (a - b) mod n.
     pub async fn modular_sub(&mut self, a: &[u8], b: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
         self.prepare_arithmetic_op(PkaMode::ModularSub, a, b, Some(modulus))?;
         self.start_and_wait_async().await?;
         self.read_arithmetic_op(PkaMode::ModularSub, a.len(), result)
@@ -2674,6 +2749,12 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
 
     /// Compute arithmetic multiplication: result = a * b.
     pub async fn arithmetic_mul(&mut self, a: &[u8], b: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
+        self.arithmetic_mul_inner(a, b, result).await
+    }
+
+    /// [`Self::arithmetic_mul`], inside an operation already started.
+    async fn arithmetic_mul_inner(&mut self, a: &[u8], b: &[u8], result: &mut [u8]) -> Result<(), Error> {
         self.prepare_arithmetic_op(PkaMode::ArithmeticMul, a, b, None)?;
         self.start_and_wait_async().await?;
         self.read_arithmetic_op(PkaMode::ArithmeticMul, a.len(), result)
@@ -2690,6 +2771,12 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
     /// * `result` -- Output buffer for `R^2 mod n` (must be at least
     ///   `ceil(modulus.len() / 4)` `u32` words).
     pub async fn montgomery_param(&mut self, modulus: &[u8], result: &mut [u32]) -> Result<(), Error> {
+        let _op = self.operation()?;
+        self.montgomery_param_inner(modulus, result).await
+    }
+
+    /// [`Self::montgomery_param`], inside an operation already started.
+    async fn montgomery_param_inner(&mut self, modulus: &[u8], result: &mut [u32]) -> Result<(), Error> {
         let word_count = modulus.len().div_ceil(4);
         self.prepare_montgomery_param(modulus, result.len())?;
         self.start_and_wait_async().await?;
@@ -2717,6 +2804,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         montgomery_param: &[u32],
         result: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let mod_size = modulus.len();
         self.prepare_modular_exp_fast(base, exponent, modulus, montgomery_param, result.len())?;
         self.start_and_wait_async().await?;
@@ -2737,6 +2825,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         params: &ModExpProtectParams<'_>,
         result: &mut [u8],
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let mod_size = params.modulus.len();
         self.prepare_modular_exp_protect(params, result.len())?;
         self.start_and_wait_async().await?;
@@ -2747,6 +2836,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
     ///
     /// Useful for chaining operations in Montgomery form.
     pub async fn montgomery_mul(&mut self, a: &[u8], b: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
         self.prepare_arithmetic_op(PkaMode::MontgomeryMul, a, b, Some(modulus))?;
         self.start_and_wait_async().await?;
         self.read_arithmetic_op(PkaMode::MontgomeryMul, a.len(), result)
@@ -2756,6 +2846,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
     ///
     /// Note: the result may be one word larger than the inputs if there is overflow.
     pub async fn arithmetic_add(&mut self, a: &[u8], b: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
         let size = a.len();
         self.prepare_arithmetic_add(a, b, result.len())?;
         self.start_and_wait_async().await?;
@@ -2766,6 +2857,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
     ///
     /// Note: if `a < b`, the result is the two's complement.
     pub async fn arithmetic_sub(&mut self, a: &[u8], b: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
         let size = a.len();
         self.prepare_arithmetic_sub(a, b, result.len())?;
         self.start_and_wait_async().await?;
@@ -2776,6 +2868,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
     ///
     /// Returns whether `a < b`, `a == b`, or `a > b`.
     pub async fn comparison(&mut self, a: &[u8], b: &[u8]) -> Result<ComparisonResult, Error> {
+        let _op = self.operation()?;
         self.prepare_comparison(a, b)?;
         self.start_and_wait_async().await?;
         self.read_comparison()
@@ -2783,6 +2876,12 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
 
     /// Compute modular reduction: result = a mod n.
     pub async fn modular_red(&mut self, a: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
+        let _op = self.operation()?;
+        self.modular_red_inner(a, modulus, result).await
+    }
+
+    /// [`Self::modular_red`], inside an operation already started.
+    async fn modular_red_inner(&mut self, a: &[u8], modulus: &[u8], result: &mut [u8]) -> Result<(), Error> {
         let mod_size = modulus.len();
         self.prepare_modular_red(a, modulus, result.len())?;
         self.start_and_wait_async().await?;
@@ -2813,6 +2912,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         q: &EccProjectivePoint,
         result: &mut EccProjectivePoint,
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let modulus_size = curve.p_modulus.len();
         self.prepare_ecc_complete_add(curve, p, q, result.size)?;
         self.start_and_wait_async().await?;
@@ -2841,6 +2941,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         q: &EccProjectivePoint,
         result: &mut EccPoint,
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let modulus_size = curve.p_modulus.len();
         self.prepare_double_base_ladder(curve, k, p, m, q, result.size)?;
         self.start_and_wait_async().await?;
@@ -2862,6 +2963,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         point: &EccProjectivePoint,
         result: &mut EccPoint,
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let modulus_size = modulus.len();
         self.prepare_projective_to_affine(modulus, montgomery_param, point, result.size)?;
         self.start_and_wait_async().await?;
@@ -2886,6 +2988,7 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         point: &EccProjectivePoint,
         result: &mut EccPoint,
     ) -> Result<(), Error> {
+        let _op = self.operation()?;
         let modulus_size = modulus.len();
         if point.size != modulus_size || result.size != modulus_size {
             return Err(Error::InvalidSize);
@@ -2902,45 +3005,48 @@ impl<'d, T: Instance> Pka<'d, T, Async> {
         let w = 2 * m;
 
         // Z^-1 mod p
-        self.modular_inv(&point.z[..m], modulus, &mut z_inv[..m]).await?;
+        self.modular_inv_inner(&point.z[..m], modulus, &mut z_inv[..m]).await?;
 
         // Z^-2 = Z^-1 * Z^-1 mod p
-        self.arithmetic_mul(&z_inv[..m], &z_inv[..m], &mut wide[..w]).await?;
-        self.modular_red(&wide[..w], modulus, &mut z_inv_sq[..m]).await?;
+        self.arithmetic_mul_inner(&z_inv[..m], &z_inv[..m], &mut wide[..w])
+            .await?;
+        self.modular_red_inner(&wide[..w], modulus, &mut z_inv_sq[..m]).await?;
 
         // x_affine = X * Z^-2 mod p
-        self.arithmetic_mul(&point.x[..m], &z_inv_sq[..m], &mut wide[..w])
+        self.arithmetic_mul_inner(&point.x[..m], &z_inv_sq[..m], &mut wide[..w])
             .await?;
-        self.modular_red(&wide[..w], modulus, &mut result.x[..m]).await?;
+        self.modular_red_inner(&wide[..w], modulus, &mut result.x[..m]).await?;
 
         // Z^-3 = Z^-2 * Z^-1 mod p
-        self.arithmetic_mul(&z_inv_sq[..m], &z_inv[..m], &mut wide[..w]).await?;
-        self.modular_red(&wide[..w], modulus, &mut z_inv_cube[..m]).await?;
+        self.arithmetic_mul_inner(&z_inv_sq[..m], &z_inv[..m], &mut wide[..w])
+            .await?;
+        self.modular_red_inner(&wide[..w], modulus, &mut z_inv_cube[..m])
+            .await?;
 
         // y_affine = Y * Z^-3 mod p
-        self.arithmetic_mul(&point.y[..m], &z_inv_cube[..m], &mut wide[..w])
+        self.arithmetic_mul_inner(&point.y[..m], &z_inv_cube[..m], &mut wide[..w])
             .await?;
-        self.modular_red(&wide[..w], modulus, &mut result.y[..m]).await?;
+        self.modular_red_inner(&wide[..w], modulus, &mut result.y[..m]).await?;
 
         Ok(())
     }
 }
 
-impl<'d, T: Instance, M: Mode> crate::suspend::SealedSuspendablePeripheral for Pka<'d, T, M> {
-    type InternalState = Peri<'d, T>;
-
-    fn suspend(self) -> Self::InternalState {
-        unsafe { self._peripheral.clone_unchecked() }
-    }
-
-    fn resume(state: Self::InternalState) -> Self {
-        Self::new_inner(state)
+impl<'d, T: Instance, M: Mode> Drop for Pka<'d, T, M> {
+    fn drop(&mut self) {
+        rcc::disable_no_refcount::<T>();
     }
 }
 
-impl<'d, T: Instance, M: Mode> Drop for Pka<'d, T, M> {
+/// An operation in progress: see [`Pka::operation`].
+struct Operation<T: Instance> {
+    _wake_guard: WakeGuard,
+    _marker: PhantomData<T>,
+}
+
+impl<T: Instance> Drop for Operation<T> {
     fn drop(&mut self) {
-        rcc::disable::<T>();
+        T::regs().cr().modify(|w| w.set_en(false));
     }
 }
 

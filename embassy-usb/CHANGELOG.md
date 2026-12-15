@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Breaking: remove `host::HostClass`, `host::ClassError`, `host::descriptor::{ClassCode, ClassMatch}`, `ConfigurationDescriptorChain::{find_interface, find_interfaces}` and the host class matchers (`CdcAcmMatcher`, `HidMatcher`, ...). Open host drivers with their own constructors, such as `CdcAcmHost::new()` or `find_cdc_acm()` followed by `CdcAcmHost::new_with_info()`.
+
 ## 0.7.0 - 2026-12-07
 
 USB host support, high-speed and SuperSpeed devices, and many new classes.

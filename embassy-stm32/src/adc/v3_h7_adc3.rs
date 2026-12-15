@@ -273,29 +273,15 @@ impl AdcRegs for Regs {
         });
         self.cfgr().modify(|w| {
             w.set_discen(false);
-            #[cfg(dfsdm_adc)]
-            let dfsdm = matches!(mode, ConversionMode::Dfsdm(_));
-            #[cfg(not(dfsdm_adc))]
-            let dfsdm = false;
-            #[cfg(dfsdm_adc)]
-            let dfsdm_cont = matches!(mode, ConversionMode::Dfsdm(None));
-            #[cfg(not(dfsdm_adc))]
-            let dfsdm_cont = false;
-            w.set_dmaen(!matches!(mode, ConversionMode::NoDma) && !dfsdm);
+            w.set_dmaen(!matches!(mode, ConversionMode::NoDma));
             w.set_dmacfg(match mode {
                 ConversionMode::Repeated(_) => Dmacfg::Circular,
                 _ => Dmacfg::OneShot,
             });
-            w.set_dfsdmcfg(dfsdm);
-            w.set_cont(matches!(mode, ConversionMode::Repeated(None)) || dfsdm_cont);
+            w.set_cont(matches!(mode, ConversionMode::Repeated(None)));
             w.set_ovrmod(matches!(mode, ConversionMode::Repeated(_)));
             match mode {
                 ConversionMode::Repeated(Some((trigger, edge))) => {
-                    w.set_extsel(trigger);
-                    w.set_exten(edge);
-                }
-                #[cfg(dfsdm_adc)]
-                ConversionMode::Dfsdm(Some((trigger, edge))) => {
                     w.set_extsel(trigger);
                     w.set_exten(edge);
                 }

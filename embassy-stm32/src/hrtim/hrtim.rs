@@ -283,6 +283,17 @@ impl<'d, H: Instance> Hrtim<'d, H> {
     /// Calibrate the HRTIM DLL
     #[cfg(not(stm32h7))]
     pub fn calibrate(&mut self) {
+        // HRTIM's DLL needs a minimum kernel clock speed to be able to lock
+        {
+            #[cfg(stm32f334)]
+            let f_min = crate::time::Hertz(128_000_000);
+            #[cfg(stm32g4)]
+            let f_min = crate::time::Hertz(100_000_000);
+            #[cfg(stm32g5)]
+            let f_min = crate::time::Hertz(150_000_000);
+            assert!(rcc::frequency::<H>() >= f_min);
+        }
+
         let regs = H::regs();
 
         // Enable and and stabilize the DLL

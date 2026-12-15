@@ -347,7 +347,6 @@ impl<M: RawMutex, T, const S: usize> JobSlot<M, T, S> {
                 self.debug_assert_held();
                 // SAFETY: done was signaled, so the runner wrote R into the slot.
                 let result = unsafe { self.storage.take::<R>() };
-                self.ack.signal(());
                 Poll::Ready(result)
             }
         }
@@ -603,7 +602,10 @@ where
                     return match self.svc.slot.poll_result::<R>(cx) {
                         Poll::Pending => Poll::Pending,
                         Poll::Ready(result) => {
+                            // Move to Done before acking: if `signal` panics (a waker can), `Drop`
+                            // must not ack again, or the runner would take it as the next job's ack.
                             self.phase = Phase::Done;
+                            self.svc.slot.ack.signal(());
                             Poll::Ready(result)
                         }
                     };
@@ -622,7 +624,7 @@ impl<M: RawMutex, T, R, F, const S: usize> Drop for CallFuture<'_, M, T, R, F, S
             // touch the slot (because the runner may still be using it). We also must not
             // block, so we signal ack so the runner can cleanup and accept new work.
             // The two ack paths are mutually exclusive. Either the poll completes,
-            // so ack is sent in poll_result and phase moves to Done synchronously – or we're
+            // so phase moves to Done and ack is sent synchronously – or we're
             // dropped while still in Submitted and the ack is sent here. Never both.
             self.svc.slot.ack.signal(());
         }

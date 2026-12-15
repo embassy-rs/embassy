@@ -21,8 +21,8 @@ use crate::interrupt::typelevel::Interrupt;
 use crate::mode::Async;
 use crate::mode::{Blocking, Mode};
 use crate::peripherals::HASH;
+#[cfg(any(hash_v2, hash_v3, hash_v4))]
 use crate::rcc::{PowerMode, WakeGuard};
-use crate::suspend::SealedSuspendablePeripheral;
 use crate::{Peri, interrupt, pac, peripherals, rcc};
 
 static HASH_WAKER: AtomicWaker = AtomicWaker::new();
@@ -312,15 +312,17 @@ pub enum DataType {
     Width1 = 3,
 }
 
-/// Stores the state of the HASH peripheral for suspending/resuming
-/// digest calculation.
+/// The state of a digest calculation.
+///
+/// The state lives here, not in the peripheral: each call loads it into the
+/// peripheral and saves it back. Calculations can therefore be interleaved on
+/// one driver, and the chip can enter Stop between calls.
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[derive(Debug, Clone)]
 pub struct Context<A: AlgorithmSpec, M: Mode, H: HmacMode<A>>
 where
     A: ContextBufferType<M>,
 {
-    id: u32,
     peripheral_initialized: bool,
     hmac_key_processed: bool,
     /// True when the IN buffer holds the staged trigger word (the saveable
@@ -339,8 +341,6 @@ where
     cr: u32,
     csr: H::Csr,
     key: H::Key,
-    /// Holds Stop off for the duration of the operation.
-    _wake_guard: crate::rcc::WakeGuard,
 }
 
 /// The output side of a SHAKE computation: the saved sponge state plus the
@@ -391,10 +391,8 @@ where
 pub struct Hash<'d, T: Instance, M: Mode> {
     _peripheral: Peri<'d, T>,
     _marker: PhantomData<M>,
-    current_id: Option<u32>,
     #[cfg(any(hash_v2, hash_v3, hash_v4))]
     dma: M::IfAsync<ChannelAndRequest<'d>>,
-    next_id: u32,
 }
 
 impl<'d, T: Instance, M: Mode> Drop for Hash<'d, T, M> {
@@ -463,15 +461,18 @@ impl<'d, T: Instance> Hash<'d, T, Blocking> {
         peripheral: Peri<'d, T>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
+        Self::new_inner(peripheral)
+    }
+
+    /// Like `new_blocking`, without the interrupt binding: the blocking API doesn't use it.
+    pub(crate) fn new_inner(peripheral: Peri<'d, T>) -> Self {
         critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<HASH>(cs));
 
         Self {
             _peripheral: peripheral,
             _marker: PhantomData,
-            current_id: None,
             #[cfg(any(hash_v2, hash_v3, hash_v4))]
             dma: (),
-            next_id: 1,
         }
     }
 }
@@ -517,7 +518,6 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
 
         // Define a context for this new computation.
         let mut ctx = Context::<A, M, H> {
-            id: 0,
             peripheral_initialized: long_hmac_key,
             hmac_key_processed: false,
             staged: false,
@@ -528,7 +528,6 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
             cr: 0,
             csr: H::Csr::new(),
             key: H::key(hmac_key),
-            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         // Configure HMAC mode with the normalized key.
@@ -553,9 +552,6 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
             self.store_context(&mut ctx);
         } else {
             ctx.cr = cr.0;
-            ctx.id = self.next_id;
-            self.next_id = self.next_id.wrapping_add(1);
-            trace!("start: assigned lazy initial id={}", ctx.id);
         }
         ctx
     }
@@ -567,12 +563,7 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
     where
         A: ContextBufferType<Blocking>,
     {
-        trace!(
-            "update_blocking: input_len={}, ctx.buflen={}, ctx.id={}",
-            input.len(),
-            ctx.buflen,
-            ctx.id
-        );
+        trace!("update_blocking: input_len={}, ctx.buflen={}", input.len(), ctx.buflen);
 
         // Feed discipline (RM software feeding + suspend procedure):
         //
@@ -693,10 +684,6 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
         }
         // Block until digest computation is complete.
         while !T::regs().sr().read().dcis() {}
-
-        // The hardware no longer holds a resumable context. Clones of `ctx`
-        // share its id, so they must not skip the restore in `load_context`.
-        self.current_id = None;
 
         // Return the digest.
         let digest_words = A::DIGEST_WORDS;
@@ -839,9 +826,6 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
         T::regs().str().write(|w| w.set_dcal(true));
         while !T::regs().sr().read().dcis() {}
 
-        // The hardware no longer holds any context.
-        self.current_id = None;
-
         for i in 0..A::DIGEST_WORDS {
             digest[i * 4..i * 4 + 4].copy_from_slice(&T::regs().hr(i).read().to_be_bytes());
         }
@@ -887,13 +871,6 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
     where
         A: ContextBufferType<CM>,
     {
-        trace!(
-            "store_context: old_ctx_id={} -> new_id={}, next={}",
-            ctx.id,
-            self.next_id,
-            self.next_id.wrapping_add(1)
-        );
-
         // RM suspend (software-fed): "wait for BUSY = 0 then poll DINIS".
         // DINIS = 1 guarantees <= 1 word remains in the IN buffer, which is
         // the only state whose context is saveable.
@@ -935,11 +912,6 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
         }
         ctx.peripheral_initialized = true;
         trace!("store_context: csr[0..{}] saved", count);
-
-        ctx.id = self.next_id;
-        self.next_id = self.next_id.wrapping_add(1);
-        self.current_id = Some(ctx.id);
-        trace!("store_context: saved, current_id set to {}", ctx.id);
     }
 
     /// Restore the peripheral state from a context.
@@ -947,11 +919,6 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
     where
         A: ContextBufferType<CM>,
     {
-        trace!("load_context: current={:?}, ctx.id={}", self.current_id, ctx.id);
-        if self.current_id == Some(ctx.id) {
-            trace!("load_context: ids match, skipping CSR restore");
-            return;
-        }
         let count = H::CSR_COUNT;
         trace!(
             "load_context: restoring {} CSR regs for {:?} hmac={}",
@@ -969,13 +936,6 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
                 T::regs().csr(i).write_value(ctx.csr.get(i));
             }
         }
-        // A full restore rewrites CR+INIT, so the hardware now holds THIS
-        // context's state regardless of what current_id said before. Claim
-        // ownership: without this, a subsequent ids-match skip on the
-        // previously-current context would use clobbered hardware (found by
-        // test_boundary_sizes n=68 m=1: finish of a fresh context between
-        // store and finish of another silently corrupts the digest).
-        self.current_id = Some(ctx.id);
         trace!("load_context: csr[0..{}] restored", count);
     }
 }
@@ -994,9 +954,7 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
         let instance = Self {
             _peripheral: peripheral,
             _marker: PhantomData,
-            current_id: None,
             dma: new_dma_nonopt!(dma, _irq),
-            next_id: 1,
         };
 
         T::Interrupt::unpend();
@@ -1012,12 +970,9 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
     where
         A: ContextBufferType<Async>,
     {
-        trace!(
-            "update: input_len={}, ctx.buflen={}, ctx.id={}",
-            input.len(),
-            ctx.buflen,
-            ctx.id
-        );
+        trace!("update: input_len={}, ctx.buflen={}", input.len(), ctx.buflen);
+        // Stays out of Stop while the call waits for the DMA.
+        let _wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         let bs = A::BLOCK_SIZE;
         let total = ctx.buflen + input.len();
@@ -1116,6 +1071,8 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
     where
         A: ContextBufferType<Async>,
     {
+        // Stays out of Stop while the call waits.
+        let _wake_guard = WakeGuard::new(PowerMode::Sleep);
         if H::HMAC && !ctx.staged && ctx.buflen == 0 {
             return self.finish_hmac_empty_blocking(&ctx, digest);
         }
@@ -1167,10 +1124,6 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
         })
         .await;
 
-        // The hardware no longer holds a resumable context. Clones of `ctx`
-        // share its id, so they must not skip the restore in `load_context`.
-        self.current_id = None;
-
         // Return the digest.
         let digest_words = A::DIGEST_WORDS;
         let digest_len_bytes = digest_words * 4;
@@ -1217,31 +1170,6 @@ impl<'d, T: Instance> Hash<'d, T, Async> {
     }
 }
 
-impl<'d> SealedSuspendablePeripheral for Hash<'d, HASH, Blocking> {
-    type InternalState = (Option<u32>, u32);
-
-    fn resume(state: Self::InternalState) -> Self {
-        // Re-enable the clock without resetting and without taking a Stop blocker:
-        // the operation context holds its own guard while work is in flight.
-        critical_section::with(rcc::enable_with_cs_no_refcount::<HASH>);
-
-        Self {
-            _peripheral: unsafe { core::mem::transmute(()) },
-            _marker: PhantomData,
-            current_id: state.0,
-            #[cfg(any(hash_v2, hash_v3, hash_v4))]
-            dma: (),
-            next_id: state.1,
-        }
-    }
-
-    fn suspend(self) -> Self::InternalState {
-        // `self` is dropped at the end of this function; its `Drop` impl gates the
-        // peripheral clock and releases the low-power Stop blocker.
-        (self.current_id, self.next_id)
-    }
-}
-
 #[cfg(any(
     feature = "embassy-crypto-md5",
     feature = "embassy-crypto-sha1",
@@ -1279,7 +1207,7 @@ mod driver {
 
     use embassy_crypto::driver;
     use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, PanicRawMutex};
-    use embassy_sync::mutex::Mutex;
+    use embassy_sync::mutex::{MappedMutexGuard, Mutex, MutexGuard};
 
     #[cfg(any(hash_v1, hash_v2, hash_v4))]
     use crate::hash::Md5;
@@ -1290,10 +1218,15 @@ mod driver {
     use crate::hash::{Sha384, Sha512, Sha512_224, Sha512_256};
     use crate::mode::Blocking;
     use crate::peripherals::HASH;
-    use crate::suspend::ResumablePeripheral;
 
-    static DRIVER: Mutex<PanicRawMutex, ResumablePeripheral<Hash<'static, HASH, Blocking>>> =
-        Mutex::new(ResumablePeripheral::new_suspended((None, 0)));
+    static DRIVER: Mutex<PanicRawMutex, Option<Hash<'static, HASH, Blocking>>> = Mutex::new(None);
+
+    /// Takes the peripheral, creating the driver on first use.
+    fn lock() -> MappedMutexGuard<'static, PanicRawMutex, Hash<'static, HASH, Blocking>> {
+        MutexGuard::map(DRIVER.try_lock().unwrap(), |d| {
+            d.get_or_insert_with(|| Hash::new_inner(unsafe { HASH::steal() }))
+        })
+    }
 
     struct HashDriver;
 
@@ -1307,15 +1240,15 @@ mod driver {
                 type Context = Context<$algo, Blocking, NonHmac>;
 
                 fn init() -> Self::Context {
-                    DRIVER.try_lock().unwrap().borrow().start(DataType::Width8, None)
+                    lock().start(DataType::Width8, None)
                 }
 
                 fn update(ctx: &mut Self::Context, data: &[u8]) {
-                    DRIVER.try_lock().unwrap().borrow().update_blocking(ctx, data)
+                    lock().update_blocking(ctx, data)
                 }
 
                 fn finalize(ctx: Self::Context, out: &mut [u8; $size]) {
-                    DRIVER.try_lock().unwrap().borrow().finish_blocking(ctx, out);
+                    lock().finish_blocking(ctx, out);
                 }
             }
             $impl_macro!(HashDriver);
@@ -1336,19 +1269,15 @@ mod driver {
                 type Context = Context<$algo, Blocking, Hmac>;
 
                 fn init(key: &[u8]) -> Self::Context {
-                    DRIVER
-                        .try_lock()
-                        .unwrap()
-                        .borrow()
-                        .start(DataType::Width8, Some(key))
+                    lock().start(DataType::Width8, Some(key))
                 }
 
                 fn update(ctx: &mut Self::Context, data: &[u8]) {
-                    DRIVER.try_lock().unwrap().borrow().update_blocking(ctx, data)
+                    lock().update_blocking(ctx, data)
                 }
 
                 fn finalize(ctx: Self::Context, out: &mut [u8; $size]) {
-                    DRIVER.try_lock().unwrap().borrow().finish_blocking(ctx, out);
+                    lock().finish_blocking(ctx, out);
                 }
             }
             $impl_macro!(HashDriver);
@@ -1411,19 +1340,19 @@ mod driver {
                 type Reader = XofReader<$algo>;
 
                 fn init() -> Self::Context {
-                    DRIVER.try_lock().unwrap().borrow().start(DataType::Width8, None)
+                    lock().start(DataType::Width8, None)
                 }
 
                 fn update(ctx: &mut Self::Context, data: &[u8]) {
-                    DRIVER.try_lock().unwrap().borrow().update_blocking(ctx, data)
+                    lock().update_blocking(ctx, data)
                 }
 
                 fn finalize(ctx: Self::Context) -> Self::Reader {
-                    DRIVER.try_lock().unwrap().borrow().finalize_xof_blocking(ctx)
+                    lock().finalize_xof_blocking(ctx)
                 }
 
                 fn squeeze(reader: &mut Self::Reader, out: &mut [u8]) {
-                    DRIVER.try_lock().unwrap().borrow().squeeze_blocking(reader, out)
+                    lock().squeeze_blocking(reader, out)
                 }
             }
             $impl_macro!(HashDriver);

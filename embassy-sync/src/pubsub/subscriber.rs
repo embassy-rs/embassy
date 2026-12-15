@@ -159,13 +159,10 @@ impl<'a, T: Clone> DerefMut for DynSubscriber<'a, T> {
 
 /// A subscriber that holds a dynamic reference to the channel.
 /// This version can be sent between threads but can only be created if the underlying mutex is Send + Sync.
-pub struct SendDynSubscriber<'a, T: Clone>(pub(super) Sub<'a, dyn PubSubBehavior<T> + 'a, T>);
-
-unsafe impl<'a, T: Clone + Send> Send for SendDynSubscriber<'a, T> {}
-unsafe impl<'a, T: Clone + Send> Sync for SendDynSubscriber<'a, T> {}
+pub struct SendDynSubscriber<'a, T: Clone>(pub(super) Sub<'a, dyn PubSubBehavior<T> + Send + Sync + 'a, T>);
 
 impl<'a, T: Clone> Deref for SendDynSubscriber<'a, T> {
-    type Target = Sub<'a, dyn PubSubBehavior<T> + 'a, T>;
+    type Target = Sub<'a, dyn PubSubBehavior<T> + Send + Sync + 'a, T>;
 
     fn deref(&self) -> &Self::Target {
         &self.0
@@ -182,7 +179,7 @@ impl<'a, M, T, const CAP: usize, const SUBS: usize, const PUBS: usize> From<Subs
     for SendDynSubscriber<'a, T>
 where
     M: RawMutex + Send + Sync,
-    T: Clone,
+    T: Clone + Send,
 {
     fn from(s: Subscriber<'a, M, T, CAP, SUBS, PUBS>) -> Self {
         let s = core::mem::ManuallyDrop::new(s);

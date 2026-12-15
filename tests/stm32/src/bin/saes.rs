@@ -8,6 +8,10 @@
 //! served by one peripheral per binary, so this wraps the `Saes` driver in the suites'
 //! traits instead. CTR and the authenticated modes run where the SAES has them
 //! (`saes-full`); the STM32U5 one only does ECB and CBC.
+//!
+//! ECB, CBC, CTR and CCM go through the driver a block per call, so that every
+//! call restores and saves the operation. GCM, whose state the SAES cannot
+//! save, runs in one call.
 
 #[path = "../common.rs"]
 mod common;
@@ -22,10 +26,11 @@ use embassy_executor::Spawner;
 use embassy_stm32::mode::Blocking;
 use embassy_stm32::peripherals::SAES;
 use embassy_stm32::rng::Rng;
-use embassy_stm32::saes::{AesCbc, AesEcb, Cipher, CipherSized, Direction, IVSized, Saes};
+use embassy_stm32::saes::{AesCbc, AesEcb, Cipher, CipherSized, Direction, IVSized, Resumable, Saes};
 #[cfg(feature = "saes-full")]
 use embassy_stm32::saes::{AesCcm, AesCtr, AesGcm, CipherAuthenticated};
 use embassy_stm32::{bind_interrupts, peripherals, rng, saes};
+use embassy_time::Timer;
 
 // The known-answer suites take a while to run.
 teleprobe_meta::timeout!(60);
@@ -52,17 +57,22 @@ fn map(e: saes::Error) -> Error {
     }
 }
 
-/// Runs whole blocks of `input` into `output`, which must not alias.
+/// Runs whole blocks of `input` into `output`, which must not alias, one block
+/// per call: the SAES saves and restores the operation around each.
 fn run_blocks<'c, C>(cipher: &'c C, dir: Direction, input: &[u8], output: &mut [u8]) -> Result<(), Error>
 where
-    C: Cipher<'c> + CipherSized + IVSized,
+    C: Cipher<'c> + CipherSized + IVSized + Resumable,
 {
     if input.len() != output.len() || input.len() % 16 != 0 {
         return Err(Error::InvalidInput);
     }
     with_saes(|saes| {
         let mut ctx = saes.start(cipher, dir);
-        saes.payload_blocking(&mut ctx, input, output, true).map_err(map)?;
+        let blocks = input.len() / 16;
+        for (i, (input, output)) in input.chunks(16).zip(output.chunks_mut(16)).enumerate() {
+            saes.payload_blocking(&mut ctx, input, output, i + 1 == blocks)
+                .map_err(map)?;
+        }
         saes.finish_blocking(ctx).map_err(map)?;
         Ok(())
     })
@@ -71,7 +81,7 @@ where
 /// Runs whole blocks in place, through a copy.
 fn run_blocks_in_place<'c, C>(cipher: &'c C, dir: Direction, buf: &mut [u8]) -> Result<(), Error>
 where
-    C: Cipher<'c> + CipherSized + IVSized,
+    C: Cipher<'c> + CipherSized + IVSized + Resumable,
 {
     if buf.len() > MAX {
         return Err(Error::InvalidInput);
@@ -300,7 +310,7 @@ impl_ctr!(32);
 // GCM and CCM
 // ===========================================================================
 
-/// Runs an authenticated operation: `output` is the payload, the tag is returned.
+/// Runs an authenticated operation in one call: `output` is the payload, the tag is returned.
 #[cfg(feature = "saes-full")]
 fn run_aead<'c, C, const T: usize>(
     cipher: &'c C,
@@ -316,9 +326,40 @@ where
         return Err(Error::InvalidInput);
     }
     with_saes(|saes| {
+        saes.run_blocking(cipher, dir, aad, input, output)
+            .map_err(map)?
+            .ok_or(Error::HardwareError)
+    })
+}
+
+/// Like [`run_aead`], split over calls: the associated data in 5-byte pieces
+/// and the payload one block per call. The SAES saves and restores the
+/// operation around each.
+#[cfg(feature = "saes-full")]
+fn run_aead_split<'c, C, const T: usize>(
+    cipher: &'c C,
+    dir: Direction,
+    aad: &[u8],
+    input: &[u8],
+    output: &mut [u8],
+) -> Result<[u8; 16], Error>
+where
+    C: Cipher<'c> + CipherSized + IVSized + CipherAuthenticated<T> + Resumable,
+{
+    if input.len() != output.len() {
+        return Err(Error::InvalidInput);
+    }
+    with_saes(|saes| {
         let mut ctx = saes.start(cipher, dir);
-        saes.aad_blocking(&mut ctx, aad, true).map_err(map)?;
-        saes.payload_blocking(&mut ctx, input, output, true).map_err(map)?;
+        for piece in aad.chunks(5) {
+            saes.aad_blocking(&mut ctx, piece, false).map_err(map)?;
+        }
+        saes.aad_blocking(&mut ctx, &[], true).map_err(map)?;
+        let blocks = input.len().div_ceil(16);
+        for (i, (input, output)) in input.chunks(16).zip(output.chunks_mut(16)).enumerate() {
+            saes.payload_blocking(&mut ctx, input, output, i + 1 == blocks)
+                .map_err(map)?;
+        }
         saes.finish_blocking(ctx).map_err(map)?.ok_or(Error::HardwareError)
     })
 }
@@ -423,7 +464,7 @@ macro_rules! ccm_run {
     ($k:literal, $n:literal, $t:literal, $key:expr, $nonce:expr, $aad:expr, $input:expr, $output:expr, $dir:expr) => {{
         let nonce: &[u8; $n] = $nonce.try_into().unwrap();
         let cipher = AesCcm::<$k, $n, $t>::new($key, nonce, $aad.len(), $input.len());
-        run_aead(&cipher, $dir, $aad, $input, $output)
+        run_aead_split(&cipher, $dir, $aad, $input, $output)
     }};
 }
 #[cfg(feature = "saes-full")]
@@ -576,6 +617,40 @@ async fn main(_spawner: Spawner) {
         aes256_ccm = embassy_crypto_test::aes_ccm::<Ccm<32>>(&vectors::AES_CCM_256),
     );
 
+    test_stop().await;
+
     info!("Test OK");
     cortex_m::asm::bkpt();
+}
+
+/// An operation split across a Stop. On STM32U5 the SAES runs on the SHSI,
+/// which Stop turns off; the driver must turn it back on.
+async fn test_stop() {
+    let key = [0x2b; 16];
+    let iv = [0xf0; 16];
+    let mut data = [0u8; 64];
+    for (i, b) in data.iter_mut().enumerate() {
+        *b = i as u8;
+    }
+    let cipher = AesCbc::new(&key, &iv);
+
+    let mut reference = [0u8; 64];
+    with_saes(|saes| saes.run_blocking(&cipher, Direction::Encrypt, &[], &data, &mut reference)).unwrap();
+
+    let mut out = [0u8; 64];
+    let mut ctx = with_saes(|saes| saes.start(&cipher, Direction::Encrypt));
+    with_saes(|saes| saes.payload_blocking(&mut ctx, &data[..32], &mut out[..32], false)).unwrap();
+
+    Timer::after_millis(100).await;
+    // Stop cleared SHSION, so the chip did enter Stop.
+    #[cfg(feature = "stm32u585ai")]
+    defmt::assert!(
+        !embassy_stm32::pac::RCC.cr().read().shsion(),
+        "the chip did not enter Stop"
+    );
+
+    with_saes(|saes| saes.payload_blocking(&mut ctx, &data[32..], &mut out[32..], true)).unwrap();
+    with_saes(|saes| saes.finish_blocking(ctx)).unwrap();
+    defmt::assert!(out == reference, "operation split across a Stop differs");
+    info!("operation across Stop OK");
 }

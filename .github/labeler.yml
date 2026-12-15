@@ -69,9 +69,7 @@ e-rp:
 
 e-stm32:
   - changed-files:
-      - any-glob-to-any-file:
-          - embassy-stm32/**
-          - embassy-stm32-neochrom/**
+      - any-glob-to-any-file: "embassy-stm32/**"
 
 e-wpan:
   - changed-files:

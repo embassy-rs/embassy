@@ -9,6 +9,7 @@ use embassy_executor::Spawner;
 use embassy_stm32::hash::*;
 use embassy_stm32::mode::Blocking;
 use embassy_stm32::{bind_interrupts, hash, peripherals};
+use embassy_time::Timer;
 use hmac::{Hmac as SoftwareHmac, KeyInit, Mac};
 use sha2::{Digest, Sha224 as SoftwareSha224, Sha256 as SoftwareSha256};
 
@@ -267,6 +268,35 @@ fn test_sizes(hw_hasher: &mut Hash<'_, peripherals::HASH, Blocking>) {
     defmt::assert!(hw_digest == *sw_digest);
 }
 
+/// A digest and an HMAC, interleaved, with a pause between the calls in which
+/// the chip may enter Stop, where some chips power the peripheral down.
+async fn test_pauses(hw_hasher: &mut Hash<'_, peripherals::HASH, Blocking>) {
+    let mut data = [0u8; 300];
+    for (i, b) in data.iter_mut().enumerate() {
+        *b = (i * 29 + 11) as u8;
+    }
+    let hmac_key = [0x42u8; 20];
+
+    let mut ctx = hw_hasher.start::<Sha256, NonHmac>(DataType::Width8, None);
+    let mut mac = hw_hasher.start::<Sha256, Hmac>(DataType::Width8, Some(&hmac_key));
+    let mut sw = SoftwareSha256::new();
+    let mut sw_mac = HmacSha256::new_from_slice(&hmac_key).unwrap();
+    for chunk in data.chunks(70) {
+        hw_hasher.update_blocking(&mut ctx, chunk);
+        Timer::after_millis(20).await;
+        hw_hasher.update_blocking(&mut mac, chunk);
+        Timer::after_millis(20).await;
+        sw.update(chunk);
+        sw_mac.update(chunk);
+    }
+    let mut digest = [0u8; 32];
+    hw_hasher.finish_blocking(ctx, &mut digest);
+    let mut mac_digest = [0u8; 32];
+    hw_hasher.finish_blocking(mac, &mut mac_digest);
+    defmt::assert!(digest == sw.finalize()[..]);
+    defmt::assert!(mac_digest == sw_mac.finalize().into_bytes()[..]);
+}
+
 #[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p: embassy_stm32::Peripherals = init();
@@ -278,6 +308,7 @@ async fn main(_spawner: Spawner) {
 
     test_dinis_stall_regression(&mut hw_hasher);
     test_boundary_sizes(&mut hw_hasher);
+    test_pauses(&mut hw_hasher).await;
 
     // The HASH of the STM32H503 has no SHA-384/512.
     #[cfg(all(feature = "hash-v34", not(feature = "stm32h503rb")))]
