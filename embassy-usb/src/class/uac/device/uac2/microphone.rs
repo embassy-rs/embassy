@@ -281,7 +281,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             line_in_channels,
             line_in_feature_unit,
         } = config;
-
         assert!(
             (1..=MAX_SAMPLE_RATE_COUNT).contains(&sample_rates_hz.len()),
             "between one and ten sample rates"
@@ -322,11 +321,8 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             function_protocol::AF_VERSION_02_00,
         );
 
-        info!("iface");
         let mut iface = func.interface();
-        info!("iface1");
         let control_interface = iface.interface_number();
-        info!("iface2");
         let mut alt = iface.alt_setting(
             interface::AUDIO,
             interface::subclass::AUDIOCONTROL,
@@ -334,7 +330,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             None,
         );
 
-        info!("clock source");
         let clock_source = [
             ac_descriptor::CLOCK_SOURCE,
             CLOCK_SOURCE_ID,
@@ -343,7 +338,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             0x00,                           // bAssocTerminal
             0x00,                           // iClockSource
         ];
-        info!("clock selector");
         let clock_selector = [
             ac_descriptor::CLOCK_SELECTOR,
             CLOCK_SELECTOR_ID,
@@ -355,7 +349,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
 
         let in_has_fu = !line_in_feature_unit.is_empty();
 
-        info!("ins");
         let in_input_terminal = input_terminal(IN_INPUT_TERMINAL_ID, TerminalType::InMicrophone, line_in_channels);
         let in_feature_unit = feature_unit(IN_FEATURE_UNIT_ID, IN_INPUT_TERMINAL_ID, &line_in_feature_unit);
         let in_output_terminal = output_terminal(
@@ -368,7 +361,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             },
         );
 
-        info!("entities");
         let mut entities: Vec<&[u8], 8> = Vec::new();
         let _ = entities.push(&clock_source);
         let _ = entities.push(&clock_selector);
@@ -381,7 +373,7 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
         // The total length covers the header and every entity, each with bLength and bDescriptorType.
         const HEADER_BODY: usize = 7;
         let total_len: usize = 2 + HEADER_BODY + entities.iter().map(|e| e.len() + 2).sum::<usize>();
-        info!("descriptor");
+
         alt.descriptor(
             descriptor_type::CS_INTERFACE,
             &[
@@ -397,7 +389,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
         for entity in entities {
             alt.descriptor(descriptor_type::CS_INTERFACE, entity);
         }
-        info!("in_iface");
         let mut in_iface = func.interface();
         in_iface.alt_setting(
             interface::AUDIO,
@@ -405,14 +396,12 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             interface::protocol::IP_VERSION_02_00,
             None,
         );
-        info!("in_alt");
         let mut in_alt = in_iface.alt_setting(
             interface::AUDIO,
             interface::subclass::AUDIOSTREAMING,
             interface::protocol::IP_VERSION_02_00,
             None,
         );
-        info!("in_ep");
         let in_ep = in_alt.alloc_endpoint_in(
             EndpointType::Isochronous,
             None,
@@ -421,7 +410,6 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             EndpointOptions::new(),
         );
         // Descriptors
-        info!("inalt descriptor");
         in_alt.descriptor(
             descriptor_type::CS_INTERFACE,
             &as_general(IN_OUTPUT_TERMINAL_ID, line_in_channels),
@@ -435,23 +423,19 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
         );
         in_alt.descriptor(descriptor_type::CS_ENDPOINT, &iso_data_endpoint());
         
-        info!("drop");
         drop(func);
 
-        info!("shared");
         let shared = &mut state.shared;
         shared.line_in_controls = line_in_feature_unit;
         shared.sample_rates_hz = sample_rates_hz;
         shared.sample_rate_hz.store(sample_rates_hz[0], Ordering::Relaxed);
         
-        info!("state");
         state.control = Some(Control {
             shared: &state.shared,
             control_interface_number: control_interface,
         });
         builder.handler(state.control.as_mut().unwrap());
 
-        info!("self");
         Self {
             line_in: in_ep,
             control_monitor: ControlMonitor { shared: &state.shared },

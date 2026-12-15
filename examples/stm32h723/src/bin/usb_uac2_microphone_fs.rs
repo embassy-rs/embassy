@@ -123,7 +123,7 @@ async fn main(_spawner: Spawner){
         drv_config);
     
     // Protocol initialization
-    let mut usb_config = embassy_usb::Config::new(0x1fa7, 0xb00b); // No idea what I am allowed to put here so I am using some funny things, I am sure they won't be taken.
+    let mut usb_config = embassy_usb::Config::new(0xc0de, 0xb00b); // No idea what I am allowed to put here so I am using some funny things, I am sure they won't be taken.
     usb_config.manufacturer = Some("Embassy");
     usb_config.product = Some("UAC2 Microphone");
     usb_config.max_power = 100;
@@ -140,7 +140,6 @@ async fn main(_spawner: Spawner){
     // 0 Feature Units
     let mut state = State::<0>::new();
     
-    info!("builder");
     let mut builder = Builder::new(
         driver,
         usb_config,
@@ -149,24 +148,20 @@ async fn main(_spawner: Spawner){
         &mut [], // UAC2 matches usbaudio2.sys by class codes, so ok for compatible windows version (past April 2017, windows 10 1703 and above).
         &mut control_buf);
     
-    info!("mic config");
     // USB Audio Device initialization
     let mic_config = microphone::Config::<0>::new(
         &RATES,
         WIDTH,
         Channels::Numbered(CHANNELS));
     
-    info!("Create mic");
     let Microphone {
         mut line_in,
         control_monitor,
     } = Microphone::new(&mut builder, &mut state, mic_config);
 
-    info!("usb");
     let mut usb = builder.build();
     
     // Sine table
-    info!("sine lut");
     let mut sine_lut = [0i32; LUT_SIZE];
     for (i, e) in sine_lut.iter_mut().enumerate(){
         let t = i as f32 /LUT_SIZE as f32 * core::f32::consts::TAU;
@@ -174,7 +169,6 @@ async fn main(_spawner: Spawner){
     }
 
     // Streaming task: phase accumulators -> packets
-    info!("mic fut");
     let mic_fut = async move{
         let mut packet = [0u8; MAX_PACKET];
         loop{
