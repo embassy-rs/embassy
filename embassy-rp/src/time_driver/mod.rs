@@ -17,6 +17,7 @@ compile_error!("only one timer is supported on RP2040");
 ))]
 compile_error!("_timer1-time-driver, _lp-time-driver, and _mtimer-time-driver are mutually exclusive");
 
+// TODO
 //#[cfg(feature = "low-power")]
 //use critical_section::CriticalSection;
 //
