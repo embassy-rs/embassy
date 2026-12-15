@@ -125,6 +125,8 @@ impl<'d, PIO: Instance, const SM: usize, M: Mode> Spi<'d, PIO, SM, M> {
         cfg.use_program(&program.prg, &[&clk_pin]);
         cfg.set_out_pins(&[&mosi_pin]);
         cfg.set_in_pins(&[&miso_pin]);
+        // SPI is synchronous, so bypass the input synchroniser to reduce input delay.
+        cfg.set_input_sync_bypass(&[&miso_pin]);
 
         cfg.shift_in.auto_fill = true;
         cfg.shift_in.direction = ShiftDirection::Left;
