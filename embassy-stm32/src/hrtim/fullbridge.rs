@@ -2,7 +2,9 @@
 
 use super::{Instance, TimingUnit};
 use crate::hrtim::hrtim::{Common, TimerIds};
-use crate::hrtim::timing_unit::{CountingMode, DeadtimeConfig, MasterUpdateSource, OperatingMode, UpdateSource};
+use crate::hrtim::timing_unit::{
+    CountingMode, DeadtimeConfig, MasterTimer, MasterUpdateSource, OperatingMode, UpdateSource,
+};
 use crate::hrtim::{
     CompareRegister, CrossbarTriggerSource, HrPin1, HrPin2, Master, Output, SubTimer, TimingUnitInstance, timing_unit,
 };
@@ -11,7 +13,7 @@ use crate::timer::low_level::OutputPolarity;
 
 /// Fixed-frequency full-bridge converter driver.
 pub struct FullBridgeConverter<'d, H: Instance> {
-    master: TimingUnit<'d, H>,
+    master: MasterTimer<'d, H>,
     ch1: TimingUnit<'d, H>,
     ch2: TimingUnit<'d, H>,
     dead_time: u16,
@@ -90,16 +92,16 @@ impl<'d, H: Instance> FullBridgeConverter<'d, H> {
 
     /// Start HRTIM.
     pub fn start(&mut self, common: &mut Common<'d, H>) {
-        let ch1 = self.ch1.id();
-        let ch2 = self.ch2.id();
-        common.start_timers(TimerIds::MASTER | TimerIds::from(ch1) | TimerIds::from(ch2));
+        let ch1: TimerIds = self.ch1.id().into();
+        let ch2: TimerIds = self.ch2.id().into();
+        common.start_timers(TimerIds::MASTER | ch1 | ch2);
     }
 
     /// Stop HRTIM.
     pub fn stop(&mut self, common: &mut Common<'d, H>) {
-        let ch1 = self.ch1.id();
-        let ch2 = self.ch2.id();
-        common.stop_timers(TimerIds::MASTER | TimerIds::from(ch1) | TimerIds::from(ch2));
+        let ch1: TimerIds = self.ch1.id().into();
+        let ch2: TimerIds = self.ch2.id().into();
+        common.stop_timers(TimerIds::MASTER | ch1 | ch2);
     }
 
     /// Set duty
