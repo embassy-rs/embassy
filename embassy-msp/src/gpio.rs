@@ -332,6 +332,95 @@ impl<'d, M: Mode> Flex<'d, M> {
     pub fn is_set_low(&self) -> bool {
         !self.is_set_high()
     }
+
+    /// Unmask the interrupt bit for this pin and listen for a rising edge event
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// [`Flex::wait_for_rising_edge`].
+    #[inline]
+    pub fn listen_for_rising_edge(&mut self) {
+        self.listen_inner(Polarity::Rise);
+    }
+
+    /// Unmask the interrupt bit for this pin and listen for a falling edge event
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// [`Flex::wait_for_falling_edge`].
+    #[inline]
+    pub fn listen_for_falling_edge(&mut self) {
+        self.listen_inner(Polarity::Fall);
+    }
+
+    /// Unmask the interrupt bit for this pin and listen for a any edge event
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// [`Flex::wait_for_any_edge`].
+    #[inline]
+    pub fn listen_for_any_edge(&mut self) {
+        self.listen_inner(Polarity::RiseFall);
+    }
+
+    /// Clears the interrupt status bit for this pin.
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// the `async` functions.
+    #[inline]
+    pub fn clear_interrupt(&mut self) {
+        let info = self.info;
+        let block = info.block();
+
+        block.cpu_int().iclr().write(|w| w.set_dio(info.pin(), true));
+    }
+
+    /// Returns whether the interrupt status bit for this pin is set and unmasked.
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// the `async` functions.
+    #[inline]
+    pub fn is_interrupt_set(&self) -> bool {
+        let info = self.info;
+        let block = info.block();
+
+        block.cpu_int().mis().read().dio(self.info.pin())
+    }
+
+    /// Stops listening for interrupts for this pin.
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// the `async` functions.
+    pub fn unlisten(&mut self) {
+        let info = self.info;
+        let block = info.block();
+
+        critical_section::with(|_cs| {
+            block.cpu_int().imask().modify(|w| {
+                w.set_dio(info.pin(), false);
+            });
+        });
+    }
+
+    fn listen_inner(&self, polarity: Polarity) {
+        let info = self.info;
+        let pin = info.pin();
+        let block = info.block();
+
+        // Selecting the event to trigger. A RMW operation.
+        critical_section::with(|_cs| {
+            if pin >= 16 {
+                block.polarity31_16().modify(|w| {
+                    w.set_dio(pin - 16, polarity);
+                });
+            } else {
+                block.polarity15_0().modify(|w| {
+                    w.set_dio(pin, polarity);
+                });
+            };
+
+            block.cpu_int().imask().modify(|w| {
+                w.set_dio(info.pin(), true);
+            });
+        });
+    }
 }
 
 impl<'d> Flex<'d, Blocking> {
@@ -511,6 +600,59 @@ impl<'d, M: Mode> Input<'d, M> {
     #[inline]
     pub fn set_inversion(&mut self, invert: bool) {
         self.pin.set_inversion(invert)
+    }
+
+    /// Unmask the interrupt bit for this pin and listen for a rising edge event
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// [`Input::wait_for_rising_edge`].
+    #[inline]
+    pub fn listen_for_rising_edge(&mut self) {
+        self.pin.listen_for_rising_edge();
+    }
+
+    /// Unmask the interrupt bit for this pin and listen for a falling edge event
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// [`Input::wait_for_falling_edge`].
+    #[inline]
+    pub fn listen_for_falling_edge(&mut self) {
+        self.pin.listen_for_falling_edge();
+    }
+
+    /// Unmask the interrupt bit for this pin and listen for a any edge event
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// [`Input::wait_for_any_edge`].
+    #[inline]
+    pub fn listen_for_any_edge(&mut self) {
+        self.pin.listen_for_any_edge();
+    }
+
+    /// Clears the interrupt status bit for this pin.
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// the `async` functions.
+    #[inline]
+    pub fn clear_interrupt(&mut self) {
+        self.pin.clear_interrupt();
+    }
+
+    /// Returns whether the interrupt status bit for this pin is set and unmasked.
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// the `async` functions.
+    #[inline]
+    pub fn is_interrupt_set(&self) -> bool {
+        self.pin.is_interrupt_set()
+    }
+
+    /// Stops listening for interrupts for this pin.
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// the `async` functions.
+    pub fn unlisten(&mut self) {
+        self.pin.unlisten();
     }
 }
 
@@ -716,6 +858,59 @@ impl<'d, M: Mode> OutputOpenDrain<'d, M> {
     #[inline]
     pub fn set_inversion(&mut self, invert: bool) {
         self.pin.set_inversion(invert)
+    }
+
+    /// Unmask the interrupt bit for this pin and listen for a rising edge event
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// [`OutputOpenDrain::wait_for_rising_edge`].
+    #[inline]
+    pub fn listen_for_rising_edge(&mut self) {
+        self.pin.listen_for_rising_edge();
+    }
+
+    /// Unmask the interrupt bit for this pin and listen for a falling edge event
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// [`OutputOpenDrain::wait_for_falling_edge`].
+    #[inline]
+    pub fn listen_for_falling_edge(&mut self) {
+        self.pin.listen_for_falling_edge();
+    }
+
+    /// Unmask the interrupt bit for this pin and listen for a any edge event
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// [`OutputOpenDrain::wait_for_any_edge`].
+    #[inline]
+    pub fn listen_for_any_edge(&mut self) {
+        self.pin.listen_for_any_edge();
+    }
+
+    /// Clears the interrupt status bit for this pin.
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// the `async` functions.
+    #[inline]
+    pub fn clear_interrupt(&mut self) {
+        self.pin.clear_interrupt();
+    }
+
+    /// Returns whether the interrupt status bit for this pin is set and unmasked.
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// the `async` functions.
+    #[inline]
+    pub fn is_interrupt_set(&self) -> bool {
+        self.pin.is_interrupt_set()
+    }
+
+    /// Stops listening for interrupts for this pin.
+    ///
+    /// This is intended as a lower level API for use cases such as RTIC support. You may prefer
+    /// the `async` functions.
+    pub fn unlisten(&mut self) {
+        self.pin.unlisten();
     }
 }
 
