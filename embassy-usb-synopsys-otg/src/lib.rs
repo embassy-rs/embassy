@@ -2657,6 +2657,13 @@ where
 
         let max_packet_size = usize::from(self.max_packet_size());
 
+        let mut guard = InXferGuard {
+            regs: self.regs,
+            index: self.info.addr.index(),
+            in_waker: &self.state.in_waker,
+            active: false,
+        };
+
         // The core sends each packet as soon as it is in the FIFO, so the next packets are written
         // while earlier ones go out.
         for transfer in buf.chunks(self.max_transfer_len()) {
@@ -2666,24 +2673,19 @@ where
 
             // `start_in_transfer` enables the endpoint for every packet of `transfer`. If this
             // future is dropped before those packets are in the FIFO, stop the endpoint.
-            let mut guard = InXferGuard {
-                regs: self.regs,
-                index: self.info.addr.index(),
-                in_waker: &self.state.in_waker,
-                active: true,
-            };
+            guard.active = true;
             for packet in transfer.chunks(max_packet_size) {
                 self.wait_fifo_space(packet.len()).await?;
                 // ERRATA: see `write_packet_inner`.
                 self.mutex.lock(|| self.write_fifo(packet));
             }
-            // The core finishes sending what is now in the FIFO and clears EPENA on its own.
-            guard.active = false;
         }
 
         if needs_zlp && buf.len().is_multiple_of(max_packet_size) {
             self.write_packet_inner(&[]).await?;
         }
+        // The core finishes sending what is now in the FIFO and clears EPENA on its own.
+        guard.active = false;
         Ok(())
     }
 }
