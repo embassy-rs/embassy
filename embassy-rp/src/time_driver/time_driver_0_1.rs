@@ -135,9 +135,13 @@ pub(crate) unsafe fn init() {
     {
         interrupt::TIMER_IRQ_0.enable();
     }
-    #[cfg(feature = "_rp235x")]
+    #[cfg(all(feature = "_rp235x", not(feature = "_timer1-time-driver")))]
     {
         interrupt::TIMER0_IRQ_0.enable();
+    }
+    #[cfg(all(feature = "_rp235x", feature = "_timer1-time-driver"))]
+    {
+        interrupt::TIMER1_IRQ_0.enable();
     }
 }
 

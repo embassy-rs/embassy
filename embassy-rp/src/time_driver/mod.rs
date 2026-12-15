@@ -1,5 +1,8 @@
 use core::cell::Cell;
 
+#[cfg(all(feature = "rp2040", feature = "_timer1-time-driver"))]
+compile_error!("_timer1-time-driver is only supported on RP235x");
+
 //#[cfg(feature = "low-power")]
 //use critical_section::CriticalSection;
 //
@@ -33,11 +36,13 @@ pub(crate) struct AlarmState {
 //    fn resume_time(&self, cs: CriticalSection);
 //}
 //
-// #[cfg_attr(feature = "_lp-time-driver", path = "lptim.rs")]  // TODO
-
 #[cfg_attr(
-    not(any(feature = "_lp-time-driver", feature = "_mtime-time-driver")),
+    all(feature = "_lp-time-driver", not(feature = "_timer1-time-driver")),
+    path = "time_driver_lp.rs"
+)]
+#[cfg_attr(
+    any(not(feature = "_lp-time-driver"), feature = "_timer1-time-driver"),
     path = "time_driver_0_1.rs"
-)] // use Timer0 or Timer1
+)]
 mod driver;
 pub(crate) use driver::*;
