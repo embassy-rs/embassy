@@ -153,7 +153,7 @@ fn TIMER_IRQ_0() {
     DRIVER.check_alarm()
 }
 
-#[cfg(any(all(feature = "rt", feature = "_rp235x"), not(feature = "_timer1-time-driver")))]
+#[cfg(all(feature = "rt", feature = "_rp235x", not(feature = "_timer1-time-driver")))]
 #[interrupt]
 fn TIMER0_IRQ_0() {
     DRIVER.check_alarm()
