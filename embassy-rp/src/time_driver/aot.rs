@@ -123,6 +123,7 @@
 //! // Now supports both WFI and DORMANT wake
 //! ```
 
+/*
 use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, Ordering, compiler_fence};
@@ -613,3 +614,4 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::POWMAN_IRQ_TIMER> for I
         WAKER.wake();
     }
 }
+*/
