@@ -23,7 +23,7 @@ use crate::mode::Async;
 use crate::pac::USBRAM;
 use crate::pac::usb::regs;
 use crate::pac::usb::vals::{EpType, Stat};
-use crate::rcc::RccPeripheral;
+use crate::rcc::{MaybeWakeGuard, PowerMode, RccPeripheral};
 use crate::wait::wait_for_us;
 use crate::{Peri, interrupt};
 
@@ -837,6 +837,7 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
             vbus: self.vbus,
             poll_vbus: self.poll_vbus,
             power_present: false,
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             control: ControlPipe {
                 _marker: PhantomData,
                 max_packet_size: control_max_packet_size,
@@ -861,6 +862,8 @@ pub struct Bus<'d, T: Instance> {
     vbus: Option<ExtiInput<'d, Async>>,
     poll_vbus: PollVbus<'d, T>,
     power_present: bool,
+    /// Held while the device is connected: the USB kernel clock stops in Stop modes.
+    wake_guard: MaybeWakeGuard,
 }
 
 impl<'d, T: Instance> Bus<'d, T> {
@@ -1063,6 +1066,7 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
     }
 
     async fn enable(&mut self) {
+        self.wake_guard.enable();
         #[cfg(any(usb_v3, usb_v4))]
         T::regs().bcdr().modify(|w| w.set_dppu(true));
         #[cfg(stm32l1)]
@@ -1081,6 +1085,7 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
         // makes the stack call `enable` and connect again.
         self.inited = false;
         self.power_present = false;
+        self.wake_guard.disable();
     }
 
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
