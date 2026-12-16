@@ -3206,6 +3206,20 @@ impl Timings {
         // or higher
         assert!(ratio >= 4, "The I2C PCLK must be at least 4 times the bus frequency!");
 
+        // SCLDEL must cover the maximum rise time plus the minimum data setup time of
+        // the I2C-bus specification: 1250 ns in Standard-mode, 400 ns in Fast-mode and
+        // 170 ns in Fast-mode Plus (RM0440, I2C timings). It is a 4-bit field, so the
+        // prescaler must be large enough for 16 prescaled clocks to last that long.
+        // SDADEL is rounded up below, so a larger prescaler does not shorten the data
+        // hold time either.
+        let setup_ns: u64 = match frequency {
+            ..=100_000 => 1250,
+            ..=400_000 => 400,
+            ..=1_000_000 => 170,
+            _ => 0,
+        };
+        let setup_presc = (u64::from(i2cclk) * setup_ns).div_ceil(16_000_000_000) as u32;
+
         let (presc_reg, scll, sclh, sdadel, scldel) = if frequency > 100_000 {
             // Fast-mode (Fm) or Fast-mode Plus (Fm+)
             // here we pick SCLL + 1 = 2 * (SCLH + 1)
@@ -3220,11 +3234,14 @@ impl Timings {
             let sclh = ((ratio / presc) - 3) / 3;
             let scll = (2 * (sclh + 1)) - 1;
 
+            let (presc, sclh, scll) = Self::raise_presc(presc, setup_presc, sclh, scll);
+            let presc_reg = (presc - 1) as u8;
+
             let (sdadel, scldel) = if frequency > 400_000 {
                 // Fast-mode Plus (Fm+)
                 assert!(i2cclk >= 17_000_000); // See table in datsheet
 
-                let sdadel = i2cclk / 8_000_000 / presc;
+                let sdadel = (i2cclk / 8_000_000).div_ceil(presc);
                 let scldel = i2cclk / 4_000_000 / presc - 1;
 
                 (sdadel, scldel)
@@ -3232,7 +3249,7 @@ impl Timings {
                 // Fast-mode (Fm)
                 assert!(i2cclk >= 8_000_000); // See table in datsheet
 
-                let sdadel = i2cclk / 4_000_000 / presc;
+                let sdadel = (i2cclk / 4_000_000).div_ceil(presc);
                 let scldel = i2cclk / 2_000_000 / presc - 1;
 
                 (sdadel, scldel)
@@ -3258,7 +3275,10 @@ impl Timings {
             // Speed check
             assert!(sclh < 256, "The I2C PCLK is too fast for this bus frequency!");
 
-            let sdadel = i2cclk / 2_000_000 / presc;
+            let (presc, sclh, scll) = Self::raise_presc(presc, setup_presc, sclh, scll);
+            let presc_reg = (presc - 1) as u8;
+
+            let sdadel = (i2cclk / 2_000_000).div_ceil(presc);
             let scldel = i2cclk / 500_000 / presc - 1;
 
             (presc_reg, scll as u8, sclh as u8, sdadel as u8, scldel as u8)
@@ -3281,6 +3301,16 @@ impl Timings {
             sdadel,
             scldel,
         }
+    }
+
+    /// Raises the prescaler to at least `min_presc`, capped at 16 (PRESC = 15). SCLH and
+    /// SCLL are rounded up, so SCL does not run faster than with the prescaler `presc`
+    /// they were computed for. In Fast-mode and Fast-mode Plus, SCLL + 1 can then be one
+    /// count below 2 * (SCLH + 1).
+    fn raise_presc(presc: u32, min_presc: u32, sclh: u32, scll: u32) -> (u32, u32, u32) {
+        let new_presc = cmp::max(presc, cmp::min(min_presc, 16));
+        let scale = |count: u32| ((count + 1) * presc).div_ceil(new_presc) - 1;
+        (new_presc, scale(sclh), scale(scll))
     }
 }
 
