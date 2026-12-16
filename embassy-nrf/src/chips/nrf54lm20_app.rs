@@ -23,6 +23,7 @@ pub mod pac {
         CTRLAP_NS as CTRLAP,
         TAD_NS as TAD,
         TIMER00_NS as TIMER00,
+        EGU00_NS as EGU00,
         DPPIC10_NS as DPPIC10,
         PPIB10_NS as PPIB10,
         PPIB11_NS as PPIB11,
@@ -125,6 +126,7 @@ pub mod pac {
         CTRLAP_S as CTRLAP,
         TAD_S as TAD,
         TIMER00_S as TIMER00,
+        EGU00_S as EGU00,
         SPU10_S as SPU10,
         DPPIC10_S as DPPIC10,
         PPIB10_S as PPIB10,
@@ -521,6 +523,36 @@ embassy_hal_internal::peripherals! {
     RADIO,
 
 
+    // EGU channels
+    EGU00_CH0,
+    EGU00_CH1,
+    EGU00_CH2,
+    EGU00_CH3,
+    EGU00_CH4,
+    EGU00_CH5,
+    EGU10_CH0,
+    EGU10_CH1,
+    EGU10_CH2,
+    EGU10_CH3,
+    EGU10_CH4,
+    EGU10_CH5,
+    EGU10_CH6,
+    EGU10_CH7,
+    EGU10_CH8,
+    EGU10_CH9,
+    EGU10_CH10,
+    EGU10_CH11,
+    EGU10_CH12,
+    EGU10_CH13,
+    EGU10_CH14,
+    EGU10_CH15,
+    EGU20_CH0,
+    EGU20_CH1,
+    EGU20_CH2,
+    EGU20_CH3,
+    EGU20_CH4,
+    EGU20_CH5,
+
     // GPIOTE instances
     GPIOTE20,
     GPIOTE30,
@@ -863,6 +895,35 @@ impl_vpr!(VPR, VPR00, VPR00);
 #[cfg(feature = "_s")]
 impl_sqspi!(VPR);
 
+impl_egu_channel!(EGU00_CH0, EGU00, 0, EGU00);
+impl_egu_channel!(EGU00_CH1, EGU00, 1, EGU00);
+impl_egu_channel!(EGU00_CH2, EGU00, 2, EGU00);
+impl_egu_channel!(EGU00_CH3, EGU00, 3, EGU00);
+impl_egu_channel!(EGU00_CH4, EGU00, 4, EGU00);
+impl_egu_channel!(EGU00_CH5, EGU00, 5, EGU00);
+impl_egu_channel!(EGU10_CH0, EGU10, 0, EGU10);
+impl_egu_channel!(EGU10_CH1, EGU10, 1, EGU10);
+impl_egu_channel!(EGU10_CH2, EGU10, 2, EGU10);
+impl_egu_channel!(EGU10_CH3, EGU10, 3, EGU10);
+impl_egu_channel!(EGU10_CH4, EGU10, 4, EGU10);
+impl_egu_channel!(EGU10_CH5, EGU10, 5, EGU10);
+impl_egu_channel!(EGU10_CH6, EGU10, 6, EGU10);
+impl_egu_channel!(EGU10_CH7, EGU10, 7, EGU10);
+impl_egu_channel!(EGU10_CH8, EGU10, 8, EGU10);
+impl_egu_channel!(EGU10_CH9, EGU10, 9, EGU10);
+impl_egu_channel!(EGU10_CH10, EGU10, 10, EGU10);
+impl_egu_channel!(EGU10_CH11, EGU10, 11, EGU10);
+impl_egu_channel!(EGU10_CH12, EGU10, 12, EGU10);
+impl_egu_channel!(EGU10_CH13, EGU10, 13, EGU10);
+impl_egu_channel!(EGU10_CH14, EGU10, 14, EGU10);
+impl_egu_channel!(EGU10_CH15, EGU10, 15, EGU10);
+impl_egu_channel!(EGU20_CH0, EGU20, 0, EGU20);
+impl_egu_channel!(EGU20_CH1, EGU20, 1, EGU20);
+impl_egu_channel!(EGU20_CH2, EGU20, 2, EGU20);
+impl_egu_channel!(EGU20_CH3, EGU20, 3, EGU20);
+impl_egu_channel!(EGU20_CH4, EGU20, 4, EGU20);
+impl_egu_channel!(EGU20_CH5, EGU20, 5, EGU20);
+
 embassy_hal_internal::interrupt_mod!(
     SWI00,
     SWI01,
@@ -878,6 +939,7 @@ embassy_hal_internal::interrupt_mod!(
     VPR00,
     CTRLAP,
     TIMER00,
+    EGU00,
     USBHS,
     SPU10,
     TIMER10,

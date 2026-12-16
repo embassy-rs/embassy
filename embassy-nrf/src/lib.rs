@@ -108,7 +108,6 @@ mod time_driver;
 pub mod buffered_uarte;
 #[cfg(feature = "_nrf54l")]
 pub mod domain;
-#[cfg(not(feature = "_nrf54l"))] // TODO
 #[cfg(not(feature = "_nrf51"))]
 pub mod egu;
 pub mod gpio;
