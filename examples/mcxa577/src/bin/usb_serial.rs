@@ -12,16 +12,18 @@
 #![no_main]
 
 use defmt::{info, panic};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
+use embassy_mcxa as hal;
 use embassy_mcxa::bind_interrupts;
 use embassy_mcxa::clocks::config::{SoscConfig, SoscMode};
 use embassy_mcxa::clocks::{PoweredClock, VddLevel};
 use embassy_mcxa::usb::{Config as UsbDriverConfig, Driver, InterruptHandler, PhyConfig};
 use embassy_usb::Builder;
-use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
+use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Config as CdcAcmConfig, State};
 use embassy_usb::driver::EndpointError;
-use {defmt_rtt as _, embassy_mcxa as hal, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     USB1_HS => InterruptHandler;
@@ -72,7 +74,7 @@ async fn main(_spawner: Spawner) {
         &mut control_buf,
     );
 
-    let mut class = CdcAcmClass::new(&mut builder, &mut state, 64);
+    let mut class = CdcAcmClass::new(&mut builder, &mut state, CdcAcmConfig::new());
     let mut usb = builder.build();
     let usb_fut = usb.run();
 
@@ -94,7 +96,7 @@ impl From<EndpointError> for Disconnected {
     fn from(value: EndpointError) -> Self {
         match value {
             EndpointError::BufferOverflow => panic!("USB serial buffer overflow"),
-            EndpointError::Disabled => Disconnected,
+            _ => Disconnected,
         }
     }
 }

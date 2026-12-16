@@ -63,30 +63,30 @@ pub(crate) unsafe fn init_phy(cfg: &PhyConfig) -> Result<(), PhyInitError> {
 
     let phy = crate::pac::USB1_HS_PHY;
 
-    phy.CTRL_CLR().write(|w| w.set_SFTRST(true));
-    phy.ANACTRL_SET().write(|w| w.set_LVI_EN(true));
-    phy.PLL_SIC_SET().write(|w| w.set_PLL_REG_ENABLE(true));
+    phy.ctrl_clr().write(|w| w.set_sftrst(true));
+    phy.anactrl_set().write(|w| w.set_lvi_en(true));
+    phy.pll_sic_set().write(|w| w.set_pll_reg_enable(true));
 
     // SDK waits at least 15 us for the PLL regulator to stabilize. This is
     // deliberately conservative in cycles because the CPU clock varies by app.
     cortex_m::asm::delay(15_000);
 
-    phy.PLL_SIC_SET().write(|w| w.set_PLL_POWER(true));
-    phy.PLL_SIC_CLR().write(|w| {
-        w.set_PLL_DIV_SEL(0b111);
-        w.set_PLL_BYPASS(true);
+    phy.pll_sic_set().write(|w| w.set_pll_power(true));
+    phy.pll_sic_clr().write(|w| {
+        w.set_pll_div_sel(0b111);
+        w.set_pll_bypass(true);
     });
-    phy.PLL_SIC_SET().write(|w| {
-        w.set_PLL_DIV_SEL(cfg.pll_div_sel);
-        w.set_PLL_EN_USB_CLKS(true);
+    phy.pll_sic_set().write(|w| {
+        w.set_pll_div_sel(cfg.pll_div_sel);
+        w.set_pll_en_usb_clks(true);
     });
 
-    phy.CTRL_CLR().write(|w| w.set_CLKGATE(true));
-    phy.PWD().write(|w| w.0 = 0);
+    phy.ctrl_clr().write(|w| w.set_clkgate(true));
+    phy.pwd().write(|w| w.0 = 0);
 
     let mut locked = false;
     for _ in 0..4_000_000 {
-        if phy.PLL_SIC().read().PLL_LOCK() == crate::pac::usbphy::PLL_LOCK::PLL_LOCKED {
+        if phy.pll_sic().read().pll_lock() {
             locked = true;
             break;
         }
@@ -96,22 +96,22 @@ pub(crate) unsafe fn init_phy(cfg: &PhyConfig) -> Result<(), PhyInitError> {
         return Err(PhyInitError::PllLock);
     }
 
-    phy.TRIM_OVERRIDE_EN_SET().write(|w| {
-        w.set_DIV_SEL_OVERRIDE(true);
-        w.set_TX_D_CAL_OVERRIDE(true);
-        w.set_TX_CAL45DP_OVERRIDE(true);
-        w.set_TX_CAL45DM_OVERRIDE(true);
+    phy.trim_override_en_set().write(|w| {
+        w.set_div_sel_override(true);
+        w.set_tx_d_cal_override(true);
+        w.set_tx_cal45dp_override(true);
+        w.set_tx_cal45dm_override(true);
     });
-    phy.CTRL_SET().write(|w| {
-        w.set_ENUTMILEVEL2(true);
-        w.set_ENUTMILEVEL3(true);
+    phy.ctrl_set().write(|w| {
+        w.set_enutmilevel2(true);
+        w.set_enutmilevel3(true);
     });
-    phy.PWD().write(|w| w.0 = 0);
+    phy.pwd().write(|w| w.0 = 0);
 
-    phy.TX().modify(|w| {
-        w.set_D_CAL(crate::pac::usbphy::D_CAL::from_bits(cfg.d_cal));
-        w.set_TXCAL45DN(cfg.txcal45dm);
-        w.set_TXCAL45DP(cfg.txcal45dp);
+    phy.tx().modify(|w| {
+        w.set_d_cal(cfg.d_cal);
+        w.set_txcal45dn(cfg.txcal45dm);
+        w.set_txcal45dp(cfg.txcal45dp);
     });
 
     Ok(())

@@ -12,18 +12,20 @@
 #![no_main]
 
 use defmt::{info, panic, warn};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
+use embassy_mcxa as hal;
 use embassy_mcxa::bind_interrupts;
 use embassy_mcxa::clocks::config::{SoscConfig, SoscMode};
 use embassy_mcxa::clocks::{PoweredClock, VddLevel};
 use embassy_mcxa::usb::{Config as UsbDriverConfig, Driver, InterruptHandler, PhyConfig};
 use embassy_time::Timer;
-use embassy_usb::class::hid::{HidBootProtocol, HidSubclass, HidWriter, ReportId, RequestHandler, State};
+use embassy_usb::class::hid::device::{HidWriter, RequestHandler, State};
+use embassy_usb::class::hid::{HidBootProtocol, HidSubclass, MouseReport, ReportId};
 use embassy_usb::control::OutResponse;
 use embassy_usb::{Builder, Config, Handler};
-use usbd_hid::descriptor::{MouseReport, SerializedDescriptor};
-use {defmt_rtt as _, embassy_mcxa as hal, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     USB1_HS => InterruptHandler;
@@ -83,15 +85,16 @@ async fn main(_spawner: Spawner) {
     builder.handler(&mut device_handler);
 
     // Create the HID mouse class.
-    let config = embassy_usb::class::hid::Config {
-        report_descriptor: MouseReport::desc(),
+    let config = embassy_usb::class::hid::device::Config {
+        report_descriptor: MouseReport::DESCRIPTOR,
         request_handler: Some(&mut request_handler),
         poll_ms: 60,
         max_packet_size: 8,
         hid_subclass: HidSubclass::No,
         hid_boot_protocol: HidBootProtocol::None,
+        interface_name: None,
     };
-    let mut writer = HidWriter::<_, 8>::new(&mut builder, &mut state, config);
+    let mut writer = HidWriter::<_, 4>::new(&mut builder, &mut state, config);
 
     // Build the device.
     let mut usb = builder.build();
@@ -108,9 +111,8 @@ async fn main(_spawner: Spawner) {
                 x: dir,
                 y: 0,
                 wheel: 0,
-                pan: 0,
             };
-            match writer.write_serialize(&report).await {
+            match writer.write(&report.to_bytes()).await {
                 Ok(()) => {}
                 Err(e) => warn!("Failed to send report: {:?}", e),
             }
