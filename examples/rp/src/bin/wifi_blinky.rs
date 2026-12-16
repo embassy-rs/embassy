@@ -35,7 +35,7 @@ async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     let fw = aligned_bytes!("../../../../cyw43-firmware/43439A0.bin");
     let clm = aligned_bytes!("../../../../cyw43-firmware/43439A0_clm.bin");
-    let nvram = aligned_bytes!("../../../../cyw43-firmware/nvram_rp2040.bin");
+    let nvram = cyw43::nvram_bytes!("../../../../cyw43-firmware/nvram_rp2040.txt");
 
     // To make flashing faster for development, you may want to flash the firmwares independently
     // at hardcoded addresses, instead of baking them into the program with `include_bytes!`:
