@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         feature = "stm32h7s3l8",
         feature = "stm32h563zi",
         feature = "stm32h503rb",
+        feature = "stm32h5f5j-dk",
     ));
     // The flash controller rejects overwrites, so the test resets the chip in the middle of an
     // erase. To survive the reset, the test runs from flash, or from RAM with a stub in flash

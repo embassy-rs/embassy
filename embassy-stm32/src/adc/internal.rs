@@ -213,6 +213,9 @@ internal!(ADC1: Temperature = 16, VrefInt = 17);
 internal!(ADC1: Vbat = 2);
 #[cfg(all(adc_v3_g4, any(stm32h5, stm32h7rs), peri_adc2))]
 internal!(ADC2: Vbat = 16, VddCore = 17);
+// ADC3 VDDCORE (15) is switched by ADC2's OP0, so it is only exposed on ADC2.
+#[cfg(all(adc_v3_g4, stm32h5, peri_adc3))]
+internal!(ADC3: Vbat = 14, Temperature = 16, VrefInt = 17);
 // H7
 #[cfg(all(adc_v3_h7, any(stm32h72x, stm32h73x)))]
 internal!(ADC3: Vbat = 16, Temperature = 17, VrefInt = 18);

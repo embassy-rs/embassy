@@ -309,7 +309,7 @@ pub mod dcmi;
 pub mod dcmipp;
 #[cfg(dlybsd)]
 pub mod dlyb;
-#[cfg(all(dma2d, not(stm32h5ef)))]
+#[cfg(dma2d)]
 pub mod dma2d;
 #[cfg(dsihost)]
 pub mod dsihost;
@@ -343,7 +343,7 @@ pub mod icache;
 #[cfg(any(stm32wb, stm32wl5x))]
 pub mod ipcc;
 // JPEG is unavailable on some families (e.g. H7 uses different DMA signal names).
-#[cfg(all(jpeg, any(stm32n6, stm32u5f9, stm32u5g9)))]
+#[cfg(all(jpeg, any(stm32h5, stm32n6, stm32u5f9, stm32u5g9)))]
 pub mod jpeg;
 #[cfg(lcd)]
 pub mod lcd;
