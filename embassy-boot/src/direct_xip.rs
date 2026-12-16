@@ -51,7 +51,7 @@ impl core::fmt::Display for DirectXipError {
         match self {
             Self::Flash(error) => write!(f, "Flash error: {error}"),
             Self::BadState => f.write_str("Request conflicts with the recorded boot state"),
-            Self::NoValidImage => f.write_str("Neither image is valid"),
+            Self::NoValidImage => f.write_str("No eligible image passed validation"),
         }
     }
 }
@@ -82,7 +82,7 @@ impl<E: NorFlashError> From<E> for DirectXipError {
 pub enum DirectXipConfigError {
     /// The buffer is too short for a record, including flash alignment padding.
     BufferTooSmall,
-    /// There isn't room for two erase pages.
+    /// There isn't room for two pages.
     StateTooSmall,
 }
 
@@ -172,8 +172,8 @@ impl Record {
 /// The running image calls [`Self::mark_booted`] after its startup checks pass.
 /// If it resets before doing so, the bootloader goes back to the confirmed image.
 ///
-/// This needs two erase pages of its own, separate from swap state. Each write
-/// goes to the other page so a power failure leaves the last record intact.
+/// The state partition needs at least two pages of its own, separate from swap state.
+/// Each write goes to the other page so a power failure leaves the last record intact.
 ///
 /// A failed or cancelled call may still have written a record. Each state call
 /// reloads flash, so use its result rather than assuming the write failed.
@@ -212,8 +212,8 @@ macro_rules! direct_xip_state {
             /// # Errors
             ///
             /// Returns [`DirectXipConfigError::BufferTooSmall`] for a short buffer,
-            /// or [`DirectXipConfigError::StateTooSmall`] for fewer than two erase
-            /// pages. Flash is left untouched.
+            /// or [`DirectXipConfigError::StateTooSmall`] for fewer than two pages.
+            /// Flash is left untouched.
             pub fn new(state: STATE, aligned: &'d mut [u8]) -> Result<Self, DirectXipConfigError> {
                 if aligned.len() < Self::BUFFER_SIZE {
                     return Err(DirectXipConfigError::BufferTooSmall);
@@ -288,12 +288,11 @@ macro_rules! direct_xip_state {
             /// Check both images' vectors, bounds, and any required signatures,
             /// then pass the results in [`Slot::index`] order.
             ///
-            /// A bad or expired trial falls back to the confirmed image. If that
-            /// image is also bad, the other valid image becomes confirmed.
-            /// Returns [`DirectXipError::NoValidImage`] when neither can boot.
+            /// A rejected update or expired trial falls back to the confirmed image.
+            /// If that image fails validation, return [`DirectXipError::NoValidImage`]
+            /// for recovery. Only a pending update can start a trial.
             pub $( $async )? fn prepare_boot(&mut self, valid: [bool; 2]) -> Result<Slot, DirectXipError> {
                 let (mut record, page) = self.load() $(.$await)? ?;
-                let stored = record;
                 let other = record.active.other();
 
                 if record.update == Update::Pending && valid[other.index()] {
@@ -301,17 +300,12 @@ macro_rules! direct_xip_state {
                     self.store(record, page) $(.$await)? ?;
                     return Ok(other);
                 }
-                record.update = Update::None;
-
-                if !valid[record.active.index()] {
-                    if !valid[other.index()] {
-                        return Err(DirectXipError::NoValidImage);
-                    }
-                    record.active = other;
-                }
-
-                if record != stored {
+                if record.update != Update::None {
+                    record.update = Update::None;
                     self.store(record, page) $(.$await)? ?;
+                }
+                if !valid[record.active.index()] {
+                    return Err(DirectXipError::NoValidImage);
                 }
                 Ok(record.active)
             }
@@ -491,7 +485,7 @@ mod tests {
     fn only_valid_slots_are_booted() {
         let cases = [
             (Device::default as fn() -> Device, [true, false], Ok(Slot::A)),
-            (Device::default, [false, true], Ok(Slot::B)),
+            (Device::default, [false, true], Err(DirectXipError::NoValidImage)),
             (Device::default, [false, false], Err(DirectXipError::NoValidImage)),
             (Device::with_b_on_trial, [true, false], Ok(Slot::A)),
             (Device::with_b_on_trial, [false, true], Ok(Slot::B)),
@@ -500,7 +494,11 @@ mod tests {
                 [false, false],
                 Err(DirectXipError::NoValidImage),
             ),
-            (Device::with_b_confirmed, [true, false], Ok(Slot::A)),
+            (
+                Device::with_b_confirmed,
+                [true, false],
+                Err(DirectXipError::NoValidImage),
+            ),
             (Device::with_b_confirmed, [false, true], Ok(Slot::B)),
             (
                 Device::with_b_confirmed,
@@ -522,11 +520,15 @@ mod tests {
     }
 
     #[test]
-    fn slot_replacing_an_invalid_confirmed_slot_is_confirmed() {
-        let mut device = Device::default();
-        assert_eq!(device.state().prepare_boot([false, true]), Ok(Slot::B));
+    fn expired_trial_cannot_replace_a_corrupt_confirmed_image() {
+        let mut device = Device::with_b_on_trial();
         assert_eq!(device.state().prepare_boot(BOTH_VALID), Ok(Slot::B));
-        assert_eq!(device.state().update_slot(), Ok(Slot::A));
+        assert_eq!(
+            device.state().prepare_boot([false, true]),
+            Err(DirectXipError::NoValidImage)
+        );
+        assert_eq!(device.state().update_slot(), Ok(Slot::B));
+        assert_eq!(device.state().prepare_boot(BOTH_VALID), Ok(Slot::A));
     }
 
     #[test]
