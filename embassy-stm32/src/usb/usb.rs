@@ -684,10 +684,12 @@ impl<'d, T: Instance> Driver<'d, T> {
                 double_buffered,
             )
         };
-        match alloc(double_buffered) {
+        let mut ep = match alloc(double_buffered) {
             Err(_) if double_buffered => alloc(false),
             r => r,
-        }
+        }?;
+        ep.iso_queue = config.ep_type == EndpointType::Isochronous && config.buffers >= 2;
+        Ok(ep)
     }
 
     fn alloc_endpoint<D: Dir>(
@@ -756,6 +758,7 @@ impl<'d, T: Instance> Driver<'d, T> {
             ),
             buf,
             double_buffered,
+            iso_queue: false,
         })
     }
 }
@@ -1131,6 +1134,7 @@ pub struct Endpoint<'d, T: Instance, D> {
     info: EndpointInfo,
     buf: EndpointBuffer<T>,
     double_buffered: bool,
+    iso_queue: bool,
 }
 
 impl<'d, T: Instance, D> Endpoint<'d, T, D> {
@@ -1408,22 +1412,28 @@ impl<'d, T: Instance> Endpoint<'d, T, In> {
         Ok(())
     }
 
-    /// Queues an isochronous packet.
+    /// Writes an isochronous packet.
     ///
-    /// At each poll, the peripheral sends packet buffer DTOG, then switches to the other one. The
-    /// packet goes into the other buffer, which the peripheral sends at the poll after the next
-    /// one, once the packet that was in it was sent. The buffer isn't written while the peripheral
-    /// can send it, and the packet is offered from the poll before it until the host collects it.
+    /// The peripheral sends buffer DTOG at each poll, then switches buffers.
+    ///
+    /// With one buffer, the write waits until neither buffer holds a packet, so it can't overtake
+    /// one that a cancelled write left behind. Then the packet goes into DTOG and the write waits
+    /// for the host to take it. A poll mid-write gets two empty packets and the packet goes out two
+    /// polls late; one right as it's armed loses it.
+    ///
+    /// With two or more, the packet goes into the other buffer, queued, and the write returns at once.
     async fn write_iso(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
         let index = self.info.addr.index();
+        let queue = self.iso_queue;
         let buffer = poll_fn(|cx| {
             EP_IN_WAKERS[index].register(cx.waker());
             let epr = T::regs().epr(index).read();
             if epr.stat_tx() == Stat::Disabled {
                 return Poll::Ready(Err(EndpointDisabledError));
             }
-            let buffer = (!epr.dtog_tx()) as usize;
-            if ISO_IN_ARMED[index][buffer].load(Ordering::Acquire) {
+            let buffer = (epr.dtog_tx() ^ queue) as usize;
+            let armed = &ISO_IN_ARMED[index];
+            if armed[buffer].load(Ordering::Acquire) || (!queue && armed[buffer ^ 1].load(Ordering::Acquire)) {
                 Poll::Pending
             } else {
                 Poll::Ready(Ok(buffer))
@@ -1431,8 +1441,27 @@ impl<'d, T: Instance> Endpoint<'d, T, In> {
         })
         .await?;
 
-        self.buf.half(buffer).write_packet(index, buffer, buf);
-        ISO_IN_ARMED[index][buffer].store(true, Ordering::Release);
+        let half = self.buf.half(buffer);
+        half.write(buf);
+        critical_section::with(|_| {
+            btable::write(index, buffer, half.addr, buf.len() as u16);
+            ISO_IN_ARMED[index][buffer].store(true, Ordering::Release);
+        });
+
+        if !queue {
+            poll_fn(|cx| {
+                EP_IN_WAKERS[index].register(cx.waker());
+                if T::regs().epr(index).read().stat_tx() == Stat::Disabled {
+                    return Poll::Ready(Err(EndpointDisabledError));
+                }
+                if ISO_IN_ARMED[index][buffer].load(Ordering::Acquire) {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Ok(()))
+                }
+            })
+            .await?;
+        }
         trace!("WRITE ISO OK, buffer {}", buffer);
         Ok(())
     }
