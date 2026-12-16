@@ -16,6 +16,7 @@ build = [
     {target = "thumbv6m-none-eabi", features = ["intrinsics", "rp2040", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["qspi-as-gpio", "rp2040", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "time-driver"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["rp235xa", "_timer1-time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["log", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["binary-info", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["dcp-intrinsics", "rp235xa", "time-driver"]},
@@ -70,6 +71,13 @@ unstable-pac = []
 
 ## Enable the timer for use with `embassy-time` with a 1MHz tick rate.
 time-driver = ["dep:embassy-time-driver", "embassy-time-driver?/tick-hz-1_000_000", "dep:embassy-time-queue-utils"]
+## The following time-driver selection features are mutually exclusive.
+## Use TIMER1 instead of TIMER0 for the time driver on RP235x.
+_timer1-time-driver = ["time-driver"]
+## Select the not-yet-implemented low-power time driver.
+_lp-time-driver = ["time-driver"]
+## Select the not-yet-implemented machine-timer driver.
+_mtimer-time-driver = ["time-driver"]
 
 ## Enable the thread-mode executor.
 executor-thread = ["dep:embassy-executor"]
