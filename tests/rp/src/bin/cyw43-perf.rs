@@ -184,6 +184,11 @@ async fn main(spawner: Spawner) {
     )
     .await;
 
+    // Leave cleanly: the board is reset without a deauth otherwise, and the AP keeps the
+    // association. The next run's first join then gets a PMF "try again later" refusal
+    // that the firmware reports as joined, and fails after the 2.5 s handshake timeout.
+    control.leave().await;
+
     info!("Test OK");
     cortex_m::asm::bkpt();
 }

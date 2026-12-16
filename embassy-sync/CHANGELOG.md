@@ -8,6 +8,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Breaking: `zerocopy_channel::Channel`, `Sender` and `Receiver` are `Send` and `Sync` only if `T: Send`, instead of `T: Sync`. `Send` but not `Sync` payloads such as `Cell<u32>` now work.
+- Fix `RpcService` handing a call's result slot to the next call when a waker panics while the call completes and the panic is caught.
+- Breaking: `pubsub::SendDynSubscriber`, `SendDynPublisher` and `SendDynImmediatePublisher` deref to a `Sub`, `Pub` or `ImmediatePub` over `dyn PubSubBehavior<T> + Send + Sync`, so they can no longer be swapped with the non-`Send` `Dyn*` handles, and creating them requires `T: Send`.
+- `RwLock` panics if its reader count overflows, which needs `usize::MAX` leaked read guards, instead of letting a writer in while a reader is alive.
+- Breaking: `MutexGuard<M, T>` is `Sync` only if `T: Sync`.
+- Breaking: `RwLock<M, T>` is `Sync` only if `T: Send + Sync`.
+- Breaking: `LazyLock<T, F>` is `Sync` only if `T: Send + Sync` and `F: Send`, and `OnceLock<T>` only if `T: Send + Sync`.
+- `OnceLock::get_or_init()` panics if the initialization function initializes the same `OnceLock`, instead of overwriting the value it set.
+- Fix `LazyLock` running its initialization function again when that function accesses the same `LazyLock`, and dropping it twice when it panics. Accessing the `LazyLock` from its initialization function, or after it panicked, now panics.
+
 ## 0.9.0 - 2026-12-07
 
 New mutex trait, `AtomicWaker` is lock-free, and there is a new `RpcService` primitive.

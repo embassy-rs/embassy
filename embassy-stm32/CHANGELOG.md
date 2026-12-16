@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+Executor:
+- fix: stm32/executor: `InterruptExecutor::spawner()` no longer returns a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
+
 OPAMP:
 - fix: stm32/opamp (L4, L5, U0, U3, U5): `buffer_ext` and `pga_ext` set `OPAMODE` to follower and PGA mode. Before, the opamp stayed in standalone mode with its inverting input unconnected.
 

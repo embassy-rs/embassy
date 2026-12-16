@@ -1,7 +1,14 @@
 use core::cell::Cell;
 
-#[cfg(all(feature = "rp2040", feature = "_timer1-time-driver"))]
-compile_error!("_timer1-time-driver is only supported on RP235x");
+#[cfg(all(
+    feature = "rp2040",
+    any(
+        feature = "_timer1-time-driver",
+        feature = "_lp-time-driver",
+        feature = "_mtimer-time-driver"
+    )
+))]
+compile_error!("alternative time drivers are only supported on RP235x");
 
 #[cfg(any(
     all(feature = "_lp-time-driver", feature = "_mtimer-time-driver"),

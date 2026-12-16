@@ -1,3 +1,8 @@
+// A wake from another hart does not end the executor's `WFI`, so the thread
+// executor only works if the program runs on a single core.
+#[cfg(all(feature = "executor-thread", not(feature = "unsafe-assume-single-core")))]
+compile_error!("`executor-thread` on RISC-V requires the `unsafe-assume-single-core` feature.");
+
 #[cfg(feature = "executor-interrupt")]
 compile_error!("`executor-interrupt` is not supported on RISC-V.");
 

@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 
 ## Unreleased - ReleaseDate
+- Fix `InterruptExecutor::spawner()` returning a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
 - UART: remove `UartTx::into_buffered`, `UartRx::into_buffered` and `Uart::into_buffered`. Use `BufferedUart::new`, `BufferedUartTx::new` or `BufferedUartRx::new` instead.
 - `SpinlockRawMutex` implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, for the new embassy-sync mutex trait.
 - UART: fix baud rates whose divisor fraction rounded up to 64, which does not fit in UARTFBRD and was written as 0.

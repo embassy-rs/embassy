@@ -176,6 +176,15 @@ where
     mutex: &'a Mutex<M, T>,
 }
 
+// `&MutexGuard` gives `&T`, so sharing the guard needs `T: Sync`. Without this impl, the guard
+// would be `Sync` whenever the mutex is, which only needs `T: Send`.
+unsafe impl<M, T> Sync for MutexGuard<'_, M, T>
+where
+    M: RawMutex + Sync,
+    T: ?Sized + Send + Sync,
+{
+}
+
 impl<'a, M, T> MutexGuard<'a, M, T>
 where
     M: RawMutex,

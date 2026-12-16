@@ -18,54 +18,58 @@ build = [
     {target = "thumbv7em-none-eabi", features = ["log"]},
     {target = "thumbv7em-none-eabi", features = ["defmt"]},
     {target = "thumbv6m-none-eabi", features = ["defmt"]},
-    {target = "thumbv6m-none-eabi", features = ["platform-cortex-m", "defmt", "executor-interrupt", "executor-thread"]},
+    {target = "thumbv6m-none-eabi", features = ["platform-cortex-m", "defmt", "executor-interrupt", "executor-thread", "unsafe-assume-single-core"]},
     {target = "thumbv7em-none-eabi", features = ["platform-cortex-m"]},
     {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "trace"]},
     {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-thread"]},
-    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt"]},
-    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread"]},
-    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "embassy-time-driver"]},
-    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "embassy-time-driver", "scheduler-priority"]},
-    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "embassy-time-driver", "scheduler-priority", "scheduler-deadline"]},
-    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "embassy-time-driver", "scheduler-deadline"]},
-    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "scheduler-priority", "scheduler-deadline"]},
-    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "scheduler-deadline"]},
-    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "embassy-time-driver", "scheduler-priority", "scheduler-deadline", "trace"]},
+    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "unsafe-assume-single-core"]},
+    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "unsafe-assume-single-core"]},
+    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "embassy-time-driver", "unsafe-assume-single-core"]},
+    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "embassy-time-driver", "scheduler-priority", "unsafe-assume-single-core"]},
+    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "embassy-time-driver", "scheduler-priority", "scheduler-deadline", "unsafe-assume-single-core"]},
+    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "embassy-time-driver", "scheduler-deadline", "unsafe-assume-single-core"]},
+    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "scheduler-priority", "scheduler-deadline", "unsafe-assume-single-core"]},
+    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "scheduler-deadline", "unsafe-assume-single-core"]},
+    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-interrupt", "executor-thread", "embassy-time-driver", "scheduler-priority", "scheduler-deadline", "trace", "unsafe-assume-single-core"]},
+    {target = "thumbv7em-none-eabi", features = ["platform-cortex-m", "executor-thread", "unsafe-assume-single-core"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["platform-cortex-m", "executor-thread"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["platform-cortex-m", "executor-thread", "unsafe-assume-single-core"]},
     {target = "thumbv7em-none-eabi", features = ["platform-spin"]},
     {target = "thumbv7em-none-eabi", features = ["platform-spin", "scheduler-deadline"]},
     {target = "armv7a-none-eabi", features = ["platform-aarch32", "executor-thread"]},
-    {target = "armv7a-none-eabi", features = ["platform-aarch32", "executor-interrupt"]},
-    {target = "armv7a-none-eabi", features = ["platform-aarch32", "executor-thread", "executor-interrupt"]},
-    {target = "armv7r-none-eabi", features = ["platform-aarch32", "executor-thread", "executor-interrupt"]},
+    {target = "armv7a-none-eabi", features = ["platform-aarch32", "executor-interrupt", "unsafe-assume-single-core"]},
+    {target = "armv7a-none-eabi", features = ["platform-aarch32", "executor-thread", "executor-interrupt", "unsafe-assume-single-core"]},
+    {target = "armv7r-none-eabi", features = ["platform-aarch32", "executor-thread", "executor-interrupt", "unsafe-assume-single-core"]},
     {target = "armv7r-none-eabi", features = ["platform-aarch32", "executor-thread"]},
     {target = "armv7r-none-eabihf", features = ["platform-aarch32", "executor-thread"]},
     {target = "armv8r-none-eabihf", features = ["platform-aarch32", "executor-thread"]},
+    {target = "armv8r-none-eabihf", features = ["platform-aarch32", "executor-thread", "unsafe-assume-single-core"]},
     {target = "riscv32imac-unknown-none-elf", features = ["platform-riscv32"]},
-    {target = "riscv32imac-unknown-none-elf", features = ["platform-riscv32", "executor-thread"]},
-    {target = "riscv32imac-unknown-none-elf", features = ["platform-riscv32", "executor-thread", "trace"]},
-    {target = "riscv32imc-unknown-none-elf", features = ["platform-riscv32", "executor-thread", "trace"]},
+    {target = "riscv32imac-unknown-none-elf", features = ["platform-riscv32", "executor-thread", "unsafe-assume-single-core"]},
+    {target = "riscv32imac-unknown-none-elf", features = ["platform-riscv32", "executor-thread", "trace", "unsafe-assume-single-core"]},
+    {target = "riscv32imc-unknown-none-elf", features = ["platform-riscv32", "executor-thread", "trace", "unsafe-assume-single-core"]},
     {target = "riscv64imac-unknown-none-elf", features = ["platform-riscv64"]},
-    {target = "riscv64imac-unknown-none-elf", features = ["platform-riscv64", "executor-thread"]},
-    {target = "riscv64imac-unknown-none-elf", features = ["platform-riscv64", "executor-thread", "trace"]},
+    {target = "riscv64imac-unknown-none-elf", features = ["platform-riscv64", "executor-thread", "unsafe-assume-single-core"]},
+    {target = "riscv64imac-unknown-none-elf", features = ["platform-riscv64", "executor-thread", "trace", "unsafe-assume-single-core"]},
     {target = "riscv64gc-unknown-none-elf", features = ["platform-riscv64"]},
-    {target = "riscv64gc-unknown-none-elf", features = ["platform-riscv64", "executor-thread"]},
-    {target = "riscv64gc-unknown-none-elf", features = ["platform-riscv64", "executor-thread", "trace"]},
+    {target = "riscv64gc-unknown-none-elf", features = ["platform-riscv64", "executor-thread", "unsafe-assume-single-core"]},
+    {target = "riscv64gc-unknown-none-elf", features = ["platform-riscv64", "executor-thread", "trace", "unsafe-assume-single-core"]},
     # Nightly builds
     {group = "nightly", target = "thumbv7em-none-eabi", features = ["nightly"]},
     {group = "nightly", target = "thumbv7em-none-eabi", features = ["nightly", "log"]},
     {group = "nightly", target = "thumbv7em-none-eabi", features = ["nightly", "defmt"]},
     {group = "nightly", target = "thumbv6m-none-eabi", features = ["nightly", "defmt"]},
-    {group = "nightly", target = "thumbv6m-none-eabi", features = ["nightly", "defmt", "platform-cortex-m", "executor-thread", "executor-interrupt"]},
+    {group = "nightly", target = "thumbv6m-none-eabi", features = ["nightly", "defmt", "platform-cortex-m", "executor-thread", "executor-interrupt", "unsafe-assume-single-core"]},
     {group = "nightly", target = "thumbv7em-none-eabi", features = ["nightly", "platform-cortex-m"]},
     {group = "nightly", target = "thumbv7em-none-eabi", features = ["nightly", "platform-cortex-m", "executor-thread"]},
-    {group = "nightly", target = "thumbv7em-none-eabi", features = ["nightly", "platform-cortex-m", "executor-interrupt"]},
-    {group = "nightly", target = "thumbv7em-none-eabi", features = ["nightly", "platform-cortex-m", "executor-thread", "executor-interrupt"]},
+    {group = "nightly", target = "thumbv7em-none-eabi", features = ["nightly", "platform-cortex-m", "executor-interrupt", "unsafe-assume-single-core"]},
+    {group = "nightly", target = "thumbv7em-none-eabi", features = ["nightly", "platform-cortex-m", "executor-thread", "executor-interrupt", "unsafe-assume-single-core"]},
     {group = "nightly", target = "riscv32imac-unknown-none-elf", features = ["nightly", "platform-riscv32"]},
-    {group = "nightly", target = "riscv32imac-unknown-none-elf", features = ["nightly", "platform-riscv32", "executor-thread"]},
+    {group = "nightly", target = "riscv32imac-unknown-none-elf", features = ["nightly", "platform-riscv32", "executor-thread", "unsafe-assume-single-core"]},
     {group = "nightly", target = "riscv64imac-unknown-none-elf", features = ["nightly", "platform-riscv64"]},
-    {group = "nightly", target = "riscv64imac-unknown-none-elf", features = ["nightly", "platform-riscv64", "executor-thread"]},
+    {group = "nightly", target = "riscv64imac-unknown-none-elf", features = ["nightly", "platform-riscv64", "executor-thread", "unsafe-assume-single-core"]},
     {group = "nightly", target = "riscv64gc-unknown-none-elf", features = ["nightly", "platform-riscv64"]},
-    {group = "nightly", target = "riscv64gc-unknown-none-elf", features = ["nightly", "platform-riscv64", "executor-thread"]},
+    {group = "nightly", target = "riscv64gc-unknown-none-elf", features = ["nightly", "platform-riscv64", "executor-thread", "unsafe-assume-single-core"]},
     {group = "nightly", target = "armv7a-none-eabi", features = ["nightly", "platform-aarch32", "executor-thread"]},
     {group = "nightly", target = "avr-none", features = ["nightly", "platform-avr"], build-std = ["core", "alloc"], env = { RUSTFLAGS = "-Ctarget-cpu=atmega328p" }},
     {group = "nightly", target = "avr-none", features = ["nightly", "platform-avr", "executor-thread"], build-std = ["core", "alloc"], env = { RUSTFLAGS = "-Ctarget-cpu=atmega328p" }},
@@ -90,15 +94,15 @@ features = ["defmt", "scheduler-deadline", "scheduler-priority", "trace"]
 flavors = [
     { name = "std",             target = "x86_64-unknown-linux-gnu",     features = ["platform-std", "executor-thread"] },
     { name = "wasm",            target = "wasm32-unknown-unknown",       features = ["platform-wasm", "executor-thread"] },
-    { name = "cortex-m",        target = "thumbv7em-none-eabi",          features = ["platform-cortex-m", "executor-thread", "executor-interrupt"] },
-    { name = "riscv32",         target = "riscv32imac-unknown-none-elf", features = ["platform-riscv32", "executor-thread"] },
-    { name = "riscv64",         target = "riscv64imac-unknown-none-elf", features = ["platform-riscv64", "executor-thread"] },
+    { name = "cortex-m",        target = "thumbv7em-none-eabi",          features = ["platform-cortex-m", "executor-thread", "executor-interrupt", "unsafe-assume-single-core"] },
+    { name = "riscv32",         target = "riscv32imac-unknown-none-elf", features = ["platform-riscv32", "executor-thread", "unsafe-assume-single-core"] },
+    { name = "riscv64",         target = "riscv64imac-unknown-none-elf", features = ["platform-riscv64", "executor-thread", "unsafe-assume-single-core"] },
 ]
 
 [package.metadata.docs.rs]
 default-target = "thumbv7em-none-eabi"
 targets = ["thumbv7em-none-eabi"]
-features = ["defmt", "platform-cortex-m", "executor-thread", "executor-interrupt", "scheduler-deadline", "scheduler-priority", "embassy-time-driver", "trace"]
+features = ["defmt", "platform-cortex-m", "executor-thread", "executor-interrupt", "scheduler-deadline", "scheduler-priority", "embassy-time-driver", "trace", "unsafe-assume-single-core"]
 
 [dependencies]
 defmt = { version = "1.0.1", optional = true }
@@ -161,25 +165,25 @@ _platform = [] # some platform was picked
 platform-std = ["_platform"]
 ## Cortex-M platform. Uses `WFE`/`SEV` for the thread executor, NVIC interrupts for the interrupt executor.
 ##
-## - Only usable on **single-core chips**. (Exception: the thread executor might work if your chip has wired the "event" signal between the cores, so `SEV` on one core can break a `WFE` in the other)
+## - The interrupt executor requires `unsafe-assume-single-core`. The thread executor also works on multi-core chips if your chip has wired the "event" signal between the cores, so `SEV` on one core can break a `WFE` in the other.
 ## - Only usable on **bare-metal**. Do not use this if you want to run the executor inside an RTOS thread, you must use RTOS primitives to sleep/notify the thread instead.
 ## - Only usable on **privileged mode**.
 platform-cortex-m = ["_platform", "dep:cortex-m"]
 ## AArch32 platform (Cortex-A/R and other ARMv7-A/R and ARMv8-A/R cores in 32-bit mode). Uses `WFE`/`SEV` for the thread executor, GICv1/GICv2 software-generated interrupts (SGI) for the interrupt executor.
 ##
-## - Only usable on **single-core chips**. (Exception: the thread executor might work if your chip has wired the "event" signal between the cores, so `SEV` on one core can break a `WFE` in the other)
+## - The interrupt executor requires `unsafe-assume-single-core`. The thread executor also works on multi-core chips, because `SEV` on one core breaks a `WFE` in the others.
 ## - Only usable on **bare-metal**. Do not use this if you want to run the executor inside an RTOS thread, you must use RTOS primitives to sleep/notify the thread instead.
 ## - Only usable on **privileged mode**.
 platform-aarch32 = ["_platform", "dep:aarch32-cpu", "dep:arm-targets"]
 ## RISC-V 32-bit platform. Uses WFI for the thread executor. Interrupt executor is not supported.
 ##
-## - Only usable on **single-core chips**.
+## - The thread executor requires `unsafe-assume-single-core`.
 ## - Only usable on **bare-metal**. Do not use this if you want to run the executor inside an RTOS thread, you must use RTOS primitives to sleep/notify the thread instead.
 ## - Only usable on **privileged mode**.
 platform-riscv32 = ["_platform"]
 ## RISC-V 64-bit platform. Uses WFI for the thread executor. Interrupt executor is not supported.
 ##
-## - Only usable on **single-core chips**.
+## - The thread executor requires `unsafe-assume-single-core`.
 ## - Only usable on **bare-metal**. Do not use this if you want to run the executor inside an RTOS thread, you must use RTOS primitives to sleep/notify the thread instead.
 ## - Only usable on **privileged mode**.
 platform-riscv64 = ["_platform"]
@@ -204,8 +208,17 @@ metadata-name = ["embassy-executor-macros/metadata-name"]
 
 ## Enable the thread-mode executor (using WFE/SEV in Cortex-M, WFI in other embedded platforms)
 executor-thread = []
-## Enable the interrupt-mode executor (available in Cortex-M only)
+## Enable the interrupt-mode executor (available in Cortex-M and AArch32 only). Requires `unsafe-assume-single-core`.
 executor-interrupt = []
+## Assume that the program runs on a single core: the only code that runs concurrently with the
+## executor is interrupt handlers on the same core.
+##
+## It is required by the executors that only work on one core: the interrupt executors, and the RISC-V thread executor.
+## It also enables some optimizations, so enable it if you can even if you're not using those.
+##
+## This is **unsafe**: if you enable it for a program that runs on multiple cores you get undefined behavior.
+## Note it's fine to enable this if the program runs only on one core of a multicore chip, such as STM32H7 or nRF53.
+unsafe-assume-single-core = []
 ## Enable tracing hooks.
 trace = []
 
