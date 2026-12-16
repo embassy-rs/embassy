@@ -67,7 +67,6 @@ fn generate_code(cfgs: &mut CfgSet) {
     g.extend(generate_interrupts());
     g.extend(generate_peripheral_instances());
     g.extend(generate_pin_trait_impls());
-    g.extend(generate_dma_channel_count());
     g.extend(generate_adc_constants(cfgs));
 
     let out_dir = &PathBuf::from(env::var_os("OUT_DIR").unwrap());
@@ -185,12 +184,6 @@ fn interrupt_group_linker_magic() {
     let out_dir = &PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let out_file = out_dir.join("interrupt_group.x");
     fs::write(&out_file, file).unwrap();
-}
-
-fn generate_dma_channel_count() -> TokenStream {
-    let count = METADATA.dma_channels.len();
-
-    quote! { pub const DMA_CHANNELS: usize = #count; }
 }
 
 fn generate_adc_constants(cfgs: &mut CfgSet) -> TokenStream {
