@@ -6,8 +6,6 @@ mod common;
 
 use common::*;
 use embassy_executor::Spawner;
-#[cfg(feature = "stop")]
-use embassy_stm32::rcc::{PowerMode, WakeGuard};
 
 teleprobe_meta::timeout!(60);
 
@@ -110,10 +108,6 @@ mod board {
 async fn main(_spawner: Spawner) {
     let p = init();
     info!("Hello World!");
-
-    // The USB driver doesn't keep the chip out of Stop, where the USB clocks are off.
-    #[cfg(feature = "stop")]
-    let _guard = WakeGuard::new(PowerMode::Sleep);
 
     let mut factory = board::Factory::new(p);
     usb_client::run(&mut factory, &board::CAPS).await;

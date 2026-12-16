@@ -13,7 +13,7 @@ pub use embassy_usb_synopsys_otg::{Config, Endpoint, In, Out};
 
 use crate::gpio::{AfType, OutputType, Speed};
 use crate::interrupt::typelevel::Interrupt;
-use crate::rcc::{self, RccPeripheral};
+use crate::rcc::{self, MaybeWakeGuard, PowerMode, RccPeripheral};
 use crate::{Peri, interrupt};
 
 /// Interrupt handler.
@@ -239,6 +239,7 @@ impl<'d, T: Instance> embassy_usb_driver::Driver<'d> for Driver<'d, T> {
             phantom: PhantomData,
             inner: bus,
             inited: false,
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
         }
     }
 }
@@ -248,10 +249,13 @@ pub struct Bus<'d, T: Instance> {
     phantom: PhantomData<&'d mut T>,
     inner: OtgBus<'d>,
     inited: bool,
+    // The OTG core and PHY clocks stop in Stop modes.
+    wake_guard: MaybeWakeGuard,
 }
 
 impl<'d, T: Instance> Bus<'d, T> {
     fn init(&mut self) {
+        self.wake_guard.enable();
         super::common_init::<T>();
 
         // Enable ULPI clock if external PHY is used
@@ -348,6 +352,7 @@ impl<'d, T: Instance> Bus<'d, T> {
 
         rcc::disable::<T>();
         self.inited = false;
+        self.wake_guard.disable();
 
         #[cfg(stm32l4)]
         crate::pac::PWR.cr2().modify(|w| w.set_usv(false));
