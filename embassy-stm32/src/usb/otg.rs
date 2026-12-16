@@ -1047,7 +1047,7 @@ mod host_impl {
             super::super::common_init::<T>();
 
             // Same PHY bring-up as the device path, for the internal HS PHY.
-            #[cfg(any(all(stm32u5, peri_usb_otg_hs), all(stm32wba, peri_usb_otg_hs)))]
+            #[cfg(all(any(stm32u5, stm32wba, stm32h5ef), peri_usb_otg_hs))]
             otghs_phy_enable::<T>();
 
             let instance = OtgHostInstance {
