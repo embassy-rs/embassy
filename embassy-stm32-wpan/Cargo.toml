@@ -13,7 +13,8 @@ publish = false
 
 [package.metadata.embassy]
 build = [
-    {target = "thumbv7em-none-eabi", features = ["stm32wb55rg"]},
+    {target = "thumbv7em-none-eabi", features = ["stm32wb55rg", "wb-fw-1-25-0"]},
+    {target = "thumbv7em-none-eabi", features = ["stm32wb55rg", "wb-ble", "wb-hci", "wb-fw-1-25-0", "wb-stack-full-extended", "defmt"]},
     {target = "thumbv8m.main-none-eabihf", features = ["stm32wba65ri", "wba-ble", "ble-stack-full", "linklayer-ble-full", "direct"]},
     # The smaller stack profiles hide commands the full one has: build them too.
     {target = "thumbv8m.main-none-eabihf", features = ["stm32wba65ri", "wba-ble", "ble-stack-basic", "linklayer-ble-basic", "direct", "defmt"]},
@@ -24,10 +25,10 @@ build = [
 src_base = "https://github.com/embassy-rs/embassy/blob/embassy-stm32-wpan-v$VERSION/embassy-stm32-wpan/src/"
 src_base_git = "https://github.com/embassy-rs/embassy/blob/$COMMIT/embassy-stm32-wpan/src/"
 target = "thumbv7em-none-eabihf"
-features = ["stm32wb55rg", "wb-ble", "wb-mac"]
+features = ["stm32wb55rg", "wb-fw-1-25-0", "wb-ble", "wb-mac"]
 
 [package.metadata.docs.rs]
-features = ["stm32wb55rg", "wb-ble", "wb-mac"]
+features = ["stm32wb55rg", "wb-fw-1-25-0", "wb-ble", "wb-mac"]
 
 [dependencies]
 embassy-stm32 = { version = "0.6.0", path = "../embassy-stm32" , features = ["unstable-pac"]}
@@ -49,7 +50,7 @@ heapless = { version = "0.9", features = ["defmt"] }
 aligned = "0.4.3"
 critical-section = "1.2"
 
-stm32wb-hci = { version = "0.22.0", default-features = false, optional = true }
+stm32wb-hci = { version = "0.23.0", default-features = false, optional = true }
 bitflags = { version = "2.3.3", optional = true }
 bt-hci = { version = "0.11.0", optional = true }
 embedded-io = { version = "0.7.1" }
@@ -66,15 +67,16 @@ wb-hci = ["bt-hci", "dep:stm32wb-hci"]
 direct = ["wb-hci", "stm32wb-hci/direct"]
 
 
-wb = []
+wb = ["bt-hci", "dep:stm32wb-hci"]
 wb-ble = []
 wb-mac = ["dep:bitflags", "dep:embassy-net-driver-channel", "dep:xarxa", "xarxa/medium-ieee802154"]
 wb-thread = ["dep:stm32-bindings", "stm32-bindings/wb_wpan_openthread"]
 
-# STM32WB wireless binary running on CPU2, used with `wb-hci` (choose one release
-# and one stack). `stm32wb-hci` only provides the HCI commands and events that
-# binary implements. The BLE + Thread/Zigbee/MAC combo binaries carry the full
-# BLE stack: select `wb-stack-full` for them.
+# STM32WB wireless binary running on CPU2. Choose one `wb-fw-*` release (used
+# for SHCI commands and events on all STM32WB builds) and, when using BLE with
+# `wb-hci`, one `wb-stack-*` profile. `stm32wb-hci` only provides the HCI
+# commands and events that binary implements. The BLE + Thread/Zigbee/MAC combo
+# binaries carry the full BLE stack: select `wb-stack-full` for them.
 wb-fw-1-15-0 = [ "stm32wb-hci?/fw_1_15_0" ]
 wb-fw-1-16-0 = [ "stm32wb-hci?/fw_1_16_0" ]
 wb-fw-1-17-0 = [ "stm32wb-hci?/fw_1_17_0" ]
