@@ -1,0 +1,535 @@
+//! Serial Peripheral Interface in slave mode.
+use core::future::poll_fn;
+use core::marker::PhantomData;
+use core::mem::DropGuard;
+use core::task::Poll;
+
+use embassy_embedded_hal::SetConfig;
+use embassy_hal_internal::Peri;
+use embassy_sync::waitqueue::AtomicWaker;
+
+use crate::dma::{Channel, ChannelInstance};
+use crate::gpio::{self, Flex, Pin as GpioPin};
+use crate::interrupt::typelevel::{Handler, Interrupt};
+use crate::spi::{self, Info, RxPin, TxPin, configure_pin};
+use crate::{RegExt, dma, interrupt, mode, pac};
+
+// RP2040 exposes the entire transfer-count register as a u32.
+#[cfg(feature = "rp2040")]
+const DMA_MAX_COUNT: usize = 0x0fff_ffff;
+// Derive the count field's maximum from the PAC without including the mode bits.
+#[cfg(feature = "_rp235x")]
+const DMA_MAX_COUNT: usize = {
+    let mut r = pac::dma::regs::ChTransCount(0);
+    r.set_count(u32::MAX);
+    r.count() as usize
+};
+
+// Re-exports
+pub use embedded_hal_02::spi::{Phase, Polarity};
+
+pub use crate::spi::{ClkPin, CsPin, Instance};
+
+/// SPI errors.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
+pub enum Error {
+    /// RX FIFO overflowed while requested data was still being received.
+    ReceiveOverrun,
+    /// Buffer exceeds the DMA count limit.
+    BufferTooLong,
+    /// DMA bus error.
+    DmaError,
+    /// CS was low or changed before buffers were armed.
+    NotReady,
+    /// During handling of an in-progress transfer,
+    /// a new transfer was already started by the Master.
+    Interrupted,
+    /// A transfer was issued that is not supported by this driver.
+    Unsupported,
+}
+
+/// SPI configuration.
+///
+/// Defaults to mode 1 with [Phase::CaptureOnSecondTransition] and [Polarity::IdleLow].
+#[non_exhaustive]
+#[derive(Copy, Clone, PartialEq, Eq)]
+pub struct Config {
+    /// SPI phase.
+    ///
+    /// Use [Phase::CaptureOnSecondTransition] for multi-word transactions.
+    ///
+    /// [Phase::CaptureOnFirstTransition] requires CS to rise for each word.
+    /// Issuing a transfer with more than one word results in [Error::Unsupported].
+    pub phase: Phase,
+    /// Polarity.
+    pub polarity: Polarity,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        Self {
+            phase: Phase::CaptureOnSecondTransition,
+            polarity: Polarity::IdleLow,
+        }
+    }
+}
+
+/// Serial Peripheral Interface in slave mode.
+pub struct SpiSlave<'d> {
+    info: &'static Info,
+    waker: &'static AtomicWaker,
+    tx_dma: Option<Channel<'d, mode::Async>>,
+    rx_dma: Option<Channel<'d, mode::Async>>,
+    _pins: [Option<Flex<'d>>; 3],
+    cs: SpiSlaveCs<'d>,
+    phantom: PhantomData<&'d mut ()>,
+}
+
+impl<'d> SpiSlave<'d> {
+    fn new_inner<T: Instance>(
+        _spi: Peri<'d, T>,
+        clk: Flex<'d>,
+        mosi: Option<Flex<'d>>,
+        miso: Option<Flex<'d>>,
+        cs: SpiSlaveCs<'d>,
+        tx_dma: Option<Channel<'d, mode::Async>>,
+        rx_dma: Option<Channel<'d, mode::Async>>,
+        config: Config,
+    ) -> Self {
+        let p = T::info().regs;
+
+        // Disable before selecting SPI slave mode.
+        p.cr1().write(|w| {
+            w.set_ms(true);
+            w.set_sse(false)
+        });
+
+        Self::apply_config(T::info(), &config);
+
+        // Always enable DREQ signals -- harmless if DMA is not listening
+        p.dmacr().write(|reg| {
+            reg.set_rxdmae(true);
+            reg.set_txdmae(true);
+        });
+
+        let mut pins = [Some(clk), mosi, miso];
+        for pin in pins.iter_mut().flatten() {
+            configure_pin(pin);
+        }
+
+        Self {
+            info: T::info(),
+            waker: T::waker(),
+            cs,
+            tx_dma,
+            rx_dma,
+            _pins: pins,
+            phantom: PhantomData,
+        }
+    }
+
+    /// Apply SPI configuration (polarity) while the driver is disabled.
+    fn apply_config(info: &Info, config: &Config) {
+        let p = info.regs;
+        p.cr0().write(|w| {
+            w.set_dss(0b0111); // 8bit
+            w.set_spo(config.polarity == Polarity::IdleHigh);
+            w.set_sph(config.phase == Phase::CaptureOnSecondTransition);
+        });
+    }
+
+    /// Disables SPI and clears RX, TX and receive-overrun state, preserving configuration.
+    ///
+    /// DMA must be stopped before calling.
+    fn disable_and_clear_fifos(info: &Info) {
+        let p = info.regs;
+
+        p.cr1().modify(|w| w.set_sse(false));
+
+        let saved_cr0 = p.cr0().read();
+        let saved_cr1 = p.cr1().read();
+        let saved_dmacr = p.dmacr().read();
+
+        // Reset clears both FIFOs and overrun state; SSP has no TX FIFO clear register.
+        (info.reset_fn)();
+
+        // Restore configuration, leaving SPI disabled.
+        p.cr0().write_value(saved_cr0);
+        p.cr1().write_value(saved_cr1);
+        p.dmacr().write_value(saved_dmacr);
+    }
+}
+
+impl<'d> SpiSlave<'d> {
+    /// Create an SPI slave driver.
+    pub fn new<T: Instance, TxDma: ChannelInstance, RxDma: ChannelInstance, Cs: CsPin<T>>(
+        spi: Peri<'d, T>,
+        clk: Peri<'d, impl ClkPin<T> + 'd>,
+        mosi: Peri<'d, impl MosiPin<T> + 'd>,
+        miso: Peri<'d, impl MisoPin<T> + 'd>,
+        cs: Peri<'d, Cs>,
+        tx_dma: Peri<'d, TxDma>,
+        rx_dma: Peri<'d, RxDma>,
+        irq: impl interrupt::typelevel::Binding<TxDma::Interrupt, dma::InterruptHandler<TxDma>>
+        + interrupt::typelevel::Binding<RxDma::Interrupt, dma::InterruptHandler<RxDma>>
+        + interrupt::typelevel::Binding<Cs::Interrupt, InterruptHandler<T, Cs>>
+        + 'd,
+        config: Config,
+    ) -> Self {
+        Self::new_inner::<T>(
+            spi,
+            Flex::new_unconfigured(clk),
+            Some(Flex::new_unconfigured(miso)),
+            Some(Flex::new_unconfigured(mosi)),
+            SpiSlaveCs::new(cs),
+            Some(Channel::new(tx_dma, irq)),
+            Some(Channel::new(rx_dma, irq)),
+            config,
+        )
+    }
+
+    /// Create an SPI slave driver supporting reads only (MOSI only).
+    pub fn new_rxonly<T: Instance, RxDma: ChannelInstance, Cs: CsPin<T>>(
+        spi: Peri<'d, T>,
+        clk: Peri<'d, impl ClkPin<T> + 'd>,
+        mosi: Peri<'d, impl MosiPin<T> + 'd>,
+        cs: Peri<'d, Cs>,
+        rx_dma: Peri<'d, RxDma>,
+        irq: impl interrupt::typelevel::Binding<RxDma::Interrupt, dma::InterruptHandler<RxDma>>
+        + interrupt::typelevel::Binding<Cs::Interrupt, gpio::InterruptHandler<Cs>>
+        + 'd,
+        config: Config,
+    ) -> Self {
+        Self::new_inner::<T>(
+            spi,
+            Flex::new_unconfigured(clk),
+            Some(Flex::new_unconfigured(mosi)),
+            None,
+            SpiSlaveCs::new(cs),
+            None,
+            Some(Channel::new(rx_dma, irq)),
+            config,
+        )
+    }
+
+    /// Sends data, discarding received data.
+    ///
+    /// Waits until CS rises.
+    ///
+    /// Does not return number of bytes clocked, as we require a read buffer to determine the number of bytes clocked (reliably).
+    pub async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.transfer(&mut [], data).await.map(|_| ())
+    }
+
+    /// Reads data without supplying TX bytes.
+    ///
+    /// Waits until CS rises and returns number of bytes clocked.
+    pub async fn read(&mut self, data: &mut [u8]) -> Result<usize, Error> {
+        self.transfer(data, &[]).await
+    }
+
+    /// Simultaneously sends and receives.
+    ///
+    /// Waits until CS rises and returns number of bytes read (if and only if we have a read buffer).
+    ///
+    /// RX and TX buffers do not need to be the same size.
+    ///
+    /// Will return an [Error::ReceiveOverrun] if the RX buffer is exceeded (unless the RX buffer is empty).
+    ///
+    /// Will transmit unspecified bytes if the TX buffer is exceeded (not defined by the peripheral).
+    ///
+    /// Will return an [Error::NotReady] if the transfer was not fully started,
+    /// but the master already started the transaction by pulling CS low.
+    ///
+    /// Will return an [Error::Unsupported] when passing multibyte buffers to `rx` or `tx` when
+    /// the phase [Phase::CaptureOnFirstTransition] is configured as the peripheral does not support it.
+    ///
+    /// TX bytes will be clocked out regardless of an [Error::ReceiveOverrun].
+    ///
+    /// This function is cancel-safe.
+    pub async fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<usize, Error> {
+        // Reject buffers whose lengths cannot be represented by DMA.
+        if rx.len() > DMA_MAX_COUNT || tx.len() > DMA_MAX_COUNT {
+            return Err(Error::BufferTooLong);
+        }
+
+        // Multi-byte transfer for [Phase::CaptureOnFirstTransition] is unsupported by the peripheral.
+        if !self.info.regs.cr0().read().sph() && (rx.len() > 1 || tx.len() > 1) {
+            return Err(Error::Unsupported);
+        }
+
+        // Note(ordering): no DMA transfers must be running when this is dropped.
+        let _cleanup = DropGuard::new((), |()| {
+            Self::disable_and_clear_fifos(self.info);
+        });
+
+        // Clear whatever is in the FIFOs, if anything.
+        Self::disable_and_clear_fifos(self.info);
+
+        // Note(ordering): following block ensures DMA transfers are dropped before `_cleanup` is run.
+        {
+            // SAFETY: Buffers stay borrowed until both Transfer objects are dropped.
+            // Arm RX before the SPI is started.
+            let _rx_transfer = self.rx_dma.as_mut().map(|rx_dma| unsafe {
+                rx_dma.read(
+                    self.info.regs.dr().as_ptr() as *const u8,
+                    rx as *mut [u8],
+                    self.info.rx_dreq,
+                    false,
+                )
+            });
+
+            // Preflight check if a transfer was not already started.
+            let cs_state = self.cs.state();
+            if cs_state.falling || cs_state.rising || !cs_state.level {
+                self.cs.clear_latches_by_state(cs_state);
+                return Err(Error::NotReady);
+            }
+
+            // Start the SPI peripheral.
+            self.info.regs.cr1().modify(|w| w.set_sse(true));
+
+            // SAFETY: TX remains borrowed through DMA shutdown, as for RX above.
+            // Arm TX only after the SPI is started.
+            let _tx_transfer = self.tx_dma.as_mut().map(|tx_dma| unsafe {
+                tx_dma.write(
+                    tx as *const [u8],
+                    self.info.regs.dr().as_ptr() as *mut u8,
+                    self.info.tx_dreq,
+                    false,
+                )
+            });
+
+            // Note(ordering): declared after the transfers so SPI stops before their abort-on-drop
+            // cleanup, including on cancellation and early errors.
+            let _stop_spi = DropGuard::new((), |()| self.info.regs.cr1().modify(|w| w.set_sse(false)));
+
+            // Final check if a transfer was not already started.
+            let cs_state = self.cs.state();
+            if cs_state.falling || cs_state.rising || !cs_state.level {
+                self.cs.clear_latches_by_state(cs_state);
+                return Err(Error::NotReady);
+            }
+
+            // From now on, a transfer may be started by pulling CS low.
+
+            let mut started = false;
+            poll_fn(|cx| {
+                self.waker.register(cx.waker());
+
+                if !started {
+                    let cs_state = self.cs.state();
+                    if cs_state.falling {
+                        self.cs.clear_latch(CsLatch::Falling);
+                        started = true;
+                    }
+                }
+
+                if started {
+                    let cs_state = self.cs.state(); // Fresh state
+                    if cs_state.falling {
+                        // Next transfer has already started.
+                        // It is unclear if our buffers now have been contaminated with bytes from the next transfer.
+                        self.cs.clear_latch(CsLatch::Falling);
+                        return Poll::Ready(Err(Error::Interrupted));
+                    }
+
+                    if cs_state.rising {
+                        // Transfer was completed succesfully.
+                        self.cs.clear_latch(CsLatch::Rising);
+                        return Poll::Ready(Ok(()));
+                    }
+                }
+
+                // Configure IRQ that will wake us.
+                self.cs.configure_irqs();
+
+                Poll::Pending
+            })
+            .await?;
+            // SPI and DMA transfers are dropped here.
+        }
+
+        // Check for overruns, but only if we have a receive buffer.
+        // Bytes are left in the RX fifo (and the DMA did not get them out), or an actual FIFO overrun.
+        if !rx.is_empty() && (self.info.regs.ris().read().rorris() || self.info.regs.sr().read().rne()) {
+            return Err(Error::ReceiveOverrun);
+        }
+
+        if self
+            .tx_dma
+            .iter()
+            .chain(self.rx_dma.iter())
+            .any(|channel| pac::DMA.ch(channel.number() as _).ctrl_trig().read().ahb_error())
+        {
+            return Err(Error::DmaError);
+        }
+
+        Ok(self
+            .rx_dma
+            .as_ref()
+            .map(|rx_dma| {
+                pac::DMA
+                    .ch(rx_dma.number() as _)
+                    .write_addr()
+                    .read()
+                    .wrapping_sub(rx.as_ptr() as u32) as usize
+            })
+            .unwrap_or(0))
+    }
+}
+
+impl Drop for SpiSlave<'_> {
+    fn drop(&mut self) {
+        self.info.regs.dmacr().write(|w| {
+            w.set_rxdmae(false);
+            w.set_txdmae(false);
+        });
+        self.info.regs.cr1().modify(|w| w.set_sse(false));
+
+        let (pin_group, pin_num_in_group) = self.cs.group_idx();
+        self.cs.pin.pin_number().int_proc().inte(pin_group).write_clear(|w| {
+            w.set_edge_high(pin_num_in_group, true);
+            w.set_edge_low(pin_num_in_group, true);
+        });
+    }
+}
+
+impl<'d> SetConfig for SpiSlave<'d> {
+    type Config = Config;
+    type ConfigError = core::convert::Infallible;
+    fn set_config(&mut self, config: &Self::Config) -> Result<(), Self::ConfigError> {
+        Self::apply_config(self.info, config);
+        Ok(())
+    }
+}
+
+/// MISO pin.
+pub trait MisoPin<T>: GpioPin {}
+/// MOSI pin.
+pub trait MosiPin<T>: GpioPin {}
+
+impl<T, I: Instance> MisoPin<I> for T where T: TxPin<I> {}
+impl<T, I: Instance> MosiPin<I> for T where T: RxPin<I> {}
+
+trait SlaveInstance {
+    fn waker() -> &'static AtomicWaker {
+        static WAKER: AtomicWaker = AtomicWaker::new();
+        &WAKER
+    }
+}
+
+impl<T> SlaveInstance for T where T: spi::SealedInstance {}
+
+/// Interrupt handler for an SPI [Instance] and the configured [CsPin].
+///
+/// Binds to the IO interrupt for the configured pin.
+///
+/// The handler only services its own pin, so the same interrupt can also be bound to
+/// the [gpio::InterruptHandler] for other pins for example.
+///
+/// Do not bind it to multiple handlers for the same pin.
+pub struct InterruptHandler<I: Instance, T: CsPin<I>> {
+    _phantom: PhantomData<(I, T)>,
+}
+
+impl<I: Instance, T: CsPin<I>> Handler<T::Interrupt> for InterruptHandler<I, T> {
+    unsafe fn on_interrupt() {
+        let pin = T::PIN_NUMBER;
+        let idx = pin.pin() as usize;
+        let pin_group = idx / 8;
+        let pin_num_in_group = idx % 8;
+
+        pin.int_proc().inte(pin_group).write_clear(|w| {
+            w.set_edge_high(pin_num_in_group, true);
+            w.set_edge_low(pin_num_in_group, true);
+        });
+
+        I::waker().wake();
+    }
+}
+
+#[derive(Clone, Copy)]
+struct CsState {
+    /// Latched edge high (rising) interrupt.
+    rising: bool,
+
+    /// Latched edge low (falling) interrupt.
+    falling: bool,
+
+    /// Unlatched current level.
+    level: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum CsLatch {
+    Falling,
+    Rising,
+}
+
+struct SpiSlaveCs<'d> {
+    pin: Flex<'d>,
+}
+
+impl<'d> SpiSlaveCs<'d> {
+    pub fn new<I: Instance, P: CsPin<I>>(pin: Peri<'d, P>) -> Self {
+        let mut pin = Flex::new_unconfigured(pin);
+        configure_pin(&mut pin);
+
+        let res = Self { pin };
+
+        // Clear potentially old state.
+        res.clear_latch(CsLatch::Falling);
+        res.clear_latch(CsLatch::Rising);
+
+        // Do not configure IRQ until we are awaiting.
+
+        // But enable IRQ globally.
+        unsafe { P::Interrupt::enable() };
+
+        res
+    }
+
+    fn group_idx(&self) -> (usize, usize) {
+        let idx = self.pin.pin_number().pin() as usize;
+        let pin_group = idx / 8;
+        let pin_num_in_group = idx % 8;
+        (pin_group, pin_num_in_group)
+    }
+
+    pub fn state(&self) -> CsState {
+        let (pin_group, pin_num_in_group) = self.group_idx();
+        let intr = self.pin.pin_number().io().intr(pin_group).read();
+        CsState {
+            rising: intr.edge_high(pin_num_in_group),
+            falling: intr.edge_low(pin_num_in_group),
+            level: intr.level_high(pin_num_in_group),
+        }
+    }
+
+    pub fn clear_latch(&self, latch: CsLatch) {
+        let (pin_group, pin_num_in_group) = self.group_idx();
+        self.pin.pin_number().io().intr(pin_group).write(|w| {
+            w.set_edge_high(pin_num_in_group, latch == CsLatch::Rising);
+            w.set_edge_low(pin_num_in_group, latch == CsLatch::Falling);
+        })
+    }
+
+    pub fn clear_latches_by_state(&self, state: CsState) {
+        let (pin_group, pin_num_in_group) = self.group_idx();
+        self.pin.pin_number().io().intr(pin_group).write(|w| {
+            w.set_edge_high(pin_num_in_group, state.rising);
+            w.set_edge_low(pin_num_in_group, state.falling);
+        })
+    }
+
+    pub fn configure_irqs(&self) {
+        let (pin_group, pin_num_in_group) = self.group_idx();
+        self.pin.pin_number().int_proc().inte(pin_group).write_set(|w| {
+            w.set_edge_high(pin_num_in_group, true);
+            w.set_edge_low(pin_num_in_group, true);
+        });
+    }
+}
