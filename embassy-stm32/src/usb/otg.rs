@@ -973,6 +973,8 @@ mod host_impl {
     pub struct HostDriver<'d, T: SealedHostInstance> {
         phantom: PhantomData<&'d mut T>,
         inner: OtgHostDriver<'d>,
+        // The OTG core and PHY clocks stop in Stop modes.
+        _wake_guard: crate::rcc::WakeGuard,
     }
 
     #[allow(private_bounds)]
@@ -1031,6 +1033,7 @@ mod host_impl {
             Self {
                 inner: OtgHostDriver::new(instance),
                 phantom: PhantomData,
+                _wake_guard: crate::rcc::WakeGuard::new(crate::rcc::PowerMode::Sleep),
             }
         }
 
@@ -1065,6 +1068,7 @@ mod host_impl {
             Self {
                 inner: OtgHostDriver::new(instance),
                 phantom: PhantomData,
+                _wake_guard: crate::rcc::WakeGuard::new(crate::rcc::PowerMode::Sleep),
             }
         }
     }
