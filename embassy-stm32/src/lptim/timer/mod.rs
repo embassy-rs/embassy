@@ -12,7 +12,7 @@ pub use channel_direction::ChannelDirection;
 use prescaler::Prescaler;
 
 use super::Instance;
-use crate::pac::lptim::vals::{Filter, Trigen};
+use crate::pac::lptim::vals::{self, Filter, Trigen};
 use crate::rcc;
 use crate::time::Hertz;
 
@@ -49,8 +49,8 @@ impl<'d, T: Instance> Timer<'d, T> {
         T::regs().cr().modify(|w| w.set_cntstrt(true));
     }
 
-    /// Set the frequency of how many times per second the timer counts up to the max value or down to 0.
-    pub fn set_frequency(&self, frequency: Hertz) {
+    /// Compute the prescaler and auto-reload value for the given frequency.
+    fn prescaler_and_arr(frequency: Hertz) -> (Prescaler, u16) {
         let f = frequency.0;
         assert!(f > 0);
 
@@ -60,16 +60,37 @@ impl<'d, T: Instance> Timer<'d, T> {
 
         let psc = Prescaler::from_ticks(pclk_ticks_per_timer_period);
         let arr = psc.scale_down(pclk_ticks_per_timer_period);
+        (psc, arr)
+    }
 
-        T::regs().cfgr().modify(|r| r.set_presc((&psc).into()));
-        T::regs().arr().modify(|r| r.set_arr(arr.into()));
+    /// Set the prescaler for the given frequency.
+    ///
+    /// This writes `CFGR`, so the timer must be disabled. Call [`set_period`](Self::set_period)
+    /// with the same frequency after enabling the timer to complete the frequency change.
+    pub fn set_prescaler(&self, frequency: Hertz) {
+        let (psc, _) = Self::prescaler_and_arr(frequency);
+        let presc = vals::Presc::from(&psc);
+
+        T::regs().cfgr().modify(|r| {
+            r.set_presc(presc);
+        });
+    }
+
+    /// Set the auto-reload value for the given frequency.
+    ///
+    /// This writes `ARR`, so the timer must be enabled. Call [`set_prescaler`](Self::set_prescaler)
+    /// with the same frequency before enabling the timer.
+    pub fn set_period(&self, frequency: Hertz) {
+        let (_, arr) = Self::prescaler_and_arr(frequency);
+        T::regs().arr().modify(|r| r.set_arr(arr));
     }
 
     /// Get the timer frequency.
     pub fn get_frequency(&self) -> Hertz {
         let pclk_f = T::frequency();
         let arr = T::regs().arr().read().arr();
-        let psc = Prescaler::from(T::regs().cfgr().read().presc());
+        let presc = T::regs().cfgr().read().presc();
+        let psc = Prescaler::from(presc);
 
         pclk_f / psc.scale_up(arr)
     }
@@ -92,12 +113,16 @@ impl<'d, T: Instance> Timer<'d, T> {
     /// Use [`Trigen::Software`] for software start. Any edge mode enables
     /// external trigger start.
     pub fn set_trigger_mode(&self, mode: Trigen) {
-        T::regs().cfgr().modify(|r| r.set_trigen(mode));
+        T::regs().cfgr().modify(|r| {
+            r.set_trigen(mode);
+        });
     }
 
     /// Configure the digital filter applied to trigger input transitions.
     pub fn set_trigger_filter(&self, filter: Filter) {
-        T::regs().cfgr().modify(|r| r.set_trgflt(filter));
+        T::regs().cfgr().modify(|r| {
+            r.set_trgflt(filter);
+        });
     }
 
     /// Convenience helper to enable external trigger start with source, edge and filter.
@@ -138,11 +163,10 @@ impl<'d, T: Instance> Timer<'d, T> {
     }
 
     /// Set channel direction.
-    #[cfg(any(lptim_v2a, lptim_v2b))]
     pub fn set_channel_direction(&self, channel: Channel, direction: ChannelDirection) {
-        T::regs()
-            .ccmr(0)
-            .modify(|w| w.set_ccsel(channel.index(), direction.into()));
+        T::regs().ccmr(0).modify(|w| {
+            w.set_ccsel(channel.index(), direction.ccsel());
+        });
     }
 
     /// Enable the timer interrupt.

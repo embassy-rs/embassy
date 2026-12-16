@@ -4,6 +4,7 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
 use embassy_nrf::config::{ClockSpeed, Config as NrfConfig, HfclkSource};
@@ -11,14 +12,12 @@ use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::{self, Driver};
 use embassy_nrf::{Peri, bind_interrupts, peripherals};
 use embassy_time::Timer;
-use embassy_usb::class::hid::{
-    HidBootProtocol, HidProtocolMode, HidReaderWriter, HidSubclass, ReportId, RequestHandler, State,
-};
+use embassy_usb::class::hid::device::{HidReaderWriter, RequestHandler, State};
+use embassy_usb::class::hid::{HidBootProtocol, HidProtocolMode, HidSubclass, MouseReport, ReportId};
 use embassy_usb::control::OutResponse;
-use embassy_usb::{Builder, Config, Handler, UsbDeviceSpeed};
+use embassy_usb::{Builder, Config, Handler};
+use panic_probe as _;
 use static_cell::StaticCell;
-use usbd_hid::descriptor::{MouseReport, SerializedDescriptor};
-use {defmt_rtt as _, panic_probe as _};
 
 static CONFIGURED: AtomicBool = AtomicBool::new(false);
 static HID_PROTOCOL_MODE: AtomicU8 = AtomicU8::new(HidProtocolMode::Report as u8);
@@ -43,7 +42,6 @@ async fn main(_spawner: Spawner) {
     config.serial_number = Some("mouse-demo");
     config.max_power = 100;
     config.max_packet_size_0 = 64;
-    config.max_speed = UsbDeviceSpeed::High;
     config.composite_with_iads = false;
     config.device_class = 0;
     config.device_sub_class = 0;
@@ -53,8 +51,8 @@ async fn main(_spawner: Spawner) {
     let mut bos_descriptor = [0; 256];
     let mut msos_descriptor = [0; 256];
     let mut control_buf = [0; 256];
-    let mut control_handler = MyRequestHandler {};
-    let mut out_handler = MyRequestHandler {};
+    let mut control_handler = MyRequestHandler;
+    let mut out_handler = MyRequestHandler;
     let mut device_handler = MyDeviceHandler;
     let mut state = State::new();
 
@@ -68,13 +66,14 @@ async fn main(_spawner: Spawner) {
     );
     builder.handler(&mut device_handler);
 
-    let config = embassy_usb::class::hid::Config {
-        report_descriptor: MouseReport::desc(),
+    let config = embassy_usb::class::hid::device::Config {
+        report_descriptor: MouseReport::DESCRIPTOR,
         request_handler: Some(&mut control_handler),
         poll_ms: 60,
         max_packet_size: 64,
         hid_subclass: HidSubclass::Boot,
         hid_boot_protocol: HidBootProtocol::Mouse,
+        interface_name: None,
     };
 
     let hid = HidReaderWriter::<_, 1, 8>::new(&mut builder, &mut state, config);
@@ -103,9 +102,8 @@ async fn main(_spawner: Spawner) {
                     x: 0,
                     y,
                     wheel: 0,
-                    pan: 0,
                 };
-                match writer.write_serialize(&report).await {
+                match writer.write(&report.to_bytes()).await {
                     Ok(()) => {}
                     Err(e) => warn!("Failed to send report: {:?}", e),
                 }
@@ -141,6 +139,11 @@ impl Handler for MyDeviceHandler {
 struct MyRequestHandler;
 
 impl RequestHandler for MyRequestHandler {
+    fn reset(&mut self) {
+        info!("Device reset, reverting to report HID protocol");
+        HID_PROTOCOL_MODE.store(HidProtocolMode::Report as u8, Ordering::Relaxed);
+    }
+
     fn get_report(&mut self, id: ReportId, _buf: &mut [u8]) -> Option<usize> {
         let _ = id;
         None

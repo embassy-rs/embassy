@@ -13,18 +13,13 @@ use embassy_stm32::sdmmc::Sdmmc;
 use embassy_stm32::{bind_interrupts, peripherals, sdmmc};
 use embassy_time::Delay;
 use sdio::BlockDevice;
-use {defmt_rtt as _, panic_probe as _};
 
 bind_interrupts!(struct Irqs {
     SDIO => sdmmc::InterruptHandler<peripherals::SDIO>;
     DMA2_STREAM3 => embassy_stm32::dma::InterruptHandler<peripherals::DMA2_CH3>;
 });
 
-#[cfg_attr(
-    feature = "stop",
-    embassy_executor::main(executor = "embassy_stm32::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "stop"), embassy_executor::main)]
+#[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     info!("Hello World!");
 
@@ -52,13 +47,13 @@ async fn main(_spawner: Spawner) {
         let mut s = Sdmmc::new_4bit(
             sdmmc.reborrow(),
             dma.reborrow(),
-            Irqs,
             clk.reborrow(),
             cmd.reborrow(),
             d0.reborrow(),
             d1.reborrow(),
             d2.reborrow(),
             d3.reborrow(),
+            Irqs,
             Default::default(),
         );
 
@@ -147,10 +142,10 @@ async fn main(_spawner: Spawner) {
         let mut s = Sdmmc::new_1bit(
             sdmmc.reborrow(),
             dma.reborrow(),
-            Irqs,
             clk.reborrow(),
             cmd.reborrow(),
             d0.reborrow(),
+            Irqs,
             Default::default(),
         );
 

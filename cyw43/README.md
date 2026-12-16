@@ -16,7 +16,7 @@ Working:
 
 - WiFi support
     - Station mode (joining an AP).
-    - AP mode (creating an AP)
+    - AP mode with open, WPA2, WPA3, and WPA2/WPA3 transition-mode security. WPA3 requires compatible CYW43 firmware and client support.
     - Scanning
     - Sending and receiving Ethernet frames.
     - Using the default MAC address.
@@ -42,14 +42,14 @@ Working:
 - `cargo run --release --bin wifi_tcp_server`
 
 After a few seconds, you should see that DHCP picks up an IP address like this
-```
+```text
 11.944489 DEBUG Acquired IP configuration:
 11.944517 DEBUG    IP address:      192.168.0.250/24
 11.944620 DEBUG    Default gateway: 192.168.0.33
 11.944722 DEBUG    DNS server 0:    192.168.0.33
 ```
 This example implements a TCP echo server on port 1234. You can try connecting to it with:
-```
+```sh
 nc 192.168.0.250 1234
 ```
 Send it some data, you should see it echoed back and printed in the firmware's logs.

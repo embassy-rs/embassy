@@ -58,6 +58,8 @@ pub struct Config {
     pub max_transfer: u8,
     /// Enables the refresh feature, chip select is released every refresh + 1 clock cycles
     pub refresh: u32,
+    /// Configures the XSPI manager during initialization
+    pub initialize_manager: bool,
 }
 
 impl Default for Config {
@@ -65,7 +67,10 @@ impl Default for Config {
         Self {
             fifo_threshold: FIFOThresholdLevel::_16Bytes, // 32 bytes FIFO, half capacity
             memory_type: MemoryType::Micron,
-            device_size: MemorySize::Other(0),
+            // We set the default is the maximum size of the memory
+            // This value limits the possible read length using indirect read mode
+            // To prevent a gotcha we choose to use a high value
+            device_size: MemorySize::Other(31),
             chip_select_high_time: ChipSelectHighTime::_5Cycle,
             free_running_clock: false,
             clock_mode: false,
@@ -76,6 +81,7 @@ impl Default for Config {
             chip_select_boundary: 0, // Acceptable range 0 to 31
             max_transfer: 0,
             refresh: 0,
+            initialize_manager: true,
         }
     }
 }
@@ -191,7 +197,7 @@ pub struct Xspi<'d, T: Instance, M: PeriMode> {
     _cssel_swap: bool,
     _dqs0: Option<Flex<'d>>,
     _dqs1: Option<Flex<'d>>,
-    dma: Option<ChannelAndRequest<'d>>,
+    dma: M::IfAsync<ChannelAndRequest<'d>>,
     _marker: PhantomData<M>,
     config: Config,
     width: XspiWidth,
@@ -211,19 +217,19 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         // Configure WRITE registers first (matching C HAL order)
         // Use write() for clean initialization instead of modify()
         reg.wccr().write(|w| {
-            w.set_imode(WccrImode::from_bits(write_config.iwidth.into()));
+            w.set_imode(PhaseMode::from_bits(write_config.iwidth.into()));
             w.set_idtr(write_config.idtr);
-            w.set_isize(WccrIsize::from_bits(write_config.isize.into()));
+            w.set_isize(SizeInBits::from_bits(write_config.isize.into()));
 
-            w.set_admode(WccrAdmode::from_bits(write_config.adwidth.into()));
+            w.set_admode(PhaseMode::from_bits(write_config.adwidth.into()));
             w.set_addtr(write_config.addtr);
-            w.set_adsize(WccrAdsize::from_bits(write_config.adsize.into()));
+            w.set_adsize(SizeInBits::from_bits(write_config.adsize.into()));
 
-            w.set_abmode(WccrAbmode::from_bits(write_config.abwidth.into()));
+            w.set_abmode(PhaseMode::from_bits(write_config.abwidth.into()));
             w.set_abdtr(write_config.abdtr);
-            w.set_absize(WccrAbsize::from_bits(write_config.absize.into()));
+            w.set_absize(SizeInBits::from_bits(write_config.absize.into()));
 
-            w.set_dmode(WccrDmode::from_bits(write_config.dwidth.into()));
+            w.set_dmode(PhaseMode::from_bits(write_config.dwidth.into()));
             w.set_ddtr(write_config.ddtr);
 
             w.set_dqse(write_config.dqse);
@@ -253,7 +259,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
 
         // Enable memory mapped mode
         reg.cr().modify(|r| {
-            r.set_fmode(Fmode::B0x3);
+            r.set_fmode(Fmode::MemoryMapped);
             r.set_tcen(false);
         });
         Ok(())
@@ -264,7 +270,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         let reg = T::REGS;
 
         reg.cr().modify(|r| {
-            r.set_fmode(Fmode::B0x0);
+            r.set_fmode(Fmode::IndirectWrite);
             r.set_abort(true);
             r.set_dmaen(false);
             r.set_en(false);
@@ -325,7 +331,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         _ncs_alt: Option<Flex<'d>>,
         _dqs0: Option<Flex<'d>>,
         _dqs1: Option<Flex<'d>>,
-        dma: Option<ChannelAndRequest<'d>>,
+        dma: M::IfAsync<ChannelAndRequest<'d>>,
         config: Config,
         width: XspiWidth,
         dual_quad: bool,
@@ -343,7 +349,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
             debug!("XSPI init: enabling XSPIM clock");
             // RCC for xspim should be enabled before writing register
             #[cfg(rcc_h7rs)]
-            crate::pac::RCC.ahb5enr().modify(|w| w.set_iomngren(true));
+            crate::pac::RCC.ahb5enr().modify(|w| w.set_xspimen(true));
             #[cfg(rcc_n6)]
             crate::pac::RCC.ahb5enr().modify(|w| w.set_xspimen(true));
 
@@ -358,21 +364,28 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
 
             // Configure XSPI IO Manager
             // Note: ncs_cssel indicates which NCS pin is being used (0=NCS0, 1=NCS1)
-            T::SPIM_REGS.cr().modify(|w| {
-                w.set_muxen(false);
-                w.set_req2ack_time(1); // Match ST HAL (was 0xff, which is only relevant when muxen=true)
-                // STM32N6: Enable chip select override (required for proper NCS routing)
-                #[cfg(stm32n6)]
-                w.set_cssel_ovr_en(true);
-                // Set override value based on pin configuration (0=NCS0, 1=NCS1)
-                // Each XSPI has its own override field in XSPIM
-                match T::SPI_IDX {
-                    1 => w.set_cssel_ovr_o1(ncs_cssel != 0),
-                    2 => w.set_cssel_ovr_o2(ncs_cssel != 0),
-                    _ => {} // XSPI3 not supported in non-multiplexed mode
-                }
-            });
-            debug!("XSPI init: XSPIM configured");
+            if config.initialize_manager {
+                T::SPIM_REGS.cr().modify(|w| {
+                    w.set_muxen(false);
+                    w.set_req2ack_time(1); // Match ST HAL (was 0xff, which is only relevant when muxen=true)
+                    // H7RS and N6: Enable chip select override (required for proper NCS routing)
+                    #[cfg(any(stm32h7rs, stm32n6))]
+                    w.set_cssel_ovr_en(true);
+                    // Set override value based on pin configuration (0=NCS0, 1=NCS1)
+                    // Each XSPI has its own override field in XSPIM
+                    let cssel = if ncs_cssel != 0 {
+                        crate::pac::xspim::vals::Cssel::Ncs2
+                    } else {
+                        crate::pac::xspim::vals::Cssel::Ncs1
+                    };
+                    match T::SPI_IDX {
+                        1 => w.set_cssel_ovr_o(0, cssel),
+                        2 => w.set_cssel_ovr_o(1, cssel),
+                        _ => {} // XSPI3 not supported in non-multiplexed mode
+                    }
+                });
+                debug!("XSPI init: XSPIM configured");
+            }
 
             // H7RS: Enable XSPI clock after initial config (original sequence)
             #[cfg(rcc_h7rs)]
@@ -388,7 +401,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         T::REGS.dcr1().modify(|w| {
             w.set_devsize(config.device_size.into());
             w.set_mtyp(Mtyp::from_bits(config.memory_type.into()));
-            w.set_csht(Csht::from_bits(config.chip_select_high_time.into()));
+            w.set_csht(config.chip_select_high_time.into());
             w.set_frck(false);
             w.set_ckmode(Ckmode::from_bits(config.clock_mode.into()));
         });
@@ -398,19 +411,19 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         });
 
         T::REGS.dcr3().modify(|w| {
-            w.set_csbound(Csbound::from_bits(config.chip_select_boundary.into()));
+            w.set_csbound(config.chip_select_boundary.into());
             #[cfg(xspi_v1)]
             {
-                w.set_maxtran(Maxtran::from_bits(config.max_transfer.into()));
+                w.set_maxtran(config.max_transfer.into());
             }
         });
 
         T::REGS.dcr4().modify(|w| {
-            w.set_refresh(Refresh::from_bits(config.refresh.into()));
+            w.set_refresh(config.refresh.into());
         });
 
         T::REGS.cr().modify(|w| {
-            w.set_fthres(Fthres::from_bits(config.fifo_threshold.into()));
+            w.set_fthres(config.fifo_threshold.into());
         });
 
         // Wait for busy flag to clear
@@ -427,7 +440,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
             w.set_dmm(dual_quad);
 
             assert!(_ncs_alt.is_none(), "ncs_alt TODO");
-            let cssel = if ncs_cssel == 0 { Cssel::B0x0 } else { Cssel::B0x1 };
+            let cssel = if ncs_cssel == 0 { Cssel::Ncs1 } else { Cssel::Ncs2 };
             w.set_cssel(cssel);
         });
 
@@ -500,7 +513,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         } else {
             T::REGS.ccr().modify(|w| {
                 // disable alternate bytes
-                w.set_abmode(CcrAbmode::B0x0);
+                w.set_abmode(PhaseMode::None);
             })
         }
 
@@ -509,13 +522,19 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
             w.set_dcyc(command.dummy.into());
         });
 
-        // STM32N6: Deactivate sample shifting when data DTR mode is enabled
-        // This is required for proper DQS-based sampling in DTR mode (matches C HAL behavior
-        // in stm32n6xx_hal_xspi.c lines 3289-3292)
-        #[cfg(stm32n6)]
+        // H7RS and N6: Deactivate sample shifting when data DTR mode is enabled
+        // This is required for proper DQS-based sampling in DTR mode, and now
+        // matches the C HAL behavior in:
+        // - stm32h7rsxx_hal_xspi.c lines 3259-3268
+        // - stm32n6xx_hal_xspi.c   lines 3290-3299
+        #[cfg(any(stm32h7rs, stm32n6))]
         if command.ddtr {
             T::REGS.tcr().modify(|w| {
                 w.set_sshift(false);
+            });
+        } else if self.config.sample_shifting {
+            T::REGS.tcr().modify(|w| {
+                w.set_sshift(true);
             });
         }
 
@@ -532,19 +551,19 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
 
         // Configure instruction/address/alternate bytes/data modes
         T::REGS.ccr().modify(|w| {
-            w.set_imode(CcrImode::from_bits(command.iwidth.into()));
+            w.set_imode(PhaseMode::from_bits(command.iwidth.into()));
             w.set_idtr(command.idtr);
-            w.set_isize(CcrIsize::from_bits(command.isize.into()));
+            w.set_isize(SizeInBits::from_bits(command.isize.into()));
 
-            w.set_admode(CcrAdmode::from_bits(command.adwidth.into()));
+            w.set_admode(PhaseMode::from_bits(command.adwidth.into()));
             w.set_addtr(command.addtr);
-            w.set_adsize(CcrAdsize::from_bits(command.adsize.into()));
+            w.set_adsize(SizeInBits::from_bits(command.adsize.into()));
 
-            w.set_abmode(CcrAbmode::from_bits(command.abwidth.into()));
+            w.set_abmode(PhaseMode::from_bits(command.abwidth.into()));
             w.set_abdtr(command.abdtr);
-            w.set_absize(CcrAbsize::from_bits(command.absize.into()));
+            w.set_absize(SizeInBits::from_bits(command.absize.into()));
 
-            w.set_dmode(CcrDmode::from_bits(command.dwidth.into()));
+            w.set_dmode(PhaseMode::from_bits(command.dwidth.into()));
             w.set_ddtr(command.ddtr);
             w.set_dqse(command.dqse);
         });
@@ -560,9 +579,19 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
                     v.set_address(address);
                 });
             } else {
-                // STM32N6: When DHQC is enabled and instruction is in DTR mode with no data phase,
-                // DDTR must be enabled for proper timing (STM32N6 XSPI hardware requirement)
-                #[cfg(stm32n6)]
+                // H7RS and N6: When DHQC is enabled and instruction is in DTR mode with
+                // no data phase, DDTR must be enabled for proper timing (XSPI hardware
+                // requirement).
+                //
+                // The details are explained further, for the OSPI but still apllicable,
+                // here: <https://github.com/embassy-rs/embassy/pull/6441>
+                //
+                // In summary: DDTR must be set for no-data commands. With DHQC is enabled,
+                // the CCR register DDTR bit gates the quarter-cycle delay logic, so even
+                // instruction-only / instruction + address commands must set it, or they
+                // silently no-op. (ST's HAL sets DDTR for these cases.) However, reads keep
+                // working without this.
+                #[cfg(any(stm32h7rs, stm32n6))]
                 if data_len.is_none() && self.config.delay_hold_quarter_cycle && command.idtr {
                     T::REGS.ccr().modify(|w| {
                         w.set_ddtr(true);
@@ -628,7 +657,7 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         T::REGS
             .cr()
             .modify(|v| v.set_fmode(Fmode::from_bits(XspiMode::IndirectRead.into())));
-        if T::REGS.ccr().read().admode() == CcrAdmode::B0x0 {
+        if T::REGS.ccr().read().admode() == PhaseMode::None {
             T::REGS.ir().write(|v| v.set_instruction(current_instruction));
         } else {
             T::REGS.ar().write(|v| v.set_address(current_address));
@@ -690,11 +719,11 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         T::REGS.dcr1().modify(|w| {
             w.set_devsize(config.device_size.into());
             w.set_mtyp(Mtyp::from_bits(config.memory_type.into()));
-            w.set_csht(Csht::from_bits(config.chip_select_high_time.into()));
+            w.set_csht(config.chip_select_high_time.into());
             w.set_frck(false);
             w.set_ckmode(match config.clock_mode {
-                true => Ckmode::B0x1,
-                false => Ckmode::B0x0,
+                true => Ckmode::Mode3,
+                false => Ckmode::Mode0,
             });
         });
 
@@ -703,19 +732,19 @@ impl<'d, T: Instance, M: PeriMode> Xspi<'d, T, M> {
         });
 
         T::REGS.dcr3().modify(|w| {
-            w.set_csbound(Csbound::from_bits(config.chip_select_boundary.into()));
+            w.set_csbound(config.chip_select_boundary.into());
             #[cfg(xspi_v1)]
             {
-                w.set_maxtran(Maxtran::from_bits(config.max_transfer.into()));
+                w.set_maxtran(config.max_transfer.into());
             }
         });
 
         T::REGS.dcr4().modify(|w| {
-            w.set_refresh(Refresh::from_bits(config.refresh.into()));
+            w.set_refresh(config.refresh.into());
         });
 
         T::REGS.cr().modify(|w| {
-            w.set_fthres(Fthres::from_bits(config.fifo_threshold.into()));
+            w.set_fthres(config.fifo_threshold.into());
         });
 
         // Wait for busy flag to clear
@@ -788,7 +817,7 @@ impl<'d, T: Instance> Xspi<'d, T, Blocking> {
             None,
             None,
             None,
-            None,
+            (),
             config,
             XspiWidth::SING,
             false,
@@ -831,7 +860,7 @@ impl<'d, T: Instance> Xspi<'d, T, Blocking> {
             None,
             None,
             None,
-            None,
+            (),
             config,
             XspiWidth::DUAL,
             false,
@@ -876,7 +905,7 @@ impl<'d, T: Instance> Xspi<'d, T, Blocking> {
             None,
             None,
             None,
-            None,
+            (),
             config,
             XspiWidth::QUAD,
             false,
@@ -925,7 +954,7 @@ impl<'d, T: Instance> Xspi<'d, T, Blocking> {
             None,
             None,
             None,
-            None,
+            (),
             config,
             XspiWidth::QUAD,
             true,
@@ -974,7 +1003,7 @@ impl<'d, T: Instance> Xspi<'d, T, Blocking> {
             None,
             None,
             None,
-            None,
+            (),
             config,
             XspiWidth::OCTO,
             false,
@@ -1025,7 +1054,7 @@ impl<'d, T: Instance> Xspi<'d, T, Blocking> {
             None,
             new_pin!(dqs0, AfType::input(Pull::None)),
             None,
-            None,
+            (),
             config,
             XspiWidth::OCTO,
             false,
@@ -1082,7 +1111,7 @@ impl<'d, T: Instance> Xspi<'d, T, Blocking> {
             None,
             None,
             None,
-            None,
+            (),
             config,
             XspiWidth::HEXA,
             false,
@@ -1143,7 +1172,7 @@ impl<'d, T: Instance> Xspi<'d, T, Blocking> {
             None,
             new_pin!(dqs0, AfType::input(Pull::None)),
             None,
-            None,
+            (),
             config,
             XspiWidth::HEXA,
             false,
@@ -1151,7 +1180,8 @@ impl<'d, T: Instance> Xspi<'d, T, Blocking> {
     }
 
     /// Create new blocking XSPI driver for Hexadeca-SPI with dual DQS pins
-    /// Required for APS256XX PSRAM on STM32N6570-DK which uses both DQS0 and DQS1
+    /// Required for APS256XX PSRAM on STM32N6570-DK and STM32H7S78-DK, which
+    /// uses both DQS0 and DQS1
     #[cfg(xspim_v1)]
     pub fn new_blocking_xspi_hexa_dqs_dual(
         peri: Peri<'d, T>,
@@ -1205,7 +1235,7 @@ impl<'d, T: Instance> Xspi<'d, T, Blocking> {
             None,
             new_pin!(dqs0, AfType::input(Pull::None)),
             new_pin!(dqs1, AfType::input(Pull::None)),
-            None,
+            (),
             config,
             XspiWidth::HEXA,
             false,
@@ -1252,7 +1282,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
             None,
             None,
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             XspiWidth::SING,
             false,
@@ -1297,7 +1327,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
             None,
             None,
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             XspiWidth::DUAL,
             false,
@@ -1344,7 +1374,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
             None,
             None,
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             XspiWidth::QUAD,
             false,
@@ -1395,7 +1425,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
             None,
             None,
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             XspiWidth::QUAD,
             true,
@@ -1446,7 +1476,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
             None,
             None,
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             XspiWidth::OCTO,
             false,
@@ -1499,7 +1529,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
             None,
             new_pin!(dqs0, AfType::input(Pull::None)),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             XspiWidth::OCTO,
             false,
@@ -1558,7 +1588,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
             None,
             None,
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             XspiWidth::HEXA,
             false,
@@ -1620,7 +1650,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
             None,
             new_pin!(dqs0, AfType::input(Pull::None)),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             XspiWidth::HEXA,
             false,
@@ -1628,7 +1658,8 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
     }
 
     /// Create new async XSPI driver for Hexadeca-SPI with dual DQS pins
-    /// Required for APS256XX PSRAM on STM32N6570-DK which uses both DQS0 and DQS1
+    /// Required for APS256XX PSRAM on STM32N6570-DK and STM32H7S78-DK, which
+    /// uses both DQS0 and DQS1
     #[cfg(xspim_v1)]
     pub fn new_xspi_hexa_dqs_dual<D: XDma<T>>(
         peri: Peri<'d, T>,
@@ -1683,7 +1714,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
             None,
             new_pin!(dqs0, AfType::input(Pull::None)),
             new_pin!(dqs1, AfType::input(Pull::None)),
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             XspiWidth::HEXA,
             false,
@@ -1709,7 +1740,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
         T::REGS
             .cr()
             .modify(|v| v.set_fmode(Fmode::from_bits(XspiMode::IndirectRead.into())));
-        if T::REGS.ccr().read().admode() == CcrAdmode::B0x0 {
+        if T::REGS.ccr().read().admode() == PhaseMode::None {
             T::REGS.ir().write(|v| v.set_instruction(current_instruction));
         } else {
             T::REGS.ar().write(|v| v.set_address(current_address));
@@ -1718,8 +1749,6 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
         for chunk in buf.chunks_mut(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .read(T::REGS.dr().as_ptr() as *mut W, chunk, Default::default())
             };
 
@@ -1751,8 +1780,6 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
         for chunk in buf.chunks(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .write(chunk, T::REGS.dr().as_ptr() as *mut W, Default::default())
             };
 
@@ -1785,7 +1812,7 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
         T::REGS
             .cr()
             .modify(|v| v.set_fmode(Fmode::from_bits(XspiMode::IndirectRead.into())));
-        if T::REGS.ccr().read().admode() == CcrAdmode::B0x0 {
+        if T::REGS.ccr().read().admode() == PhaseMode::None {
             T::REGS.ir().write(|v| v.set_instruction(current_instruction));
         } else {
             T::REGS.ar().write(|v| v.set_address(current_address));
@@ -1794,8 +1821,6 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
         for chunk in buf.chunks_mut(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .read(T::REGS.dr().as_ptr() as *mut W, chunk, Default::default())
             };
 
@@ -1828,8 +1853,6 @@ impl<'d, T: Instance> Xspi<'d, T, Async> {
         for chunk in buf.chunks(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .write(chunk, T::REGS.dr().as_ptr() as *mut W, Default::default())
             };
 

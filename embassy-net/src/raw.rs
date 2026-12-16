@@ -1,64 +1,162 @@
 //! Raw sockets.
+//!
+//! A raw socket sends and receives whole packets, headers included.
+//!
+//! Raw sockets can be bound in two modes, each behind its own cargo feature:
+//!
+//! - **Ethernet mode** (`RawMode::Ethernet`, feature `raw-ethernet`): whole Ethernet
+//!   frames, optionally filtered by ethertype.
+//! - **IP mode** (`RawMode::Ip`, feature `raw-ip`): whole IP packets on all
+//!   interfaces. The socket may be bound to an IP version and/or an IP protocol,
+//!   both optional.
 
 use core::future::{Future, poll_fn};
-use core::mem;
 use core::task::{Context, Poll};
 
-use smoltcp::iface::{Interface, SocketHandle};
-use smoltcp::socket::raw;
-pub use smoltcp::socket::raw::PacketMetadata;
-pub use smoltcp::wire::{IpProtocol, IpVersion};
+use xarxa::Buf;
+#[cfg(feature = "iface-bind")]
+use xarxa::iface::IfaceHandle;
+pub use xarxa::raw::RawMode;
+use xarxa::raw::{self, RawHandle};
+#[cfg(feature = "raw-ip")]
+use xarxa::wire::{IpProtocol, IpVersion};
 
-use crate::{Stack, TryError};
+use crate::error::Full;
+use crate::{NoWake, Stack, TryError, Wake, WakeRunner, wake_if, wake_if_ok};
 
-/// Error returned by [`RawSocket::recv`].
+/// Error returned by [`RawSocket::bind`].
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum BindError {
+    /// The socket is already bound.
+    InvalidState,
+    /// An Ethernet-mode bind on a socket bound to an interface whose medium is
+    /// not [`Medium::Ethernet`](crate::iface::Medium::Ethernet).
+    #[cfg(feature = "raw-ethernet")]
+    InvalidMedium,
+}
+
+/// Error returned by [`RawSocket::send`] and the other send methods.
+#[derive(PartialEq, Eq, Clone, Copy, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum SendError {
+    /// The socket is not bound.
+    InvalidState,
+    /// There is no route to the packet's destination (IP mode), or no Ethernet
+    /// interface to send on (Ethernet mode).
+    Unaddressable,
+    /// The packet and the link-layer header the interface needs in front of it do
+    /// not fit in a packet buffer.
+    BufferFull,
+    /// The packet fails basic validation (too short for an Ethernet header in
+    /// Ethernet mode, malformed IP header in IP mode), or does not match the
+    /// socket's bind filters.
+    Malformed,
+}
+
+/// Error returned by [`RawSocket::recv`] and the other receive methods.
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum RecvError {
-    /// Provided buffer was smaller than the received packet.
-    Truncated,
+    /// The socket is not bound.
+    InvalidState,
 }
 
 /// An Raw socket.
-pub struct RawSocket<'a> {
-    stack: Stack<'a>,
-    handle: SocketHandle,
+pub struct RawSocket<'d> {
+    stack: Stack<'d>,
+    handle: RawHandle,
 }
 
-impl<'a> RawSocket<'a> {
-    /// Create a new Raw socket using the provided stack and buffers.
-    pub fn new(
-        stack: Stack<'a>,
-        ip_version: Option<IpVersion>,
-        ip_protocol: Option<IpProtocol>,
-        rx_meta: &'a mut [PacketMetadata],
-        rx_buffer: &'a mut [u8],
-        tx_meta: &'a mut [PacketMetadata],
-        tx_buffer: &'a mut [u8],
-    ) -> Self {
-        let handle = stack.with_mut(|i| {
-            let rx_meta: &'static mut [PacketMetadata] = unsafe { mem::transmute(rx_meta) };
-            let rx_buffer: &'static mut [u8] = unsafe { mem::transmute(rx_buffer) };
-            let tx_meta: &'static mut [PacketMetadata] = unsafe { mem::transmute(tx_meta) };
-            let tx_buffer: &'static mut [u8] = unsafe { mem::transmute(tx_buffer) };
-            i.sockets.add(raw::Socket::new(
-                ip_version,
-                ip_protocol,
-                raw::PacketBuffer::new(rx_meta, rx_buffer),
-                raw::PacketBuffer::new(tx_meta, tx_buffer),
-            ))
-        });
-
-        Self { stack, handle }
+impl<'d> RawSocket<'d> {
+    /// Create a new raw socket using the provided stack, receiving IP packets
+    /// of the given version and protocol (`None` for any).
+    ///
+    /// # Errors
+    /// - `Full`: if the stack has no room for another raw socket. Only possible
+    ///   without the `alloc` feature, where the limit is
+    ///   [`RAW_SOCKET_COUNT`](crate::config::RAW_SOCKET_COUNT), set by the
+    ///   `raw-socket-count-N` feature of `xarxa`.
+    #[cfg(feature = "raw-ip")]
+    pub fn new(stack: Stack<'d>, ip_version: Option<IpVersion>, ip_protocol: Option<IpProtocol>) -> Result<Self, Full> {
+        let mut this = Self::new_unbound(stack)?;
+        // The socket was just created, so it is unbound and cannot fail to bind.
+        unwrap!(
+            this.bind(RawMode::Ip {
+                version: ip_version,
+                protocol: ip_protocol,
+            })
+            .ok()
+        );
+        Ok(this)
     }
 
-    fn with_mut<R>(&self, f: impl FnOnce(&mut raw::Socket, &mut Interface) -> R) -> R {
-        self.stack.with_mut(|i| {
-            let socket = i.sockets.get_mut::<raw::Socket>(self.handle);
-            let res = f(socket, &mut i.iface);
-            i.waker.wake();
-            res
-        })
+    /// Create a new raw socket using the provided stack, without binding it.
+    ///
+    /// # Errors
+    /// - `Full`: if the stack has no room for another raw socket. Only possible
+    ///   without the `alloc` feature, where the limit is
+    ///   [`RAW_SOCKET_COUNT`](crate::config::RAW_SOCKET_COUNT), set by the
+    ///   `raw-socket-count-N` feature of `xarxa`.
+    pub fn new_unbound(stack: Stack<'d>) -> Result<Self, Full> {
+        let handle = stack.with(|i| (i.stack.add_raw_socket(), NoWake))?;
+        Ok(Self { stack, handle })
+    }
+
+    /// Bind the socket to the given mode.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is already bound (see
+    ///   [is_open](#method.is_open)).
+    /// - `InvalidMedium`: if an Ethernet-mode bind is made on a socket bound
+    ///   (with `bind_to_iface`, feature `iface-bind`) to an interface whose
+    ///   medium is not [`Medium::Ethernet`](crate::iface::Medium::Ethernet).
+    ///
+    /// # Panics
+    /// Panics if the socket is bound to a stale interface handle.
+    pub fn bind(&mut self, mode: RawMode) -> Result<(), BindError> {
+        match self.with(|s| (s.bind(mode), NoWake)) {
+            Ok(()) => Ok(()),
+            Err(raw::BindError::InvalidState) => Err(BindError::InvalidState),
+            #[cfg(feature = "raw-ethernet")]
+            Err(raw::BindError::InvalidMedium) => Err(BindError::InvalidMedium),
+        }
+    }
+
+    /// Bind the socket to an interface, or unbind it with `None`.
+    ///
+    /// A socket bound to an interface only sends and receives packets on it:
+    /// - Destinations must be on-link on that iface, or have a route through it.
+    /// - Broadcast and multicast destinations go out on that iface only
+    ///
+    /// In Ethernet mode the bound interface's medium must be
+    /// [`Medium::Ethernet`](crate::iface::Medium::Ethernet), checked at [`bind`](Self::bind).
+    ///
+    /// The socket must be unbound (no mode set). The binding is kept across
+    /// [`close`](Self::close).
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is bound.
+    #[cfg(feature = "iface-bind")]
+    pub fn bind_to_iface(&mut self, iface: Option<IfaceHandle>) -> Result<(), BindError> {
+        match self.with(|s| (s.bind_to_iface(iface), NoWake)) {
+            Ok(()) => Ok(()),
+            Err(raw::BindError::InvalidState) => Err(BindError::InvalidState),
+            #[cfg(feature = "raw-ethernet")]
+            Err(raw::BindError::InvalidMedium) => unreachable!(),
+        }
+    }
+
+    /// Return the interface the socket is bound to, or `None`.
+    ///
+    /// See [`bind_to_iface`](Self::bind_to_iface).
+    #[cfg(feature = "iface-bind")]
+    pub fn bound_iface(&self) -> Option<IfaceHandle> {
+        self.with(|s| (s.bound_iface(), NoWake))
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut raw::RawSocket<'_, 'd>) -> (R, WakeRunner)) -> R {
+        self.stack.with(|i| f(&mut i.stack.raw_socket(self.handle)))
     }
 
     /// Wait until the socket becomes readable.
@@ -69,159 +167,378 @@ impl<'a> RawSocket<'a> {
         poll_fn(move |cx| self.poll_recv_ready(cx))
     }
 
-    /// Receive a datagram.
-    ///
-    /// This method will wait until a datagram is received.
-    pub async fn recv(&self, buf: &mut [u8]) -> Result<usize, RecvError> {
-        poll_fn(move |cx| self.poll_recv(buf, cx)).await
-    }
-
-    /// Receive a datagram.
-    ///
-    /// This method will not wait for a datagram to be received.
-    ///
-    /// If no datagram is available, this method will return `Err(TryError::WouldBlock)`.
-    pub fn try_recv(&self, buf: &mut [u8]) -> Result<usize, TryError<RecvError>> {
-        self.with_mut(|s, _| match s.recv_slice(buf) {
-            Ok(n) => Ok(n),
-            Err(raw::RecvError::Truncated) => Err(TryError::Other(RecvError::Truncated)),
-            Err(raw::RecvError::Exhausted) => Err(TryError::WouldBlock),
-        })
-    }
-
-    /// Wait until a datagram can be read.
-    ///
-    /// When no datagram is readable, this method will return `Poll::Pending` and
-    /// register the current task to be notified when a datagram is received.
-    ///
-    /// When a datagram is received, this method will return `Poll::Ready`.
+    /// Wait until a packet can be read.
     pub fn poll_recv_ready(&self, cx: &mut Context<'_>) -> Poll<()> {
-        self.with_mut(|s, _| {
-            if s.can_recv() {
-                Poll::Ready(())
-            } else {
-                // socket buffer is empty wait until at least one byte has arrived
-                s.register_recv_waker(cx.waker());
-                Poll::Pending
-            }
-        })
-    }
-
-    /// Receive a datagram.
-    ///
-    /// When no datagram is available, this method will return `Poll::Pending` and
-    /// register the current task to be notified when a datagram is received.
-    pub fn poll_recv(&self, buf: &mut [u8], cx: &mut Context<'_>) -> Poll<Result<usize, RecvError>> {
-        self.with_mut(|s, _| match s.recv_slice(buf) {
-            Ok(n) => Poll::Ready(Ok(n)),
-            // No data ready
-            Err(raw::RecvError::Truncated) => Poll::Ready(Err(RecvError::Truncated)),
-            Err(raw::RecvError::Exhausted) => {
-                s.register_recv_waker(cx.waker());
-                Poll::Pending
-            }
-        })
-    }
-
-    /// Wait until the socket becomes writable.
-    ///
-    /// A socket becomes writable when there is space in the buffer, from initial memory or after
-    /// dispatching datagrams on a full buffer.
-    pub fn wait_send_ready(&self) -> impl Future<Output = ()> + '_ {
-        poll_fn(move |cx| self.poll_send_ready(cx))
-    }
-
-    /// Wait until a datagram can be sent.
-    ///
-    /// When no datagram can be sent (i.e. the buffer is full), this method will return
-    /// `Poll::Pending` and register the current task to be notified when
-    /// space is freed in the buffer after a datagram has been dispatched.
-    ///
-    /// When a datagram can be sent, this method will return `Poll::Ready`.
-    pub fn poll_send_ready(&self, cx: &mut Context<'_>) -> Poll<()> {
-        self.with_mut(|s, _| {
-            if s.can_send() {
-                Poll::Ready(())
-            } else {
-                // socket buffer is full wait until a datagram has been dispatched
-                s.register_send_waker(cx.waker());
-                Poll::Pending
-            }
-        })
-    }
-
-    /// Send a datagram.
-    ///
-    /// This method will wait until the datagram has been sent.`
-    pub fn send<'s>(&'s self, buf: &'s [u8]) -> impl Future<Output = ()> + 's {
-        poll_fn(|cx| self.poll_send(buf, cx))
-    }
-
-    /// Send a datagram.
-    ///
-    /// This method will not wait for the buffer to become free.
-    ///
-    /// If the socket's send buffer is full, this method will return `Err(TryError::WouldBlock)`.
-    pub fn try_send(&self, buf: &[u8]) -> Result<(), TryError<core::convert::Infallible>> {
-        self.with_mut(|s, _| match s.send_slice(buf) {
-            Ok(()) => Ok(()),
-            Err(raw::SendError::BufferFull) => Err(TryError::WouldBlock),
-        })
-    }
-
-    /// Send a datagram.
-    ///
-    /// When the datagram has been sent, this method will return `Poll::Ready(Ok())`.
-    ///
-    /// When the socket's send buffer is full, this method will return `Poll::Pending`
-    /// and register the current task to be notified when the buffer has space available.
-    pub fn poll_send(&self, buf: &[u8], cx: &mut Context<'_>) -> Poll<()> {
-        self.with_mut(|s, _| match s.send_slice(buf) {
-            // Entire datagram has been sent
-            Ok(()) => Poll::Ready(()),
-            Err(raw::SendError::BufferFull) => {
-                s.register_send_waker(cx.waker());
-                Poll::Pending
-            }
-        })
-    }
-
-    /// Flush the socket.
-    ///
-    /// This method will wait until the socket is flushed.
-    pub fn flush(&mut self) -> impl Future<Output = ()> + '_ {
-        poll_fn(|cx| {
-            self.with_mut(|s, _| {
-                if s.send_queue() == 0 {
+        self.with(|s| {
+            (
+                if s.can_recv() {
                     Poll::Ready(())
                 } else {
-                    s.register_send_waker(cx.waker());
+                    s.register_recv_waker(cx.waker());
                     Poll::Pending
+                },
+                NoWake,
+            )
+        })
+    }
+
+    /// Dequeue a received packet.
+    ///
+    /// Returns the buffer the packet arrived in. It holds the whole Ethernet frame
+    /// (Ethernet mode) or IP packet (IP mode), headers included, exactly as
+    /// received, and the packet metadata the driver attached to it
+    /// ([`DriverBuf::meta`](crate::driver::DriverBuf::meta)). Dropping it frees it.
+    ///
+    /// This method will wait until a packet is received.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    pub async fn recv(&self) -> Result<Buf, RecvError> {
+        poll_fn(|cx| self.poll_recv(cx)).await
+    }
+
+    /// Dequeue a received packet.
+    ///
+    /// See [`recv`](Self::recv) for what it returns.
+    ///
+    /// This method will not wait for a packet to be received.
+    ///
+    /// # Errors
+    /// - `WouldBlock`: if the RX queue is empty.
+    /// - `Other(InvalidState)`: if the socket is not bound.
+    pub fn try_recv(&self) -> Result<Buf, TryError<RecvError>> {
+        match self.recv_inner(None) {
+            Poll::Ready(r) => r.map_err(TryError::Other),
+            Poll::Pending => Err(TryError::WouldBlock),
+        }
+    }
+
+    /// Dequeue a received packet.
+    ///
+    /// See [`recv`](Self::recv) for what it returns.
+    ///
+    /// When no packet is available, this method will return `Poll::Pending` and
+    /// register the current task to be notified when a packet is received.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    pub fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Result<Buf, RecvError>> {
+        self.recv_inner(Some(cx))
+    }
+
+    /// Make one receive attempt. With `cx`, register its waker if there is nothing
+    /// to receive.
+    fn recv_inner(&self, cx: Option<&mut Context<'_>>) -> Poll<Result<Buf, RecvError>> {
+        self.with(|s| match s.recv() {
+            Ok(packet) => (Poll::Ready(Ok(packet)), Wake),
+            Err(raw::RecvError::InvalidState) => (Poll::Ready(Err(RecvError::InvalidState)), NoWake),
+            Err(raw::RecvError::Truncated) => unreachable!(),
+            Err(raw::RecvError::Exhausted) => {
+                if let Some(cx) = cx {
+                    s.register_recv_waker(cx.waker());
                 }
+                (Poll::Pending, NoWake)
+            }
+        })
+    }
+
+    /// Check whether the RX queue is not empty.
+    pub fn can_recv(&self) -> bool {
+        self.with(|s| (s.can_recv(), NoWake))
+    }
+
+    /// Make one send attempt with `f`, and arrange to be polled again if it has to
+    /// be retried.
+    ///
+    /// A packet that went out wakes the runner: it may be parked on a neighbor
+    /// resolution, or have left fragments behind. A refused one changes nothing the
+    /// runner acts on, so it doesn't.
+    fn poll_send_inner<R>(
+        &self,
+        cx: &mut Context<'_>,
+        f: impl FnOnce(&mut raw::RawSocket<'_, 'd>) -> Result<R, raw::SendError>,
+    ) -> Poll<Result<R, SendError>> {
+        self.with(|s| match f(s) {
+            Ok(r) => (Poll::Ready(Ok(r)), Wake),
+            // xarxa wakes us when the device has room.
+            Err(raw::SendError::DeviceBusy) => {
+                s.register_send_waker(cx.waker());
+                (Poll::Pending, NoWake)
+            }
+            // Nothing signals a freed buffer. Yield, and try again.
+            Err(raw::SendError::NoBuffer) => {
+                cx.waker().wake_by_ref();
+                (Poll::Pending, NoWake)
+            }
+            Err(raw::SendError::BufferFull) => (Poll::Ready(Err(SendError::BufferFull)), NoWake),
+            Err(raw::SendError::InvalidState) => (Poll::Ready(Err(SendError::InvalidState)), NoWake),
+            Err(raw::SendError::Unaddressable) => (Poll::Ready(Err(SendError::Unaddressable)), NoWake),
+            Err(raw::SendError::Malformed) => (Poll::Ready(Err(SendError::Malformed)), NoWake),
+        })
+    }
+
+    /// Send a packet, taking ownership of the buffer holding it.
+    ///
+    /// Allocate the buffer with [`try_alloc`](Self::try_alloc), which leaves
+    /// headroom for the link-layer header the interface may need.
+    ///
+    /// The packet must be complete, headers included: a whole Ethernet frame (at
+    /// most 1514 octets) in Ethernet mode, a whole IP packet (at most 1500 octets,
+    /// or the full 1514 in a build without `medium-ethernet`, which reserves no
+    /// link-layer headroom) in IP mode. It is emitted exactly as written, so the
+    /// user is responsible for every header field, including the IPv4 header
+    /// checksum.
+    ///
+    /// In Ethernet mode the frame is transmitted as-is, on the bound interface
+    /// if the socket is bound to one, else on the first Ethernet interface. In
+    /// IP mode the destination address is read from the IP header, and the
+    /// packet is routed like any other egress packet (through the bound
+    /// interface only, if the socket is bound to one). If the destination's
+    /// neighbor is unresolved, the packet is queued inside the stack and sent
+    /// when resolution completes. This still counts as a successful send.
+    ///
+    /// The buffer's packet metadata ([`DriverBuf::meta`](crate::driver::DriverBuf::meta))
+    /// is handed to the driver with the packet: an id to tag the packet with, or a
+    /// request to timestamp its transmission (see [`Stack::poll_tx_timestamp`]).
+    ///
+    /// This method will wait until the packet has been sent. Errors hand the
+    /// buffer back unchanged.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    /// - `Unaddressable`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Malformed`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
+    /// - `BufferFull`: if the headers don't fit in front of the data: the buffer has
+    ///   less headroom than they need, and too little tailroom to move the data
+    ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
+    ///   leaves.
+    ///
+    /// # Panics
+    /// Panics if the socket is bound to an interface that has been removed.
+    pub async fn send(&self, buf: Buf) -> Result<(), (SendError, Buf)> {
+        let mut buf = Some(buf);
+        poll_fn(|cx| self.poll_send(&mut buf, cx))
+            .await
+            .map_err(|err| (err, unwrap!(buf)))
+    }
+
+    /// Send a packet, taking ownership of the buffer holding it.
+    ///
+    /// See [`send`](Self::send).
+    ///
+    /// This method will not wait for device room to become free. Errors hand the
+    /// buffer back unchanged.
+    ///
+    /// # Errors
+    /// - `WouldBlock`: if every packet buffer is in use, or the interface the
+    ///   packet would go out of has no room for it right now.
+    /// - `Other(InvalidState)`: if the socket is not bound.
+    /// - `Other(Unaddressable)`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Other(Malformed)`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
+    /// - `Other(BufferFull)`: if the headers don't fit in front of the data: the buffer has
+    ///   less headroom than they need, and too little tailroom to move the data
+    ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
+    ///   leaves.
+    ///
+    /// # Panics
+    /// Panics if the socket is bound to an interface that has been removed.
+    pub fn try_send(&self, buf: Buf) -> Result<(), (TryError<SendError>, Buf)> {
+        self.with(|s| wake_if_ok(s.send_buf(buf).map_err(|(err, buf)| (err.into(), buf))))
+    }
+
+    /// Send a packet, taking ownership of the buffer holding it.
+    ///
+    /// See [`send`](Self::send).
+    ///
+    /// The buffer is taken out of `buf` once the packet has been sent. When it
+    /// cannot be sent right now, this method will return `Poll::Pending` and
+    /// register the current task to be notified when it can. While pending and on
+    /// error, the buffer stays in `buf`.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    /// - `Unaddressable`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Malformed`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
+    /// - `BufferFull`: if the headers don't fit in front of the data: the buffer has
+    ///   less headroom than they need, and too little tailroom to move the data
+    ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
+    ///   leaves.
+    ///
+    /// # Panics
+    /// Panics if `buf` is `None`, or if the socket is bound to an interface that
+    /// has been removed.
+    pub fn poll_send(&self, buf: &mut Option<Buf>, cx: &mut Context<'_>) -> Poll<Result<(), SendError>> {
+        self.poll_send_inner(cx, |s| {
+            s.send_buf(unwrap!(buf.take())).map_err(|(err, packet)| {
+                *buf = Some(packet);
+                err
             })
         })
     }
 
-    /// Try to flush the socket.
+    /// Send a packet, copying it from a slice.
     ///
-    /// This method will check if the socket is flushed, and if not, return `Err(TryError::WouldBlock)`.
-    pub fn try_flush(&mut self) -> Result<(), TryError<core::convert::Infallible>> {
-        self.with_mut(|s, _| {
-            if s.send_queue() == 0 {
-                Ok(())
-            } else {
-                Err(TryError::WouldBlock)
-            }
+    /// See [`send`](Self::send) for what the packet must hold and how it is sent. The
+    /// packet goes out with default packet metadata: to set it, use
+    /// [`send`](Self::send) with a buffer from [`try_alloc`](Self::try_alloc).
+    ///
+    /// This method will wait until the packet has been sent.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    /// - `Unaddressable`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Malformed`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
+    /// - `BufferFull`: if the packet cannot fit in a packet buffer.
+    ///
+    /// # Panics
+    /// Panics if the socket is bound to an interface that has been removed.
+    pub async fn send_slice(&self, buf: &[u8]) -> Result<(), SendError> {
+        poll_fn(move |cx| self.poll_send_slice(buf, cx)).await
+    }
+
+    /// Send a packet, copying it from a slice.
+    ///
+    /// See [`send_slice`](Self::send_slice).
+    ///
+    /// This method will not wait for a packet buffer or device room to become free.
+    ///
+    /// # Errors
+    /// - `WouldBlock`: if every packet buffer is in use, or the interface the
+    ///   packet would go out of has no room for it right now.
+    /// - `Other(InvalidState)`: if the socket is not bound.
+    /// - `Other(Unaddressable)`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Other(Malformed)`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
+    /// - `Other(BufferFull)`: if the packet cannot fit in a packet buffer.
+    ///
+    /// # Panics
+    /// Panics if the socket is bound to an interface that has been removed.
+    pub fn try_send_slice(&self, buf: &[u8]) -> Result<(), TryError<SendError>> {
+        self.with(|s| wake_if_ok(s.send_slice(buf).map_err(Into::into)))
+    }
+
+    /// Send a packet, copying it from a slice.
+    ///
+    /// See [`send_slice`](Self::send_slice).
+    ///
+    /// When the packet has been sent, this method will return `Poll::Ready(Ok(()))`.
+    /// When it cannot be sent right now, this method will return `Poll::Pending`
+    /// and register the current task to be notified when it can.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    /// - `Unaddressable`: if:
+    ///   - IP mode: there is no route to the packet's destination, or the destination is
+    ///     the unspecified address.
+    ///   - Ethernet mode: there is no Ethernet interface to send on.
+    /// - `Malformed`: if:
+    ///   - Ethernet mode: the packet is too short for an Ethernet header.
+    ///   - IP mode: the packet has a malformed IP header.
+    ///   - the packet does not match the socket's bind filters.
+    /// - `BufferFull`: if the packet cannot fit in a packet buffer.
+    ///
+    /// # Panics
+    /// Panics if the socket is bound to an interface that has been removed.
+    pub fn poll_send_slice(&self, buf: &[u8], cx: &mut Context<'_>) -> Poll<Result<(), SendError>> {
+        self.poll_send_inner(cx, |s| s.send_slice(buf))
+    }
+
+    /// Check whether the socket is open (bound to a mode).
+    pub fn is_open(&self) -> bool {
+        self.with(|s| (s.is_open(), NoWake))
+    }
+
+    /// Return the mode the socket is bound to, or `None` if it is unbound.
+    pub fn mode(&self) -> Option<RawMode> {
+        self.with(|s| (s.mode(), NoWake))
+    }
+
+    /// Close the socket, unbinding it and dropping any queued packets.
+    pub fn close(&mut self) {
+        self.with(|s| {
+            let freed = s.can_recv();
+            s.close();
+            ((), wake_if(freed))
         })
+    }
+
+    /// Allocate an empty packet buffer with headroom for this socket.
+    ///
+    /// Allocation works before binding. Returns `None` if every packet buffer
+    /// is in use. Set the payload length with [`DriverBuf::set_len`](crate::driver::DriverBuf::set_len) before writing.
+    pub fn try_alloc(&self) -> Option<Buf> {
+        self.with(|s| (s.alloc_buf(), NoWake))
     }
 }
 
 impl Drop for RawSocket<'_> {
     fn drop(&mut self) {
-        self.stack.with_mut(|i| i.sockets.remove(self.handle));
+        self.stack.with(|i| {
+            let freed = i.stack.raw_socket(self.handle).can_recv();
+            i.stack.remove_raw_socket(self.handle);
+            ((), wake_if(freed))
+        });
     }
 }
 
-fn _assert_covariant<'a, 'b: 'a>(x: RawSocket<'b>) -> RawSocket<'a> {
-    x
+impl From<raw::SendError> for TryError<SendError> {
+    fn from(err: raw::SendError) -> TryError<SendError> {
+        match err {
+            raw::SendError::DeviceBusy | raw::SendError::NoBuffer => TryError::WouldBlock,
+            raw::SendError::BufferFull => TryError::Other(SendError::BufferFull),
+            raw::SendError::InvalidState => TryError::Other(SendError::InvalidState),
+            raw::SendError::Unaddressable => TryError::Other(SendError::Unaddressable),
+            raw::SendError::Malformed => TryError::Other(SendError::Malformed),
+        }
+    }
 }
+
+impl core::fmt::Display for SendError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidState => f.write_str("InvalidState"),
+            Self::Unaddressable => f.write_str("Unaddressable"),
+            Self::BufferFull => f.write_str("BufferFull"),
+            Self::Malformed => f.write_str("Malformed"),
+        }
+    }
+}
+impl core::error::Error for SendError {}
+
+impl core::fmt::Display for RecvError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidState => f.write_str("InvalidState"),
+        }
+    }
+}
+impl core::error::Error for RecvError {}

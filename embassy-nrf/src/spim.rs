@@ -15,13 +15,17 @@ use embassy_sync::waitqueue::AtomicWaker;
 pub use embedded_hal_02::spi::{MODE_0, MODE_1, MODE_2, MODE_3, Mode, Phase, Polarity};
 pub use pac::spim::vals::Order as BitOrder;
 
-use crate::chip::{EASY_DMA_SIZE, FORCE_COPY_BUFFER_SIZE};
-use crate::gpio::{self, AnyPin, OutputDrive, Pin as GpioPin, PselBits, SealedPin as _, convert_drive};
+use crate::chip::FORCE_COPY_BUFFER_SIZE;
+use crate::gpio::{self, Flex, OutputDrive, PselBits, Pull};
 use crate::interrupt::typelevel::Interrupt;
-use crate::pac::gpio::vals as gpiovals;
+use crate::mode::{Async, Blocking, Mode as PeriMode};
+use crate::pac::spim::regs::RxMaxcnt;
 use crate::pac::spim::vals;
 use crate::util::slice_in_ram_or;
 use crate::{interrupt, pac};
+
+/// The maximum buffer size (in bytes) that the SPIM EasyDMA can transfer in one operation.
+pub const DMA_SIZE: usize = crate::util::easy_dma_max!(RxMaxcnt, set_maxcnt, maxcnt);
 
 /// SPI frequencies.
 #[repr(transparent)]
@@ -136,9 +140,21 @@ pub enum Error {
     BufferNotInRAM,
 }
 
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::BufferNotInRAM => {
+                f.write_str("buffer not in RAM: buffer is likely in flash which nRF DMA cannot access")
+            }
+        }
+    }
+}
+
+impl core::error::Error for Error {}
+
 /// SPIM configuration.
 #[non_exhaustive]
-#[derive(Clone)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Config {
     /// Frequency
     pub frequency: Frequency,
@@ -196,6 +212,9 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         }
 
         if r.events_end().read() != 0 {
+            #[cfg(feature = "_nrf54l")]
+            errata_55_69(r, false);
+
             s.waker.wake();
             r.intenclr().write(|w| w.set_end(true));
         }
@@ -203,100 +222,263 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
 }
 
 /// SPIM driver.
-pub struct Spim<'d> {
+pub struct Spim<'d, M: PeriMode> {
     r: pac::spim::Spim,
     irq: interrupt::Interrupt,
     state: &'static State,
     #[cfg(feature = "_nrf54l")]
     clk: u32,
-    _p: PhantomData<&'d ()>,
+    _p: PhantomData<(&'d (), M)>,
 }
 
-impl<'d> Spim<'d> {
+impl<'d> Spim<'d, Async> {
     /// Create a new SPIM driver.
     pub fn new<T: Instance>(
         spim: Peri<'d, T>,
+        sck: Peri<'d, impl SckPin<T>>,
+        mosi: Peri<'d, impl MosiPin<T>>,
+        miso: Peri<'d, impl MisoPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
-        sck: Peri<'d, impl GpioPin>,
-        miso: Peri<'d, impl GpioPin>,
-        mosi: Peri<'d, impl GpioPin>,
         config: Config,
     ) -> Self {
-        Self::new_inner(spim, Some(sck.into()), Some(miso.into()), Some(mosi.into()), config)
+        Self::new_async_inner(
+            spim,
+            Some(Flex::new(sck)),
+            Some(Flex::new(mosi)),
+            Some(Flex::new(miso)),
+            config,
+        )
     }
 
     /// Create a new SPIM driver, capable of TX only (MOSI only).
     pub fn new_txonly<T: Instance>(
         spim: Peri<'d, T>,
+        sck: Peri<'d, impl SckPin<T>>,
+        mosi: Peri<'d, impl MosiPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
-        sck: Peri<'d, impl GpioPin>,
-        mosi: Peri<'d, impl GpioPin>,
         config: Config,
     ) -> Self {
-        Self::new_inner(spim, Some(sck.into()), None, Some(mosi.into()), config)
+        Self::new_async_inner(spim, Some(Flex::new(sck)), Some(Flex::new(mosi)), None, config)
     }
 
     /// Create a new SPIM driver, capable of RX only (MISO only).
     pub fn new_rxonly<T: Instance>(
         spim: Peri<'d, T>,
+        sck: Peri<'d, impl SckPin<T>>,
+        miso: Peri<'d, impl MisoPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
-        sck: Peri<'d, impl GpioPin>,
-        miso: Peri<'d, impl GpioPin>,
         config: Config,
     ) -> Self {
-        Self::new_inner(spim, Some(sck.into()), Some(miso.into()), None, config)
+        Self::new_async_inner(spim, Some(Flex::new(sck)), None, Some(Flex::new(miso)), config)
     }
 
     /// Create a new SPIM driver, capable of TX only (MOSI only), without SCK pin.
     pub fn new_txonly_nosck<T: Instance>(
         spim: Peri<'d, T>,
+        mosi: Peri<'d, impl MosiPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
-        mosi: Peri<'d, impl GpioPin>,
         config: Config,
     ) -> Self {
-        Self::new_inner(spim, None, None, Some(mosi.into()), config)
+        Self::new_async_inner(spim, None, Some(Flex::new(mosi)), None, config)
     }
 
+    fn new_async_inner<T: Instance>(
+        spim: Peri<'d, T>,
+        sck: Option<Flex<'d>>,
+        mosi: Option<Flex<'d>>,
+        miso: Option<Flex<'d>>,
+        config: Config,
+    ) -> Self {
+        let this = Self::new_inner(spim, sck, mosi, miso, config);
+
+        T::Interrupt::unpend();
+        unsafe { T::Interrupt::enable() };
+
+        this
+    }
+
+    async fn async_inner_from_ram_chunk(&mut self, rx: *mut [u8], tx: *const [u8], offset: usize, length: usize) {
+        self.prepare_dma_transfer(rx, tx, offset, length);
+
+        #[cfg(feature = "_nrf52832_anomaly_109")]
+        if offset == 0 {
+            poll_fn(|cx| {
+                let s = self.state;
+
+                s.waker.register(cx.waker());
+
+                self.nrf52832_dma_workaround_status()
+            })
+            .await;
+        }
+
+        // Wait for 'end' event.
+        poll_fn(|cx| {
+            self.state.waker.register(cx.waker());
+            if self.r.events_end().read() != 0 {
+                return Poll::Ready(());
+            }
+
+            Poll::Pending
+        })
+        .await;
+
+        compiler_fence(Ordering::SeqCst);
+    }
+
+    async fn async_inner_from_ram(&mut self, rx: *mut [u8], tx: *const [u8]) -> Result<(), Error> {
+        slice_in_ram_or(tx, Error::BufferNotInRAM)?;
+        // NOTE: RAM slice check for rx is not necessary, as a mutable
+        // slice can only be built from data located in RAM.
+
+        let xfer_len = core::cmp::max(rx.len(), tx.len());
+        for offset in (0..xfer_len).step_by(DMA_SIZE) {
+            let length = core::cmp::min(xfer_len - offset, DMA_SIZE);
+            self.async_inner_from_ram_chunk(rx, tx, offset, length).await;
+        }
+        Ok(())
+    }
+
+    async fn async_inner(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), Error> {
+        match self.async_inner_from_ram(rx, tx).await {
+            Ok(_) => Ok(()),
+            Err(Error::BufferNotInRAM) => {
+                // trace!("Copying SPIM tx buffer into RAM for DMA");
+                let tx_ram_buf = &mut [0; FORCE_COPY_BUFFER_SIZE][..tx.len()];
+                tx_ram_buf.copy_from_slice(tx);
+                self.async_inner_from_ram(rx, tx_ram_buf).await
+            }
+        }
+    }
+
+    /// Reads data from the SPI bus without sending anything.
+    pub async fn read(&mut self, data: &mut [u8]) -> Result<(), Error> {
+        self.async_inner(data, &[]).await
+    }
+
+    /// Simultaneously sends and receives data.
+    /// If necessary, the write buffer will be copied into RAM (see struct description for detail).
+    pub async fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Error> {
+        self.async_inner(read, write).await
+    }
+
+    /// Same as [`transfer`](Spim::transfer) but will fail instead of copying data into RAM. Consult the module level documentation to learn more.
+    pub async fn transfer_from_ram(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Error> {
+        self.async_inner_from_ram(read, write).await
+    }
+
+    /// Simultaneously sends and receives data. Places the received data into the same buffer.
+    pub async fn transfer_in_place(&mut self, data: &mut [u8]) -> Result<(), Error> {
+        self.async_inner_from_ram(data, data).await
+    }
+
+    /// Sends data, discarding any received data.
+    /// If necessary, the write buffer will be copied into RAM (see struct description for detail).
+    pub async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.async_inner(&mut [], data).await
+    }
+
+    /// Same as [`write`](Spim::write) but will fail instead of copying data into RAM. Consult the module level documentation to learn more.
+    pub async fn write_from_ram(&mut self, data: &[u8]) -> Result<(), Error> {
+        self.async_inner_from_ram(&mut [], data).await
+    }
+}
+
+impl<'d> Spim<'d, Blocking> {
+    /// Create a new blocking SPIM driver.
+    pub fn new_blocking<T: Instance>(
+        spim: Peri<'d, T>,
+        sck: Peri<'d, impl SckPin<T>>,
+        mosi: Peri<'d, impl MosiPin<T>>,
+        miso: Peri<'d, impl MisoPin<T>>,
+        config: Config,
+    ) -> Self {
+        Self::new_inner(
+            spim,
+            Some(Flex::new(sck)),
+            Some(Flex::new(mosi)),
+            Some(Flex::new(miso)),
+            config,
+        )
+    }
+
+    /// Create a new blocking SPIM driver, capable of TX only (MOSI only).
+    pub fn new_blocking_txonly<T: Instance>(
+        spim: Peri<'d, T>,
+        sck: Peri<'d, impl SckPin<T>>,
+        mosi: Peri<'d, impl MosiPin<T>>,
+        config: Config,
+    ) -> Self {
+        Self::new_inner(spim, Some(Flex::new(sck)), Some(Flex::new(mosi)), None, config)
+    }
+
+    /// Create a new blocking SPIM driver, capable of RX only (MISO only).
+    pub fn new_blocking_rxonly<T: Instance>(
+        spim: Peri<'d, T>,
+        sck: Peri<'d, impl SckPin<T>>,
+        miso: Peri<'d, impl MisoPin<T>>,
+        config: Config,
+    ) -> Self {
+        Self::new_inner(spim, Some(Flex::new(sck)), None, Some(Flex::new(miso)), config)
+    }
+
+    /// Create a new blocking SPIM driver, capable of TX only (MOSI only), without SCK pin.
+    pub fn new_blocking_txonly_nosck<T: Instance>(
+        spim: Peri<'d, T>,
+        mosi: Peri<'d, impl MosiPin<T>>,
+        config: Config,
+    ) -> Self {
+        Self::new_inner(spim, None, Some(Flex::new(mosi)), None, config)
+    }
+}
+
+impl<'d, M: PeriMode> Spim<'d, M> {
     fn new_inner<T: Instance>(
         _spim: Peri<'d, T>,
-        sck: Option<Peri<'d, AnyPin>>,
-        miso: Option<Peri<'d, AnyPin>>,
-        mosi: Option<Peri<'d, AnyPin>>,
+        mut sck: Option<Flex<'d>>,
+        mut mosi: Option<Flex<'d>>,
+        mut miso: Option<Flex<'d>>,
         config: Config,
     ) -> Self {
         let r = T::regs();
 
+        let mut spim = Self {
+            r,
+            irq: T::Interrupt::IRQ,
+            state: T::state(),
+            #[cfg(feature = "_nrf54l")]
+            clk: T::clk(),
+            _p: PhantomData,
+        };
+
+        // Apply the runtime peripheral configuration before touching any pins.
+        spim.set_config(&config);
+
         // Configure pins
-        if let Some(sck) = &sck {
-            sck.conf().write(|w| {
-                w.set_dir(gpiovals::Dir::Output);
-                convert_drive(w, config.sck_drive);
-            });
+        if let Some(sck) = &mut sck {
+            sck.set_as_input_output(Pull::None, config.sck_drive);
         }
-        if let Some(mosi) = &mosi {
-            mosi.conf().write(|w| {
-                w.set_dir(gpiovals::Dir::Output);
-                convert_drive(w, config.mosi_drive);
-            });
+        if let Some(mosi) = &mut mosi {
+            mosi.set_as_input_output(Pull::None, config.mosi_drive);
         }
-        if let Some(miso) = &miso {
-            miso.conf().write(|w| w.set_input(gpiovals::Input::Connect));
+        if let Some(miso) = &mut miso {
+            miso.set_as_input(Pull::None);
         }
 
         match config.mode.polarity {
             Polarity::IdleHigh => {
-                if let Some(sck) = &sck {
+                if let Some(sck) = &mut sck {
                     sck.set_high();
                 }
-                if let Some(mosi) = &mosi {
+                if let Some(mosi) = &mut mosi {
                     mosi.set_high();
                 }
             }
             Polarity::IdleLow => {
-                if let Some(sck) = &sck {
+                if let Some(sck) = &mut sck {
                     sck.set_low();
                 }
-                if let Some(mosi) = &mosi {
+                if let Some(mosi) = &mut mosi {
                     mosi.set_low();
                 }
             }
@@ -307,26 +489,16 @@ impl<'d> Spim<'d> {
         r.psel().mosi().write_value(mosi.psel_bits());
         r.psel().miso().write_value(miso.psel_bits());
 
+        // Disconnected on drop by reading back PSEL.
+        for pin in [sck, mosi, miso].into_iter().flatten() {
+            pin.persist();
+        }
+
         // Enable SPIM instance.
         r.enable().write(|w| w.set_enable(vals::Enable::Enabled));
 
-        let mut spim = Self {
-            r: T::regs(),
-            irq: T::Interrupt::IRQ,
-            state: T::state(),
-            #[cfg(feature = "_nrf54l")]
-            clk: T::clk(),
-            _p: PhantomData {},
-        };
-
-        // Apply runtime peripheral configuration
-        Self::set_config(&mut spim, &config).unwrap();
-
         // Disable all events interrupts
         r.intenclr().write(|w| w.0 = 0xFFFF_FFFF);
-
-        T::Interrupt::unpend();
-        unsafe { T::Interrupt::enable() };
 
         spim
     }
@@ -382,6 +554,9 @@ impl<'d> Spim<'d> {
         r.events_end().write_value(0);
         r.intenset().write(|w| w.set_end(true));
 
+        #[cfg(feature = "_nrf54l")]
+        errata_55_69(r, true);
+
         // Start SPI transaction.
         r.tasks_start().write_value(1);
     }
@@ -397,6 +572,9 @@ impl<'d> Spim<'d> {
         // Wait for 'end' event.
         while self.r.events_end().read() == 0 {}
 
+        #[cfg(feature = "_nrf54l")]
+        errata_55_69(self.r, false);
+
         compiler_fence(Ordering::SeqCst);
     }
 
@@ -406,8 +584,8 @@ impl<'d> Spim<'d> {
         // slice can only be built from data located in RAM.
 
         let xfer_len = core::cmp::max(rx.len(), tx.len());
-        for offset in (0..xfer_len).step_by(EASY_DMA_SIZE) {
-            let length = core::cmp::min(xfer_len - offset, EASY_DMA_SIZE);
+        for offset in (0..xfer_len).step_by(DMA_SIZE) {
+            let length = core::cmp::min(xfer_len - offset, DMA_SIZE);
             self.blocking_inner_from_ram_chunk(rx, tx, offset, length);
         }
         Ok(())
@@ -425,60 +603,6 @@ impl<'d> Spim<'d> {
         }
     }
 
-    async fn async_inner_from_ram_chunk(&mut self, rx: *mut [u8], tx: *const [u8], offset: usize, length: usize) {
-        self.prepare_dma_transfer(rx, tx, offset, length);
-
-        #[cfg(feature = "_nrf52832_anomaly_109")]
-        if offset == 0 {
-            poll_fn(|cx| {
-                let s = self.state;
-
-                s.waker.register(cx.waker());
-
-                self.nrf52832_dma_workaround_status()
-            })
-            .await;
-        }
-
-        // Wait for 'end' event.
-        poll_fn(|cx| {
-            self.state.waker.register(cx.waker());
-            if self.r.events_end().read() != 0 {
-                return Poll::Ready(());
-            }
-
-            Poll::Pending
-        })
-        .await;
-
-        compiler_fence(Ordering::SeqCst);
-    }
-
-    async fn async_inner_from_ram(&mut self, rx: *mut [u8], tx: *const [u8]) -> Result<(), Error> {
-        slice_in_ram_or(tx, Error::BufferNotInRAM)?;
-        // NOTE: RAM slice check for rx is not necessary, as a mutable
-        // slice can only be built from data located in RAM.
-
-        let xfer_len = core::cmp::max(rx.len(), tx.len());
-        for offset in (0..xfer_len).step_by(EASY_DMA_SIZE) {
-            let length = core::cmp::min(xfer_len - offset, EASY_DMA_SIZE);
-            self.async_inner_from_ram_chunk(rx, tx, offset, length).await;
-        }
-        Ok(())
-    }
-
-    async fn async_inner(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<(), Error> {
-        match self.async_inner_from_ram(rx, tx).await {
-            Ok(_) => Ok(()),
-            Err(Error::BufferNotInRAM) => {
-                // trace!("Copying SPIM tx buffer into RAM for DMA");
-                let tx_ram_buf = &mut [0; FORCE_COPY_BUFFER_SIZE][..tx.len()];
-                tx_ram_buf.copy_from_slice(tx);
-                self.async_inner_from_ram(rx, tx_ram_buf).await
-            }
-        }
-    }
-
     /// Reads data from the SPI bus without sending anything. Blocks until the buffer has been filled.
     pub fn blocking_read(&mut self, data: &mut [u8]) -> Result<(), Error> {
         self.blocking_inner(data, &[])
@@ -492,7 +616,7 @@ impl<'d> Spim<'d> {
 
     /// Same as [`blocking_transfer`](Spim::blocking_transfer) but will fail instead of copying data into RAM. Consult the module level documentation to learn more.
     pub fn blocking_transfer_from_ram(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Error> {
-        self.blocking_inner(read, write)
+        self.blocking_inner_from_ram(read, write)
     }
 
     /// Simultaneously sends and receives data.
@@ -509,39 +633,47 @@ impl<'d> Spim<'d> {
 
     /// Same as [`blocking_write`](Spim::blocking_write) but will fail instead of copying data into RAM. Consult the module level documentation to learn more.
     pub fn blocking_write_from_ram(&mut self, data: &[u8]) -> Result<(), Error> {
-        self.blocking_inner(&mut [], data)
+        self.blocking_inner_from_ram(&mut [], data)
     }
 
-    /// Reads data from the SPI bus without sending anything.
-    pub async fn read(&mut self, data: &mut [u8]) -> Result<(), Error> {
-        self.async_inner(data, &[]).await
-    }
+    /// Reconfigure the driver at runtime.
+    pub fn set_config(&mut self, config: &Config) {
+        let r = self.r;
 
-    /// Simultaneously sends and receives data.
-    /// If necessary, the write buffer will be copied into RAM (see struct description for detail).
-    pub async fn transfer(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Error> {
-        self.async_inner(read, write).await
-    }
+        // Configure mode.
+        let mode = config.mode;
+        r.config().write(|w| {
+            w.set_order(config.bit_order);
+            match mode {
+                MODE_0 => {
+                    w.set_cpol(vals::Cpol::ActiveHigh);
+                    w.set_cpha(vals::Cpha::Leading);
+                }
+                MODE_1 => {
+                    w.set_cpol(vals::Cpol::ActiveHigh);
+                    w.set_cpha(vals::Cpha::Trailing);
+                }
+                MODE_2 => {
+                    w.set_cpol(vals::Cpol::ActiveLow);
+                    w.set_cpha(vals::Cpha::Leading);
+                }
+                MODE_3 => {
+                    w.set_cpol(vals::Cpol::ActiveLow);
+                    w.set_cpha(vals::Cpha::Trailing);
+                }
+            }
+        });
 
-    /// Same as [`transfer`](Spim::transfer) but will fail instead of copying data into RAM. Consult the module level documentation to learn more.
-    pub async fn transfer_from_ram(&mut self, read: &mut [u8], write: &[u8]) -> Result<(), Error> {
-        self.async_inner_from_ram(read, write).await
-    }
+        // Configure frequency.
+        let frequency = config.frequency;
+        #[cfg(not(feature = "_nrf54l"))]
+        r.frequency().write(|w| w.set_frequency(frequency.into()));
+        #[cfg(feature = "_nrf54l")]
+        r.prescaler().write(|w| w.set_divisor(frequency.to_divisor(self.clk)));
 
-    /// Simultaneously sends and receives data. Places the received data into the same buffer.
-    pub async fn transfer_in_place(&mut self, data: &mut [u8]) -> Result<(), Error> {
-        self.async_inner_from_ram(data, data).await
-    }
-
-    /// Sends data, discarding any received data.
-    /// If necessary, the write buffer will be copied into RAM (see struct description for detail).
-    pub async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
-        self.async_inner(&mut [], data).await
-    }
-
-    /// Same as [`write`](Spim::write) but will fail instead of copying data into RAM. Consult the module level documentation to learn more.
-    pub async fn write_from_ram(&mut self, data: &[u8]) -> Result<(), Error> {
-        self.async_inner_from_ram(&mut [], data).await
+        // Set over-read character
+        let orc = config.orc;
+        r.orc().write(|w| w.set_orc(orc));
     }
 
     #[cfg(feature = "_nrf52832_anomaly_109")]
@@ -573,7 +705,20 @@ impl<'d> Spim<'d> {
     }
 }
 
-impl<'d> Drop for Spim<'d> {
+/// nRF54L errata 55/69 workaround.
+///
+/// Without it the SPIM can fail to raise END, which hangs a transfer:
+/// <https://github.com/nordicsemi/nrfx/blob/1b7bedb5c7f379a3ec3ece851796e94d7e5d0b2c/drivers/src/nrfx_spim.c#L855-L861>
+#[cfg(feature = "_nrf54l")]
+fn errata_55_69(r: pac::spim::Spim, enable: bool) {
+    unsafe {
+        (r.as_ptr() as *mut u32)
+            .add(0xc80 / 4)
+            .write_volatile(if enable { 0x82 } else { 0 })
+    };
+}
+
+impl<'d, M: PeriMode> Drop for Spim<'d, M> {
     fn drop(&mut self) {
         trace!("spim drop");
 
@@ -628,6 +773,24 @@ pub trait Instance: SealedInstance + PeripheralType + 'static {
     type Interrupt: interrupt::typelevel::Interrupt;
 }
 
+pin_trait!(
+    /// SCK pin trait.
+    SckPin,
+    Instance
+);
+
+pin_trait!(
+    /// MOSI pin trait.
+    MosiPin,
+    Instance
+);
+
+pin_trait!(
+    /// MISO pin trait.
+    MisoPin,
+    Instance
+);
+
 #[cfg(feature = "_nrf54l")]
 macro_rules! impl_spim {
     ($type:ident, $pac_type:ident, $irq:ident, $clk:expr) => {
@@ -672,7 +835,7 @@ macro_rules! impl_spim {
 mod eh02 {
     use super::*;
 
-    impl<'d> embedded_hal_02::blocking::spi::Transfer<u8> for Spim<'d> {
+    impl<'d, M: PeriMode> embedded_hal_02::blocking::spi::Transfer<u8> for Spim<'d, M> {
         type Error = Error;
         fn transfer<'w>(&mut self, words: &'w mut [u8]) -> Result<&'w [u8], Self::Error> {
             self.blocking_transfer_in_place(words)?;
@@ -680,7 +843,7 @@ mod eh02 {
         }
     }
 
-    impl<'d> embedded_hal_02::blocking::spi::Write<u8> for Spim<'d> {
+    impl<'d, M: PeriMode> embedded_hal_02::blocking::spi::Write<u8> for Spim<'d, M> {
         type Error = Error;
 
         fn write(&mut self, words: &[u8]) -> Result<(), Self::Error> {
@@ -697,11 +860,11 @@ impl embedded_hal_1::spi::Error for Error {
     }
 }
 
-impl<'d> embedded_hal_1::spi::ErrorType for Spim<'d> {
+impl<'d, M: PeriMode> embedded_hal_1::spi::ErrorType for Spim<'d, M> {
     type Error = Error;
 }
 
-impl<'d> embedded_hal_1::spi::SpiBus<u8> for Spim<'d> {
+impl<'d, M: PeriMode> embedded_hal_1::spi::SpiBus<u8> for Spim<'d, M> {
     fn flush(&mut self) -> Result<(), Self::Error> {
         Ok(())
     }
@@ -723,7 +886,7 @@ impl<'d> embedded_hal_1::spi::SpiBus<u8> for Spim<'d> {
     }
 }
 
-impl<'d> embedded_hal_async::spi::SpiBus<u8> for Spim<'d> {
+impl<'d> embedded_hal_async::spi::SpiBus<u8> for Spim<'d, Async> {
     async fn flush(&mut self) -> Result<(), Error> {
         Ok(())
     }
@@ -745,48 +908,10 @@ impl<'d> embedded_hal_async::spi::SpiBus<u8> for Spim<'d> {
     }
 }
 
-impl<'d> SetConfig for Spim<'d> {
+impl<'d, M: PeriMode> SetConfig for Spim<'d, M> {
     type Config = Config;
-    type ConfigError = ();
+    type ConfigError = core::convert::Infallible;
     fn set_config(&mut self, config: &Self::Config) -> Result<(), Self::ConfigError> {
-        let r = self.r;
-        // Configure mode.
-        let mode = config.mode;
-        r.config().write(|w| {
-            w.set_order(config.bit_order);
-            match mode {
-                MODE_0 => {
-                    w.set_cpol(vals::Cpol::ActiveHigh);
-                    w.set_cpha(vals::Cpha::Leading);
-                }
-                MODE_1 => {
-                    w.set_cpol(vals::Cpol::ActiveHigh);
-                    w.set_cpha(vals::Cpha::Trailing);
-                }
-                MODE_2 => {
-                    w.set_cpol(vals::Cpol::ActiveLow);
-                    w.set_cpha(vals::Cpha::Leading);
-                }
-                MODE_3 => {
-                    w.set_cpol(vals::Cpol::ActiveLow);
-                    w.set_cpha(vals::Cpha::Trailing);
-                }
-            }
-        });
-
-        // Configure frequency.
-        let frequency = config.frequency;
-        #[cfg(not(feature = "_nrf54l"))]
-        r.frequency().write(|w| w.set_frequency(frequency.into()));
-        #[cfg(feature = "_nrf54l")]
-        {
-            r.prescaler().write(|w| w.set_divisor(frequency.to_divisor(self.clk)));
-        }
-
-        // Set over-read character
-        let orc = config.orc;
-        r.orc().write(|w| w.set_orc(orc));
-
-        Ok(())
+        Ok(self.set_config(config))
     }
 }

@@ -1,10 +1,11 @@
 use core::cell::RefCell;
+use core::convert::Infallible;
 use core::future::Future;
 use core::mem::MaybeUninit;
+use core::task::{Context, Poll};
 
 use aligned::{A4, Aligned};
-use bt_hci::transport::WithIndicator;
-use bt_hci::{ControllerToHostPacket, FromHciBytes, FromHciBytesError, HostToControllerPacket, PacketKind, WriteHci};
+use bt_hci_transport::{PacketToController, ReadHciError};
 use embassy_futures::yield_now;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_sync::zerocopy_channel;
@@ -54,6 +55,51 @@ pub(crate) struct BtRunner<'d> {
     addr: u32,
     h2b_write_pointer: u32,
     b2h_read_pointer: u32,
+    host_ctrl: HostCtrl,
+    pending_drain: bool,
+}
+
+/// Host-owned BTSDIO control bits.
+///
+/// Mirrors pico-sdk's Infineon-supplied WiFi/BT corruption fix
+/// (`8dbc6f20`, #1362): backplane register reads are not authoritative for
+/// host-owned state when both radios are fully utilized.
+#[derive(Default)]
+struct HostCtrl(u32);
+
+impl HostCtrl {
+    const fn new() -> Self {
+        Self(0)
+    }
+
+    const fn value(&self) -> u32 {
+        self.0
+    }
+
+    fn set_awake(&mut self, awake: bool) -> Option<u32> {
+        let old = self.0;
+        if awake {
+            self.0 |= BTSDIO_REG_WAKE_BT_BITMASK;
+        } else {
+            self.0 &= !BTSDIO_REG_WAKE_BT_BITMASK;
+        }
+        (self.0 != old).then_some(self.0)
+    }
+
+    fn set_host_ready(&mut self) -> u32 {
+        self.0 |= BTSDIO_REG_SW_RDY_BITMASK;
+        self.0
+    }
+
+    fn set_intr(&mut self) -> u32 {
+        self.0 |= BTSDIO_REG_DATA_VALID_BITMASK;
+        self.0
+    }
+
+    fn toggle_intr(&mut self) -> u32 {
+        self.0 ^= BTSDIO_REG_DATA_VALID_BITMASK;
+        self.0
+    }
 }
 
 const BT_HCI_MTU: usize = 1024;
@@ -96,6 +142,8 @@ pub(crate) fn new<'d>(state: &'d mut BtState) -> (BtRunner<'d>, BtDriver<'d>) {
             addr: 0,
             h2b_write_pointer: 0,
             b2h_read_pointer: 0,
+            host_ctrl: HostCtrl::new(),
+            pending_drain: false,
         },
         BtDriver {
             rx: RefCell::new(rx_receiver),
@@ -165,14 +213,6 @@ pub(crate) fn read_firmware_patch_line(p_btfw_cb: &mut CybtFwCb, hfd: &mut HexFi
         }
     }
     0
-}
-
-async fn bt_toggle_intr(bus: &mut impl Bus) {
-    trace!("bt_toggle_intr");
-    let old_val = bus.bp_read32(HOST_CTRL_REG_ADDR).await;
-    // TODO: do we need to swap endianness on this read?
-    let new_val = old_val ^ BTSDIO_REG_DATA_VALID_BITMASK;
-    bus.bp_write32(HOST_CTRL_REG_ADDR, new_val).await;
 }
 
 impl<'a> BtRunner<'a> {
@@ -287,52 +327,47 @@ impl<'a> BtRunner<'a> {
 
     pub(crate) async fn wait_bt_awake(&mut self, bus: &mut impl Bus) {
         trace!("wait_bt_awake");
-        let mut success = false;
+        let mut last = 0;
         for _ in 0..300 {
-            let val = bus.bp_read32(BT_CTRL_REG_ADDR).await;
-            trace!("BT_CTRL_REG_ADDR = {:08x}", val);
-            if val & BTSDIO_REG_BT_AWAKE_BITMASK != 0 {
-                success = true;
-                break;
+            last = bus.bp_read32(BT_CTRL_REG_ADDR).await;
+            trace!("BT_CTRL_REG_ADDR = {:08x}", last);
+            if last & BTSDIO_REG_BT_AWAKE_BITMASK != 0 {
+                return;
             }
             Timer::after(Duration::from_millis(1)).await;
         }
-        assert!(success == true);
+        error!(
+            "bluetooth wake timeout: bt_ctrl={:08x} host_ctrl={:08x}",
+            last,
+            self.host_ctrl.value()
+        );
+        panic!("Bluetooth controller failed to acknowledge host wake");
     }
 
     pub(crate) async fn bt_set_host_ready(&mut self, bus: &mut impl Bus) {
         trace!("bt_set_host_ready");
-        let old_val = bus.bp_read32(HOST_CTRL_REG_ADDR).await;
-        // TODO: do we need to swap endianness on this read?
-        let new_val = old_val | BTSDIO_REG_SW_RDY_BITMASK;
-        bus.bp_write32(HOST_CTRL_REG_ADDR, new_val).await;
+        let value = self.host_ctrl.set_host_ready();
+        bus.bp_write32(HOST_CTRL_REG_ADDR, value).await;
     }
 
-    // TODO: use this
-    #[allow(dead_code)]
     pub(crate) async fn bt_set_awake(&mut self, bus: &mut impl Bus, awake: bool) {
         trace!("bt_set_awake");
-        let old_val = bus.bp_read32(HOST_CTRL_REG_ADDR).await;
-        // TODO: do we need to swap endianness on this read?
-        let new_val = if awake {
-            old_val | BTSDIO_REG_WAKE_BT_BITMASK
-        } else {
-            old_val & !BTSDIO_REG_WAKE_BT_BITMASK
-        };
-        bus.bp_write32(HOST_CTRL_REG_ADDR, new_val).await;
+        if let Some(value) = self.host_ctrl.set_awake(awake) {
+            bus.bp_write32(HOST_CTRL_REG_ADDR, value).await;
+        }
     }
 
     pub(crate) async fn bt_toggle_intr(&mut self, bus: &mut impl Bus) {
-        bt_toggle_intr(bus).await;
+        let value = self.host_ctrl.toggle_intr();
+        bus.bp_write32(HOST_CTRL_REG_ADDR, value).await;
     }
 
     // TODO: use this
     #[allow(dead_code)]
     pub(crate) async fn bt_set_intr(&mut self, bus: &mut impl Bus) {
         trace!("bt_set_intr");
-        let old_val = bus.bp_read32(HOST_CTRL_REG_ADDR).await;
-        let new_val = old_val | BTSDIO_REG_DATA_VALID_BITMASK;
-        bus.bp_write32(HOST_CTRL_REG_ADDR, new_val).await;
+        let value = self.host_ctrl.set_intr();
+        bus.bp_write32(HOST_CTRL_REG_ADDR, value).await;
     }
 
     pub(crate) async fn init_bt_buffers(&mut self, bus: &mut impl Bus) {
@@ -406,7 +441,8 @@ impl<'a> BtRunner<'a> {
         bus.bp_write32(self.addr + BTSDIO_OFFSET_HOST2BT_IN, self.h2b_write_pointer)
             .await;
 
-        bt_toggle_intr(bus).await;
+        let host_ctrl = self.host_ctrl.toggle_intr();
+        bus.bp_write32(HOST_CTRL_REG_ADDR, host_ctrl).await;
 
         msg.receive_done();
     }
@@ -424,8 +460,19 @@ impl<'a> BtRunner<'a> {
         return false;
     }
 
+    pub(crate) fn poll_rx_ready(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.pending_drain {
+            // Register for queue space without reserving or publishing a slot.
+            self.rx_chan.poll_send(cx).map(|_| ())
+        } else {
+            Poll::Pending
+        }
+    }
+
     pub(crate) async fn handle_irq(&mut self, bus: &mut impl Bus, buf: &mut Aligned<A4, [u8]>) {
-        if self.bt_has_work(bus).await {
+        // Acknowledge new interrupts even when continuing a deferred drain.
+        if self.bt_has_work(bus).await || self.pending_drain {
+            self.pending_drain = false;
             loop {
                 // Check if we have data.
                 let write_pointer = bus.bp_read32(self.addr + BTSDIO_OFFSET_BT2HOST_IN).await;
@@ -446,10 +493,12 @@ impl<'a> BtRunner<'a> {
                     warn!("ringbuf data not enough for a full packet?");
                     break;
                 }
+                // Keep the entire record in the ring until the host has queue space.
+                let Some(mut msg) = self.rx_chan.try_send() else {
+                    self.pending_drain = true;
+                    break;
+                };
                 self.b2h_read_pointer = (self.b2h_read_pointer + 4) % BTSDIO_FWBUF_SIZE;
-
-                // Obtain a buf from the channel.
-                let mut msg = self.rx_chan.send().await;
 
                 msg.buf[0] = header[3]; // hci packet type
                 let payload = &mut msg.buf[1..][..rounded_len as usize];
@@ -488,15 +537,6 @@ pub enum Error {
     Io(ErrorKind),
 }
 
-impl From<FromHciBytesError> for Error {
-    fn from(e: FromHciBytesError) -> Self {
-        match e {
-            FromHciBytesError::InvalidSize => Error::Io(ErrorKind::InvalidInput),
-            FromHciBytesError::InvalidValue => Error::Io(ErrorKind::InvalidData),
-        }
-    }
-}
-
 impl core::fmt::Display for Error {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         core::fmt::Debug::fmt(self, f)
@@ -517,35 +557,58 @@ impl embedded_io_async::Error for Error {
     }
 }
 
-impl<'d> bt_hci::transport::Transport for BtDriver<'d> {
-    fn read<'a>(&self, rx: &'a mut [u8]) -> impl Future<Output = Result<ControllerToHostPacket<'a>, Self::Error>> {
+// ------------ bt-hci-transport ----------------
+
+impl From<ReadHciError<Infallible>> for Error {
+    fn from(e: ReadHciError<Infallible>) -> Self {
+        match e {
+            ReadHciError::InvalidValue => Error::Io(ErrorKind::InvalidData),
+            ReadHciError::BufferTooSmall => Error::Io(ErrorKind::InvalidInput),
+            ReadHciError::Read(e) => match e {
+                embedded_io_async::ReadExactError::UnexpectedEof => Error::Io(ErrorKind::BrokenPipe),
+                embedded_io_async::ReadExactError::Other(_) => unreachable!(),
+            },
+        }
+    }
+}
+
+impl<'d> bt_hci_transport::Transport for BtDriver<'d> {
+    fn read<'a, P: bt_hci_transport::PacketToHost<'a>>(
+        &self,
+        rx: &'a mut [u8],
+    ) -> impl Future<Output = Result<P, Self::Error>> {
         async {
             let ch = &mut *self.rx.borrow_mut();
             let buf = ch.receive().await;
-            let n = buf.len;
-            assert!(n < rx.len());
-            rx[..n].copy_from_slice(&buf.buf[..n]);
-            buf.receive_done();
+            assert!(buf.len < rx.len());
 
-            let kind = PacketKind::from_hci_bytes_complete(&rx[..1])?;
-            let (pkt, _) = ControllerToHostPacket::from_hci_bytes_with_kind(kind, &rx[1..n])?;
-            Ok(pkt)
+            let mut reader = &buf.buf[..buf.len];
+            let result =
+                bt_hci_transport::PacketKind::read(&mut reader).and_then(|kind| P::read_hci(kind, &mut reader, rx));
+            buf.receive_done();
+            result.map_err(Error::from)
         }
     }
 
-    /// Write a complete HCI packet from the tx buffer
-    fn write<T: HostToControllerPacket>(&self, val: &T) -> impl Future<Output = Result<(), Self::Error>> {
+    fn write<P: PacketToController>(&self, tx: &P) -> impl Future<Output = Result<(), Self::Error>> {
         async {
             let ch = &mut *self.tx.borrow_mut();
             let mut buf = ch.send().await;
             let buf_len = buf.buf.len();
+
             let mut slice = &mut buf.buf[..];
-            WithIndicator::new(val)
+            bt_hci_transport::WithIndicator::new(tx)
                 .write_hci(&mut slice)
                 .map_err(|_| Error::Io(ErrorKind::Other))?;
+
             buf.len = buf_len - slice.len();
             buf.send_done();
+
             Ok(())
         }
     }
 }
+
+#[cfg(test)]
+#[path = "bluetooth_tests.rs"]
+mod tests;

@@ -2,16 +2,19 @@
 #![macro_use]
 
 use core::marker::PhantomData;
+use core::mem;
+use core::sync::atomic::{AtomicU8, Ordering};
 
-use embassy_hal_internal::PeripheralType;
-
+use crate::atomic::AtomicDecrement;
 pub use crate::dma::word;
-use crate::dma::{self, Channel, ReadableRingBuffer, Request, TransferOptions, WritableRingBuffer, ringbuffer};
+use crate::dma::{
+    self, Channel, ReadableRingBuffer, Request, RingBufferError, RingBufferTableSlot, TransferOptions,
+    WritableRingBuffer,
+};
 use crate::gpio::{AfType, Flex, OutputType, Pull, Speed};
 pub use crate::pac::sai::vals::Mckdiv as MasterClockDivider;
 use crate::pac::sai::{Sai as Regs, vals};
-use crate::rcc::{self, RccPeripheral};
-use crate::{Peri, interrupt, peripherals};
+use crate::{Peri, interrupt, rcc};
 
 /// SAI error
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -25,15 +28,11 @@ pub enum Error {
     Overrun,
 }
 
-impl From<ringbuffer::Error> for Error {
-    fn from(#[allow(unused)] err: ringbuffer::Error) -> Self {
-        #[cfg(feature = "defmt")]
-        {
-            if err == ringbuffer::Error::DmaUnsynced {
-                defmt::error!("Ringbuffer broken invariants detected!");
-            }
+impl From<RingBufferError> for Error {
+    fn from(e: RingBufferError) -> Self {
+        match e {
+            RingBufferError::Overrun => Self::Overrun,
         }
-        Self::Overrun
     }
 }
 
@@ -182,7 +181,7 @@ pub enum SyncInput {
     /// Syncs with the other A/B sub-block within the SAI unit
     Internal,
     /// Syncs with a sub-block in the other SAI unit
-    #[cfg(any(sai_v3, sai_v4))]
+    #[cfg(sai_v4)]
     External(SyncInputInstance),
 }
 
@@ -191,14 +190,14 @@ impl SyncInput {
         match self {
             SyncInput::None => vals::Syncen::Asynchronous,
             SyncInput::Internal => vals::Syncen::Internal,
-            #[cfg(any(sai_v3, sai_v4))]
+            #[cfg(sai_v4)]
             SyncInput::External(_) => vals::Syncen::External,
         }
     }
 }
 
 /// SAI instance to sync from.
-#[cfg(any(sai_v3, sai_v4))]
+#[cfg(sai_v4)]
 #[derive(Copy, Clone, PartialEq)]
 #[allow(missing_docs)]
 pub enum SyncInputInstance {
@@ -441,7 +440,7 @@ impl Default for Config {
 impl Config {
     /// Create a new config with all default values.
     pub fn new() -> Self {
-        return Default::default();
+        Default::default()
     }
 }
 
@@ -476,6 +475,7 @@ fn get_ring_buffer<'d, T: Instance, W: word::Word>(
     dma_buf: &'d mut [W],
     request: Request,
     sub_block: WhichSubBlock,
+    slot: &'d mut RingBufferTableSlot,
     tx_rx: TxRx,
 ) -> RingBuffer<'d, W> {
     let opts = TransferOptions {
@@ -485,10 +485,24 @@ fn get_ring_buffer<'d, T: Instance, W: word::Word>(
     };
     match tx_rx {
         TxRx::Transmitter => RingBuffer::Writable(unsafe {
-            WritableRingBuffer::new(dma, request, dr(T::REGS, sub_block) as *mut W, dma_buf, opts)
+            WritableRingBuffer::new(
+                dma,
+                request,
+                dr(T::info().regs, sub_block) as *mut W,
+                dma_buf,
+                slot,
+                opts,
+            )
         }),
         TxRx::Receiver => RingBuffer::Readable(unsafe {
-            ReadableRingBuffer::new(dma, request, dr(T::REGS, sub_block) as *mut W, dma_buf, opts)
+            ReadableRingBuffer::new(
+                dma,
+                request,
+                dr(T::info().regs, sub_block) as *mut W,
+                dma_buf,
+                slot,
+                opts,
+            )
         }),
     }
 }
@@ -497,12 +511,12 @@ fn update_synchronous_config(config: &mut Config) {
     config.mode = Mode::Slave;
     config.sync_output = false;
 
-    #[cfg(any(sai_v1, sai_v1_4pdm, sai_v2))]
+    #[cfg(sai_v2)]
     {
         config.sync_input = SyncInput::Internal;
     }
 
-    #[cfg(any(sai_v3, sai_v4))]
+    #[cfg(sai_v4)]
     {
         //this must either be Internal or External
         //The asynchronous sub-block on the same SAI needs to enable sync_output
@@ -516,11 +530,28 @@ pub struct SubBlock<'d, T: Instance, S: SubBlockInstance> {
     _marker: PhantomData<S>,
 }
 
+impl<'d, T: Instance, S: SubBlockInstance> SubBlock<'d, T, S> {
+    fn take(self) -> Peri<'d, T> {
+        let peri = unsafe { self.peri.clone_unchecked() };
+
+        mem::forget(self);
+        peri
+    }
+}
+
+impl<'d, T: Instance, S: SubBlockInstance> Drop for SubBlock<'d, T, S> {
+    fn drop(&mut self) {
+        drop_sb(T::state(), T::info());
+    }
+}
+
 /// Split the main SAIx peripheral into the two subblocks.
 ///
 /// You can then create a [`Sai`] driver for each each half.
 pub fn split_subblocks<'d, T: Instance>(peri: Peri<'d, T>) -> (SubBlock<'d, T, A>, SubBlock<'d, T, B>) {
     rcc::enable_and_reset::<T>();
+
+    T::state().ref_count.store(2, Ordering::Release);
 
     (
         SubBlock {
@@ -535,51 +566,54 @@ pub fn split_subblocks<'d, T: Instance>(peri: Peri<'d, T>) -> (SubBlock<'d, T, A
 }
 
 /// SAI sub-block driver.
-pub struct Sai<'d, T: Instance, W: word::Word> {
-    _peri: Peri<'d, T>,
+pub struct Sai<'d, W: word::Word> {
     _sd: Option<Flex<'d>>,
     _fs: Option<Flex<'d>>,
     _sck: Option<Flex<'d>>,
     _mclk: Option<Flex<'d>>,
     ring_buffer: RingBuffer<'d, W>,
     sub_block: WhichSubBlock,
+    info: &'static Info,
+    state: &'static State,
 }
 
-impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
+impl<'d, W: word::Word> Sai<'d, W> {
     /// Create a new SAI driver in asynchronous mode with MCLK.
     ///
     /// You can obtain the [`SubBlock`] with [`split_subblocks`].
-    pub fn new_asynchronous_with_mclk<S: SubBlockInstance, D: Dma<T, S>>(
+    pub fn new_asynchronous_with_mclk<T: Instance, S: SubBlockInstance, D: Dma<T, S>>(
         peri: SubBlock<'d, T, S>,
         sck: Peri<'d, impl SckPin<T, S>>,
         sd: Peri<'d, impl SdPin<T, S>>,
         fs: Peri<'d, impl FsPin<T, S>>,
         mclk: Peri<'d, impl MclkPin<T, S>>,
         dma: Peri<'d, D>,
-        dma_buf: &'d mut [W],
         _irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
+        dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
         let (_sd_af_type, ck_af_type) = get_af_types(config.mode, config.tx_rx);
-        set_as_af!(mclk, ck_af_type);
+        set_as_af!(mclk, ck_af_type).persist();
 
-        Self::new_asynchronous(peri, sck, sd, fs, dma, dma_buf, _irq, config)
+        Self::new_asynchronous(peri, sck, sd, fs, dma, _irq, dma_buf, slot, config)
     }
 
     /// Create a new SAI driver in asynchronous mode without MCLK.
     ///
     /// You can obtain the [`SubBlock`] with [`split_subblocks`].
-    pub fn new_asynchronous<S: SubBlockInstance, D: Dma<T, S>>(
+    pub fn new_asynchronous<T: Instance, S: SubBlockInstance, D: Dma<T, S>>(
         peri: SubBlock<'d, T, S>,
         sck: Peri<'d, impl SckPin<T, S>>,
         sd: Peri<'d, impl SdPin<T, S>>,
         fs: Peri<'d, impl FsPin<T, S>>,
         dma: Peri<'d, D>,
-        dma_buf: &'d mut [W],
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
+        dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
         config: Config,
     ) -> Self {
-        let peri = peri.peri;
+        let peri = peri.take();
 
         let (sd_af_type, ck_af_type) = get_af_types(config.mode, config.tx_rx);
 
@@ -593,7 +627,7 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
             None,
             new_pin!(sd, sd_af_type),
             new_pin!(fs, ck_af_type),
-            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, config.tx_rx),
+            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, slot, config.tx_rx),
             config,
         )
     }
@@ -601,17 +635,18 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
     /// Create a new SAI driver in synchronous mode.
     ///
     /// You can obtain the [`SubBlock`] with [`split_subblocks`].
-    pub fn new_synchronous<S: SubBlockInstance, D: Dma<T, S>>(
+    pub fn new_synchronous<T: Instance, S: SubBlockInstance, D: Dma<T, S>>(
         peri: SubBlock<'d, T, S>,
         sd: Peri<'d, impl SdPin<T, S>>,
         dma: Peri<'d, D>,
-        dma_buf: &'d mut [W],
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
+        dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
         mut config: Config,
     ) -> Self {
         update_synchronous_config(&mut config);
 
-        let peri = peri.peri;
+        let peri = peri.take();
 
         let (sd_af_type, _ck_af_type) = get_af_types(config.mode, config.tx_rx);
 
@@ -625,13 +660,13 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
             None,
             new_pin!(sd, sd_af_type),
             None,
-            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, config.tx_rx),
+            get_ring_buffer::<T, W>(Channel::new(dma, irq), dma_buf, request, sub_block, slot, config.tx_rx),
             config,
         )
     }
 
-    fn new_inner(
-        peri: Peri<'d, T>,
+    fn new_inner<T: Instance>(
+        _peri: Peri<'d, T>,
         sub_block: WhichSubBlock,
         sck: Option<Flex<'d>>,
         mclk: Option<Flex<'d>>,
@@ -640,37 +675,38 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
         ring_buffer: RingBuffer<'d, W>,
         config: Config,
     ) -> Self {
-        let ch = T::REGS.ch(sub_block as usize);
+        let ch = T::info().regs.ch(sub_block as usize);
 
         ch.cr1().modify(|w| w.set_saien(false));
 
         ch.cr2().modify(|w| w.set_fflush(true));
 
-        #[cfg(any(sai_v3, sai_v4))]
+        #[cfg(sai_v4)]
         {
             if let SyncInput::External(i) = config.sync_input {
-                T::REGS.gcr().modify(|w| {
+                T::info().regs.gcr().modify(|w| {
                     w.set_syncin(i as u8);
                 });
             }
 
             if config.sync_output {
-                let syncout: u8 = match sub_block {
-                    WhichSubBlock::A => 0b01,
-                    WhichSubBlock::B => 0b10,
+                let syncout = match sub_block {
+                    WhichSubBlock::A => vals::Syncout::BlockA,
+                    WhichSubBlock::B => vals::Syncout::BlockB,
                 };
-                T::REGS.gcr().modify(|w| {
+                T::info().regs.gcr().modify(|w| {
                     w.set_syncout(syncout);
                 });
             }
         }
 
+        let tx_rx = if Self::is_transmitter(&ring_buffer) {
+            TxRx::Transmitter
+        } else {
+            TxRx::Receiver
+        };
         ch.cr1().modify(|w| {
-            w.set_mode(config.mode.mode(if Self::is_transmitter(&ring_buffer) {
-                TxRx::Transmitter
-            } else {
-                TxRx::Receiver
-            }));
+            w.set_mode(config.mode.mode(tx_rx));
             w.set_prtcfg(config.protocol.prtcfg());
             w.set_ds(config.data_size.ds());
             w.set_lsbfirst(config.bit_order.lsbfirst());
@@ -688,7 +724,7 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
             w.set_comp(config.companding.comp());
             w.set_cpl(config.complement_format.cpl());
             w.set_muteval(config.mute_value.muteval());
-            w.set_mutecnt(config.mute_detection_counter.0 as u8);
+            w.set_mutecnt(config.mute_detection_counter.0);
             w.set_tris(config.is_high_impedance_on_inactive_slot);
         });
 
@@ -696,43 +732,46 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
             w.set_fsoff(config.frame_sync_offset.fsoff());
             w.set_fspol(config.frame_sync_polarity.fspol());
             w.set_fsdef(config.frame_sync_definition.fsdef());
-            w.set_fsall(config.frame_sync_active_level_length.0 as u8 - 1);
+            w.set_fsall(config.frame_sync_active_level_length.0 - 1);
             w.set_frl((config.frame_length - 1).try_into().unwrap());
         });
 
         ch.slotr().modify(|w| {
-            w.set_nbslot(config.slot_count.0 as u8 - 1);
+            w.set_nbslot(config.slot_count.0 - 1);
+            w.set_fboff(config.first_bit_offset.0);
             w.set_slotsz(config.slot_size.slotsz());
-            w.set_fboff(config.first_bit_offset.0 as u8);
-            w.set_sloten(vals::Sloten::from_bits(config.slot_enable as u16));
+            w.set_sloten(config.slot_enable);
         });
 
         ch.cr1().modify(|w| w.set_saien(true));
 
-        if ch.cr1().read().saien() == false {
+        if !ch.cr1().read().saien() {
             panic!("SAI failed to enable. Check that config is valid (frame length, slot count, etc)");
         }
 
         Self {
-            _peri: peri,
             sub_block,
             _sck: sck,
             _mclk: mclk,
             _sd: sd,
             _fs: fs,
             ring_buffer,
+            info: T::info(),
+            state: T::state(),
         }
     }
 
     /// Start the SAI driver.
     ///
-    /// Only receivers can be started. Transmitters are started on the first writing operation.
-    pub fn start(&mut self) -> Result<(), Error> {
-        match self.ring_buffer {
-            RingBuffer::Writable(_) => Err(Error::NotAReceiver),
-            RingBuffer::Readable(ref mut rb) => {
+    /// Starts the ring buffer for both directions. Transmitters must fill the ring buffer with
+    /// [`Self::write`] before starting.
+    pub fn start(&mut self) {
+        match &mut self.ring_buffer {
+            RingBuffer::Writable(rb) => {
                 rb.start();
-                Ok(())
+            }
+            RingBuffer::Readable(rb) => {
+                rb.start();
             }
         }
     }
@@ -744,14 +783,9 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
         }
     }
 
-    /// Reset SAI operation.
-    pub fn reset() {
-        rcc::enable_and_reset::<T>();
-    }
-
     /// Enable or disable mute.
     pub fn set_mute(&mut self, value: bool) {
-        let ch = T::REGS.ch(self.sub_block as usize);
+        let ch = self.info.regs.ch(self.sub_block as usize);
         ch.cr2().modify(|w| w.set_mute(value));
     }
 
@@ -761,7 +795,7 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
     pub fn is_muted(&self) -> Result<bool, Error> {
         match &self.ring_buffer {
             RingBuffer::Readable(_) => {
-                let ch = T::REGS.ch(self.sub_block as usize);
+                let ch = self.info.regs.ch(self.sub_block as usize);
                 let mute_state = ch.sr().read().mutedet();
                 ch.clrfr().write(|w| w.set_cmutedet(true));
                 Ok(mute_state)
@@ -782,14 +816,14 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
                 buffer.wait_write_error().await?;
                 Ok(())
             }
-            _ => return Err(Error::NotATransmitter),
+            _ => Err(Error::NotATransmitter),
         }
     }
 
     /// Write data to the SAI ringbuffer.
     ///
-    /// The first write starts the DMA after filling the ring buffer with the provided data.
-    /// This ensures that the DMA does not run before data is available in the ring buffer.
+    /// This function does not start ring buffer automatically,
+    /// it must be started manually using [`start`](Self::start).
     ///
     /// This appends the data to the buffer and returns immediately. The
     /// data will be transmitted in the background.
@@ -798,15 +832,10 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
     pub async fn write(&mut self, data: &[W]) -> Result<(), Error> {
         match &mut self.ring_buffer {
             RingBuffer::Writable(buffer) => {
-                if buffer.is_running() {
-                    buffer.write_exact(data).await?;
-                } else {
-                    buffer.write_immediate(data)?;
-                    buffer.start();
-                }
+                buffer.write_exact(data).await?;
                 Ok(())
             }
-            _ => return Err(Error::NotATransmitter),
+            _ => Err(Error::NotATransmitter),
         }
     }
 
@@ -827,16 +856,20 @@ impl<'d, T: Instance, W: word::Word> Sai<'d, T, W> {
     }
 }
 
-impl<'d, T: Instance, W: word::Word> Drop for Sai<'d, T, W> {
+impl<'d, W: word::Word> Drop for Sai<'d, W> {
     fn drop(&mut self) {
-        let ch = T::REGS.ch(self.sub_block as usize);
+        let ch = self.info.regs.ch(self.sub_block as usize);
         ch.cr1().modify(|w| w.set_saien(false));
         ch.cr2().modify(|w| w.set_fflush(true));
+
+        drop_sb(self.state, self.info);
     }
 }
 
-trait SealedInstance {
-    const REGS: Regs;
+fn drop_sb(state: &'static State, info: &'static Info) {
+    if state.ref_count.decrement() == 1 {
+        info.rcc.disable();
+    }
 }
 
 #[derive(Copy, Clone)]
@@ -867,9 +900,19 @@ impl SealedSubBlock for B {
 }
 impl SubBlockInstance for B {}
 
-/// SAI instance trait.
-#[allow(private_bounds)]
-pub trait Instance: SealedInstance + PeripheralType + RccPeripheral {}
+struct State {
+    ref_count: AtomicU8,
+}
+
+impl State {
+    const fn new() -> Self {
+        Self {
+            ref_count: AtomicU8::new(0),
+        }
+    }
+}
+
+peri_trait!();
 
 pin_trait!(SckPin, Instance, SubBlockInstance);
 pin_trait!(FsPin, Instance, SubBlockInstance);
@@ -880,10 +923,6 @@ dma_trait!(Dma, Instance, SubBlockInstance);
 
 foreach_peripheral!(
     (sai, $inst:ident) => {
-        impl SealedInstance for peripherals::$inst {
-            const REGS: Regs = crate::pac::$inst;
-        }
-
-        impl Instance for peripherals::$inst {}
+        peri_trait_impl!($inst);
     };
 );

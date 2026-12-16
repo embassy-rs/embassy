@@ -1,164 +1,191 @@
 //! UDP sockets.
+//!
+//! How to use:
+//!
+//! - Create a UDP socket with [`UdpSocket::new`]
+//! - [`bind`](UdpSocket::bind) it to a local address and optionally also a remote address.
+//! - Send and receive packets.
 
 use core::future::{Future, poll_fn};
-use core::mem;
 use core::task::{Context, Poll};
 
-pub use embassy_net_driver::PacketMeta;
-use smoltcp::iface::{Interface, SocketHandle};
-use smoltcp::socket::udp;
-pub use smoltcp::socket::udp::PacketMetadata;
-use smoltcp::wire::IpListenEndpoint;
+use xarxa::Buf;
+use xarxa::error::InvalidHopLimit;
+#[cfg(feature = "iface-bind")]
+use xarxa::iface::IfaceHandle;
+pub use xarxa::udp::UdpMetadata;
+use xarxa::udp::{self, RecvPacket, UdpHandle};
+use xarxa::wire::ListenSocketAddr;
 
-use crate::{IpAddress, IpEndpoint, Stack, TryError};
-
-/// Metadata for a sent or received UDP packet.
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[derive(Debug, PartialEq, Eq, Clone, Copy)]
-pub struct UdpMetadata {
-    /// The IP endpoint from which an incoming datagram was received, or to which an outgoing
-    /// datagram will be sent.
-    pub endpoint: IpEndpoint,
-    /// The IP address to which an incoming datagram was sent, or from which an outgoing datagram
-    /// will be sent. Incoming datagrams always have this set. On outgoing datagrams, if it is not
-    /// set, and the socket is not bound to a single address anyway, a suitable address will be
-    /// determined using the algorithms of RFC 6724 (candidate source address selection) or some
-    /// heuristic (for IPv4).
-    pub local_address: Option<IpAddress>,
-    /// Additional metadata for the packet.
-    pub meta: PacketMeta,
-}
-
-impl UdpMetadata {
-    fn from_smoltcp(value: udp::UdpMetadata) -> Self {
-        UdpMetadata {
-            endpoint: value.endpoint,
-            local_address: value.local_address,
-            meta: crate::driver_util::into_embassy_net_meta(value.meta),
-        }
-    }
-
-    fn into_smoltcp(self) -> udp::UdpMetadata {
-        udp::UdpMetadata {
-            endpoint: self.endpoint,
-            local_address: self.local_address,
-            meta: crate::driver_util::into_smoltcp_meta(self.meta),
-        }
-    }
-}
-
-impl core::fmt::Display for UdpMetadata {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        #[cfg(feature = "packetmeta-id")]
-        return write!(f, "{}, PacketID: {:?}", self.endpoint, self.meta);
-
-        #[cfg(not(feature = "packetmeta-id"))]
-        write!(f, "{}", self.endpoint)
-    }
-}
-
-impl<T: Into<IpEndpoint>> From<T> for UdpMetadata {
-    fn from(value: T) -> Self {
-        Self {
-            endpoint: value.into(),
-            local_address: None,
-            meta: PacketMeta::default(),
-        }
-    }
-}
+use crate::error::Full;
+use crate::wire::SocketAddr;
+use crate::{NoWake, Stack, TryError, Wake, WakeRunner, wake_if, wake_if_ok};
 
 /// Error returned by [`UdpSocket::bind`].
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum BindError {
-    /// The socket was already open.
+    /// The socket is already bound.
     InvalidState,
-    /// No route to host.
-    NoRoute,
+    /// Another UDP socket holds an identical 4-tuple.
+    InUse,
+    /// No free port in the ephemeral range (only possible with tens of thousands
+    /// of bound sockets).
+    NoFreePorts,
+    /// The local and remote addresses belong to different address families, or no
+    /// local address is available for the given remote.
+    Unaddressable,
 }
 
-/// Error returned by [`UdpSocket::send_to`].
+/// Error returned by [`UdpSocket::send`] and the other send methods.
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum SendError {
-    /// No route to host.
-    NoRoute,
-    /// Socket not bound to an outgoing port.
-    SocketNotBound,
-    /// There is not enough transmit buffer capacity to ever send this packet.
-    PacketTooLarge,
+    /// The socket is not bound.
+    InvalidState,
+    /// The destination address or port is unspecified, or no matching source
+    /// address is available.
+    Unaddressable,
+    /// The payload and the headers in front of it do not fit in a packet buffer.
+    BufferFull,
 }
 
-/// Error returned by [`UdpSocket::recv_from`].
+/// Error returned by [`UdpSocket::recv`] and the other receive methods.
 #[derive(PartialEq, Eq, Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum RecvError {
-    /// Provided buffer was smaller than the received packet.
-    Truncated,
+    /// The socket is not bound.
+    InvalidState,
+    /// An ICMP error message quoting a packet this socket sent has arrived
+    /// (reported once, taking it clears it).
+    #[cfg(feature = "icmp-errors")]
+    IcmpError {
+        /// The kind of error.
+        error: crate::error::IcmpError,
+        /// The remote address the erring packet was sent to.
+        remote: SocketAddr,
+    },
 }
 
 /// An UDP socket.
-pub struct UdpSocket<'a> {
-    stack: Stack<'a>,
-    handle: SocketHandle,
+pub struct UdpSocket<'d> {
+    stack: Stack<'d>,
+    handle: UdpHandle,
 }
 
-impl<'a> UdpSocket<'a> {
-    /// Create a new UDP socket using the provided stack and buffers.
-    pub fn new(
-        stack: Stack<'a>,
-        rx_meta: &'a mut [PacketMetadata],
-        rx_buffer: &'a mut [u8],
-        tx_meta: &'a mut [PacketMetadata],
-        tx_buffer: &'a mut [u8],
-    ) -> Self {
-        let handle = stack.with_mut(|i| {
-            let rx_meta: &'static mut [PacketMetadata] = unsafe { mem::transmute(rx_meta) };
-            let rx_buffer: &'static mut [u8] = unsafe { mem::transmute(rx_buffer) };
-            let tx_meta: &'static mut [PacketMetadata] = unsafe { mem::transmute(tx_meta) };
-            let tx_buffer: &'static mut [u8] = unsafe { mem::transmute(tx_buffer) };
-            i.sockets.add(udp::Socket::new(
-                udp::PacketBuffer::new(rx_meta, rx_buffer),
-                udp::PacketBuffer::new(tx_meta, tx_buffer),
-            ))
-        });
+impl<'d> UdpSocket<'d> {
+    /// Create a new UDP socket using the provided stack.
+    ///
+    /// Errors:
+    /// - `Full` if the stack has no room for another UDP socket. The limit is set
+    ///   by the `udp-socket-count-N` feature of `xarxa`.
+    pub fn new(stack: Stack<'d>) -> Result<Self, Full> {
+        let handle = stack.with(|i| (i.stack.add_udp_socket(), NoWake))?;
 
-        Self { stack, handle }
+        Ok(Self { stack, handle })
     }
 
-    /// Bind the socket to a local endpoint.
-    pub fn bind<T>(&mut self, endpoint: T) -> Result<(), BindError>
-    where
-        T: Into<IpListenEndpoint>,
-    {
-        let mut endpoint = endpoint.into();
-
-        if endpoint.port == 0 {
-            // If user didn't specify port allocate a dynamic port.
-            endpoint.port = self.stack.with_mut(|i| i.get_local_port());
-        }
-
-        match self.with_mut(|s, _| s.bind(endpoint)) {
+    /// Bind the socket.
+    ///
+    /// This method opens the socket and configures which packets it will
+    /// send and receive. It is equivalent to `bind()` and/or `connect()` in the
+    /// BSD / Linux socket API.
+    ///
+    /// # Local address
+    ///
+    /// - `None`: the socket sends/receives packets with any local address. It receives packets destined to unicast, multicast and broadcast addresses.
+    /// - `Some(V4(UNSPECIFIED))`: same as `None`, but IPv4 packets only.
+    /// - `Some(V6(UNSPECIFIED))`: same as `None`, but IPv6 packets only.
+    /// - `Some(_)`: the socket sends/receives packets from/to the given local address only.
+    ///   - If unicast, the stack checks the address is ours, else returns `Unaddressable`.
+    ///   - Multicast and broadcast addresses are allowed, but then the socket can receive only, not send.
+    ///
+    /// # Local port
+    ///
+    /// - `0`: the stack allocates an unused ephemeral port. You can retrieve it with [`local_addr`](Self::local_addr).
+    /// - non-zero: the given port is used.
+    ///
+    /// The socket only receives packets to that port and sends from that port. A UDP socket *must* be bound to at least a port, there's no way to make a UDP socket listen on all ports.
+    ///
+    /// # Remote address
+    ///
+    /// - `None`: the socket sends/receives packets with any remote address.
+    /// - `Some(V4(UNSPECIFIED))`: same as `None`, but IPv4 packets only.
+    /// - `Some(V6(UNSPECIFIED))`: same as `None`, but IPv6 packets only.
+    /// - `Some(_)`: the socket sends/receives packets to/from the given remote address only. Multicast and broadcast addresses are allowed, but then the socket can send only, not receive.
+    ///
+    /// # Remote port
+    ///
+    /// - `0`: the socket sends/receives packets to/from any remote port.
+    /// - non-zero: the socket sends/receives packets to/from the given port only.
+    ///
+    /// Overlapping bindings between sockets are allowed as long as they're
+    /// not identical. For example you can bind a socket to `*:53` and another to
+    /// `1.2.3.4:53`, but you can't bind two sockets to `*:53`. If a packet
+    /// matches multiple sockets, the one with the most specific binding wins.
+    /// Packets are not duplicated, only the winning socket will receive it.
+    ///
+    /// Multicast groups are not joined automatically, you must call [`Iface::join_multicast_group`](crate::iface::Iface::join_multicast_group) yourself.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is already bound (see
+    ///   [is_open](#method.is_open)).
+    /// - `InUse`: on an identical bind.
+    /// - `NoFreePorts`: if the ephemeral range is exhausted.
+    /// - `Unaddressable`: if:
+    ///   - the local and remote addresses are of different IP versions.
+    ///   - the local address is not ours.
+    ///   - no local address is available for the given remote.
+    pub fn bind(
+        &mut self,
+        local: impl Into<ListenSocketAddr>,
+        remote: impl Into<ListenSocketAddr>,
+    ) -> Result<(), BindError> {
+        match self.with(|s| (s.bind(local, remote), NoWake)) {
             Ok(()) => Ok(()),
             Err(udp::BindError::InvalidState) => Err(BindError::InvalidState),
-            Err(udp::BindError::Unaddressable) => Err(BindError::NoRoute),
+            Err(udp::BindError::InUse) => Err(BindError::InUse),
+            Err(udp::BindError::NoFreePorts) => Err(BindError::NoFreePorts),
+            Err(udp::BindError::Unaddressable) => Err(BindError::Unaddressable),
         }
     }
 
-    fn with<R>(&self, f: impl FnOnce(&udp::Socket, &Interface) -> R) -> R {
-        self.stack.with(|i| {
-            let socket = i.sockets.get::<udp::Socket>(self.handle);
-            f(socket, &i.iface)
-        })
+    /// Bind the socket to an interface, or unbind it with `None`.
+    ///
+    /// A socket bound to an interface only sends and receives packets on it:
+    /// - Destinations must be on-link on that iface, or have a route through it.
+    /// - Broadcast and multicast destinations go out on that iface only
+    /// - Local addresses will be picked from that iface only.
+    ///
+    /// The socket must be closed. The binding is kept across
+    /// [`close`](Self::close), so a socket stays bound to its interface when
+    /// it is bound again.
+    ///
+    /// Two sockets with otherwise identical tuples may coexist if they are
+    /// bound to different interfaces. On ingress, a socket bound to the
+    /// arrival interface wins over an unbound one with an equal tuple.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is open.
+    #[cfg(feature = "iface-bind")]
+    pub fn bind_to_iface(&mut self, iface: Option<IfaceHandle>) -> Result<(), BindError> {
+        match self.with(|s| (s.bind_to_iface(iface), NoWake)) {
+            Ok(()) => Ok(()),
+            Err(udp::BindError::InvalidState) => Err(BindError::InvalidState),
+            Err(_) => unreachable!(),
+        }
     }
 
-    fn with_mut<R>(&self, f: impl FnOnce(&mut udp::Socket, &mut Interface) -> R) -> R {
-        self.stack.with_mut(|i| {
-            let socket = i.sockets.get_mut::<udp::Socket>(self.handle);
-            let res = f(socket, &mut i.iface);
-            i.waker.wake();
-            res
-        })
+    /// Return the interface the socket is bound to, or `None`.
+    ///
+    /// See [`bind_to_iface`](Self::bind_to_iface).
+    #[cfg(feature = "iface-bind")]
+    pub fn bound_iface(&self) -> Option<IfaceHandle> {
+        self.with(|s| (s.bound_iface(), NoWake))
+    }
+
+    fn with<R>(&self, f: impl FnOnce(&mut udp::UdpSocket<'_, 'd>) -> (R, WakeRunner)) -> R {
+        self.stack.with(|i| f(&mut i.stack.udp_socket(self.handle)))
     }
 
     /// Wait until the socket becomes readable.
@@ -176,407 +203,387 @@ impl<'a> UdpSocket<'a> {
     ///
     /// When a datagram is received, this method will return `Poll::Ready`.
     pub fn poll_recv_ready(&self, cx: &mut Context<'_>) -> Poll<()> {
-        self.with_mut(|s, _| {
-            if s.can_recv() {
-                Poll::Ready(())
-            } else {
-                // socket buffer is empty wait until at least one byte has arrived
-                s.register_recv_waker(cx.waker());
-                Poll::Pending
-            }
+        self.with(|s| {
+            (
+                if s.can_recv() {
+                    Poll::Ready(())
+                } else {
+                    // socket buffer is empty wait until at least one byte has arrived
+                    s.register_recv_waker(cx.waker());
+                    Poll::Pending
+                },
+                NoWake,
+            )
         })
     }
 
-    /// Receive a datagram.
+    /// Dequeue a received datagram.
+    ///
+    /// Returns the buffer the datagram arrived in, holding its payload, and its
+    /// metadata: the addresses it was sent from and to, and the packet metadata the
+    /// driver attached to it. Dropping the buffer frees it.
     ///
     /// This method will wait until a datagram is received.
     ///
-    /// Returns the number of bytes received and the remote endpoint.
-    pub fn recv_from<'s>(
-        &'s self,
-        buf: &'s mut [u8],
-    ) -> impl Future<Output = Result<(usize, UdpMetadata), RecvError>> + 's {
-        poll_fn(|cx| self.poll_recv_from(buf, cx))
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    /// - `IcmpError`: with the `icmp-errors` feature, if an ICMP error is
+    ///   pending. It is reported before any queued datagram, once, and taking
+    ///   it clears it.
+    pub async fn recv(&self) -> Result<(Buf, UdpMetadata), RecvError> {
+        poll_fn(|cx| self.poll_recv(cx)).await
     }
 
-    /// Receive a datagram.
+    /// Dequeue a received datagram.
+    ///
+    /// See [`recv`](Self::recv) for what it returns.
     ///
     /// This method will not wait for a datagram to be received.
     ///
-    /// If no datagram is available, this method will return `Err(TryError::WouldBlock)`.
-    ///
-    /// Returns the number of bytes received and the remote endpoint.
-    pub fn try_recv_from(&self, buf: &mut [u8]) -> Result<(usize, UdpMetadata), TryError<RecvError>> {
-        self.with_mut(|s, _| match s.recv_slice(buf) {
-            Ok((n, meta)) => Ok((n, UdpMetadata::from_smoltcp(meta))),
-            Err(udp::RecvError::Truncated) => Err(TryError::Other(RecvError::Truncated)),
-            Err(udp::RecvError::Exhausted) => Err(TryError::WouldBlock),
-        })
+    /// # Errors
+    /// - `WouldBlock`: if no datagram is available.
+    /// - `Other(InvalidState)`: if the socket is not bound.
+    /// - `Other(IcmpError)`: with the `icmp-errors` feature, if an ICMP error is
+    ///   pending. See [`recv`](Self::recv).
+    pub fn try_recv(&self) -> Result<(Buf, UdpMetadata), TryError<RecvError>> {
+        match self.recv_inner(None) {
+            Poll::Ready(r) => r.map_err(TryError::Other),
+            Poll::Pending => Err(TryError::WouldBlock),
+        }
     }
 
-    /// Receive a datagram.
+    /// Dequeue a received datagram.
+    ///
+    /// See [`recv`](Self::recv) for what it returns.
     ///
     /// When no datagram is available, this method will return `Poll::Pending` and
     /// register the current task to be notified when a datagram is received.
     ///
-    /// When a datagram is received, this method will return `Poll::Ready` with the
-    /// number of bytes received and the remote endpoint.
-    pub fn poll_recv_from(
-        &self,
-        buf: &mut [u8],
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<(usize, UdpMetadata), RecvError>> {
-        self.with_mut(|s, _| match s.recv_slice(buf) {
-            Ok((n, meta)) => Poll::Ready(Ok((n, UdpMetadata::from_smoltcp(meta)))),
-            // No data ready
-            Err(udp::RecvError::Truncated) => Poll::Ready(Err(RecvError::Truncated)),
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    /// - `IcmpError`: with the `icmp-errors` feature, if an ICMP error is
+    ///   pending. It is reported before any queued datagram, once, and taking
+    ///   it clears it.
+    pub fn poll_recv(&self, cx: &mut Context<'_>) -> Poll<Result<(Buf, UdpMetadata), RecvError>> {
+        self.recv_inner(Some(cx))
+    }
+
+    /// Make one receive attempt. With `cx`, register its waker if there is nothing
+    /// to receive.
+    fn recv_inner(&self, cx: Option<&mut Context<'_>>) -> Poll<Result<(Buf, UdpMetadata), RecvError>> {
+        self.with(|s| match s.recv() {
+            Ok(RecvPacket { buf, meta }) => (Poll::Ready(Ok((buf, meta))), Wake),
+            Err(udp::RecvError::InvalidState) => (Poll::Ready(Err(RecvError::InvalidState)), NoWake),
+            #[cfg(feature = "icmp-errors")]
+            Err(udp::RecvError::IcmpError { error, remote }) => {
+                (Poll::Ready(Err(RecvError::IcmpError { error, remote })), NoWake)
+            }
+            Err(udp::RecvError::Truncated) => unreachable!(),
             Err(udp::RecvError::Exhausted) => {
-                s.register_recv_waker(cx.waker());
-                Poll::Pending
+                if let Some(cx) = cx {
+                    s.register_recv_waker(cx.waker());
+                }
+                (Poll::Pending, NoWake)
             }
         })
     }
 
-    /// Receive a datagram with a zero-copy function.
+    /// Make one send attempt with `f`, and arrange to be polled again if it has to
+    /// be retried.
     ///
-    /// When no datagram is available, this method will return `Poll::Pending` and
-    /// register the current task to be notified when a datagram is received.
+    /// A datagram that went out wakes the runner: it may be parked on a neighbor
+    /// resolution, or have left fragments behind. A refused one changes nothing the
+    /// runner acts on, so it doesn't.
+    fn poll_send_inner<R>(
+        &self,
+        cx: &mut Context<'_>,
+        f: impl FnOnce(&mut udp::UdpSocket<'_, 'd>) -> Result<R, udp::SendError>,
+    ) -> Poll<Result<R, SendError>> {
+        self.with(|s| match f(s) {
+            Ok(r) => (Poll::Ready(Ok(r)), Wake),
+            // xarxa wakes us when the device has room.
+            Err(udp::SendError::DeviceBusy) => {
+                s.register_send_waker(cx.waker());
+                (Poll::Pending, NoWake)
+            }
+            // Nothing signals a freed buffer. Yield, and try again.
+            Err(udp::SendError::NoBuffer) => {
+                cx.waker().wake_by_ref();
+                (Poll::Pending, NoWake)
+            }
+            Err(udp::SendError::BufferFull) => (Poll::Ready(Err(SendError::BufferFull)), NoWake),
+            Err(udp::SendError::InvalidState) => (Poll::Ready(Err(SendError::InvalidState)), NoWake),
+            Err(udp::SendError::Unaddressable) => (Poll::Ready(Err(SendError::Unaddressable)), NoWake),
+        })
+    }
+
+    /// Send a datagram, taking ownership of the buffer holding its payload.
     ///
-    /// When a datagram is received, this method will call the provided function
-    /// with a reference to the received bytes and the remote endpoint and return
-    /// `Poll::Ready` with the function's returned value.
-    pub async fn recv_from_with<F, R>(&mut self, f: F) -> R
-    where
-        F: FnOnce(&[u8], UdpMetadata) -> R,
-    {
-        let mut f = Some(f);
-        poll_fn(move |cx| {
-            self.with_mut(|s, _| {
-                match s.recv() {
-                    Ok((buffer, endpoint)) => {
-                        Poll::Ready(unwrap!(f.take())(buffer, UdpMetadata::from_smoltcp(endpoint)))
-                    }
-                    Err(udp::RecvError::Truncated) => unreachable!(),
-                    Err(udp::RecvError::Exhausted) => {
-                        // socket buffer is empty wait until at least one byte has arrived
-                        s.register_recv_waker(cx.waker());
-                        Poll::Pending
-                    }
-                }
+    /// The buffer holds only the payload. Allocate it with
+    /// [`try_alloc`](Self::try_alloc), which leaves headroom for the headers.
+    ///
+    /// The destination is `remote.remote_addr`, with unspecified parts defaulted from
+    /// the socket's bound remote address. On a connected socket, sending to
+    /// `SocketAddr::UNSPECIFIED` sends to the connected remote. An explicitly
+    /// specified destination is honored even on a connected socket.
+    ///
+    /// `remote.meta` replaces the buffer's packet metadata, and is handed to the
+    /// driver with the packet: an id to tag the packet with, or a request to
+    /// timestamp its transmission (see
+    /// [`Stack::poll_tx_timestamp`](crate::Stack::poll_tx_timestamp)).
+    ///
+    /// This method will wait until the datagram has been sent. If the destination's
+    /// neighbor is unresolved, the packet is queued inside the stack and sent when
+    /// resolution completes. This still counts as a successful send.
+    ///
+    /// Errors hand the buffer back unchanged.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    /// - `Unaddressable`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
+    /// - `BufferFull`: if the headers don't fit in front of the data: the buffer has
+    ///   less headroom than they need, and too little tailroom to move the data
+    ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
+    ///   leaves.
+    pub async fn send(&self, buf: Buf, remote: impl Into<UdpMetadata>) -> Result<(), (SendError, Buf)> {
+        let remote = remote.into();
+        let mut buf = Some(buf);
+        poll_fn(|cx| self.poll_send(&mut buf, remote, cx))
+            .await
+            .map_err(|err| (err, unwrap!(buf)))
+    }
+
+    /// Send a datagram, taking ownership of the buffer holding its payload.
+    ///
+    /// See [`send`](Self::send).
+    ///
+    /// This method will not wait for device room to become free. Errors hand the
+    /// buffer back unchanged.
+    ///
+    /// # Errors
+    /// - `WouldBlock`: if every packet buffer is in use, or the interface the
+    ///   datagram would go out of has no room for it right now.
+    /// - `Other(InvalidState)`: if the socket is not bound.
+    /// - `Other(Unaddressable)`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
+    /// - `Other(BufferFull)`: if the headers don't fit in front of the data: the buffer has
+    ///   less headroom than they need, and too little tailroom to move the data
+    ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
+    ///   leaves.
+    pub fn try_send(&self, buf: Buf, remote: impl Into<UdpMetadata>) -> Result<(), (TryError<SendError>, Buf)> {
+        let remote = remote.into();
+        self.with(|s| wake_if_ok(s.send_buf(buf, remote).map_err(|(err, buf)| (err.into(), buf))))
+    }
+
+    /// Send a datagram, taking ownership of the buffer holding its payload.
+    ///
+    /// See [`send`](Self::send).
+    ///
+    /// The buffer is taken out of `buf` once the datagram has been sent. When it
+    /// cannot be sent right now, this method will return `Poll::Pending` and
+    /// register the current task to be notified when it can. While pending and on
+    /// error, the buffer stays in `buf`.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    /// - `Unaddressable`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
+    /// - `BufferFull`: if the headers don't fit in front of the data: the buffer has
+    ///   less headroom than they need, and too little tailroom to move the data
+    ///   back. This can't happen with the headroom [`try_alloc`](Self::try_alloc)
+    ///   leaves.
+    ///
+    /// # Panics
+    /// Panics if `buf` is `None`.
+    pub fn poll_send(
+        &self,
+        buf: &mut Option<Buf>,
+        remote: impl Into<UdpMetadata>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), SendError>> {
+        let remote = remote.into();
+        self.poll_send_inner(cx, |s| {
+            s.send_buf(unwrap!(buf.take()), remote).map_err(|(err, packet)| {
+                *buf = Some(packet);
+                err
             })
         })
-        .await
     }
 
-    /// Receive a datagram with a zero-copy function.
+    /// Send a datagram, copying the payload from a slice.
     ///
-    /// This method will not wait for a datagram to be received.
-    ///
-    /// If no datagram is available, this method will return `Err(TryError::WouldBlock)`.
-    pub fn try_recv_from_with<F, R>(&mut self, f: F) -> Result<R, TryError<RecvError>>
-    where
-        F: FnOnce(&[u8], UdpMetadata) -> R,
-    {
-        self.with_mut(|s, _| match s.recv() {
-            Ok((buffer, endpoint)) => Ok(f(buffer, UdpMetadata::from_smoltcp(endpoint))),
-            Err(udp::RecvError::Truncated) => unreachable!(),
-            Err(udp::RecvError::Exhausted) => Err(TryError::WouldBlock),
-        })
-    }
-
-    /// Wait until the socket becomes writable.
-    ///
-    /// A socket becomes writable when there is space in the buffer, from initial memory or after
-    /// dispatching datagrams on a full buffer.
-    pub fn wait_send_ready(&self) -> impl Future<Output = ()> + '_ {
-        poll_fn(|cx| self.poll_send_ready(cx))
-    }
-
-    /// Wait until a datagram can be sent.
-    ///
-    /// When no datagram can be sent (i.e. the buffer is full), this method will return
-    /// `Poll::Pending` and register the current task to be notified when
-    /// space is freed in the buffer after a datagram has been dispatched.
-    ///
-    /// When a datagram can be sent, this method will return `Poll::Ready`.
-    pub fn poll_send_ready(&self, cx: &mut Context<'_>) -> Poll<()> {
-        self.with_mut(|s, _| {
-            if s.can_send() {
-                Poll::Ready(())
-            } else {
-                // socket buffer is full wait until a datagram has been dispatched
-                s.register_send_waker(cx.waker());
-                Poll::Pending
-            }
-        })
-    }
-
-    /// Send a datagram to the specified remote endpoint.
+    /// See [`send`](Self::send) for the destination and `remote.meta`. To build the
+    /// payload in place instead of copying it, allocate a buffer with
+    /// [`try_alloc`](Self::try_alloc) and send it with [`send`](Self::send).
     ///
     /// This method will wait until the datagram has been sent.
     ///
-    /// If the socket's send buffer is too small to fit `buf`, this method will return `Err(SendError::PacketTooLarge)`
-    ///
-    /// When the remote endpoint is not reachable, this method will return `Err(SendError::NoRoute)`
-    pub async fn send_to<T>(&self, buf: &[u8], remote_endpoint: T) -> Result<(), SendError>
-    where
-        T: Into<UdpMetadata>,
-    {
-        let remote_endpoint: UdpMetadata = remote_endpoint.into();
-        poll_fn(move |cx| self.poll_send_to(buf, remote_endpoint, cx)).await
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    /// - `Unaddressable`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
+    /// - `BufferFull`: if the payload cannot fit in a packet buffer.
+    pub async fn send_slice(&self, buf: &[u8], remote: impl Into<UdpMetadata>) -> Result<(), SendError> {
+        let remote: UdpMetadata = remote.into();
+        poll_fn(move |cx| self.poll_send_slice(buf, remote, cx)).await
     }
 
-    /// Send a datagram to the specified remote endpoint.
+    /// Send a datagram, copying the payload from a slice.
     ///
-    /// This method will not wait for the buffer to become free.
+    /// See [`send`](Self::send) for the destination and `remote.meta`.
     ///
-    /// If the socket's send buffer is full, this method will return `Err(TryError::WouldBlock)`.
+    /// This method will not wait for a packet buffer or device room to become free.
     ///
-    /// If the socket's send buffer is too small to fit `buf`, this method will return `Err(TryError::Other(SendError::PacketTooLarge))`
-    ///
-    /// When the remote endpoint is not reachable, this method will return `Err(TryError::Other(SendError::NoRoute))`
-    pub fn try_send_to<T>(&self, buf: &[u8], remote_endpoint: T) -> Result<(), TryError<SendError>>
-    where
-        T: Into<UdpMetadata>,
-    {
-        let remote_endpoint: UdpMetadata = remote_endpoint.into();
-
-        // Check if packet can ever fit in the transmit buffer
-        if self.with(|s, _| s.payload_send_capacity() < buf.len()) {
-            return Err(TryError::Other(SendError::PacketTooLarge));
-        }
-
-        self.with_mut(|s, _| match s.send_slice(buf, remote_endpoint.into_smoltcp()) {
-            // Entire datagram has been sent
-            Ok(()) => Ok(()),
-            Err(udp::SendError::BufferFull) => Err(TryError::WouldBlock),
-            Err(udp::SendError::Unaddressable) => {
-                // If no sender/outgoing port is specified, there is not really "no route"
-                if s.endpoint().port == 0 {
-                    Err(TryError::Other(SendError::SocketNotBound))
-                } else {
-                    Err(TryError::Other(SendError::NoRoute))
-                }
-            }
-        })
+    /// # Errors
+    /// - `WouldBlock`: if every packet buffer is in use, or the interface the
+    ///   datagram would go out of has no room for it right now.
+    /// - `Other(InvalidState)`: if the socket is not bound.
+    /// - `Other(Unaddressable)`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
+    /// - `Other(BufferFull)`: if the payload cannot fit in a packet buffer.
+    pub fn try_send_slice(&self, buf: &[u8], remote: impl Into<UdpMetadata>) -> Result<(), TryError<SendError>> {
+        let remote: UdpMetadata = remote.into();
+        self.with(|s| wake_if_ok(s.send_slice(buf, remote).map_err(Into::into)))
     }
 
-    /// Send a datagram to the specified remote endpoint.
+    /// Send a datagram, copying the payload from a slice.
     ///
-    /// When the datagram has been sent, this method will return `Poll::Ready(Ok())`.
+    /// See [`send`](Self::send) for the destination and `remote.meta`.
     ///
-    /// When the socket's send buffer is full, this method will return `Poll::Pending`
-    /// and register the current task to be notified when the buffer has space available.
+    /// When the datagram has been sent, this method will return `Poll::Ready(Ok(()))`.
+    /// When it cannot be sent right now, this method will return `Poll::Pending`
+    /// and register the current task to be notified when it can.
     ///
-    /// If the socket's send buffer is too small to fit `buf`, this method will return `Poll::Ready(Err(SendError::PacketTooLarge))`
-    ///
-    /// When the remote endpoint is not reachable, this method will return `Poll::Ready(Err(Error::NoRoute))`.
-    pub fn poll_send_to<T>(&self, buf: &[u8], remote_endpoint: T, cx: &mut Context<'_>) -> Poll<Result<(), SendError>>
-    where
-        T: Into<UdpMetadata>,
-    {
-        // Don't need to wake waker in `with_mut` if the buffer will never fit the udp tx_buffer.
-        let send_capacity_too_small = self.with(|s, _| s.payload_send_capacity() < buf.len());
-        if send_capacity_too_small {
-            return Poll::Ready(Err(SendError::PacketTooLarge));
-        }
-
-        self.with_mut(|s, _| match s.send_slice(buf, remote_endpoint.into().into_smoltcp()) {
-            // Entire datagram has been sent
-            Ok(()) => Poll::Ready(Ok(())),
-            Err(udp::SendError::BufferFull) => {
-                s.register_send_waker(cx.waker());
-                Poll::Pending
-            }
-            Err(udp::SendError::Unaddressable) => {
-                // If no sender/outgoing port is specified, there is not really "no route"
-                if s.endpoint().port == 0 {
-                    Poll::Ready(Err(SendError::SocketNotBound))
-                } else {
-                    Poll::Ready(Err(SendError::NoRoute))
-                }
-            }
-        })
+    /// # Errors
+    /// - `InvalidState`: if the socket is not bound.
+    /// - `Unaddressable`: if:
+    ///   - the destination address or port is still unspecified after defaulting.
+    ///   - the destination's IP version does not match the source address.
+    ///   - no source address is available.
+    ///   - the source address is not assigned to any interface.
+    /// - `BufferFull`: if the payload cannot fit in a packet buffer.
+    pub fn poll_send_slice(
+        &self,
+        buf: &[u8],
+        remote: impl Into<UdpMetadata>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), SendError>> {
+        let remote: UdpMetadata = remote.into();
+        self.poll_send_inner(cx, |s| s.send_slice(buf, remote))
     }
 
-    /// Send a datagram to the specified remote endpoint with a zero-copy function.
+    /// Return the bound local address.
     ///
-    /// This method will wait until the buffer can fit the requested size before
-    /// passing it to the closure. The closure returns the number of bytes
-    /// written into the buffer.
+    /// See [`bind`](Self::bind) for details on how UDP socket binding works.
     ///
-    /// If the socket's send buffer is too small to fit `max_size`, this method will return `Err(SendError::PacketTooLarge)`
-    ///
-    /// When the remote endpoint is not reachable, this method will return `Err(SendError::NoRoute)`
-    pub async fn send_to_with<T, F, R>(&mut self, max_size: usize, remote_endpoint: T, f: F) -> Result<R, SendError>
-    where
-        T: Into<UdpMetadata> + Copy,
-        F: FnOnce(&mut [u8]) -> (usize, R),
-    {
-        // Don't need to wake waker in `with_mut` if the buffer will never fit the udp tx_buffer.
-        let send_capacity_too_small = self.with(|s, _| s.payload_send_capacity() < max_size);
-        if send_capacity_too_small {
-            return Err(SendError::PacketTooLarge);
-        }
-
-        let mut f = Some(f);
-        poll_fn(move |cx| {
-            self.with_mut(|s, _| {
-                let mut ret = None;
-
-                match s.send_with(max_size, remote_endpoint.into().into_smoltcp(), |buf| {
-                    let (size, r) = unwrap!(f.take())(buf);
-                    ret = Some(r);
-                    size
-                }) {
-                    Ok(_n) => Poll::Ready(Ok(unwrap!(ret))),
-                    Err(udp::SendError::BufferFull) => {
-                        s.register_send_waker(cx.waker());
-                        Poll::Pending
-                    }
-                    Err(udp::SendError::Unaddressable) => {
-                        // If no sender/outgoing port is specified, there is not really "no route"
-                        if s.endpoint().port == 0 {
-                            Poll::Ready(Err(SendError::SocketNotBound))
-                        } else {
-                            Poll::Ready(Err(SendError::NoRoute))
-                        }
-                    }
-                }
-            })
-        })
-        .await
+    /// Returns `ListenSocketAddr::UNSPECIFIED` if not bound.
+    pub fn local_addr(&self) -> ListenSocketAddr {
+        self.with(|s| (s.local_addr(), NoWake))
     }
 
-    /// Send a datagram to the specified remote endpoint with a zero-copy function.
+    /// Return the bound remote address.
     ///
-    /// This method will not wait for the buffer to become free.
+    /// See [`bind`](Self::bind) for details on how UDP socket binding works.
     ///
-    /// If the socket's send buffer is full, this method will return `Err(TryError::WouldBlock)`.
-    ///
-    /// If the socket's send buffer is too small to fit `size`, this method will return `Err(TryError::Other(SendError::PacketTooLarge))`
-    ///
-    /// When the remote endpoint is not reachable, this method will return `Err(TryError::Other(SendError::NoRoute))`
-    pub fn try_send_to_with<T, F, R>(&mut self, size: usize, remote_endpoint: T, f: F) -> Result<R, TryError<SendError>>
-    where
-        T: Into<UdpMetadata>,
-        F: FnOnce(&mut [u8]) -> R,
-    {
-        let remote_endpoint: UdpMetadata = remote_endpoint.into();
-
-        if self.with(|s, _| s.payload_send_capacity() < size) {
-            return Err(TryError::Other(SendError::PacketTooLarge));
-        }
-
-        self.with_mut(|s, _| match s.send(size, remote_endpoint.into_smoltcp()) {
-            Ok(buffer) => Ok(f(buffer)),
-            Err(udp::SendError::BufferFull) => Err(TryError::WouldBlock),
-            Err(udp::SendError::Unaddressable) => {
-                // If no sender/outgoing port is specified, there is not really "no route"
-                if s.endpoint().port == 0 {
-                    Err(TryError::Other(SendError::SocketNotBound))
-                } else {
-                    Err(TryError::Other(SendError::NoRoute))
-                }
-            }
-        })
+    /// Returns `ListenSocketAddr::UNSPECIFIED` if not bound.
+    pub fn remote_addr(&self) -> ListenSocketAddr {
+        self.with(|s| (s.remote_addr(), NoWake))
     }
 
-    /// Flush the socket.
-    ///
-    /// This method will wait until the socket is flushed.
-    pub fn flush(&mut self) -> impl Future<Output = ()> + '_ {
-        poll_fn(|cx| {
-            self.with_mut(|s, _| {
-                if s.send_queue() == 0 {
-                    Poll::Ready(())
-                } else {
-                    s.register_send_waker(cx.waker());
-                    Poll::Pending
-                }
-            })
-        })
-    }
-
-    /// Try to flush the socket.
-    ///
-    /// This method will check if the socket is flushed, and if not, return `Err(TryError::WouldBlock)`.
-    pub fn try_flush(&mut self) -> Result<(), TryError<SendError>> {
-        if self.with(|s, _| s.send_queue() == 0) {
-            Ok(())
-        } else {
-            Err(TryError::WouldBlock)
-        }
-    }
-
-    /// Returns the local endpoint of the socket.
-    pub fn endpoint(&self) -> IpListenEndpoint {
-        self.with(|s, _| s.endpoint())
-    }
-
-    /// Returns whether the socket is open.
-
+    /// Check whether the socket is open (bound to a port).
     pub fn is_open(&self) -> bool {
-        self.with(|s, _| s.is_open())
+        self.with(|s| (s.is_open(), NoWake))
     }
 
-    /// Close the socket.
+    /// Close the socket, unbinding it and dropping any queued packets.
     pub fn close(&mut self) {
-        self.with_mut(|s, _| s.close())
+        self.with(|s| {
+            let freed = s.can_recv();
+            s.close();
+            ((), wake_if(freed))
+        })
     }
 
-    /// Returns whether the socket is ready to send data, i.e. it has enough buffer space to hold a packet.
-    pub fn may_send(&self) -> bool {
-        self.with(|s, _| s.can_send())
+    /// Check whether the RX queue is not empty.
+    pub fn can_recv(&self) -> bool {
+        self.with(|s| (s.can_recv(), NoWake))
     }
 
-    /// Returns whether the socket is ready to receive data, i.e. it has received a packet that's now in the buffer.
-    pub fn may_recv(&self) -> bool {
-        self.with(|s, _| s.can_recv())
+    /// Return the time-to-live (IPv4) or hop limit (IPv6) value used in outgoing packets.
+    ///
+    /// See also the [set_hop_limit](#method.set_hop_limit) method.
+    pub fn hop_limit(&self) -> Option<u8> {
+        self.with(|s| (s.hop_limit(), NoWake))
     }
 
-    /// Return the maximum number packets the socket can receive.
-    pub fn packet_recv_capacity(&self) -> usize {
-        self.with(|s, _| s.packet_recv_capacity())
+    /// Set the time-to-live (IPv4) or hop limit (IPv6) value used in outgoing packets.
+    ///
+    /// A socket without an explicitly set hop limit value uses the default [IANA
+    /// recommended] value (64).
+    ///
+    /// # Errors
+    /// - `InvalidHopLimit`: if the hop limit is `Some(0)`. A host must not send a
+    ///   packet with a hop limit of zero ([RFC 1122 § 3.2.1.7]). The socket is
+    ///   left unchanged.
+    ///
+    /// [IANA recommended]: https://www.iana.org/assignments/ip-parameters/ip-parameters.xhtml
+    /// [RFC 1122 § 3.2.1.7]: https://tools.ietf.org/html/rfc1122#section-3.2.1.7
+    pub fn set_hop_limit(&mut self, hop_limit: Option<u8>) -> Result<(), InvalidHopLimit> {
+        self.with(|s| (s.set_hop_limit(hop_limit), NoWake))
     }
 
-    /// Return the maximum number packets the socket can receive.
-    pub fn packet_send_capacity(&self) -> usize {
-        self.with(|s, _| s.packet_send_capacity())
-    }
-
-    /// Return the maximum number of bytes inside the recv buffer.
-    pub fn payload_recv_capacity(&self) -> usize {
-        self.with(|s, _| s.payload_recv_capacity())
-    }
-
-    /// Return the maximum number of bytes inside the transmit buffer.
-    pub fn payload_send_capacity(&self) -> usize {
-        self.with(|s, _| s.payload_send_capacity())
-    }
-
-    /// Set the hop limit field in the IP header of sent packets.
-    pub fn set_hop_limit(&mut self, hop_limit: Option<u8>) {
-        self.with_mut(|s, _| s.set_hop_limit(hop_limit))
+    /// Allocate an empty UDP payload buffer with headroom for the headers.
+    ///
+    /// Allocation works before binding. Returns `None` if every packet buffer
+    /// is in use. Set the payload length with [`DriverBuf::set_len`](crate::driver::DriverBuf::set_len) before writing.
+    pub fn try_alloc(&self) -> Option<Buf> {
+        self.with(|s| (s.alloc_buf(), NoWake))
     }
 }
 
 impl Drop for UdpSocket<'_> {
     fn drop(&mut self) {
-        self.stack.with_mut(|i| i.sockets.remove(self.handle));
+        self.stack.with(|i| {
+            let freed = i.stack.udp_socket(self.handle).can_recv();
+            i.stack.remove_udp_socket(self.handle);
+            ((), wake_if(freed))
+        });
     }
 }
 
-fn _assert_covariant<'a, 'b: 'a>(x: UdpSocket<'b>) -> UdpSocket<'a> {
-    x
+impl From<udp::SendError> for TryError<SendError> {
+    fn from(err: udp::SendError) -> TryError<SendError> {
+        match err {
+            udp::SendError::DeviceBusy | udp::SendError::NoBuffer => TryError::WouldBlock,
+            udp::SendError::BufferFull => TryError::Other(SendError::BufferFull),
+            udp::SendError::InvalidState => TryError::Other(SendError::InvalidState),
+            udp::SendError::Unaddressable => TryError::Other(SendError::Unaddressable),
+        }
+    }
 }
 
 impl core::fmt::Display for SendError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::NoRoute => f.write_str("NoRoute"),
-            Self::SocketNotBound => f.write_str("SocketNotBound"),
-            Self::PacketTooLarge => f.write_str("PacketTooLarge"),
+            Self::InvalidState => f.write_str("InvalidState"),
+            Self::Unaddressable => f.write_str("Unaddressable"),
+            Self::BufferFull => f.write_str("BufferFull"),
         }
     }
 }
@@ -585,8 +592,26 @@ impl core::error::Error for SendError {}
 impl core::fmt::Display for RecvError {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
-            Self::Truncated => f.write_str("Truncated"),
+            Self::InvalidState => f.write_str("InvalidState"),
+            #[cfg(feature = "icmp-errors")]
+            Self::IcmpError { .. } => f.write_str("IcmpError"),
         }
     }
 }
 impl core::error::Error for RecvError {}
+
+impl core::fmt::Display for BindError {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::InvalidState => f.write_str("InvalidState"),
+            Self::InUse => f.write_str("InUse"),
+            Self::NoFreePorts => f.write_str("NoFreePorts"),
+            Self::Unaddressable => f.write_str("Unaddressable"),
+        }
+    }
+}
+impl core::error::Error for BindError {}
+
+// Keep `SocketAddr` in scope for the `UdpMetadata: From<SocketAddr>` docs links.
+#[allow(unused_imports)]
+use SocketAddr as _SocketAddr;

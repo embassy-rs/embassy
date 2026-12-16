@@ -2,11 +2,13 @@
 #![no_main]
 use cortex_m::singleton;
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_stm32::adc::{Adc, AdcChannel, RingBufferedAdc, SampleTime};
+use embassy_stm32::adc::{Adc, AdcChannel, Config, RingBufferedAdc, SampleTime};
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::{Peripherals, bind_interrupts, dma, peripherals};
 use embassy_time::Instant;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     DMA2_STREAM0 => dma::InterruptHandler<peripherals::DMA2_CH0>;
@@ -24,13 +26,16 @@ async fn adc_task(mut p: Peripherals) {
     const ADC_BUF_SIZE: usize = 1024;
     let adc_data: &mut [u16; ADC_BUF_SIZE] = singleton!(ADCDAT : [u16; ADC_BUF_SIZE] = [0u16; ADC_BUF_SIZE]).unwrap();
     let adc_data2: &mut [u16; ADC_BUF_SIZE] = singleton!(ADCDAT2 : [u16; ADC_BUF_SIZE] = [0u16; ADC_BUF_SIZE]).unwrap();
+    let slot: &mut RingBufferTableSlot = singleton!(SLOT : RingBufferTableSlot = RingBufferTableSlot::new()).unwrap();
+    let slot2: &mut RingBufferTableSlot = singleton!(SLOT2 : RingBufferTableSlot = RingBufferTableSlot::new()).unwrap();
 
-    let adc = Adc::new_with_config(p.ADC1, Default::default());
-    let adc2 = Adc::new_with_config(p.ADC2, Default::default());
+    let adc = Adc::new_blocking(p.ADC1, Config::default());
+    let adc2 = Adc::new_blocking(p.ADC2, Config::default());
 
     let mut adc: RingBufferedAdc<_> = adc.into_ring_buffered(
         p.DMA2_CH0,
         adc_data,
+        slot,
         Irqs,
         [
             (p.PA0.reborrow_adc(), SampleTime::Cycles112),
@@ -42,6 +47,7 @@ async fn adc_task(mut p: Peripherals) {
     let mut adc2: RingBufferedAdc<_> = adc2.into_ring_buffered(
         p.DMA2_CH2,
         adc_data2,
+        slot2,
         Irqs,
         [
             (p.PA1.reborrow_adc(), SampleTime::Cycles112),
@@ -61,8 +67,8 @@ async fn adc_task(mut p: Peripherals) {
     let mut tic = Instant::now();
     let mut buffer1 = [0u16; 512];
     let mut buffer2 = [0u16; 512];
-    let _ = adc.start();
-    let _ = adc2.start();
+    adc.start();
+    adc2.start();
     loop {
         match adc.read(&mut buffer1).await {
             Ok(_data) => {
@@ -78,7 +84,7 @@ async fn adc_task(mut p: Peripherals) {
             Err(e) => {
                 warn!("Error: {:?}", e);
                 buffer1 = [0u16; 512];
-                let _ = adc.start();
+                adc.start();
             }
         }
 
@@ -96,7 +102,7 @@ async fn adc_task(mut p: Peripherals) {
             Err(e) => {
                 warn!("Error: {:?}", e);
                 buffer2 = [0u16; 512];
-                let _ = adc2.start();
+                adc2.start();
             }
         }
     }

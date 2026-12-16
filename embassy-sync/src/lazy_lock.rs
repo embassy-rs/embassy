@@ -2,7 +2,20 @@
 
 use core::cell::UnsafeCell;
 use core::mem::ManuallyDrop;
-use core::sync::atomic::{AtomicBool, Ordering};
+#[cfg(not(feature = "portable-atomic"))]
+use core::sync::atomic::{AtomicU8, Ordering};
+
+#[cfg(feature = "portable-atomic")]
+use portable_atomic::{AtomicU8, Ordering};
+
+/// `data.f` is valid.
+const UNINIT: u8 = 0;
+/// The init function is running. Neither field of `data` is valid.
+const RUNNING: u8 = 1;
+/// `data.value` is valid.
+const INIT: u8 = 2;
+/// The init function panicked. Neither field of `data` is valid.
+const POISONED: u8 = 3;
 
 /// The `LazyLock` is a synchronization primitive that allows for
 /// initializing a value once, and allowing others to obtain a
@@ -21,9 +34,14 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// let reference = VALUE.get();
 /// assert_eq!(reference, &20);
 /// ```
+///
+/// # Panics
+///
+/// Getting the value panics if the initialization function accesses the same `LazyLock`, or if it
+/// panicked before.
 #[derive(Debug)]
 pub struct LazyLock<T, F = fn() -> T> {
-    init: AtomicBool,
+    state: AtomicU8,
     data: UnsafeCell<Data<T, F>>,
 }
 
@@ -32,10 +50,11 @@ union Data<T, F> {
     f: ManuallyDrop<F>,
 }
 
+// `get()` runs `F` and creates `T` on the calling thread, so they must be `Send`.
 unsafe impl<T, F> Sync for LazyLock<T, F>
 where
-    T: Sync,
-    F: Sync,
+    T: Sync + Send,
+    F: Send,
 {
 }
 
@@ -43,7 +62,7 @@ impl<T, F: FnOnce() -> T> LazyLock<T, F> {
     /// Create a new uninitialized `StaticLock`.
     pub const fn new(init_fn: F) -> Self {
         Self {
-            init: AtomicBool::new(false),
+            state: AtomicU8::new(UNINIT),
             data: UnsafeCell::new(Data {
                 f: ManuallyDrop::new(init_fn),
             }),
@@ -86,7 +105,7 @@ impl<T, F: FnOnce() -> T> LazyLock<T, F> {
     /// initialized and visible on the current core.
     #[inline]
     fn ensure_init_fast(&self) {
-        if !self.init.load(Ordering::Acquire) {
+        if self.state.load(Ordering::Acquire) != INIT {
             self.ensure_init();
         }
     }
@@ -95,14 +114,28 @@ impl<T, F: FnOnce() -> T> LazyLock<T, F> {
     /// When this function returns, `self.data` is guaranteed to be
     /// initialized and visible on the current core.
     fn ensure_init(&self) {
-        critical_section::with(|_| {
-            if !self.init.load(Ordering::Acquire) {
-                let data = unsafe { &mut *self.data.get() };
-                let f = unsafe { ManuallyDrop::take(&mut data.f) };
-                let value = f();
-                data.value = ManuallyDrop::new(value);
+        critical_section::with(|_| match self.state.load(Ordering::Acquire) {
+            INIT => {}
+            RUNNING => panic!("LazyLock initialization function accessed the LazyLock"),
+            POISONED => panic!("LazyLock initialization function panicked"),
+            _ => {
+                // Mark it running before taking `f`, so that a reentrant call doesn't take it again.
+                self.state.store(RUNNING, Ordering::Relaxed);
+                let f = unsafe { ManuallyDrop::take(&mut (*self.data.get()).f) };
 
-                self.init.store(true, Ordering::Release);
+                // If `f` panics, it has been consumed, so `Drop` must not drop it again.
+                struct Poison<'a>(&'a AtomicU8);
+                impl Drop for Poison<'_> {
+                    fn drop(&mut self) {
+                        self.0.store(POISONED, Ordering::Relaxed);
+                    }
+                }
+                let poison = Poison(&self.state);
+                let value = f();
+                core::mem::forget(poison);
+
+                unsafe { (*self.data.get()).value = ManuallyDrop::new(value) };
+                self.state.store(INIT, Ordering::Release);
             }
         });
     }
@@ -110,10 +143,10 @@ impl<T, F: FnOnce() -> T> LazyLock<T, F> {
 
 impl<T, F> Drop for LazyLock<T, F> {
     fn drop(&mut self) {
-        if self.init.load(Ordering::Acquire) {
-            unsafe { ManuallyDrop::drop(&mut self.data.get_mut().value) };
-        } else {
-            unsafe { ManuallyDrop::drop(&mut self.data.get_mut().f) };
+        match *self.state.get_mut() {
+            INIT => unsafe { ManuallyDrop::drop(&mut self.data.get_mut().value) },
+            UNINIT => unsafe { ManuallyDrop::drop(&mut self.data.get_mut().f) },
+            _ => {}
         }
     }
 }
@@ -142,6 +175,13 @@ mod tests {
         let lazy: LazyLock<u32> = LazyLock::new(|| 20);
         let value = lazy.into_inner();
         assert_eq!(value, 20);
+    }
+
+    #[test]
+    #[should_panic(expected = "LazyLock initialization function accessed the LazyLock")]
+    fn test_lazy_lock_reentrant() {
+        static VALUE: LazyLock<u32> = LazyLock::new(|| *VALUE.get() + 1);
+        VALUE.get();
     }
 
     static DROP_CHECKER: AtomicU32 = AtomicU32::new(0);

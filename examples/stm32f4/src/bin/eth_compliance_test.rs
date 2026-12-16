@@ -2,16 +2,18 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::eth::{Ethernet, PacketQueue, StationManagement};
+use embassy_stm32::peripherals::ETH;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{Config, bind_interrupts, eth, peripherals, rng};
 use embassy_time::Timer;
+use panic_probe as _;
 use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
 
 bind_interrupts!(struct Irqs {
-    ETH => eth::InterruptHandler;
+    ETH => eth::InterruptHandler<ETH>;
     HASH_RNG => rng::InterruptHandler<peripherals::RNG>;
 });
 
@@ -44,10 +46,9 @@ async fn main(_spawner: Spawner) -> ! {
     let mac_addr = [0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF];
 
     static PACKETS: StaticCell<PacketQueue<4, 4>> = StaticCell::new();
-    let mut device = Ethernet::new(
+    let mut device = unwrap!(Ethernet::new(
         PACKETS.init(PacketQueue::<4, 4>::new()),
         p.ETH,
-        Irqs,
         p.PA1,
         p.PA7,
         p.PC4,
@@ -59,14 +60,15 @@ async fn main(_spawner: Spawner) -> ! {
         p.ETH_SMA,
         p.PA2,
         p.PC1,
-    );
+        Irqs,
+    ));
 
     let sm = device.phy_mut().station_management();
 
     const PHY_ADDR: u8 = 0;
     // Just an example. Exact register settings depend on the specific PHY and test.
-    sm.smi_write(PHY_ADDR, 0, 0x2100);
-    sm.smi_write(PHY_ADDR, 11, 0xA000);
+    unwrap!(sm.smi_write(PHY_ADDR, 0, 0x2100));
+    unwrap!(sm.smi_write(PHY_ADDR, 11, 0xA000));
 
     // NB: Remember to reset the PHY after testing before starting the networking stack
 

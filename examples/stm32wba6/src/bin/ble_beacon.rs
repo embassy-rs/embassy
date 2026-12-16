@@ -20,23 +20,18 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
-use embassy_stm32::aes::{self, Aes};
-use embassy_stm32::peripherals::{AES, PKA, RNG};
-use embassy_stm32::pka::{self, Pka};
-use embassy_stm32::rng::{self, Rng};
 use embassy_stm32::{Config, bind_interrupts, rcc};
-use embassy_stm32_wpan::bluetooth::HCI;
 use embassy_stm32_wpan::bluetooth::gap::{AdvData, AdvParams, AdvType};
+use embassy_stm32_wpan::bluetooth::{EventBuffer, HCI};
 use embassy_stm32_wpan::{HighInterruptHandler, LowInterruptHandler, Platform, new_platform};
 use embassy_time::{Duration, Ticker};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
+use stm32wb_hci::adv_data::AdvFlags;
 
 bind_interrupts!(struct Irqs {
-    RNG => rng::InterruptHandler<RNG>;
-    AES => aes::InterruptHandler<AES>;
-    PKA => pka::InterruptHandler<PKA>;
     RADIO => HighInterruptHandler;
     HASH => LowInterruptHandler;
 });
@@ -75,8 +70,8 @@ fn build_ibeacon() -> AdvData {
     data[22] = IBEACON_TX_POWER as u8;
 
     let mut adv = AdvData::new();
-    adv.add_flags(0x04).unwrap(); // BR/EDR not supported (non-discoverable)
-    adv.add_manufacturer_data(APPLE_COMPANY_ID, &data).unwrap();
+    adv = adv.flags(AdvFlags::BR_EDR_NOT_SUPPORTED).unwrap(); // BR/EDR not supported (non-discoverable)
+    adv = adv.manufacturer_specific_data(APPLE_COMPANY_ID, &data).unwrap();
     adv
 }
 
@@ -99,9 +94,11 @@ fn build_eddystone_uid() -> AdvData {
     // bytes 18..20 reserved, already zero
 
     let mut adv = AdvData::new();
-    adv.add_flags(0x06).unwrap(); // General discoverable, no BR/EDR
-    adv.add_service_uuid_16(EDDYSTONE_UUID).unwrap();
-    adv.add_service_data(EDDYSTONE_UUID, &data).unwrap();
+    adv = adv
+        .flags(AdvFlags::LE_GENERAL_DISCOVERABLE | AdvFlags::BR_EDR_NOT_SUPPORTED)
+        .unwrap(); // General discoverable, no BR/EDR
+    adv = adv.complete_uuid16_list(&[EDDYSTONE_UUID]).unwrap();
+    adv = adv.service_data_uuid16(EDDYSTONE_UUID, &data).unwrap();
     adv
 }
 
@@ -124,9 +121,11 @@ fn build_eddystone_url() -> AdvData {
     let _ = url_len; // used only for clarity
 
     let mut adv = AdvData::new();
-    adv.add_flags(0x06).unwrap();
-    adv.add_service_uuid_16(EDDYSTONE_UUID).unwrap();
-    adv.add_service_data(EDDYSTONE_UUID, &data).unwrap();
+    adv = adv
+        .flags(AdvFlags::LE_GENERAL_DISCOVERABLE | AdvFlags::BR_EDR_NOT_SUPPORTED)
+        .unwrap();
+    adv = adv.complete_uuid16_list(&[EDDYSTONE_UUID]).unwrap();
+    adv = adv.service_data_uuid16(EDDYSTONE_UUID, &data).unwrap();
     adv
 }
 
@@ -149,9 +148,11 @@ fn build_eddystone_tlm(adv_count: u32, uptime_100ms: u32) -> AdvData {
     data[10..14].copy_from_slice(&uptime_100ms.to_be_bytes());
 
     let mut adv = AdvData::new();
-    adv.add_flags(0x06).unwrap();
-    adv.add_service_uuid_16(EDDYSTONE_UUID).unwrap();
-    adv.add_service_data(EDDYSTONE_UUID, &data).unwrap();
+    adv = adv
+        .flags(AdvFlags::LE_GENERAL_DISCOVERABLE | AdvFlags::BR_EDR_NOT_SUPPORTED)
+        .unwrap();
+    adv = adv.complete_uuid16_list(&[EDDYSTONE_UUID]).unwrap();
+    adv = adv.service_data_uuid16(EDDYSTONE_UUID, &data).unwrap();
     adv
 }
 
@@ -159,16 +160,11 @@ fn build_eddystone_tlm(adv_count: u32, uptime_100ms: u32) -> AdvData {
 async fn main(spawner: Spawner) {
     let mut config = Config::default();
     config.rcc = rcc::Config::new_wpan();
-    let p = embassy_stm32::init(config);
+    let _p = embassy_stm32::init(config);
 
     info!("Embassy STM32WBA6 BLE Beacon Example");
 
-    let (platform, runtime) = new_platform!(
-        Rng::new(p.RNG, Irqs),
-        Pka::new(p.PKA, Irqs),
-        Aes::new_blocking(p.AES, Irqs),
-        8
-    );
+    let (platform, runtime) = new_platform!(8);
 
     spawner.spawn(ble_runner_task(platform).expect("Failed to spawn BLE runner"));
 
@@ -184,7 +180,7 @@ async fn main(spawner: Spawner) {
 
     // Start with minimal data; update_adv_data sets the real payload below
     let mut initial_adv = AdvData::new();
-    initial_adv.add_flags(0x04).unwrap();
+    initial_adv = initial_adv.flags(AdvFlags::BR_EDR_NOT_SUPPORTED).unwrap();
     ble.start_advertising(adv_params, initial_adv, None)
         .await
         .expect("Failed to start advertising");
@@ -199,13 +195,14 @@ async fn main(spawner: Spawner) {
 
     // Set the first beacon type immediately
     let first = build_ibeacon();
-    ble.update_adv_data(first).expect("Failed to set beacon data");
+    ble.update_adv_data(first).await.expect("Failed to set beacon data");
     info!("Beacon type: {}", beacon_names[0]);
 
     let mut ticker = Ticker::every(Duration::from_secs(5));
 
+    let mut event_buf = EventBuffer::new();
     loop {
-        match select(ble.read_event(), ticker.next()).await {
+        match select(ble.read_event(&mut event_buf), ticker.next()).await {
             Either::First(_event) => {
                 // Non-connectable beacons generate no connection events; ignore.
             }
@@ -221,7 +218,9 @@ async fn main(spawner: Spawner) {
                     3 => build_eddystone_tlm(adv_count, uptime_ticks),
                     _ => core::unreachable!(),
                 };
-                ble.update_adv_data(adv_data).expect("Failed to update beacon data");
+                ble.update_adv_data(adv_data)
+                    .await
+                    .expect("Failed to update beacon data");
                 info!("Beacon type: {}", beacon_names[beacon_idx]);
             }
         }

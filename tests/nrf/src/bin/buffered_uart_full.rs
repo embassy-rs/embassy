@@ -6,39 +6,28 @@
 mod common;
 
 use defmt::{assert_eq, *};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_nrf::buffered_uarte::{self, BufferedUarte};
 use embassy_nrf::{peripherals, uarte};
 use embedded_io_async::{Read, Write};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
-    let p = embassy_nrf::init(Default::default());
+    let mut p = embassy_nrf::init(Default::default());
     let mut config = uarte::Config::default();
-    config.parity = uarte::Parity::Excluded;
-    config.baudrate = uarte::Baudrate::Baud1m;
+    config.parity = uarte::Parity::ParityNone;
+    config.baudrate = 1_000_000;
 
     let mut tx_buffer = [0u8; 500];
     let mut rx_buffer = [0u8; 500];
 
-    let u = BufferedUarte::new(
-        peri!(p, UART0),
-        p.TIMER0,
-        p.PPI_CH0,
-        p.PPI_CH1,
-        p.PPI_GROUP0,
-        peri!(p, PIN_A),
-        peri!(p, PIN_B),
-        irqs!(UART0_BUFFERED),
-        config.clone(),
-        &mut rx_buffer,
-        &mut tx_buffer,
-    );
+    let u = buffered_uarte_new!(p, config.clone(), &mut rx_buffer, &mut tx_buffer);
 
     info!("uarte initialized!");
 
-    let (mut rx, mut tx) = u.split();
+    let (mut tx, mut rx) = u.split();
 
     let mut buf = [0; 500];
     for (j, b) in buf.iter_mut().enumerate() {

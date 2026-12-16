@@ -50,8 +50,6 @@ pub mod pac {
     };
 }
 
-/// The maximum buffer size that the EasyDMA can send/recv in one operation.
-pub const EASY_DMA_SIZE: usize = (1 << 16) - 1;
 pub const FORCE_COPY_BUFFER_SIZE: usize = 1024;
 
 pub const FLASH_SIZE: usize = 256 * 1024;
@@ -78,6 +76,7 @@ embassy_hal_internal::peripherals! {
     SAADC,
 
     // RNG
+    #[cfg(any(not(feature = "embassy-crypto-rng"), feature = "_cryptocell"))]
     RNG,
 
     // PWM
@@ -201,7 +200,22 @@ embassy_hal_internal::peripherals! {
     RADIO,
 
     // EGU
-    EGU0,
+    EGU0_CH0,
+    EGU0_CH1,
+    EGU0_CH2,
+    EGU0_CH3,
+    EGU0_CH4,
+    EGU0_CH5,
+    EGU0_CH6,
+    EGU0_CH7,
+    EGU0_CH8,
+    EGU0_CH9,
+    EGU0_CH10,
+    EGU0_CH11,
+    EGU0_CH12,
+    EGU0_CH13,
+    EGU0_CH14,
+    EGU0_CH15,
 
     // TEMP
     TEMP,
@@ -223,6 +237,7 @@ impl_rtc!(RTC0, RTC0, RTC0);
 #[cfg(not(feature = "time-driver-rtc1"))]
 impl_rtc!(RTC1, RTC1, RTC1);
 
+#[cfg(any(not(feature = "embassy-crypto-rng"), feature = "_cryptocell"))]
 impl_rng!(RNG, RNG, RNG);
 
 impl_pin!(P0_00, 0, 0);
@@ -317,7 +332,22 @@ impl_ppi_group!(PPI_GROUP5, DPPIC, 5);
 
 impl_radio!(RADIO, RADIO, RADIO);
 
-impl_egu!(EGU0, EGU0, EGU0);
+impl_egu_channel!(EGU0_CH0, EGU0, 0, EGU0);
+impl_egu_channel!(EGU0_CH1, EGU0, 1, EGU0);
+impl_egu_channel!(EGU0_CH2, EGU0, 2, EGU0);
+impl_egu_channel!(EGU0_CH3, EGU0, 3, EGU0);
+impl_egu_channel!(EGU0_CH4, EGU0, 4, EGU0);
+impl_egu_channel!(EGU0_CH5, EGU0, 5, EGU0);
+impl_egu_channel!(EGU0_CH6, EGU0, 6, EGU0);
+impl_egu_channel!(EGU0_CH7, EGU0, 7, EGU0);
+impl_egu_channel!(EGU0_CH8, EGU0, 8, EGU0);
+impl_egu_channel!(EGU0_CH9, EGU0, 9, EGU0);
+impl_egu_channel!(EGU0_CH10, EGU0, 10, EGU0);
+impl_egu_channel!(EGU0_CH11, EGU0, 11, EGU0);
+impl_egu_channel!(EGU0_CH12, EGU0, 12, EGU0);
+impl_egu_channel!(EGU0_CH13, EGU0, 13, EGU0);
+impl_egu_channel!(EGU0_CH14, EGU0, 14, EGU0);
+impl_egu_channel!(EGU0_CH15, EGU0, 15, EGU0);
 
 impl_wdt!(WDT, WDT, WDT, 0);
 

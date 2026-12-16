@@ -11,8 +11,6 @@ use common::*;
 use dsp_fixedpoint::Q32;
 use embassy_executor::Spawner;
 use embassy_stm32::{cordic, rng};
-use num_traits::Float;
-use {defmt_rtt as _, panic_probe as _};
 
 /* input value control, can be changed */
 
@@ -23,11 +21,7 @@ const INPUT_U8_COUNT: usize = 4 * INPUT_U32_COUNT;
 // And all calculations generate 2 results.
 const OUTPUT_LENGTH: usize = (INPUT_U32_COUNT - 1) * 2;
 
-#[cfg_attr(
-    feature = "stop",
-    embassy_executor::main(executor = "embassy_stm32::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "stop"), embassy_executor::main)]
+#[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let dp = init();
 
@@ -42,20 +36,20 @@ async fn main(_spawner: Spawner) {
     let mut rng = rng::Rng::new(dp.RNG, irq);
 
     let mut input_buf_u8 = [0u8; INPUT_U8_COUNT];
-    defmt::unwrap!(rng.async_fill_bytes(&mut input_buf_u8).await);
+    defmt::unwrap!(rng.fill_bytes(&mut input_buf_u8).await);
 
     // convert every [u8; 4] to a u32, for a Q1.31 value
     let mut input_q1_31 =
         unsafe { core::mem::transmute::<[u8; INPUT_U8_COUNT], [Q32<31>; INPUT_U32_COUNT]>(input_buf_u8) };
 
     // ARG2 for Sin function should be inside [0, 1], set MSB to 0 of a Q1.31 value, will make sure it's no less than 0.
-    input_q1_31[1] &= Q32::new(!(1u32 << 31) as i32);
+    input_q1_31[1] &= Q32::from_bits(!(1u32 << 31) as i32);
 
     //
     // CORDIC calculation
     //
 
-    let mut output_q1_31 = [Q32::<31>::new(0); OUTPUT_LENGTH];
+    let mut output_q1_31 = [Q32::<31>::from_bits(0); OUTPUT_LENGTH];
 
     // setup Cordic driver with 2-arg, 2-result config for the initial call
     let mut cordic = cordic::Cordic::new(
@@ -78,8 +72,12 @@ async fn main(_spawner: Spawner) {
     #[cfg(feature = "stm32g491re")]
     let (mut write_dma, mut read_dma) = (dp.DMA1_CH4, dp.DMA1_CH5);
 
+    #[cfg(feature = "stm32h723zg")]
+    let (mut write_dma, mut read_dma) = (dp.DMA1_CH0, dp.DMA1_CH1);
+
     #[cfg(any(
         feature = "stm32h563zi",
+        feature = "stm32h5f5j-dk",
         feature = "stm32u585ai",
         feature = "stm32u5a5zj",
         feature = "stm32h7s3l8"
@@ -124,7 +122,7 @@ async fn main(_spawner: Spawner) {
     {
         let arg1 = arg1.as_f64();
 
-        let (raw_res1, raw_res2) = (arg1 * core::f64::consts::PI).sin_cos();
+        let (raw_res1, raw_res2) = libm::sincos(arg1 * core::f64::consts::PI);
         (res[0], res[1]) = (raw_res1 * arg2, raw_res2 * arg2);
     }
 
@@ -138,7 +136,7 @@ async fn main(_spawner: Spawner) {
     {
         for (cord_res, soft_res) in cordic_res.iter().zip(software_res.iter()) {
             // 2.0.powi(-19) is the max residual error for Sin function, in q1.31 format, with 24 iterations (aka PRECISION = 6)
-            defmt::assert!((cord_res - soft_res).abs() <= 2.0.powi(-19));
+            defmt::assert!(libm::fabs(cord_res - soft_res) <= libm::pow(2.0, -19.0));
         }
     }
 

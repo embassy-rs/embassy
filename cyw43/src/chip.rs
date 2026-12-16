@@ -35,8 +35,9 @@ pub async fn reset_core(
     let base = chip.base_addr(core);
 
     async fn wait_for_backplane_idle(bus: &mut impl Bus, base: u32) -> crate::Result<()> {
+        // Idle is a reset status of 0: WHD's `whd_reset_core` spins while it isn't.
         try_until(
-            async || bus.bp_read8(base + AI_RESETSTATUS_OFFSET).await != 0,
+            async || bus.bp_read8(base + AI_RESETSTATUS_OFFSET).await == 0,
             Duration::from_millis(300),
         )
         .await
@@ -164,7 +165,7 @@ pub async fn reset_device_core(bus: &mut impl Bus, chip: impl Chip, core: Core, 
 }
 
 pub async fn chip_specific_socsram_init(bus: &mut impl Bus, chip: impl Chip) -> crate::Result<()> {
-    if matches!(chip.id(), ChipId::C43439) {
+    if matches!(chip.id(), ChipId::C43439 | ChipId::C43430) {
         // this is 4343x specific stuff: Disable remap for SRAM_3
         bus.bp_write32(chip.socsram_base_address() + 0x10, 3).await;
         bus.bp_write32(chip.socsram_base_address() + 0x44, 0).await;

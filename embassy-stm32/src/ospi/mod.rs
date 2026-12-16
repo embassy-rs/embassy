@@ -112,7 +112,10 @@ impl Default for Config {
         Self {
             fifo_threshold: FIFOThresholdLevel::_16Bytes, // 32 bytes FIFO, half capacity
             memory_type: MemoryType::Micron,
-            device_size: MemorySize::Other(0),
+            // We set the default is the maximum size of the memory
+            // This value limits the possible read length using indirect read mode
+            // To prevent a gotcha we choose to use a high value
+            device_size: MemorySize::Other(31),
             chip_select_high_time: ChipSelectHighTime::_5Cycle,
             free_running_clock: false,
             clock_mode: false,
@@ -126,6 +129,26 @@ impl Default for Config {
             refresh: 0,
         }
     }
+}
+
+/// HyperBus latency configuration, programmed into OCTOSPI_HLCR.
+///
+/// Required for HyperBus (HyperRAM / HyperFlash) memory-mapped access: the access time
+/// and read-write recovery must match the device datasheet at the chosen bus clock,
+/// analogous to a NOR flash's dummy-cycle latency. HLCR is the one HyperBus register the
+/// rest of the driver does not touch, so apply this with [`Ospi::configure_hyperbus`]
+/// after construction and before enabling memory-mapped mode.
+#[derive(Clone, Copy)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct HyperbusConfig {
+    /// Latency mode (fixed = twice the access time, or variable).
+    pub latency_mode: HyperbusLatencyMode,
+    /// Device access time (TACC), in communication-clock cycles.
+    pub access_time: u8,
+    /// Read-write recovery time (TRWR), in communication-clock cycles.
+    pub rw_recovery_time: u8,
+    /// Apply zero latency on write operations.
+    pub write_zero_latency: bool,
 }
 
 /// OSPI transfer configuration.
@@ -232,7 +255,7 @@ pub struct Ospi<'d, T: Instance, M: PeriMode> {
     _d7: Option<Flex<'d>>,
     _nss: Option<Flex<'d>>,
     _dqs: Option<Flex<'d>>,
-    dma: Option<ChannelAndRequest<'d>>,
+    dma: M::IfAsync<ChannelAndRequest<'d>>,
     _marker: PhantomData<M>,
     config: Config,
     width: OspiWidth,
@@ -285,6 +308,23 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
             r.set_tcen(false);
         });
         Ok(())
+    }
+
+    /// Program the HyperBus latency register (OCTOSPI_HLCR).
+    ///
+    /// Only meaningful when the connected device is a HyperBus memory
+    /// ([`Config::memory_type`] == [`MemoryType::HyperBusMemory`]). Call this after
+    /// construction and before [`Ospi::enable_memory_mapped_mode`]. The peripheral is
+    /// already enabled at this point, so this waits for it to be idle before writing.
+    pub fn configure_hyperbus(&mut self, config: HyperbusConfig) {
+        let reg = T::REGS;
+        while reg.sr().read().busy() {}
+        reg.hlcr().write(|w| {
+            w.set_lm(vals::LatencyMode::from_bits(config.latency_mode.into()));
+            w.set_wzl(config.write_zero_latency);
+            w.set_tacc(config.access_time);
+            w.set_trwr(config.rw_recovery_time);
+        });
     }
 
     /// Quit from memory mapped mode
@@ -377,26 +417,57 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
 
     #[cfg(octospim_v1)]
     fn configure_octospim_data_group(physical_group: u8, data_src: u8) {
+        let data_src = crate::pac::octospim::vals::Iosrc::from_bits(data_src);
         let use_high_group = Self::octospim_uses_high_group(physical_group);
 
         if Self::octospim_uses_p2(physical_group) {
-            T::OCTOSPIM_REGS.p2cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(1).modify(|w| {
                 if use_high_group {
                     w.set_iohen(true);
                     w.set_iohsrc(data_src);
+                    if w.iolsrc() == data_src {
+                        w.set_iolen(false);
+                    }
                 } else {
                     w.set_iolen(true);
                     w.set_iolsrc(data_src);
+                    if w.iohsrc() == data_src {
+                        w.set_iohen(false);
+                    }
+                }
+            });
+            //Make sure that no other pins share the same configuration
+            T::OCTOSPIM_REGS.pcr(0).modify(|w| {
+                if w.iohsrc() == data_src {
+                    w.set_iohen(false);
+                }
+                if w.iolsrc() == data_src {
+                    w.set_iolen(false);
                 }
             });
         } else {
-            T::OCTOSPIM_REGS.p1cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(0).modify(|w| {
                 if use_high_group {
                     w.set_iohen(true);
                     w.set_iohsrc(data_src);
+                    if w.iolsrc() == data_src {
+                        w.set_iolen(false);
+                    }
                 } else {
                     w.set_iolen(true);
                     w.set_iolsrc(data_src);
+                    if w.iohsrc() == data_src {
+                        w.set_iohen(false);
+                    }
+                }
+            });
+            //Make sure that no other pins share the same configuration
+            T::OCTOSPIM_REGS.pcr(1).modify(|w| {
+                if w.iohsrc() == data_src {
+                    w.set_iohen(false);
+                }
+                if w.iolsrc() == data_src {
+                    w.set_iolen(false);
                 }
             });
         }
@@ -407,7 +478,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
         let signal_src = Self::octospim_signal_src();
 
         if Self::octospim_uses_p2(physical_group) {
-            T::OCTOSPIM_REGS.p2cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(1).modify(|w| {
                 w.set_clken(true);
                 w.set_clksrc(signal_src);
                 w.set_ncsen(true);
@@ -420,8 +491,20 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
                     w.set_dqsen(false);
                 }
             });
+            //Make sure that no other pins share the same configuration
+            T::OCTOSPIM_REGS.pcr(0).modify(|w| {
+                if w.clksrc() == signal_src {
+                    w.set_clken(false);
+                }
+                if w.ncssrc() == signal_src {
+                    w.set_ncsen(false);
+                }
+                if w.dqssrc() == signal_src {
+                    w.set_dqsen(false);
+                }
+            });
         } else {
-            T::OCTOSPIM_REGS.p1cr().modify(|w| {
+            T::OCTOSPIM_REGS.pcr(0).modify(|w| {
                 w.set_clken(true);
                 w.set_clksrc(signal_src);
                 w.set_ncsen(true);
@@ -431,6 +514,18 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
                     w.set_dqsen(true);
                     w.set_dqssrc(signal_src);
                 } else {
+                    w.set_dqsen(false);
+                }
+            });
+            //Make sure that no other pins share the same configuration
+            T::OCTOSPIM_REGS.pcr(1).modify(|w| {
+                if w.clksrc() == signal_src {
+                    w.set_clken(false);
+                }
+                if w.ncssrc() == signal_src {
+                    w.set_ncsen(false);
+                }
+                if w.dqssrc() == signal_src {
                     w.set_dqsen(false);
                 }
             });
@@ -450,7 +545,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
         sck: Option<Flex<'d>>,
         nss: Option<Flex<'d>>,
         dqs: Option<Flex<'d>>,
-        dma: Option<ChannelAndRequest<'d>>,
+        dma: M::IfAsync<ChannelAndRequest<'d>>,
         config: Config,
         width: OspiWidth,
         dual_quad: bool,
@@ -477,7 +572,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
             #[cfg(stm32u5)]
             crate::pac::RCC.ahb2enr1().modify(|w| w.set_octospimen(true));
             #[cfg(not(any(stm32l4, stm32u5)))]
-            crate::pac::RCC.ahb3enr().modify(|w| w.set_iomngren(true));
+            crate::pac::RCC.ahb3enr().modify(|w| w.set_octospimen(true));
 
             let previously_enabled_instances = Self::disable_octospis_for_octospim_config();
             trace!(
@@ -504,13 +599,6 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
             if let Some(ioh_pgroup) = ioh_pgroup {
                 Self::configure_octospim_data_group(ioh_pgroup, Self::octospim_high_data_src());
             }
-
-            let cr = T::OCTOSPIM_REGS.cr().read();
-            let p1cr = T::OCTOSPIM_REGS.p1cr().read();
-            let p2cr = T::OCTOSPIM_REGS.p2cr().read();
-            debug!("OCTOSPIM_CR: 0x{:08X} - {:?}", cr.0, cr);
-            debug!("OCTOSPIM_P1CR: 0x{:08X} - {:?}", p1cr.0, p1cr);
-            debug!("OCTOSPIM_P2CR: 0x{:08X} - {:?}", p2cr.0, p2cr);
 
             previously_enabled_instances
         };
@@ -546,7 +634,10 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
         });
 
         T::REGS.cr().modify(|w| {
-            w.set_fthres(vals::Threshold::from_bits(config.fifo_threshold.into()));
+            w.set_fthres(config.fifo_threshold.into());
+            // CSSEL resets to NCS2 on OCTOSPI2 (RM0517 §27.4.4), but the NSSPin impls are NCS1 pins.
+            #[cfg(octospim_v2)]
+            w.set_cssel(vals::Cssel::Ncs1);
         });
 
         // Wait for busy flag to clear
@@ -640,7 +731,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
             });
         } else {
             T::REGS.dlr().write(|v| {
-                v.set_dl((0) as u32);
+                v.set_dl(0_u32);
             });
         }
 
@@ -839,7 +930,7 @@ impl<'d, T: Instance, M: PeriMode> Ospi<'d, T, M> {
         });
 
         T::REGS.cr().modify(|w| {
-            w.set_fthres(vals::Threshold::from_bits(config.fifo_threshold.into()));
+            w.set_fthres(config.fifo_threshold.into());
         });
 
         // Wait for busy flag to clear
@@ -905,7 +996,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             OspiWidth::SING,
             false,
@@ -938,7 +1029,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             OspiWidth::SING,
             false,
@@ -974,7 +1065,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             OspiWidth::DUAL,
             false,
@@ -1007,7 +1098,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             OspiWidth::DUAL,
             false,
@@ -1045,7 +1136,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             OspiWidth::QUAD,
             false,
@@ -1080,7 +1171,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             OspiWidth::QUAD,
             false,
@@ -1122,7 +1213,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             OspiWidth::QUAD,
             true,
@@ -1161,7 +1252,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             OspiWidth::QUAD,
             true,
@@ -1203,7 +1294,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             OspiWidth::OCTO,
             false,
@@ -1242,7 +1333,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            None,
+            (),
             config,
             OspiWidth::OCTO,
             false,
@@ -1285,7 +1376,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             new_pin!(dqs, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            None,
+            (),
             config,
             OspiWidth::OCTO,
             false,
@@ -1325,7 +1416,7 @@ impl<'d, T: Instance> Ospi<'d, T, Blocking> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             new_pin!(dqs, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            None,
+            (),
             config,
             OspiWidth::OCTO,
             false,
@@ -1365,7 +1456,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::SING,
             false,
@@ -1400,7 +1491,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::SING,
             false,
@@ -1438,7 +1529,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::DUAL,
             false,
@@ -1473,7 +1564,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::DUAL,
             false,
@@ -1513,7 +1604,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::QUAD,
             false,
@@ -1550,7 +1641,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::QUAD,
             false,
@@ -1594,7 +1685,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::QUAD,
             true,
@@ -1635,7 +1726,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::QUAD,
             true,
@@ -1679,7 +1770,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::OCTO,
             false,
@@ -1720,7 +1811,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::OCTO,
             false,
@@ -1765,7 +1856,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             new_pin!(dqs, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::OCTO,
             false,
@@ -1807,7 +1898,7 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
                 AfType::output_pull(OutputType::PushPull, Speed::VeryHigh, Pull::Up)
             ),
             new_pin!(dqs, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             OspiWidth::OCTO,
             false,
@@ -1843,8 +1934,6 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
         for chunk in buf.chunks_mut(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .read(T::REGS.dr().as_ptr() as *mut W, chunk, Default::default())
             };
 
@@ -1877,8 +1966,6 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
         for chunk in buf.chunks(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .write(chunk, T::REGS.dr().as_ptr() as *mut W, Default::default())
             };
 
@@ -1918,8 +2005,6 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
         for chunk in buf.chunks_mut(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .read(T::REGS.dr().as_ptr() as *mut W, chunk, Default::default())
             };
 
@@ -1952,8 +2037,6 @@ impl<'d, T: Instance> Ospi<'d, T, Async> {
         for chunk in buf.chunks(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .write(chunk, T::REGS.dr().as_ptr() as *mut W, Default::default())
             };
 
@@ -2042,8 +2125,8 @@ macro_rules! ospi_signal_src_trait_impl {
 
 dma_trait!(OctoDma, Instance);
 
-cfg_if::cfg_if! {
-    if #[cfg(octospim_v1)] {
+cfg_select! {
+    octospim_v1 => {
         // signal sources when using OCTOSPIM
         ospi_signal_src_trait!(SckSrc);
         ospi_signal_src_trait!(NckSrc);
@@ -2057,7 +2140,8 @@ cfg_if::cfg_if! {
         ospi_signal_src_trait!(D5Src);
         ospi_signal_src_trait!(D6Src);
         ospi_signal_src_trait!(D7Src);
-    } else {
+    }
+    _ => {
         // pins when NOT using OCTOSPIM
         pin_trait!(SckPin, Instance);
         pin_trait!(NckPin, Instance);

@@ -5,10 +5,12 @@
 #![no_std]
 #![no_main]
 
+use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::i2s::{Config, Format, I2S};
 use embassy_stm32::{bind_interrupts, dma, peripherals};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     DMA1_CHANNEL1 => dma::InterruptHandler<peripherals::DMA1_CH1>;
@@ -27,6 +29,7 @@ async fn main(_spawner: Spawner) {
 
     // i2s configuration
     let mut dma_buffer = [0u16; 2400];
+    let mut slot = RingBufferTableSlot::new();
 
     let mut i2s_config = Config::default();
     i2s_config.format = Format::Data16Channel32;
@@ -37,8 +40,9 @@ async fn main(_spawner: Spawner) {
         p.PB13, // ck
         p.PC6,
         p.DMA1_CH1,
-        &mut dma_buffer,
         Irqs,
+        &mut dma_buffer,
+        &mut slot,
         i2s_config,
     );
     i2s.start();

@@ -1,14 +1,10 @@
-use stm32_metapac::pwr::vals::{
-    Vddio2rdy, Vddio2sv, Vddio2vrsel, Vddio3rdy, Vddio3sv, Vddio3vrsel, Vddio4sv, Vddio5sv, Vos,
-};
-use stm32_metapac::rcc::vals::{
-    Cpusw, Cpusws, Hseext, Hsitrim, Msifreqsel, Persel, Pllmodssdis, Syssw, Syssws, Timpre,
-};
+use stm32_metapac::pwr::vals::{Vddiovrsel, Vos};
+use stm32_metapac::rcc::vals::{Cpusw, Hsediv2sel, Hseext, Msifreqsel, Persel, Pllmodssdis, Syssw, Timpre};
 pub use stm32_metapac::rcc::vals::{
-    Hpre as AhbPrescaler, Hsidiv as HsiPrescaler, Hsitrim as HsiCalibration, Icint, Icsel, Plldivm, Pllpdiv, Pllsel,
-    Ppre as ApbPrescaler, Xspisel as XspiClkSrc,
+    Hpre as AhbPrescaler, Hsidiv as HsiPrescaler, Icint, Icsel, Plldivm, Pllpdiv, Pllsel, Ppre as ApbPrescaler,
+    Xspisel as XspiClkSrc,
 };
-use stm32_metapac::syscfg::vals::{Vddio2cccrCs, Vddio3cccrCs, Vddio4cccrCs};
+use stm32_metapac::syscfg::vals::Cs;
 
 use crate::pac::{GPDMA1, HPDMA1, PWR, RCC, RISAF3, SYSCFG};
 use crate::rcc::LSI_FREQ;
@@ -37,7 +33,8 @@ pub struct Hse {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct Hsi {
     pub pre: HsiPrescaler,
-    pub trim: Hsitrim,
+    /// Signed 7-bit trimming offset added to the factory calibration (HSITRIM).
+    pub trim: u8,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -186,7 +183,7 @@ impl Config {
         Self {
             hsi: Some(Hsi {
                 pre: HsiPrescaler::Div1,
-                trim: HsiCalibration::Zero,
+                trim: 0,
             }),
             hse: None,
             msi: None,
@@ -322,7 +319,7 @@ fn init_clocks(config: Config, input: &ClocksInput) -> ClocksOutput {
             w.set_icsel(ic.source);
             w.set_icint(ic.divider);
         });
-        RCC.divensr().modify(|w| w.0 = 1 << index);
+        RCC.divensr().write(|w| w.0 = 1 << index);
     }
 
     // handle increasing dividers
@@ -362,7 +359,7 @@ fn init_clocks(config: Config, input: &ClocksInput) -> ClocksOutput {
     let cpusw = Cpusw::from_bits(config.cpu.to_bits());
     RCC.cfgr().modify(|w| w.set_cpusw(cpusw));
     // wait for changes to take effect
-    while RCC.cfgr().read().cpusws() != Cpusws::from_bits(config.cpu.to_bits()) {}
+    while RCC.cfgr().read().cpusws() != Cpusw::from_bits(config.cpu.to_bits()) {}
 
     // sysclk
     debug!("configuring sysclk");
@@ -379,7 +376,7 @@ fn init_clocks(config: Config, input: &ClocksInput) -> ClocksOutput {
     let syssw = Syssw::from_bits(config.sys.to_bits());
     RCC.cfgr().modify(|w| w.set_syssw(syssw));
     // wait for changes to be applied
-    while RCC.cfgr().read().syssws() != Syssws::from_bits(config.sys.to_bits()) {}
+    while RCC.cfgr().read().syssws() != Syssw::from_bits(config.sys.to_bits()) {}
 
     // decreasing dividers
     debug!("configuring decreasing pclk dividers");
@@ -435,7 +432,7 @@ fn init_clocks(config: Config, input: &ClocksInput) -> ClocksOutput {
         Timpre::Div1 => 1,
         Timpre::Div2 => 2,
         Timpre::Div4 => 4,
-        Timpre::_RESERVED_3 => 8,
+        Timpre::Div8 => 8,
     };
 
     let hpre = periph_prescaler_to_value(config.ahb.to_bits());
@@ -504,7 +501,7 @@ fn enable_low_power_peripherals() {
     });
     RCC.ahb5lpenr().modify(|w| {
         w.set_npulpen(true);
-        w.set_npucachelpen(true);
+        w.set_cacheaxilpen(true);
         w.set_otg2lpen(true);
         w.set_otgphy2lpen(true);
         w.set_otgphy1lpen(true);
@@ -513,7 +510,7 @@ fn enable_low_power_peripherals() {
         w.set_eth1rxlpen(true);
         w.set_eth1txlpen(true);
         w.set_eth1maclpen(true);
-        w.set_gpulpen(true);
+        w.set_gpu2dlpen(true);
         w.set_gfxmmulpen(true);
         w.set_mce4lpen(true);
         w.set_xspi3lpen(true);
@@ -622,7 +619,7 @@ fn enable_low_power_peripherals() {
     RCC.memlpenr().modify(|w| {
         w.set_bootromlpen(true);
         w.set_vencramlpen(true);
-        w.set_npucacheramlpen(true);
+        w.set_cacheaxiramlpen(true);
         w.set_flexramlpen(true);
         w.set_axisram2lpen(true);
         w.set_axisram1lpen(true);
@@ -690,8 +687,8 @@ fn power_supply_config(supply_config: SupplyConfig, voltage_scale: VoltageScale)
     // Voltage scale setting
     PWR.voscr().modify(|w| {
         w.set_vos(match voltage_scale {
-            VoltageScale::Scale0 => Vos::B0x1,
-            VoltageScale::Scale1 => Vos::B0x0,
+            VoltageScale::Scale0 => Vos::High,
+            VoltageScale::Scale1 => Vos::Low,
         });
     });
 
@@ -872,6 +869,7 @@ struct OscOutput {
     hsi_div: Option<Hertz>,
     hse: Option<Hertz>,
     hse_rtc: Option<Hertz>,
+    hse_div2_osc: Option<Hertz>,
     msi: Option<Hertz>,
     lsi: Option<Hertz>,
     lse: Option<Hertz>,
@@ -926,8 +924,8 @@ fn init_osc(config: Config) -> OscOutput {
         while !RCC.sr().read().hserdy() {}
 
         Some(hse.freq)
-    } else if cpu_src == Cpusws::Hse
-        || sys_src == Syssws::Hse
+    } else if cpu_src == Cpusw::Hse
+        || sys_src == Syssw::Hse
         || (pll1_src == Pllsel::Hse && rcc_sr.pllrdy(0))
         || (pll2_src == Pllsel::Hse && rcc_sr.pllrdy(1))
         || (pll3_src == Pllsel::Hse && rcc_sr.pllrdy(2))
@@ -951,7 +949,19 @@ fn init_osc(config: Config) -> OscOutput {
         None
     };
     // hse rtc configuration
-    let hse_rtc = hse.map(|freq| freq / (RCC.ccipr7().read().rtcpre().to_bits() + 1));
+    // RM0486: the RTCPRE division ratio is nonlinear, hse_ck / (RTCPRE + 1)².
+    let hse_rtc = hse.map(|freq| {
+        let v = RCC.ccipr7().read().rtcpre() as u32 + 1;
+        freq / (v * v)
+    });
+
+    // hse_div2_osc_ck per RM0486 rev 4 14.10.14 - tapped straight off the oscillator,
+    // before the tempo delay, and halved only when HSEDIV2SEL is set. It feeds the OTG
+    // PHY reference clock mux.
+    let hse_div2_osc = hse.map(|freq| match RCC.hsecfgr().read().hsediv2sel() {
+        Hsediv2sel::Div1 => freq,
+        Hsediv2sel::Div2 => freq / 2u32,
+    });
 
     // hsi configuration
     //
@@ -977,8 +987,8 @@ fn init_osc(config: Config) -> OscOutput {
         });
 
         (Some(HSI_FREQ), Some(HSI_FREQ / hsi.pre))
-    } else if cpu_src == Cpusws::Hsi
-        || sys_src == Syssws::Hsi
+    } else if cpu_src == Cpusw::Hsi
+        || sys_src == Syssw::Hsi
         || (pll1_src == Pllsel::Hsi && rcc_sr.pllrdy(0))
         || (pll2_src == Pllsel::Hsi && rcc_sr.pllrdy(1))
         || (pll3_src == Pllsel::Hsi && rcc_sr.pllrdy(2))
@@ -1008,8 +1018,8 @@ fn init_osc(config: Config) -> OscOutput {
             Msifreqsel::_4mhz => Hertz::mhz(4),
             Msifreqsel::_16mhz => Hertz::mhz(16),
         })
-    } else if cpu_src == Cpusws::Msi
-        || sys_src == Syssws::Msi
+    } else if cpu_src == Cpusw::Msi
+        || sys_src == Syssw::Msi
         || (pll1_src == Pllsel::Msi && rcc_sr.pllrdy(0))
         || (pll2_src == Pllsel::Msi && rcc_sr.pllrdy(1))
         || (pll3_src == Pllsel::Msi && rcc_sr.pllrdy(2))
@@ -1053,12 +1063,12 @@ fn init_osc(config: Config) -> OscOutput {
     // If config wants a non-IC1 CPU source (HSI/HSE/MSI), switch now before
     // touching PLLs. This prevents panicking when trying to reconfigure a PLL
     // that's currently in use by IC1.
-    let cpu_src = if cpu_src == Cpusws::Ic1 && !matches!(config.cpu, CpuClk::Ic1 { .. }) {
+    let mut cpu_src = if cpu_src == Cpusw::Ic1 && !matches!(config.cpu, CpuClk::Ic1 { .. }) {
         // Switch CPU clock to the target source first
         debug!("switching CPU away from IC1 before PLL reconfiguration");
         let cpusw = Cpusw::from_bits(config.cpu.to_bits());
         RCC.cfgr().modify(|w| w.set_cpusw(cpusw));
-        while RCC.cfgr().read().cpusws() != Cpusws::from_bits(config.cpu.to_bits()) {}
+        while RCC.cfgr().read().cpusws() != Cpusw::from_bits(config.cpu.to_bits()) {}
         // Return the new CPU source
         RCC.cfgr().read().cpusws()
     } else {
@@ -1068,33 +1078,60 @@ fn init_osc(config: Config) -> OscOutput {
     // If config wants a non-IC2 sys source (HSI/HSE/MSI), switch now before
     // touching PLLs. This prevents panicking when trying to reconfigure a PLL
     // that's currently in use by IC2, IC6, or IC11.
-    let sys_src = if sys_src == Syssws::Ic2 && !matches!(config.sys, SysClk::Ic2 { .. }) {
+    let mut sys_src = if sys_src == Syssw::Ic2 && !matches!(config.sys, SysClk::Ic2 { .. }) {
         // Switch system clock to the target source first
         debug!("switching sys clock away from IC2 before PLL reconfiguration");
         let syssw = Syssw::from_bits(config.sys.to_bits());
         RCC.cfgr().modify(|w| w.set_syssw(syssw));
-        while RCC.cfgr().read().syssws() != Syssws::from_bits(config.sys.to_bits()) {}
+        while RCC.cfgr().read().syssws() != Syssw::from_bits(config.sys.to_bits()) {}
         // Return the new sys source
         RCC.cfgr().read().syssws()
     } else {
         sys_src
     };
 
+    // probe-rs dev-mode reloads often leave the previous firmware's clock tree
+    // active (CPU on IC1 ← PLL1, etc.). Temporarily fall back to HSI so PLLs
+    // that feed those ICs can be reconfigured even when the final config keeps
+    // CpuClk::Ic1 / SysClk::Ic2.
+    for (n, &pll) in pll_configs.iter().enumerate() {
+        if !is_new_pll_config(pll, n) {
+            continue;
+        }
+
+        let this_pll = Icsel::from_bits(n as u8);
+        let needs_cpu_switch = cpu_src == Cpusw::Ic1 && ic1_src == this_pll;
+        let needs_sys_switch =
+            sys_src == Syssw::Ic2 && (ic2_src == this_pll || ic6_src == this_pll || ic11_src == this_pll);
+
+        if !needs_cpu_switch && !needs_sys_switch {
+            continue;
+        }
+
+        debug!("switching to HSI before PLL{} reconfiguration", n + 1);
+        if !RCC.sr().read().hsirdy() {
+            RCC.csr().write(|w| w.set_hsions(true));
+            while !RCC.sr().read().hsirdy() {}
+        }
+
+        if needs_cpu_switch {
+            RCC.cfgr().modify(|w| w.set_cpusw(Cpusw::Hsi));
+            while RCC.cfgr().read().cpusws() != Cpusw::Hsi {}
+            cpu_src = Cpusw::Hsi;
+        }
+
+        if needs_sys_switch {
+            RCC.cfgr().modify(|w| w.set_syssw(Syssw::Hsi));
+            while RCC.cfgr().read().syssws() != Syssw::Hsi {}
+            sys_src = Syssw::Hsi;
+        }
+    }
+
     for (n, (&pll, out)) in pll_configs.iter().zip(pll_outputs.iter_mut()).enumerate() {
         debug!("configuring PLL{}", n + 1);
         let pll_ready = RCC.sr().read().pllrdy(n);
 
         if is_new_pll_config(pll, n) {
-            let this_pll = Icsel::from_bits(n as u8);
-
-            if cpu_src == Cpusws::Ic1 && ic1_src == this_pll {
-                panic!("PLL should not be disabled / reconfigured if used for IC1 (cpuclksrc)")
-            }
-
-            if sys_src == Syssws::Ic2 && (ic2_src == this_pll || ic6_src == this_pll || ic11_src == this_pll) {
-                panic!("PLL should not be disabled / reconfigured if used for IC2, IC6 or IC11 (sysclksrc)")
-            }
-
             *out = pll.map_or_else(
                 || {
                     disable_pll(n);
@@ -1117,6 +1154,7 @@ fn init_osc(config: Config) -> OscOutput {
         hsi_div,
         hse,
         hse_rtc,
+        hse_div2_osc,
         msi,
         lsi,
         lse,
@@ -1177,7 +1215,7 @@ pub(crate) unsafe fn init(config: Config) {
     // system configuration setup
     RCC.apb4hensr().write(|w| w.set_syscfgens(true));
     // delay after RCC peripheral clock enabling
-    RCC.apb4hensr().read();
+    RCC.apb4henr().read();
 
     debug!("setting VTOR");
 
@@ -1258,35 +1296,35 @@ pub(crate) unsafe fn init(config: Config) {
 
         // SVMCR1: VddIO4
         PWR.svmcr1().modify(|w| {
-            w.set_vddio4sv(Vddio4sv::B0x1);
+            w.set_vddio4sv(true);
         });
         // SVMCR2: VddIO5
         PWR.svmcr2().modify(|w| {
-            w.set_vddio5sv(Vddio5sv::B0x1);
+            w.set_vddio5sv(true);
         });
         // SVMCR3: VddIO2 and VddIO3 (for XSPI1 and XSPI2)
         PWR.svmcr3().modify(|w| {
-            w.set_vddio2sv(Vddio2sv::B0x1);
+            w.set_vddio2sv(true);
             w.set_vddio2vmen(true); // Enable voltage monitoring
-            w.set_vddio3sv(Vddio3sv::B0x1);
+            w.set_vddio3sv(true);
             w.set_vddio3vmen(true); // Enable voltage monitoring
             // Set voltage range based on config
             if config.vddio2_1v8 {
-                w.set_vddio2vrsel(Vddio2vrsel::B0x1); // 1.8V mode
+                w.set_vddio2vrsel(Vddiovrsel::Range1v8); // 1.8V mode
             }
             if config.vddio3_1v8 {
-                w.set_vddio3vrsel(Vddio3vrsel::B0x1); // 1.8V mode
+                w.set_vddio3vrsel(Vddiovrsel::Range1v8); // 1.8V mode
             }
         });
 
         // Wait for VddIO domains to be ready
-        while PWR.svmcr3().read().vddio2rdy() != Vddio2rdy::B0x1 {}
-        while PWR.svmcr3().read().vddio3rdy() != Vddio3rdy::B0x1 {}
+        while !PWR.svmcr3().read().vddio2rdy() {}
+        while !PWR.svmcr3().read().vddio3rdy() {}
 
         // Debug VddIO status after configuration
         let svmcr3 = PWR.svmcr3().read();
-        debug!("VddIO2 ready: {}", svmcr3.vddio2rdy() == Vddio2rdy::B0x1);
-        debug!("VddIO3 ready: {}", svmcr3.vddio3rdy() == Vddio3rdy::B0x1);
+        debug!("VddIO2 ready: {}", svmcr3.vddio2rdy());
+        debug!("VddIO3 ready: {}", svmcr3.vddio3rdy());
         debug!("SVMCR3 raw = 0x{:08x}", svmcr3.0);
 
         // Configure compensation cells per errata ES0620
@@ -1297,17 +1335,17 @@ pub(crate) unsafe fn init(config: Config) {
         SYSCFG.vddio2cccr().write(|w| {
             w.set_ransrc(0x7);
             w.set_rapsrc(0x8);
-            w.set_cs(Vddio2cccrCs::B0x1);
+            w.set_cs(Cs::Software);
         });
         SYSCFG.vddio3cccr().write(|w| {
             w.set_ransrc(0x7);
             w.set_rapsrc(0x8);
-            w.set_cs(Vddio3cccrCs::B0x1);
+            w.set_cs(Cs::Software);
         });
         SYSCFG.vddio4cccr().write(|w| {
             w.set_ransrc(0x7);
             w.set_rapsrc(0x8);
-            w.set_cs(Vddio4cccrCs::B0x1);
+            w.set_cs(Cs::Software);
         });
     }
 
@@ -1383,7 +1421,8 @@ pub(crate) unsafe fn init(config: Config) {
         hsi: clock_inputs.hsi,
         hsi_div: clock_inputs.hsi_div,
         hse: clock_inputs.hse,
-        hse_rtc: osc.hse_rtc,
+        hse_div_rtcpre: osc.hse_rtc,
+        hse_div2_osc: osc.hse_div2_osc,
         msi: clock_inputs.msi,
         lsi: osc.lsi,
         lse: None,
@@ -1397,15 +1436,18 @@ pub(crate) unsafe fn init(config: Config) {
         // dedicated prescaler in `RCC_*` — derived from sys through the
         // common AHB prescaler.
         hclku: Some(clocks.ahb),
+        hclke: Some(clocks.ahb),
         pclk1: Some(clocks.apb1),
         pclk2: Some(clocks.apb2),
         pclk1_tim: Some(clocks.pclk_tim),
         pclk2_tim: Some(clocks.pclk_tim),
+        timg: Some(clocks.pclk_tim),
         pclk4: Some(clocks.apb4),
         pclk5: Some(clocks.apb5),
         per: Some(clocks.perclk),
         rtc: osc.rtc,
         i2s_ckin: None,
+        spdif_symb: None,
         ic1: clock_inputs.ic1,
         ic2: clock_inputs.ic2,
         ic3: clock_inputs.ic3,

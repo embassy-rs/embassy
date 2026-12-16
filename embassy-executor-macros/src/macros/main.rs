@@ -1,7 +1,5 @@
 use std::str::FromStr;
 
-use darling::FromMeta;
-use darling::export::NestedMeta;
 use proc_macro2::TokenStream;
 use quote::quote;
 use syn::{ReturnType, Type};
@@ -37,13 +35,7 @@ pub static ARCH_CORTEX_M: Arch = Arch {
     executor_required: false,
 };
 
-pub static ARCH_CORTEX_AR: Arch = Arch {
-    default_entry: None,
-    flavor: Flavor::Standard,
-    executor_required: false,
-};
-
-pub static ARCH_Z7: Arch = Arch {
+pub static ARCH_AARCH32: Arch = Arch {
     default_entry: None,
     flavor: Flavor::Standard,
     executor_required: false,
@@ -73,12 +65,27 @@ pub static ARCH_UNSPECIFIED: Arch = Arch {
     executor_required: true,
 };
 
-#[derive(Debug, FromMeta, Default)]
+#[derive(Default)]
 struct Args {
-    #[darling(default)]
     entry: Option<String>,
-    #[darling(default)]
     executor: Option<String>,
+}
+
+impl Args {
+    fn parse(args: TokenStream) -> syn::Result<Self> {
+        let mut res = Self::default();
+        let parser = syn::meta::parser(|meta| {
+            if meta.path.is_ident("entry") {
+                set_arg(&meta, &mut res.entry, parse_str_arg(&meta)?)
+            } else if meta.path.is_ident("executor") {
+                set_arg(&meta, &mut res.executor, parse_str_arg(&meta)?)
+            } else {
+                Err(meta.error("unknown argument"))
+            }
+        });
+        syn::parse::Parser::parse2(parser, args)?;
+        Ok(res)
+    }
 }
 
 pub fn run(args: TokenStream, item: TokenStream, arch: &Arch) -> TokenStream {
@@ -92,15 +99,10 @@ pub fn run(args: TokenStream, item: TokenStream, arch: &Arch) -> TokenStream {
         Err(e) => return token_stream_with_error(item, e),
     };
 
-    let args = match NestedMeta::parse_meta_list(args) {
-        Ok(x) => x,
-        Err(e) => return token_stream_with_error(item, e),
-    };
-
-    let args = match Args::from_list(&args) {
+    let args = match Args::parse(args) {
         Ok(x) => x,
         Err(e) => {
-            errors.extend(e.write_errors());
+            errors.extend(e.into_compile_error());
             Args::default()
         }
     };
@@ -157,7 +159,7 @@ pub fn run(args: TokenStream, item: TokenStream, arch: &Arch) -> TokenStream {
                 &mut errors,
                 &f.sig,
                 "\
-No architecture selected for embassy-executor. Make sure you've enabled one of the `arch-*` features in your Cargo.toml.
+No platform selected for embassy-executor. Make sure you've enabled one of the `platform-*` features in your Cargo.toml.
 
 Alternatively, if you would like to use a custom executor implementation, specify it with the `executor` argument.
 For example: `#[embassy_executor::main(entry = ..., executor = \"some_crate::Executor\")]",
@@ -176,14 +178,6 @@ For example: `#[embassy_executor::main(entry = ..., executor = \"some_crate::Exe
     let f_body = f.body;
     let out = &f.sig.output;
 
-    let name_main_task = if cfg!(feature = "metadata-name") {
-        quote!(
-            main_task.metadata().set_name("main\0");
-        )
-    } else {
-        quote!()
-    };
-
     let (main_ret, mut main_body) = match arch.flavor {
         Flavor::Standard => (
             quote!(!),
@@ -192,12 +186,24 @@ For example: `#[embassy_executor::main(entry = ..., executor = \"some_crate::Exe
                     unsafe { ::core::mem::transmute(t) }
                 }
 
+                // `executor` lives on this stack frame but is handed out as `&'static`. If a
+                // panic unwound out of `run`, the frame would be popped while those references
+                // are still reachable, e.g. from the panic payload. Unwinding out of a `Drop`
+                // during cleanup aborts, so this guard turns any such unwind into an abort. It is
+                // declared after `executor` so it is dropped first. The panic message has already
+                // been printed by the time it runs. Without unwinding it is never dropped.
+                struct __AbortOnUnwind;
+                impl ::core::ops::Drop for __AbortOnUnwind {
+                    fn drop(&mut self) {
+                        ::core::panic!("embassy_executor::main must not unwind, aborting");
+                    }
+                }
+
                 let mut executor = #executor::new();
+                let __abort_on_unwind = __AbortOnUnwind;
                 let executor = unsafe { __make_static(&mut executor) };
                 executor.run(|spawner| {
-                    let main_task = __embassy_main(spawner).unwrap();
-                    #name_main_task
-                    spawner.spawn(main_task);
+                    spawner.spawn(__embassy_main(spawner).unwrap());
                 })
             },
         ),
@@ -207,9 +213,7 @@ For example: `#[embassy_executor::main(entry = ..., executor = \"some_crate::Exe
                 let executor = ::std::boxed::Box::leak(::std::boxed::Box::new(#executor::new()));
 
                 executor.start(|spawner| {
-                    let main_task = __embassy_main(spawner).unwrap();
-                    #name_main_task
-                    spawner.spawn(main_task);
+                    spawner.spawn(__embassy_main(spawner).unwrap());
                 });
 
                 Ok(())
@@ -227,7 +231,7 @@ For example: `#[embassy_executor::main(entry = ..., executor = \"some_crate::Exe
     }
 
     let result = quote! {
-        #[::embassy_executor::task()]
+        #[::embassy_executor::task(name = "main")]
         #[allow(clippy::future_not_send)]
         async fn __embassy_main(#fargs) #out {
             #f_body

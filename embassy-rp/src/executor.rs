@@ -5,60 +5,67 @@
 //! They can be used across both cores so that an interrupt executor
 //! on one core can be woken up by the other.
 //!
-//! When using this executors, they must be explicitely passed to the `main`
+//! When using this executors, they must be explicitly passed to the `main`
 //! macro using
 //!
 //! `#[embassy_executor::main(executor = "embassy_rp::executor::Executor",  entry = "cortex_m_rt::entry")]`
 
-#[unsafe(export_name = "__pender")]
 #[cfg(any(feature = "executor-thread", feature = "executor-interrupt"))]
-fn __pender(context: *mut ()) {
-    unsafe {
-        // Safety: `context` is either `usize::MAX` created by `Executor::run`, or a valid interrupt
-        // request number given to `InterruptExecutor::start`.
+struct RpPender;
 
-        let context = context as usize;
+#[cfg(any(feature = "executor-thread", feature = "executor-interrupt"))]
+embassy_executor::pender_impl!(RpPender);
 
-        #[cfg(feature = "executor-thread")]
-        // Try to make Rust optimize the branching away if we only use thread mode.
-        if !cfg!(feature = "executor-interrupt") || context == THREAD_PENDER {
-            core::arch::asm!("sev");
-            return;
-        }
+#[cfg(any(feature = "executor-thread", feature = "executor-interrupt"))]
+impl embassy_executor::pender::Pender for RpPender {
+    fn pend(context: *mut ()) {
+        unsafe {
+            // Safety: `context` is either `usize::MAX` created by `Executor::run`, or a valid interrupt
+            // request number given to `InterruptExecutor::start`.
 
-        #[cfg(feature = "executor-interrupt")]
-        {
-            use cortex_m::interrupt::InterruptNumber;
-            use cortex_m::peripheral::NVIC;
+            let context = context as usize;
 
-            use crate::multicore::{PEND_IRQ_TOKEN, current_core, fifo_write};
-
-            #[derive(Clone, Copy)]
-            struct Irq(u16);
-            unsafe impl InterruptNumber for Irq {
-                fn number(self) -> u16 {
-                    self.0
-                }
+            #[cfg(feature = "executor-thread")]
+            // Try to make Rust optimize the branching away if we only use thread mode.
+            if !cfg!(feature = "executor-interrupt") || context == THREAD_PENDER {
+                core::arch::asm!("sev");
+                return;
             }
 
-            // The context contains the core number in the upper 16 bits.
-            let core_no = (context >> 16) as u8;
-            let context = context & 0xFFFF;
+            #[cfg(feature = "executor-interrupt")]
+            {
+                use cortex_m::interrupt::InterruptNumber;
+                use cortex_m::peripheral::NVIC;
 
-            if core_no == current_core() as u8 {
-                let irq = Irq(context as u16);
+                use crate::multicore::{PEND_IRQ_TOKEN, current_core, fifo_write};
 
-                // STIR is faster, but is only available in v7 and higher.
-                #[cfg(feature = "_rp235x")]
-                {
-                    let mut nvic: NVIC = core::mem::transmute(());
-                    nvic.request(irq);
+                #[derive(Clone, Copy)]
+                struct Irq(u16);
+                unsafe impl InterruptNumber for Irq {
+                    fn number(self) -> u16 {
+                        self.0
+                    }
                 }
 
-                #[cfg(feature = "rp2040")]
-                NVIC::pend(irq);
-            } else {
-                fifo_write(PEND_IRQ_TOKEN | context as u32);
+                // The context contains the core number in the upper 16 bits.
+                let core_no = (context >> 16) as u8;
+                let context = context & 0xFFFF;
+
+                if core_no == current_core() as u8 {
+                    let irq = Irq(context as u16);
+
+                    // STIR is faster, but is only available in v7 and higher.
+                    #[cfg(feature = "_rp235x")]
+                    {
+                        let mut nvic: NVIC = core::mem::transmute(());
+                        nvic.request(irq);
+                    }
+
+                    #[cfg(feature = "rp2040")]
+                    NVIC::pend(irq);
+                } else {
+                    fifo_write(PEND_IRQ_TOKEN | context as u32);
+                }
             }
         }
     }
@@ -123,6 +130,7 @@ mod thread {
             loop {
                 unsafe {
                     self.inner.poll();
+                    embassy_executor::trace_idle();
                     asm!("wfe");
                 };
             }
@@ -218,16 +226,20 @@ mod interrupt {
         ///
         /// [`SendSpawner`]: embassy_executor::SendSpawner
         pub fn start(&'static self, irq: impl InterruptNumber) -> embassy_executor::SendSpawner {
-            if critical_section::with(|cs| self.started.borrow(cs).replace(true)) {
-                panic!("InterruptExecutor::start() called multiple times on the same executor.");
-            }
+            let context = (irq.number() as usize | (current_core() as usize) << 16) as *mut ();
 
-            unsafe {
-                let context = (irq.number() as usize | (current_core() as usize) << 16) as *mut ();
-                (&mut *self.executor.get())
-                    .as_mut_ptr()
-                    .write(raw::Executor::new(context))
-            }
+            // Initialize the executor in the same critical section that sets `started`, so that
+            // `spawner()` never sees `started` before the executor is written.
+            critical_section::with(|cs| {
+                if self.started.borrow(cs).replace(true) {
+                    panic!("InterruptExecutor::start() called multiple times on the same executor.");
+                }
+                unsafe {
+                    (&mut *self.executor.get())
+                        .as_mut_ptr()
+                        .write(raw::Executor::new(context))
+                }
+            });
 
             let executor = unsafe { (&*self.executor.get()).assume_init_ref() };
 

@@ -10,13 +10,35 @@ use indexmap::IndexMap;
 use nxp_pac::metadata::METADATA;
 use proc_macro2::TokenStream;
 use quote::{ToTokens, format_ident, quote};
-use regex::Regex;
 
 mod build_common;
 
 fn main() {
+    let chips = env::vars()
+        .filter(|(name, _)| {
+            name.strip_prefix("CARGO_FEATURE_MCXA")
+                .or_else(|| name.strip_prefix("CARGO_FEATURE_MCXN"))
+                .is_some_and(|chip| chip.len() == 3 && chip.bytes().all(|c| c.is_ascii_digit()))
+        })
+        .count();
+    match chips {
+        0 => panic!("No MCXA/MCXN chip feature enabled"),
+        1 => {}
+        _ => panic!("Multiple MCXA/MCXN chip features enabled"),
+    }
+
     let mut cfgs = CfgSet::new();
     build_common::set_target_cfgs(&mut cfgs);
+
+    cfgs.declare("time_driver_ostimer");
+    cfgs.declare("time_driver_lptmr");
+    if env::var_os("CARGO_FEATURE_TIME_DRIVER_LPTMR").is_some() {
+        cfgs.enable("time_driver_lptmr");
+    } else if env::var_os("CARGO_FEATURE_TIME_DRIVER_OSTIMER").is_some()
+        || env::var_os("CARGO_FEATURE_TIME_DRIVER_ANY").is_some()
+    {
+        cfgs.enable("time_driver_ostimer");
+    }
 
     fn driver_to_cfg_name(name: &str) -> String {
         match name.split_once("::") {
@@ -29,7 +51,7 @@ fn main() {
 
     // Declare all drivers in nxp-pac (used or unused)
     for peripheral in nxp_pac::metadata::META_PERIPHERALS {
-        cfgs.declare(&driver_to_cfg_name(peripheral));
+        cfgs.declare(driver_to_cfg_name(peripheral));
     }
 
     // Enable all drivers for this chip
@@ -38,30 +60,62 @@ fn main() {
             continue;
         }
 
-        cfgs.enable(&driver_to_cfg_name(peripheral.driver_name));
+        cfgs.enable(driver_to_cfg_name(peripheral.driver_name));
     }
 
-    let generated = [
+    if is_mcxn() {
+        assert!(
+            env::var_os("CARGO_FEATURE_EXECUTOR_PLATFORM").is_none(),
+            "MCXN currently requires embassy-executor/platform-cortex-m, not executor-platform"
+        );
+        assert!(
+            env::var_os("CARGO_FEATURE_TIME_DRIVER_LPTMR").is_none(),
+            "MCXN currently supports only the OSTIMER time driver"
+        );
+    }
+
+    let mut generated = vec![
         generate_peripherals_call(),
         generate_interrupt_mod_call(),
         generate_cc_gates(),
-        generate_dma_requests_enum(),
-        generate_instance_calls(),
         generate_gpio_pin_impls(),
-        generate_adc_pin_impls(),
-        generate_clkout_impls(),
-        generate_lpi2c_pin_impls(),
-        generate_i3c_pin_impls(),
-        generate_spi_pin_impls(),
-        generate_ctimer_pin_impls(),
-        generate_lpuart_pin_impls(),
-        generate_flexspi_pin_impls(),
     ];
+    if is_mcxn() {
+        // DEVICE_TYPE_NUM[15:12] identifies MCXN (1); [11:0] encodes the
+        // three part-number digits. RM 17.4.1.130. This field identifies the
+        // numeric part, not its package or boot/security policy.
+        let digits = METADATA.name.strip_prefix("MCXN").expect("MCXN PAC metadata name");
+        let device_type = 0x1000u16 | u16::from_str_radix(digits, 16).expect("MCXN part digits");
+        generated.push(quote! { pub(crate) const MCXN_DEVICE_TYPE: u16 = #device_type; });
+    }
+    if !is_mcxn() {
+        generated.extend([
+            generate_dma_requests_enum(),
+            generate_instance_calls(),
+            generate_adc_pin_impls(),
+            generate_cmp_pin_impls(),
+            generate_clkout_impls(),
+            generate_lpi2c_pin_impls(),
+            generate_i3c_pin_impls(),
+            generate_spi_pin_impls(),
+            generate_espi_pin_impls(),
+            generate_ctimer_pin_impls(),
+            generate_lpuart_pin_impls(),
+            generate_flexspi_pin_impls(),
+            generate_dac_pin_impls(),
+            generate_flexcan_pin_impls(),
+            generate_dma_impls(),
+        ]);
+    }
 
     let out_dir = &PathBuf::from(env::var_os("OUT_DIR").unwrap());
     let out_file = out_dir.join("_generated.rs");
     fs::write(&out_file, generated.into_iter().collect::<TokenStream>().to_string()).unwrap();
     rustfmt(&out_file);
+}
+
+fn is_mcxn() -> bool {
+    env::var_os("CARGO_FEATURE__MCXN").is_some()
 }
 
 fn generate_peripherals_call() -> TokenStream {
@@ -94,15 +148,24 @@ fn generate_peripherals_call() -> TokenStream {
             .map(|peripheral| Singleton::just_name(peripheral.name)),
     );
 
+    // Narrow ownership of the digital detector's control register in SECCON.
+    if METADATA
+        .peripherals
+        .iter()
+        .any(|peripheral| peripheral.name == "DGDET0")
+        && !singletons.iter().any(|singleton| singleton.name == "GDET0_CTRL")
+    {
+        singletons.push(Singleton::just_name("GDET0_CTRL"));
+    }
+
     // Add DMA channels
-    let dma_regex = Regex::new(r"(?i:^DMA)(\d+)").unwrap();
-    let dma_channels_regex = Regex::new(r"(?i:DMA)(\d+)").unwrap();
     for (dma_num, dma_peripheral) in METADATA
         .peripherals
         .iter()
-        .filter_map(|p| get_regex_num(p.name, &dma_regex).map(|dma_num| (dma_num, p)))
+        .filter(|_| !is_mcxn())
+        .filter_map(|p| prefix_num(p.name, "DMA").map(|dma_num| (dma_num, p)))
     {
-        let channels_num = get_regex_num(dma_peripheral.driver_name, &dma_channels_regex).unwrap();
+        let channels_num = find_num(dma_peripheral.driver_name, "DMA").unwrap();
 
         for channel in 0..channels_num {
             singletons.push(Singleton::just_name(format!("DMA{dma_num}_CH{channel}")));
@@ -110,11 +173,11 @@ fn generate_peripherals_call() -> TokenStream {
     }
 
     // Add CTIMER channels
-    let ctimer_regex = Regex::new(r"(?i:^CTIMER)(\d+)").unwrap();
     for ctimer_num in METADATA
         .peripherals
         .iter()
-        .filter_map(|p| get_regex_num(p.name, &ctimer_regex))
+        .filter(|_| !is_mcxn())
+        .filter_map(|p| prefix_num(p.name, "CTIMER"))
     {
         for num in 0..4 {
             singletons.push(Singleton::just_name(format!("CTIMER{ctimer_num}_CH{num}")));
@@ -134,8 +197,18 @@ fn generate_peripherals_call() -> TokenStream {
         })
         .collect();
 
+    let available: Vec<_> = singletons
+        .iter()
+        .zip(&singleton_tokens)
+        .map(|(s, tokens)| match s.name.as_str() {
+            "OSTIMER0" => quote! { #[cfg(not(time_driver_ostimer))] #tokens },
+            "LPTMR0" | "WAKETIMER0" => quote! { #[cfg(not(time_driver_lptmr))] #tokens },
+            _ => tokens.clone(),
+        })
+        .collect();
     quote! {
-        embassy_hal_internal::peripherals!(#(#singleton_tokens),*);
+        embassy_hal_internal::peripherals_definition!(#(#singleton_tokens),*);
+        embassy_hal_internal::peripherals_struct!(#(#available),*);
     }
 }
 
@@ -158,6 +231,9 @@ fn generate_cc_gates() -> TokenStream {
     let mut generated = TokenStream::new();
 
     for peripheral in METADATA.peripherals {
+        if is_mcxn() && !matches!(peripheral.name, "GPIO0" | "GPIO1" | "PORT0" | "PORT1" | "OSTIMER0") {
+            continue;
+        }
         let Some(gate) = peripheral.gate.as_ref() else {
             continue;
         };
@@ -165,18 +241,50 @@ fn generate_cc_gates() -> TokenStream {
         let peripheral_name = format_ident!("{}", peripheral.name);
         let enable = format_ident!("{}", gate.enable);
         let reset = gate.reset.map(|reset| format_ident!("{reset}"));
-        let config = gate
-            .config
-            .map(|config| format_ident!("{config}"))
-            .unwrap_or_else(|| format_ident!("NoConfig"));
-        let bit = format_ident!("{}", peripheral.name.to_lowercase());
+        let config = gate.config.map(|config| format_ident!("{config}")).unwrap_or_else(|| {
+            // FREQME's PAC metadata predates its HAL clock helper.
+            if is_numbered(peripheral.name, "CMP") {
+                format_ident!("CmpConfig")
+            } else if peripheral.driver_name == "mcxa/FREQME" {
+                format_ident!("FreqmeConfig")
+            } else if peripheral.name == "ESPI0" {
+                format_ident!("EspiConfig")
+            } else if peripheral.name == "USB1" {
+                format_ident!("UsbhsConfig")
+            } else {
+                format_ident!("NoConfig")
+            }
+        });
+        let bit = format_ident!("{}", gate.bit);
+
+        if is_mcxn() {
+            let reset = reset.expect("Supported MCXN peripherals require a reset gate");
+            let reset_bit = format_ident!("{}", gate.reset_bit());
+            let group = prefix_num(gate.enable, "ahbclkctrl").expect("MCXN AHB clock register");
+            let group = proc_macro2::Literal::usize_unsuffixed(group as usize);
+            generated.extend(quote! {
+                crate::impl_mcxn_gate!(#peripheral_name, #enable, #reset, #bit, #reset_bit, #group);
+            });
+            continue;
+        }
+
+        // CC banks provide write-one SET/CLR aliases. ACC banks do not and
+        // require an interrupt-protected RMW instead. Keep the metadata's bank
+        // selection: automatic gating and forced-on control are not synonyms.
+        let gate_kind = if prefix_num(gate.enable, "mrcc_glb_cc").is_some() {
+            format_ident!("cc")
+        } else if prefix_num(gate.enable, "mrcc_glb_acc").is_some() {
+            format_ident!("acc")
+        } else {
+            panic!("Unsupported MCXA clock gate register: {}", gate.enable);
+        };
 
         match reset {
             Some(reset) => generated.extend(quote! {
-                crate::impl_cc_gate!(#peripheral_name, #enable, #reset, #bit, #config);
+                crate::impl_cc_gate!(#peripheral_name, #gate_kind, #enable, #reset, #bit, #config);
             }),
             None => generated.extend(quote! {
-                crate::impl_cc_gate!(#peripheral_name, #enable, #bit, #config);
+                crate::impl_cc_gate!(#peripheral_name, #gate_kind, #enable, #bit, #config);
             }),
         }
     }
@@ -189,7 +297,7 @@ fn pin_feature_gate(pin_name: &str) -> TokenStream {
         .pins
         .iter()
         .find(|pin| pin.name == pin_name)
-        .expect(&format!("Failed to find pin {pin_name}"));
+        .unwrap_or_else(|| panic!("Failed to find pin {pin_name}"));
     pin.feature
         .as_ref()
         .map_or(TokenStream::default(), |feature| quote! { #[cfg(feature = #feature)] })
@@ -199,10 +307,9 @@ fn generate_instance_calls() -> TokenStream {
     let mut generated = TokenStream::new();
 
     const REQUIRES_INSTANCE: &[&str] = &[
-        "adc", "crc", "gpio", "trng", "wwdt", "ctimer", "lpi2c", "i3c", "lpuart", "lpspi", "flexspi",
+        "adc", "cmp", "crc", "dac", "gpio", "trng", "wwdt", "ctimer", "lpi2c", "i3c", "lpuart", "lpspi", "flexspi",
+        "can",
     ];
-
-    let peripheral_regex = Regex::new(r"(^.*\D)(\d+)?").unwrap();
 
     for peripheral in METADATA.peripherals {
         if peripheral.driver_name.is_empty() {
@@ -210,12 +317,13 @@ fn generate_instance_calls() -> TokenStream {
             continue;
         }
 
-        let Some(captures) = peripheral_regex.captures(peripheral.name) else {
+        let name = peripheral.name.trim_end_matches(|c: char| c.is_ascii_digit());
+        if name.is_empty() {
             panic!("Weird peripheral name: {}", peripheral.name);
-        };
+        }
 
-        let peripheral_name = captures.get(1).unwrap().as_str().to_lowercase();
-        let peripheral_number = captures.get(2).map(|m| m.as_str().parse::<u32>().unwrap());
+        let peripheral_name = name.to_lowercase();
+        let peripheral_number = leading_num(&peripheral.name[name.len()..]);
 
         if REQUIRES_INSTANCE.contains(&peripheral_name.as_str()) {
             let arg = if let Some(peripheral_number) = peripheral_number {
@@ -238,17 +346,24 @@ fn generate_instance_calls() -> TokenStream {
 fn generate_gpio_pin_impls() -> TokenStream {
     let mut generated = TokenStream::new();
 
-    let gpio_regex = Regex::new(r"(?i:^GPIO)(\d+)").unwrap();
     for (gpio_num, gpio_peripheral) in METADATA
         .peripherals
         .iter()
-        .filter_map(|p| get_regex_num(p.name, &gpio_regex).map(|gpio_num| (gpio_num, p)))
+        .filter_map(|p| prefix_num(p.name, "GPIO").map(|gpio_num| (gpio_num, p)))
     {
         let peripheral = format_ident!("{}", gpio_peripheral.name);
         let gpio_num = proc_macro2::Literal::u32_unsuffixed(gpio_num);
 
         for s in gpio_peripheral.signals {
             assert_eq!(s.pins.len(), 1, "Each gpio signal should only have 1 pin: {s:?}");
+            // Native N PCRs have per-pad types. Start with the three RGB pads;
+            // do not advertise unimplemented pads or interrupt capabilities.
+            if is_mcxn() && !matches!(s.pins[0].pin, "P0_10" | "P0_27" | "P1_2") {
+                continue;
+            }
+            if env::var_os("CARGO_FEATURE__MCXN23X").is_some() && s.pins[0].pin == "P0_10" {
+                continue;
+            }
             let pin = format_ident!("{}", s.pins[0].pin);
             let pin_num = proc_macro2::Literal::u32_unsuffixed(s.name.parse().unwrap());
             let feature_gate = pin_feature_gate(s.pins[0].pin);
@@ -266,13 +381,11 @@ fn generate_gpio_pin_impls() -> TokenStream {
 fn generate_adc_pin_impls() -> TokenStream {
     let mut generated = TokenStream::new();
 
-    let adc_regex = Regex::new(r"^ADC\d+").unwrap();
-    let adc_channel_regex = Regex::new(r"(?:^A)(\d+)").unwrap();
-    for adc in METADATA.peripherals.iter().filter(|p| adc_regex.is_match(p.name)) {
+    for adc in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "ADC")) {
         let adc_name = format_ident!("{}", adc.name);
         for signal in adc.signals {
-            let channel: u8 = get_regex_num(signal.name, &adc_channel_regex)
-                .expect(&format!("Could not get ADC channel from: {}", signal.name))
+            let channel: u8 = prefix_num(signal.name, "A")
+                .unwrap_or_else(|| panic!("Could not get ADC channel from: {}", signal.name))
                 .try_into()
                 .unwrap();
             for pin in signal.pins {
@@ -290,13 +403,55 @@ fn generate_adc_pin_impls() -> TokenStream {
     generated
 }
 
+fn generate_cmp_pin_impls() -> TokenStream {
+    let mut generated = TokenStream::new();
+    let a2 = env::var_os("CARGO_FEATURE__MCXA2XX").is_some();
+    for cmp in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "CMP")) {
+        let peripheral = format_ident!("{}", cmp.name);
+        for signal in cmp.signals {
+            let (number, positive, negative) = if let Some(n) = signal.name.strip_prefix("INP") {
+                (n, true, false)
+            } else if let Some(n) = signal.name.strip_prefix("INN") {
+                (n, false, true)
+            } else if let Some(n) = signal.name.strip_prefix("IN") {
+                (n, true, true)
+            } else {
+                continue;
+            };
+            let channel: u8 = number.parse().expect("Unexpected comparator input signal");
+            // A2 RM46.1.2: channel4 is internal despite external-pin metadata.
+            // A5 RM56.1.2: channels4/5 have separate positive/negative pins.
+            if (a2 && channel >= 4) || channel >= 6 {
+                continue;
+            }
+            for pin in signal.pins {
+                let pin_name = format_ident!("{}", pin.pin);
+                let gate = pin_feature_gate(pin.pin);
+                if positive {
+                    generated.extend(quote! {
+                        #gate
+                        crate::impl_cmp_positive_pin!(#pin_name, #peripheral, #channel);
+                    });
+                }
+                if negative {
+                    generated.extend(quote! {
+                        #gate
+                        crate::impl_cmp_negative_pin!(#pin_name, #peripheral, #channel);
+                    });
+                }
+            }
+        }
+    }
+    generated
+}
+
 fn generate_clkout_impls() -> TokenStream {
     let mut generated = TokenStream::new();
 
     for clkout in METADATA
         .peripherals
         .iter()
-        .filter(|p| p.name.to_ascii_lowercase() == "clkout")
+        .filter(|p| p.name.eq_ignore_ascii_case("clkout"))
     {
         for signal in clkout.signals {
             for pin in signal.pins {
@@ -318,8 +473,7 @@ fn generate_clkout_impls() -> TokenStream {
 fn generate_lpi2c_pin_impls() -> TokenStream {
     let mut generated = TokenStream::new();
 
-    let lpi2c_regex = Regex::new(r"^LPI2C\d+").unwrap();
-    for lpi2c in METADATA.peripherals.iter().filter(|p| lpi2c_regex.is_match(p.name)) {
+    for lpi2c in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "LPI2C")) {
         let lpi2c_name = format_ident!("{}", lpi2c.name);
         for signal in lpi2c.signals {
             let signal_pin = format_ident!("{}Pin", ccase!(pascal, signal.name));
@@ -342,8 +496,7 @@ fn generate_lpi2c_pin_impls() -> TokenStream {
 fn generate_i3c_pin_impls() -> TokenStream {
     let mut generated = TokenStream::new();
 
-    let i3c_regex = Regex::new(r"^I3C\d+").unwrap();
-    for i3c in METADATA.peripherals.iter().filter(|p| i3c_regex.is_match(p.name)) {
+    for i3c in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "I3C")) {
         let i3c_name = format_ident!("{}", i3c.name);
         for signal in i3c.signals {
             let signal_pin = format_ident!("{}Pin", ccase!(pascal, signal.name));
@@ -366,8 +519,7 @@ fn generate_i3c_pin_impls() -> TokenStream {
 fn generate_spi_pin_impls() -> TokenStream {
     let mut generated = TokenStream::new();
 
-    let spi_regex = Regex::new(r"^LPSPI\d+").unwrap();
-    for spi in METADATA.peripherals.iter().filter(|p| spi_regex.is_match(p.name)) {
+    for spi in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "LPSPI")) {
         let spi_name = format_ident!("{}", spi.name);
         for signal in spi.signals {
             let signal_pin = format_ident!("{}Pin", ccase!(pascal, signal.name));
@@ -387,11 +539,40 @@ fn generate_spi_pin_impls() -> TokenStream {
     generated
 }
 
+fn generate_espi_pin_impls() -> TokenStream {
+    let mut generated = TokenStream::new();
+    for espi in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "ESPI")) {
+        for signal in espi.signals {
+            let role = match signal.name {
+                "CLK" => "ClkPin",
+                "CSn" => "CsPin",
+                "DATA0" => "Data0Pin",
+                "DATA1" => "Data1Pin",
+                "DATA2" => "Data2Pin",
+                "DATA3" => "Data3Pin",
+                "RST" => "RstPin",
+                "NOTIFY" => "NotifyPin",
+                name => panic!("Unknown eSPI signal {name}"),
+            };
+            let role = format_ident!("{role}");
+            for pin in signal.pins {
+                let name = format_ident!("{}", pin.pin);
+                let mux = format_ident!("Mux{}", pin.alt);
+                let feature_gate = pin_feature_gate(pin.pin);
+                generated.extend(quote! {
+                    #feature_gate
+                    crate::impl_espi_pin!(#name, #mux, #role);
+                });
+            }
+        }
+    }
+    generated
+}
+
 fn generate_flexspi_pin_impls() -> TokenStream {
     let mut generated = TokenStream::new();
 
-    let flexspi_regex = Regex::new(r"^FLEXSPI\d+").unwrap();
-    for flexspi in METADATA.peripherals.iter().filter(|p| flexspi_regex.is_match(p.name)) {
+    for flexspi in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "FLEXSPI")) {
         let flexspi_name = format_ident!("{}", flexspi.name);
 
         for signal in flexspi.signals {
@@ -414,13 +595,32 @@ fn generate_flexspi_pin_impls() -> TokenStream {
     generated
 }
 
+fn generate_dac_pin_impls() -> TokenStream {
+    let mut generated = TokenStream::new();
+
+    for dac in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "DAC")) {
+        let dac_name = format_ident!("{}", dac.name);
+
+        for signal in dac.signals {
+            for pin in signal.pins {
+                let pin_name = format_ident!("{}", pin.pin);
+                let feature_gate = pin_feature_gate(pin.pin);
+
+                generated.extend(quote! {
+                    #feature_gate
+                    crate::impl_dac_pin!(#pin_name, #dac_name);
+                });
+            }
+        }
+    }
+
+    generated
+}
+
 fn generate_ctimer_pin_impls() -> TokenStream {
     let mut generated = TokenStream::new();
 
-    let ctimer_regex = Regex::new(r"^CTIMER\d+").unwrap();
-    let match_channel_regex = Regex::new(r"(?:^MAT)(\d+)").unwrap();
-
-    for ctimer in METADATA.peripherals.iter().filter(|p| ctimer_regex.is_match(p.name)) {
+    for ctimer in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "CTIMER")) {
         let ctimer_name = format_ident!("{}", ctimer.name);
 
         let mut inp_pins = IndexMap::new();
@@ -435,7 +635,7 @@ fn generate_ctimer_pin_impls() -> TokenStream {
                     let mux = format_ident!("Mux{}", pin.alt);
                     inp_pins.insert(pin_name, mux);
                 }
-            } else if let Some(match_index) = get_regex_num(signal.name, &match_channel_regex) {
+            } else if let Some(match_index) = prefix_num(signal.name, "MAT") {
                 for pin in signal.pins {
                     let pin_name = format_ident!("{}", pin.pin);
                     let mux = format_ident!("Mux{}", pin.alt);
@@ -476,8 +676,7 @@ fn generate_ctimer_pin_impls() -> TokenStream {
 fn generate_lpuart_pin_impls() -> TokenStream {
     let mut generated = TokenStream::new();
 
-    let lpuart_regex = Regex::new(r"^LPUART\d+").unwrap();
-    for lpuart in METADATA.peripherals.iter().filter(|p| lpuart_regex.is_match(p.name)) {
+    for lpuart in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "LPUART")) {
         let lpuart_name = format_ident!("{}", lpuart.name);
         for signal in lpuart.signals {
             let signal_name = format_ident!("{}", signal.name);
@@ -497,7 +696,57 @@ fn generate_lpuart_pin_impls() -> TokenStream {
     generated
 }
 
+fn generate_flexcan_pin_impls() -> TokenStream {
+    let mut generated = TokenStream::new();
+    for can in METADATA.peripherals.iter().filter(|p| is_numbered(p.name, "CAN")) {
+        let can_name = format_ident!("{}", can.name);
+        for signal in can.signals {
+            // Signal names from the PAC metadata are `TXD` / `RXD`, which the
+            // `impl_flexcan_pin!` macro matches on to pick the right trait.
+            let signal_name = format_ident!("{}", signal.name);
+            for pin in signal.pins {
+                let pin_name = format_ident!("{}", pin.pin);
+                let mux = format_ident!("Mux{}", pin.alt);
+                let feature_gate = pin_feature_gate(pin.pin);
+
+                generated.extend(quote! {
+                    #feature_gate
+                    crate::impl_flexcan_pin!(#can_name, #pin_name, #mux, #signal_name);
+                });
+            }
+        }
+    }
+
+    generated
+}
+
 fn generate_dma_requests_enum() -> TokenStream {
+    let mut generated = TokenStream::new();
+
+    for (dma, dma_num) in METADATA
+        .peripherals
+        .iter()
+        .filter_map(|p| prefix_num(p.name, "DMA").map(|num| (p, num)))
+    {
+        let num_channels = find_num(dma.driver_name, "DMA").unwrap();
+
+        for channel_num in 0..num_channels {
+            let dma_num = proc_macro2::Literal::u32_unsuffixed(dma_num);
+            let channel_num = proc_macro2::Literal::u32_unsuffixed(channel_num);
+
+            let channel_ident = format_ident!("DMA{dma_num}_CH{channel_num}");
+
+            generated.extend(quote! {
+                crate::impl_dma_channel!(#channel_ident, #dma_num, #channel_num, #channel_ident);
+                crate::impl_dma_interrupt_handler!(#channel_ident, #dma_num, #channel_num);
+            });
+        }
+    }
+
+    generated
+}
+
+fn generate_dma_impls() -> TokenStream {
     let mut dma_requests = HashMap::new();
     for dma_mux in METADATA.peripherals.iter().flat_map(|p| p.dma_muxing) {
         dma_requests.insert(dma_mux.signal, dma_mux.request);
@@ -557,8 +806,24 @@ fn rustfmt(path: impl AsRef<Path>) {
     }
 }
 
-fn get_regex_num(string: &str, regex: &Regex) -> Option<u32> {
-    regex
-        .captures(string)
-        .map(|cap| cap.extract::<1>().1[0].parse::<u32>().unwrap())
+/// Parse the number directly following `prefix` at the start of `s`, e.g. `prefix_num("DMA0", "DMA") == Some(0)`.
+fn prefix_num(s: &str, prefix: &str) -> Option<u32> {
+    s.strip_prefix(prefix).and_then(leading_num)
+}
+
+/// Whether `s` is `prefix` directly followed by a number, e.g. `is_numbered("LPUART2", "LPUART")`.
+fn is_numbered(s: &str, prefix: &str) -> bool {
+    prefix_num(s, prefix).is_some()
+}
+
+/// Parse the number directly following the first occurrence of `needle` in `s` that is followed by a number.
+fn find_num(s: &str, needle: &str) -> Option<u32> {
+    s.match_indices(needle)
+        .find_map(|(i, _)| leading_num(&s[i + needle.len()..]))
+}
+
+/// Parse the decimal number at the start of `s`, ignoring anything after it.
+fn leading_num(s: &str) -> Option<u32> {
+    let end = s.find(|c: char| !c.is_ascii_digit()).unwrap_or(s.len());
+    s[..end].parse().ok()
 }

@@ -1,12 +1,21 @@
 #![macro_use]
 
-#[cfg(not(stm32c5))]
 macro_rules! peri_trait {
     (
         $(irqs: [$($irq:ident),*],)?
     ) => {
+        pub(crate) struct Info {
+            pub(crate) regs: Regs,
+            #[allow(unused)]
+            pub(crate) rcc: crate::rcc::RccInfo,
+        }
+
         #[allow(private_interfaces)]
         pub(crate) trait SealedInstance {
+            #[allow(unused)]
+            fn regs() -> Regs {
+                Self::info().regs
+            }
             #[allow(unused)]
             fn info() -> &'static Info;
             #[allow(unused)]
@@ -24,13 +33,15 @@ macro_rules! peri_trait {
     };
 }
 
-#[cfg(not(stm32c5))]
 macro_rules! peri_trait_impl {
-    ($instance:ident, $info:expr) => {
+    ($instance:ident $(, irqs: [$($irq:ident : $impl:ident),* $(,)?])?) => {
         #[allow(private_interfaces)]
         impl SealedInstance for crate::peripherals::$instance {
             fn info() -> &'static Info {
-                static INFO: Info = $info;
+                static INFO: Info = Info {
+                    regs: crate::pac::$instance,
+                    rcc: <crate::peripherals::$instance as crate::rcc::SealedRccPeripheral>::RCC_INFO,
+                };
                 &INFO
             }
             fn state() -> &'static State {
@@ -38,7 +49,11 @@ macro_rules! peri_trait_impl {
                 &STATE
             }
         }
-        impl Instance for crate::peripherals::$instance {}
+        impl Instance for crate::peripherals::$instance {
+            $($(
+                type $irq = crate::interrupt::typelevel::$impl;
+            )*)?
+        }
     };
 }
 
@@ -163,7 +178,11 @@ macro_rules! dma_trait_impl {
     (crate::$mod:ident::$trait:ident$(<$mode:ident>)?, $instance:ident, $channel:ident, $request:expr, $remap:expr) => {
         impl crate::$mod::$trait<crate::peripherals::$instance $(, crate::$mod::$mode)?> for crate::peripherals::$channel {
             fn request(&self) -> crate::dma::Request {
-                $request
+                #[cfg(any(dma_v2, bdma_v2, gpdma, dmamux, lpdma))]
+                { return $request }
+
+                #[cfg(not(any(dma_v2, bdma_v2, gpdma, dmamux, lpdma)))]
+                { return () }
             }
 
             fn remap(&self) {
@@ -209,8 +228,7 @@ macro_rules! new_dma_nonopt {
     ($name:ident, $irqs:expr) => {{
         let dma = $name;
         dma.remap();
-        let request = dma.request();
-        crate::dma::ChannelAndRequest::new(dma, $irqs, request)
+        crate::dma::ChannelAndRequest::new(dma.request(), dma, $irqs)
     }};
 }
 
@@ -218,40 +236,40 @@ macro_rules! new_dma {
     ($name:ident, $irqs:expr) => {{
         let dma = $name;
         dma.remap();
-        let request = dma.request();
-        Some(crate::dma::ChannelAndRequest::new(dma, $irqs, request))
+        Some(crate::dma::ChannelAndRequest::new(dma.request(), dma, $irqs))
     }};
 }
 
 macro_rules! new_pin {
-    ($name:ident, $af_type:expr) => {{
-        let pin = $name;
-        #[cfg(afio)]
-        pin.afio_remap();
-        pin.set_as_af(
-            #[cfg(not(afio))]
-            pin.af_num(),
-            $af_type,
-        );
-        Some(crate::gpio::Flex::new(pin))
-    }};
+    ($name:ident, $af_type:expr) => {
+        Some(set_as_af!($name, $af_type))
+    };
 }
 
-/// Macro to configure a pin for alternate function use.
+/// Macro to configure a pin for alternate function use, returning it as a [`Flex`](crate::gpio::Flex).
 /// For AFIO chips (STM32F1), it calls afio_remap().
 /// For non-AFIO chips, it calls set_as_af() with the pin's af_num().
+///
+/// The optional third argument is called with the `&mut Flex` before the AF is configured.
 macro_rules! set_as_af {
     ($pin:expr, $af_type:expr) => {
-        #[cfg(afio)]
-        {
-            $pin.set_as_af($af_type);
-            $pin.afio_remap();
-        }
-        #[cfg(not(afio))]
-        {
-            $pin.set_as_af($pin.af_num(), $af_type);
-        }
+        set_as_af!($pin, $af_type, |_| {})
     };
+    ($pin:expr, $af_type:expr, $before:expr) => {{
+        let pin = $pin;
+        #[cfg(afio)]
+        pin.afio_remap();
+        #[cfg(not(afio))]
+        let af_num = pin.af_num();
+        let mut pin = crate::gpio::Flex::new(pin);
+        ($before)(&mut pin);
+        pin.set_as_af(
+            #[cfg(not(afio))]
+            af_num,
+            $af_type,
+        );
+        pin
+    }};
 }
 
 #[cfg(afio)]

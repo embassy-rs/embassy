@@ -7,11 +7,14 @@ use super::low_level::{CountingMode, OutputCompareMode, OutputPolarity, RoundTo,
 use super::ringbuffered::RingBufferedPwmChannel;
 use super::{Ch1, Ch2, Ch3, Ch4, Channel, GeneralInstance4Channel, TimerChannel, TimerPin};
 use crate::Peri;
+use crate::dma::RingBufferTableSlot;
 use crate::dma::word::Word;
 #[cfg(gpio_v2)]
 use crate::gpio::Pull;
 use crate::gpio::{AfType, Flex, OutputType, Speed};
+use crate::pac::timer::regs;
 use crate::pac::timer::vals::Ccds;
+use crate::rcc::{MaybeWakeGuard, PowerMode};
 use crate::time::Hertz;
 #[cfg(timer_v2)]
 use crate::timer::low_level::DitheringConfig;
@@ -43,30 +46,23 @@ pub struct PwmPinConfig {
 impl<'d, T: GeneralInstance4Channel, C: TimerChannel, #[cfg(afio)] A> if_afio!(PwmPin<'d, T, C, A>) {
     /// Create a new PWM pin instance.
     pub fn new(pin: Peri<'d, if_afio!(impl TimerPin<T, C, A>)>, output_type: OutputType) -> Self {
-        critical_section::with(|_| {
-            pin.set_low();
-            set_as_af!(pin, AfType::output(output_type, Speed::VeryHigh));
-        });
+        let pin =
+            critical_section::with(|_| set_as_af!(pin, AfType::output(output_type, Speed::VeryHigh), Flex::set_low));
         PwmPin {
-            pin: Flex::new(pin),
+            pin,
             phantom: PhantomData,
         }
     }
 
     /// Create a new PWM pin instance with a specific configuration.
     pub fn new_with_config(pin: Peri<'d, if_afio!(impl TimerPin<T, C, A>)>, pin_config: PwmPinConfig) -> Self {
-        critical_section::with(|_| {
-            pin.set_low();
-            #[cfg(gpio_v1)]
-            set_as_af!(pin, AfType::output(pin_config.output_type, pin_config.speed));
-            #[cfg(gpio_v2)]
-            set_as_af!(
-                pin,
-                AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull)
-            );
-        });
+        #[cfg(gpio_v1)]
+        let af_type = AfType::output(pin_config.output_type, pin_config.speed);
+        #[cfg(gpio_v2)]
+        let af_type = AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull);
+        let pin = critical_section::with(|_| set_as_af!(pin, af_type, Flex::set_low));
         PwmPin {
-            pin: Flex::new(pin),
+            pin,
             phantom: PhantomData,
         }
     }
@@ -80,7 +76,7 @@ impl<'d, T: GeneralInstance4Channel, C: TimerChannel, #[cfg(afio)] A> if_afio!(P
 pub struct SimplePwmChannel<'d, T: GeneralInstance4Channel> {
     timer: ManuallyDrop<Timer<'d, T>>,
     channel: Channel,
-    _pin: Option<Flex<'d>>,
+    pin: Option<Flex<'d>>,
 }
 
 // TODO: check for RMW races
@@ -137,7 +133,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
     pub fn set_duty_cycle_fraction(&mut self, num: u32, denom: u32) {
         assert!(denom != 0);
         assert!(num <= denom);
-        let duty = u32::from(num) * u32::from(self.max_duty_cycle()) / u32::from(denom);
+        let duty = num * self.max_duty_cycle() / denom;
 
         // This is safe because we know that `num <= denom`, so `duty <= self.max_duty_cycle()` (u16)
         #[allow(clippy::cast_possible_truncation)]
@@ -188,6 +184,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
         mut self,
         tx_dma: Peri<'d, D>,
         dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
     ) -> RingBufferedPwmChannel<'d, T, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);
@@ -198,7 +195,8 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
         RingBufferedPwmChannel::new(
             unsafe { self.timer.clone_unchecked() },
             self.channel,
-            self.timer.setup_ring_buffer(tx_dma, irq, self.channel, dma_buf),
+            self.timer.setup_ring_buffer(tx_dma, irq, self.channel, dma_buf, slot),
+            self.pin,
         )
     }
 }
@@ -215,13 +213,33 @@ pub struct SimplePwmChannels<'d, T: GeneralInstance4Channel> {
     pub ch4: SimplePwmChannel<'d, T>,
 }
 
+struct SavedPwmState<T: GeneralInstance4Channel> {
+    cr1: regs::Cr1Gp16,
+    psc: u16,
+    arr: T::Word,
+    ccmr: [regs::CcmrOutputGp16; 2],
+    ccer: regs::CcerGp16,
+    ccr: [T::Word; 4],
+}
+
 /// Simple PWM driver.
 pub struct SimplePwm<'d, T: GeneralInstance4Channel> {
-    inner: Timer<'d, T>,
+    inner: ManuallyDrop<Timer<'d, T>>,
     ch1: Option<Flex<'d>>,
     ch2: Option<Flex<'d>>,
     ch3: Option<Flex<'d>>,
     ch4: Option<Flex<'d>>,
+    wake_guard: MaybeWakeGuard,
+    saved_state: Option<SavedPwmState<T>>,
+    stopped: bool,
+}
+
+impl<'d, T: GeneralInstance4Channel> Drop for SimplePwm<'d, T> {
+    fn drop(&mut self) {
+        if !self.stopped {
+            unsafe { ManuallyDrop::drop(&mut self.inner) };
+        }
+    }
 }
 
 impl<'d, T: GeneralInstance4Channel> SimplePwm<'d, T> {
@@ -256,12 +274,18 @@ impl<'d, T: GeneralInstance4Channel> SimplePwm<'d, T> {
         freq: Hertz,
         counting_mode: CountingMode,
     ) -> Self {
+        let mut wake_guard: MaybeWakeGuard = MaybeWakeGuard::new(PowerMode::Sleep);
+        wake_guard.enable();
+
         let mut this = Self {
-            inner: Timer::new(tim),
+            inner: ManuallyDrop::new(Timer::new(tim)),
             ch1,
             ch2,
             ch3,
             ch4,
+            wake_guard,
+            saved_state: None,
+            stopped: false,
         };
 
         this.inner.set_counting_mode(counting_mode);
@@ -284,6 +308,81 @@ impl<'d, T: GeneralInstance4Channel> SimplePwm<'d, T> {
         this
     }
 
+    /// Stop the timer, gate its RCC clock, and release the low-power Stop blocker.
+    ///
+    /// Snapshots the timer configuration (counting mode, prescaler, auto-reload,
+    /// output-compare modes, channel enables/polarity, and duty cycles) so
+    /// [`Self::resume`] can transparently restore it if a deep low-power mode
+    /// (such as Stop 2 on STM32WBA/U5) resets the timer register bank.
+    pub fn stop(&mut self) {
+        if self.stopped {
+            return;
+        }
+        self.stopped = true;
+
+        let gp16 = self.inner.regs_gp16();
+        let mut cr1 = gp16.cr1().read();
+        if cr1.arpe() {
+            cr1.set_cen(false);
+
+            self.saved_state = Some(SavedPwmState {
+                cr1,
+                psc: gp16.psc().read(),
+                arr: self.inner.get_max_compare_value(),
+                ccmr: [gp16.ccmr_output(0).read(), gp16.ccmr_output(1).read()],
+                ccer: gp16.ccer().read(),
+                ccr: [
+                    self.inner.get_compare_value(Channel::Ch1),
+                    self.inner.get_compare_value(Channel::Ch2),
+                    self.inner.get_compare_value(Channel::Ch3),
+                    self.inner.get_compare_value(Channel::Ch4),
+                ],
+            });
+        }
+
+        self.inner.stop();
+        crate::rcc::disable::<T>();
+        self.wake_guard.disable();
+    }
+
+    /// Re-acquire the low-power Stop blocker, re-enable the timer RCC clock, and resume the timer.
+    ///
+    /// If the timer register bank was reset during Stop (for example in Stop 2),
+    /// restores the configuration snapshot captured by [`Self::stop`] before
+    /// starting the counter again.
+    pub fn resume(&mut self) {
+        if !self.stopped {
+            return;
+        }
+        self.stopped = false;
+
+        self.wake_guard.enable();
+        critical_section::with(|cs| crate::rcc::enable_with_cs::<T>(cs));
+
+        let gp16 = self.inner.regs_gp16();
+        // `SimplePwm` always enables ARPE at construction; reset clears it.
+        if !gp16.cr1().read().arpe() {
+            if let Some(saved) = self.saved_state.take() {
+                gp16.psc().write_value(saved.psc);
+                self.inner.set_max_compare_value(saved.arr);
+                gp16.ccmr_output(0).write_value(saved.ccmr[0]);
+                gp16.ccmr_output(1).write_value(saved.ccmr[1]);
+                self.inner.set_compare_value(Channel::Ch1, saved.ccr[0]);
+                self.inner.set_compare_value(Channel::Ch2, saved.ccr[1]);
+                self.inner.set_compare_value(Channel::Ch3, saved.ccr[2]);
+                self.inner.set_compare_value(Channel::Ch4, saved.ccr[3]);
+                gp16.ccer().write_value(saved.ccer);
+                gp16.cr1().write_value(saved.cr1);
+                self.inner.generate_update_event();
+            }
+        } else {
+            self.saved_state = None;
+        }
+
+        self.inner.enable_outputs();
+        self.inner.start();
+    }
+
     /// Get a single channel
     ///
     /// If you need to use multiple channels, use [`Self::split`].
@@ -291,7 +390,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwm<'d, T> {
         SimplePwmChannel {
             timer: unsafe { self.inner.clone_unchecked() },
             channel,
-            _pin: None,
+            pin: None,
         }
     }
 
@@ -336,45 +435,54 @@ impl<'d, T: GeneralInstance4Channel> SimplePwm<'d, T> {
     /// This returns all four channels, including channels that
     /// aren't configured with a [`PwmPin`].
     // TODO: I hate the name "split"
-    pub fn split(self) -> SimplePwmChannels<'static, T>
+    pub fn split(mut self) -> SimplePwmChannels<'static, T>
     where
         // must be static because the timer will never be dropped/disabled
         'd: 'static,
     {
-        // without this, the timer would be disabled at the end of this function
-        let timer = ManuallyDrop::new(self.inner);
+        if self.stopped {
+            self.resume();
+        }
+
+        // Without this, `SimplePwm::drop` would drop the timer (and disable its clock).
+        let mut this = ManuallyDrop::new(self);
+        let timer = unsafe { core::ptr::read(&this.inner) };
+        let ch1 = this.ch1.take();
+        let ch2 = this.ch2.take();
+        let ch3 = this.ch3.take();
+        let ch4 = this.ch4.take();
+        unsafe {
+            core::ptr::drop_in_place(&raw mut this.saved_state);
+            core::ptr::drop_in_place(&raw mut this.wake_guard);
+        }
 
         let ch = |channel, pin| SimplePwmChannel {
             timer: unsafe { timer.clone_unchecked() },
             channel,
-            _pin: pin,
+            pin,
         };
 
         SimplePwmChannels {
-            ch1: ch(Channel::Ch1, self.ch1),
-            ch2: ch(Channel::Ch2, self.ch2),
-            ch3: ch(Channel::Ch3, self.ch3),
-            ch4: ch(Channel::Ch4, self.ch4),
+            ch1: ch(Channel::Ch1, ch1),
+            ch2: ch(Channel::Ch2, ch2),
+            ch3: ch(Channel::Ch3, ch3),
+            ch4: ch(Channel::Ch4, ch4),
         }
     }
 
     /// Set PWM frequency.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around at the same frequency as is being set
+    /// In the center-aligned mode, its the frequency of the timer counting both up and down,
+    /// so wrap-around frequency is effectively halved.
+    ///
     /// The actual frequency may differ from the requested value due to hardware
-    /// limitations. The timer will round towards a slower (longer) period.
+    /// limitations. The timer will round towards a longer period (slower).
     ///
     /// Note: that the frequency will not be applied in the timer until an update event
     /// occurs.
     pub fn set_frequency(&mut self, freq: Hertz) {
-        // TODO: prevent ARR = u16::MAX?
-        let multiplier = if self.inner.get_counting_mode().is_center_aligned() {
-            2u64
-        } else {
-            1u64
-        };
-        let timer_f = T::frequency().0 as u64;
-        let clocks = timer_f / (freq.0 as u64 * multiplier);
-        self.inner.set_period_clocks_internal(clocks, RoundTo::Slower, 16);
+        self.inner.set_frequency(freq, RoundTo::Slower);
     }
 
     /// Get the PWM driver frequency.
@@ -384,67 +492,59 @@ impl<'d, T: GeneralInstance4Channel> SimplePwm<'d, T> {
 
     /// Set PWM period in milliseconds.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
-    /// limitations. The timer will round towards a slower (longer) period.
+    /// limitations. The timer will round towards a longer period (slower).
     ///
     /// Note: that the period will not be applied in the timer until an update event
     /// occurs.
     pub fn set_period_ms(&mut self, ms: u32) {
-        let timer_f = T::frequency().0 as u64;
-        let mut clocks = timer_f * ms as u64 / 1_000;
-        if self.inner.get_counting_mode().is_center_aligned() {
-            clocks = clocks / 2;
-        }
-        self.inner.set_period_clocks(clocks, RoundTo::Slower);
+        self.inner.set_period_ms(ms, RoundTo::Slower);
     }
 
     /// Set PWM period in microseconds.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
-    /// limitations. The timer will round towards a slower (longer) period.
+    /// limitations. The timer will round towards a longer period (slower).
     ///
     /// Note: that the period will not be applied in the timer until an update event
     /// occurs.
     pub fn set_period_us(&mut self, us: u32) {
-        let timer_f = T::frequency().0 as u64;
-        let mut clocks = timer_f * us as u64 / 1_000_000;
-        if self.inner.get_counting_mode().is_center_aligned() {
-            clocks = clocks / 2;
-        }
-        self.inner.set_period_clocks(clocks, RoundTo::Slower);
+        self.inner.set_period_us(us, RoundTo::Slower);
     }
 
     /// Set PWM period in seconds.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
-    /// limitations. The timer will round towards a slower (longer) period.
+    /// limitations. The timer will round towards a longer period (slower).
     ///
     /// Note: that the period will not be applied in the timer until an update event
     /// occurs.
     pub fn set_period_secs(&mut self, secs: u32) {
-        let timer_f = T::frequency().0 as u64;
-        let mut clocks = timer_f * secs as u64;
-        if self.inner.get_counting_mode().is_center_aligned() {
-            clocks = clocks / 2;
-        }
-        self.inner.set_period_clocks(clocks, RoundTo::Slower);
+        self.inner.set_period_secs(secs, RoundTo::Slower);
     }
 
     /// Set PWM period using an `embassy_time::Duration`.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
-    /// limitations. The timer will round towards a slower (longer) period.
+    /// limitations. The timer will round towards a longer period (slower).
     ///
     /// Note: that the period will not be applied in the timer until an update event
     /// occurs.
     #[cfg(feature = "time")]
     pub fn set_period(&mut self, period: embassy_time::Duration) {
-        let timer_f = T::frequency().0 as u64;
-        let mut clocks = timer_f * period.as_ticks() / embassy_time::TICK_HZ;
-        if self.inner.get_counting_mode().is_center_aligned() {
-            clocks = clocks / 2;
-        }
-        self.inner.set_period_clocks(clocks, RoundTo::Slower);
+        self.inner.set_period(period, RoundTo::Slower);
     }
 
     /// Get max duty value.
@@ -620,7 +720,7 @@ impl<'d, T: GeneralInstance4Channel> embedded_hal_02::Pwm for SimplePwm<'d, T> {
     }
 
     fn set_duty(&mut self, channel: Self::Channel, duty: Self::Duty) {
-        assert!(duty <= self.max_duty_cycle() as u32);
+        assert!(duty <= self.max_duty_cycle());
         self.inner.set_compare_value(channel, unwrap!(duty.try_into()))
     }
 

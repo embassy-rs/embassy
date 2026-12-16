@@ -1,14 +1,13 @@
 //! [ws2812](https://www.sparkfun.com/categories/tags/ws2812)
 
 use embassy_time::{Duration, Timer};
-use fixed::types::U24F8;
 use smart_leds_trait::{RGB8, RGBW, SmartLedsWriteAsync};
 
 use crate::clocks::clk_sys_freq;
 use crate::pio::{
     Common, Config, FifoJoin, Instance, LoadedProgram, PioPin, ShiftConfig, ShiftDirection, StateMachine,
 };
-use crate::{Peri, dma, interrupt};
+use crate::{Peri, dma, interrupt, mode};
 
 const T1: u8 = 2; // start bit
 const T2: u8 = 5; // data bit
@@ -104,7 +103,7 @@ pub struct PioWs2812<'d, P: Instance, const S: usize, ORDER>
 where
     ORDER: RgbColorOrder,
 {
-    dma: dma::Channel<'d>,
+    dma: dma::Channel<'d, mode::Async>,
     sm: StateMachine<'d, P, S>,
     _order: core::marker::PhantomData<ORDER>,
 }
@@ -115,12 +114,12 @@ impl<'d, P: Instance, const S: usize> PioWs2812<'d, P, S, Grb> {
     pub fn new<D: dma::ChannelInstance>(
         pio: &mut Common<'d, P>,
         sm: StateMachine<'d, P, S>,
+        pin: Peri<'d, impl PioPin>,
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
-        pin: Peri<'d, impl PioPin>,
         program: &PioWs2812Program<'d, P>,
     ) -> Self {
-        Self::with_color_order(pio, sm, dma, irq, pin, program)
+        Self::with_color_order(pio, sm, pin, dma, irq, program)
     }
 }
 
@@ -133,9 +132,9 @@ where
     pub fn with_color_order<D: dma::ChannelInstance>(
         pio: &mut Common<'d, P>,
         mut sm: StateMachine<'d, P, S>,
+        pin: Peri<'d, impl PioPin>,
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
-        pin: Peri<'d, impl PioPin>,
         program: &PioWs2812Program<'d, P>,
     ) -> Self {
         // Setup sm0
@@ -149,10 +148,10 @@ where
         cfg.use_program(&program.prg, &[&out_pin]);
 
         // Clock config, measured in kHz to avoid overflows
-        let clock_freq = U24F8::from_num(clk_sys_freq() / 1000);
-        let ws2812_freq = U24F8::from_num(800);
+        let clock_freq = clk_sys_freq() / 1000;
+        let ws2812_freq = 800;
         let bit_freq = ws2812_freq * CYCLES_PER_BIT;
-        cfg.clock_divider = clock_freq / bit_freq;
+        cfg.clock_divider_x256 = (clock_freq << 8) / bit_freq;
 
         // FIFO config
         cfg.fifo_join = FifoJoin::TxOnly;
@@ -213,7 +212,7 @@ pub struct RgbwPioWs2812<'d, P: Instance, const S: usize, ORDER>
 where
     ORDER: RgbwColorOrder,
 {
-    dma: dma::Channel<'d>,
+    dma: dma::Channel<'d, mode::Async>,
     sm: StateMachine<'d, P, S>,
     _order: core::marker::PhantomData<ORDER>,
 }
@@ -224,12 +223,12 @@ impl<'d, P: Instance, const S: usize> RgbwPioWs2812<'d, P, S, Grbw> {
     pub fn new<D: dma::ChannelInstance>(
         pio: &mut Common<'d, P>,
         sm: StateMachine<'d, P, S>,
+        pin: Peri<'d, impl PioPin>,
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
-        pin: Peri<'d, impl PioPin>,
         program: &PioWs2812Program<'d, P>,
     ) -> Self {
-        Self::with_color_order(pio, sm, dma, irq, pin, program)
+        Self::with_color_order(pio, sm, pin, dma, irq, program)
     }
 }
 
@@ -242,9 +241,9 @@ where
     pub fn with_color_order<D: dma::ChannelInstance>(
         pio: &mut Common<'d, P>,
         mut sm: StateMachine<'d, P, S>,
+        pin: Peri<'d, impl PioPin>,
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
-        pin: Peri<'d, impl PioPin>,
         program: &PioWs2812Program<'d, P>,
     ) -> Self {
         // Setup sm0
@@ -258,10 +257,10 @@ where
         cfg.use_program(&program.prg, &[&out_pin]);
 
         // Clock config, measured in kHz to avoid overflows
-        let clock_freq = U24F8::from_num(clk_sys_freq() / 1000);
-        let ws2812_freq = U24F8::from_num(800);
+        let clock_freq = clk_sys_freq() / 1000;
+        let ws2812_freq = 800;
         let bit_freq = ws2812_freq * CYCLES_PER_BIT;
-        cfg.clock_divider = clock_freq / bit_freq;
+        cfg.clock_divider_x256 = (clock_freq << 8) / bit_freq;
 
         // FIFO config
         cfg.fifo_join = FifoJoin::TxOnly;

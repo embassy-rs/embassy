@@ -7,12 +7,15 @@ use std::{env, fs};
 
 use proc_macro2::{Ident, TokenStream};
 use quote::{format_ident, quote};
-use regex::Regex;
-use stm32_metapac::metadata::ir::BitOffset;
+use stm32_metapac::metadata::ir::{BitOffset, BlockItemInner};
 use stm32_metapac::metadata::{
-    ALL_CHIPS, ALL_PERIPHERAL_VERSIONS, METADATA, MemoryRegion, MemoryRegionKind, Peripheral, PeripheralRccKernelClock,
-    PeripheralRccRegister, PeripheralRegisters, StopMode,
+    ALL_CHIPS, ALL_PERIPHERAL_VERSIONS, METADATA, MemoryRegion, MemoryRegionKind, Peripheral, PeripheralPower,
+    PeripheralRccKernelClock, PeripheralRccMux, PeripheralRccRegister, PeripheralRegisters, PowerMode, TempCalibration,
 };
+
+fn power_mode_ident(mode: PowerMode) -> Ident {
+    format_ident!("{}", format!("{mode:?}"))
+}
 
 #[path = "./build_common.rs"]
 mod common;
@@ -42,9 +45,16 @@ fn main() {
     let mut cfgs = common::CfgSet::new();
     common::set_target_cfgs(&mut cfgs);
 
+    if std::env::var("CARGO_FEATURE_RT").is_err()
+        && std::env::var("CARGO_CFG_TARGET_OS") == Ok("none".to_string())
+        && std::env::var("CARGO_CFG_TARGET_ARCH") == Ok("arm".to_string())
+    {
+        println!("cargo::warning=Building for bare-metal ARM without `rt` feature: interrupts will loop forever.");
+    }
+
     let chip_name = match env::vars()
         .map(|(a, _)| a)
-        .filter(|x| x.starts_with("CARGO_FEATURE_STM32") && x != "CARGO_FEATURE_STM32_HRTIM")
+        .filter(|x| x.starts_with("CARGO_FEATURE_STM32"))
         .get_one()
     {
         Ok(x) => x,
@@ -59,6 +69,11 @@ fn main() {
 
     for p in METADATA.peripherals {
         if let Some(r) = &p.registers {
+            // The AES driver enables the peripheral's clock, which the metadata does not
+            // know for the AES of some chips (STM32L0, L1, F423): no driver there.
+            if r.kind == "aes" && p.rcc.is_none() {
+                continue;
+            }
             cfgs.enable(r.kind);
             foreach_version_cfg(&mut cfgs, r.kind, r.version, |cfgs, cfg_name| {
                 cfgs.enable(cfg_name);
@@ -127,6 +142,13 @@ fn main() {
         singletons.push(p.name.to_string());
     }
 
+    // Whether the RTC has a bus clock enable bit in RCC. Many older families (F0/F2/F3/F4/L0/L1)
+    // only gate the RTC through BDCR.RTCEN.
+    cfgs.declare("rtc_rcc_enable");
+    if METADATA.peripherals.iter().any(|p| p.name == "RTC" && p.rcc.is_some()) {
+        cfgs.enable("rtc_rcc_enable");
+    }
+
     cfgs.declare("backup_sram");
 
     if has_bkpsram {
@@ -159,11 +181,24 @@ fn main() {
         cfgs.enable("sdmmc_dlyb");
     }
 
+    // GPDMA 2D support: enabled when at least one GPDMA channel supports 2D addressing.
+    cfgs.declare("gpdma2d");
+
     // compile a map of peripherals with registers
     let peripheral_map: HashMap<&str, (&Peripheral, &PeripheralRegisters)> = METADATA
         .peripherals
         .iter()
         .filter_map(|p| Some((p.name, (p, p.registers.as_ref()?))))
+        .collect();
+
+    // compile a map of I2S peripherals: extension blocks and clock-only carriers
+    // alike. The latter carry no registers - only the I2S kernel clock - so they
+    // are looked up separately from the registers-only peripheral_map.
+    let i2s_map: HashMap<&str, &Peripheral> = METADATA
+        .peripherals
+        .iter()
+        .filter(|p| p.name.starts_with("I2S"))
+        .map(|p| (p.name, p))
         .collect();
 
     // compile a list of peripherals with registers
@@ -177,11 +212,13 @@ fn main() {
     // generate one singleton per peripheral (with many exceptions...)
     for (p, r) in &peripheral_list {
         if r.kind == "adccommon"
+            || r.kind == "adc"
             || r.kind == "sai"
             || r.kind == "ucpd"
             || r.kind == "otg"
             || r.kind == "octospi"
             || r.kind == "xspi"
+            || r.kind == "aes"
         {
             // TODO: should we emit this for all peripherals? if so, we will need a list of all
             // possible peripherals across all chips, so that we can declare the configs
@@ -227,6 +264,23 @@ fn main() {
     }
 
     cfgs.declare_all(&[
+        "adc_v2_u5",
+        "adc_v3_h7_adc3",
+        "adc_oversampler",
+        "adc_oversampler_1024",
+        "adc_sync_clock",
+        "adc_sync_div1",
+        "adc_presc_f4",
+        "adc_presc_l1",
+        "adc_presc_full",
+        "adc_res6",
+        "adc_res14",
+        "adc_res16",
+        "peri_adc1",
+        "peri_adc2",
+        "peri_adc3",
+        "peri_adc4",
+        "peri_adc5",
         "peri_adc1_common",
         "peri_adc3_common",
         "peri_adc12_common",
@@ -239,8 +293,13 @@ fn main() {
         "peri_ucpd2",
         "peri_usb_otg_fs",
         "peri_usb_otg_hs",
+        "peri_usb1_otg_hs",
+        "peri_usb2_otg_hs",
         "peri_octospi2",
         "peri_xspi2",
+        "peri_aes",
+        "peri_aes1",
+        "peri_aes2",
     ]);
     cfgs.declare_all(&["mco", "mco1", "mco2"]);
 
@@ -325,48 +384,58 @@ fn main() {
         Err(GetOneError::Multiple) => panic!("Multiple time-driver-xxx Cargo features enabled"),
     };
 
-    let time_driver_singleton = match time_driver.as_ref().map(|x| x.as_ref()) {
-        None => "",
-        Some("tim1") => "TIM1",
-        Some("tim2") => "TIM2",
-        Some("tim3") => "TIM3",
-        Some("tim4") => "TIM4",
-        Some("tim5") => "TIM5",
-        Some("tim8") => "TIM8",
-        Some("tim9") => "TIM9",
-        Some("tim12") => "TIM12",
-        Some("tim15") => "TIM15",
-        Some("tim20") => "TIM20",
-        Some("tim21") => "TIM21",
-        Some("tim22") => "TIM22",
-        Some("tim23") => "TIM23",
-        Some("tim24") => "TIM24",
-        Some("lptim1") => "LPTIM1",
-        Some("lptim2") => "LPTIM2",
-        Some("lptim3") => "LPTIM3",
+    let time_driver_singleton: String = match time_driver.as_deref() {
+        None => String::new(),
         Some("any") => {
-            // Order of TIM candidators:
-            // 1. 2CH -> 2CH_CMP -> GP16 -> GP32 -> ADV
-            // 2. In same catagory: larger TIM number first
-            [
-                "TIM22", "TIM21", "TIM12", "TIM9",  // 2CH
-                "TIM15", // 2CH_CMP
-                "TIM19", "TIM4", "TIM3", // GP16
-                "TIM24", "TIM23", "TIM5", "TIM2", // GP32
-                "TIM20", "TIM8", "TIM1", //ADV
-            ]
-            .iter()
-            .find(|tim| singletons.contains(&tim.to_string())).expect("time-driver-any requested, but the chip doesn't have TIM1, TIM2, TIM3, TIM4, TIM5, TIM8, TIM9, TIM12, TIM15, TIM20, TIM21, TIM22, TIM23 or TIM24.")
+            // The driver uses CC1 for the halfway-point interrupt and CC2 for the alarm,
+            // so basic and 1-channel timers are out. Rank the rest:
+            // 1. 32-bit timers first: the counter overflows far less often, so the driver
+            //    takes far fewer interrupts. Then less-featured first, to leave the more
+            //    capable timers to the user.
+            // 2. Within a category, larger TIM number first.
+            METADATA
+                .peripherals
+                .iter()
+                .filter(|p| singletons.contains(&p.name.to_string()))
+                .filter_map(|p| {
+                    let regs = p.registers.as_ref()?;
+                    if regs.kind != "timer" {
+                        return None;
+                    }
+                    let category = match regs.block {
+                        "TIM_GP32" => 0,
+                        "TIM_2CH" => 1,
+                        "TIM_2CH_CMP" => 2,
+                        "TIM_GP16" => 3,
+                        "TIM_ADV" => 4,
+                        _ => return None,
+                    };
+                    let number: u32 = p.name.strip_prefix("TIM")?.parse().ok()?;
+                    Some(((category, std::cmp::Reverse(number)), p.name))
+                })
+                .min_by_key(|(rank, _)| *rank)
+                .map(|(_, name)| name.to_string())
+                .expect("time-driver-any requested, but the chip doesn't have a TIM with at least 2 capture/compare channels.")
         }
-        _ => panic!("unknown time_driver {:?}", time_driver),
+        Some(x) => x.to_ascii_uppercase(),
     };
 
     let time_driver_irq_decl = if !time_driver_singleton.is_empty() {
-        cfgs.enable(format!("time_driver_{}", time_driver_singleton.to_lowercase()));
+        cfgs.set(format!("time_driver_{}", time_driver_singleton.to_lowercase()), true);
 
-        let Some((p, _)) = peripheral_map.get(time_driver_singleton) else {
+        let Some((p, regs)) = peripheral_map.get(time_driver_singleton.as_str()) else {
             panic!("Tried to select {time_driver_singleton}, which is not available on this device");
         };
+
+        // Tell the time driver how wide the timer's counter is.
+        if regs.kind == "timer" {
+            cfgs.enable(if regs.block == "TIM_GP32" {
+                "time_driver_32bit"
+            } else {
+                "time_driver_16bit"
+            });
+        }
+
         let irqs: BTreeSet<_> = p
             .interrupts
             .iter()
@@ -391,11 +460,12 @@ fn main() {
     };
 
     for tim in [
-        "lptim1", "lptim2", "lptim3", "tim1", "tim2", "tim3", "tim4", "tim5", "tim8", "tim9", "tim12", "tim15",
-        "tim20", "tim21", "tim22", "tim23", "tim24",
+        "lptim1", "lptim2", "lptim3", "lptim4", "lptim5", "lptim6", "tim1", "tim2", "tim3", "tim4", "tim5", "tim8",
+        "tim9", "tim12", "tim15", "tim19", "tim20", "tim21", "tim22", "tim23", "tim24",
     ] {
         cfgs.declare(format!("time_driver_{}", tim));
     }
+    cfgs.declare_all(&["time_driver_16bit", "time_driver_32bit"]);
 
     // ========
     // Write singletons
@@ -410,7 +480,7 @@ fn main() {
 
     let singleton_tokens: Vec<_> = singletons
         .iter()
-        .filter(|s| *s != &time_driver_singleton.to_string())
+        .filter(|s| **s != time_driver_singleton)
         .map(|s| format_ident!("{}", s))
         .collect();
 
@@ -441,29 +511,72 @@ fn main() {
 
     g.extend(time_driver_irq_decl);
 
+    if !time_driver_singleton.is_empty() {
+        let ident = format_ident!("{}", time_driver_singleton);
+        g.extend(quote! {
+            /// The peripheral used by the time driver.
+            pub(crate) type TimeDriverPeripheral = crate::peripherals::#ident;
+        });
+    }
+
     // ========
     // Generate FLASH regions
     cfgs.declare("flash");
+    cfgs.declare("flash_dual_bank");
+    // How an uncorrectable (double) ECC error on a flash read is reported: a bus error on the
+    // read, or an NMI.
+    cfgs.declare("flash_ecc_bus_error");
+    cfgs.declare("flash_ecc_nmi");
+    // The EDATA area: flash with 16-bit words, enabled in the option bytes.
+    cfgs.declare("flash_edata");
     let mut has_flash = false;
-    if !chip_name.starts_with("stm32n6") {
+    // Only chips with a flash controller supported by the driver get the `flash` module.
+    let flash_version = METADATA.peripherals.iter().find_map(|p| {
+        let r = p.registers.as_ref()?;
+        (p.name == "FLASH" && r.kind == "flash" && r.version.starts_with('v')).then_some(r.version)
+    });
+    if let Some(flash_version) = flash_version {
         cfgs.enable("flash");
         has_flash = true;
+
+        match flash_version {
+            "v5_h7" | "v5_h7ab" | "v5_h7rs" => cfgs.enable("flash_ecc_bus_error"),
+            // C0 has no ECC.
+            "v4_c0" => {}
+            v if v.starts_with("v4_") || matches!(v, "v5_h5" | "v5_h5_ef" | "v5_h50" | "v5_c5") => {
+                cfgs.enable("flash_ecc_nmi")
+            }
+            // F0/F1/F3/F2/F4/F7 have no ECC. L0/L1 correct single errors, but don't report
+            // double errors.
+            _ => {}
+        }
+
+        if matches!(flash_version, "v5_h5" | "v5_h5_ef" | "v5_c5") {
+            cfgs.enable("flash_edata");
+        }
+        // On H5 the EDATA sectors of a bank are erased as the last sectors of the bank, counting
+        // the sectors of the largest part of the line: 24-31 on H52x/H53x, 120-127 on H56x/H57x
+        // (RM0481 §7.3.10), 240-255 on H5Ex/H5Fx (RM0517 §7.3.10).
+        if matches!(flash_version, "v5_h5" | "v5_h5_ef") {
+            let first_sector: u8 = if chip_name.starts_with("stm32h52") || chip_name.starts_with("stm32h53") {
+                24
+            } else if chip_name.starts_with("stm32h56") || chip_name.starts_with("stm32h57") {
+                120
+            } else if chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5f") {
+                240
+            } else {
+                panic!("EDATA sectors of {chip_name} are unknown");
+            };
+            g.extend(quote! {
+                pub(crate) const EDATA_FIRST_SECTOR: u8 = #first_sector;
+            });
+        }
 
         let mut flash_regions = TokenStream::new();
         let flash_memory_regions: Vec<_> = memory
             .iter()
             .filter(|x| x.kind == MemoryRegionKind::Flash && x.settings.is_some())
             .collect();
-
-        let check_fb_mode = dual_bank_selected
-            && METADATA.peripherals.iter().any(|p| {
-                p.name == "SYSCFG"
-                    && p.registers.as_ref().is_some_and(|r| {
-                        r.ir.fieldsets
-                            .iter()
-                            .any(|f| f.name == "Memrmp" && f.fields.iter().any(|f| f.name == "fb_mode"))
-                    })
-            });
 
         let mut bank_1_base = None;
         let mut bank_2_base = None;
@@ -477,39 +590,25 @@ fn main() {
                 otp_base = Some(region.address);
             }
         }
-        let bank_1 = bank_1_base
-            .map(|a| quote!(#a))
-            .unwrap_or_else(|| quote!(panic!("Bank 1 not present")));
-        let bank_2 = bank_2_base
-            .map(|a| quote!(#a))
-            .unwrap_or_else(|| quote!(panic!("Bank 2 not present")));
-        let otp = otp_base
-            .map(|a| quote!(#a))
-            .unwrap_or_else(|| quote!(panic!("OTP not present")));
-
-        let (swap_check, bank1, bank2) = if check_fb_mode {
-            (
-                quote! { let is_swapped = crate::pac::SYSCFG.memrmp().read().fb_mode(); },
-                quote! { if is_swapped { #bank_2 } else { #bank_1 } },
-                quote! { if is_swapped { #bank_1 } else { #bank_2 } },
-            )
-        } else {
-            (quote! {}, quote! { #bank_1 }, quote! { #bank_2 })
+        let bank_1 = bank_1_base.unwrap();
+        let otp = match otp_base {
+            Some(a) => quote!(Some(#a)),
+            None => quote!(None),
         };
 
-        flash_regions.extend(quote! {
-            impl crate::flash::FlashBank {
-                /// Absolute base address.
-                pub fn base(&self) -> u32 {
-                    #swap_check
-                    match self {
-                        crate::flash::FlashBank::Bank1 => #bank1,
-                        crate::flash::FlashBank::Bank2 => #bank2,
-                        crate::flash::FlashBank::Otp => #otp,
-                    }
-                }
-            }
+        g.extend(quote! {
+            pub(crate) const FLASH_BANK1_BASE: u32 = #bank_1;
+            pub(crate) const FLASH_OTP_BASE: Option<u32> = #otp;
         });
+
+        // The selected memory layout has two banks: dual-bank chips, and chips with a
+        // selectable bank mode built with the `dual-bank` feature.
+        if let Some(bank_2) = bank_2_base {
+            cfgs.enable("flash_dual_bank");
+            g.extend(quote! {
+                pub(crate) const FLASH_BANK2_BASE: u32 = #bank_2;
+            });
+        }
 
         for region in flash_memory_regions.iter() {
             let region_name = format_ident!("{}", get_flash_region_name(region.name));
@@ -544,9 +643,14 @@ fn main() {
 
             let region_type = format_ident!("{}", get_flash_region_type_name(region.name));
             flash_regions.extend(quote! {
-            #[cfg(flash)]
-            pub struct #region_type<'d, MODE = crate::flash::Async>(pub &'static crate::flash::FlashRegion, pub(crate) embassy_hal_internal::Peri<'d, crate::peripherals::FLASH>, pub(crate) core::marker::PhantomData<MODE>);
-        });
+                #[cfg(flash)]
+                pub struct #region_type<'d, M: crate::mode::Mode>(
+                    pub &'static crate::flash::FlashRegion,
+                    pub(crate) embassy_hal_internal::Peri<'d, crate::peripherals::FLASH>,
+                    pub(crate) core::marker::PhantomData<M>,
+                    pub(crate) crate::flash::Config,
+                );
+            });
         }
 
         let (fields, (inits, region_names)): (Vec<TokenStream>, (Vec<TokenStream>, Vec<Ident>)) = flash_memory_regions
@@ -556,30 +660,66 @@ fn main() {
                 let field_name = format_ident!("{}", region_name.to_lowercase());
                 let field_type = format_ident!("{}", get_flash_region_type_name(f.name));
                 let field = quote! {
-                    pub #field_name: #field_type<'d, MODE>
+                    pub #field_name: #field_type<'d, M>
                 };
                 let region_name = format_ident!("{}", region_name);
                 let init = quote! {
-                    #field_name: #field_type(&#region_name, unsafe { p.clone_unchecked()}, core::marker::PhantomData)
+                    #field_name: #field_type(
+                        &#region_name,
+                        unsafe { p.clone_unchecked()},
+                        core::marker::PhantomData,
+                        config,
+                    )
                 };
 
                 (field, (init, region_name))
             })
             .unzip();
 
+        // Drivers for the memories controlled by the flash controller that are not flash regions.
+        let mut extra_fields = Vec::new();
+        let mut extra_inits = Vec::new();
+        if memory.iter().any(|x| x.kind == MemoryRegionKind::Eeprom) {
+            extra_fields.push(quote! {
+                /// The data EEPROM.
+                pub eeprom: crate::flash::Eeprom<'d, M>
+            });
+            extra_inits.push(quote! {
+                eeprom: crate::flash::Eeprom::new(unsafe { p.clone_unchecked() })
+            });
+        }
+        if matches!(flash_version, "v5_h5" | "v5_h5_ef" | "v5_c5") {
+            for (field, bank) in [("edata_bank1", "Bank1"), ("edata_bank2", "Bank2")] {
+                let doc = format!("The EDATA area of flash bank {}.", &bank[4..]);
+                let (field, bank) = (format_ident!("{}", field), format_ident!("{}", bank));
+                extra_fields.push(quote! {
+                    #[doc = #doc]
+                    pub #field: crate::flash::Edata<'d, M>
+                });
+                extra_inits.push(quote! {
+                    #field: crate::flash::Edata::new(unsafe { p.clone_unchecked() }, crate::flash::FlashBank::#bank)
+                });
+            }
+        }
+
         let regions_len = flash_memory_regions.len();
         flash_regions.extend(quote! {
             #[cfg(flash)]
-            pub struct FlashLayout<'d, MODE = crate::flash::Async> {
+            pub struct FlashLayout<'d, M: crate::mode::Mode> {
                 #(#fields),*,
-                _mode: core::marker::PhantomData<MODE>,
+                #(#extra_fields,)*
+                _mode: core::marker::PhantomData<M>,
             }
 
             #[cfg(flash)]
-            impl<'d, MODE> FlashLayout<'d, MODE> {
-                pub(crate) fn new(p: embassy_hal_internal::Peri<'d, crate::peripherals::FLASH>) -> Self {
+            impl<'d, M: crate::mode::Mode> FlashLayout<'d, M> {
+                pub(crate) fn new(
+                    p: embassy_hal_internal::Peri<'d, crate::peripherals::FLASH>,
+                    config: crate::flash::Config,
+                ) -> Self {
                     Self {
                         #(#inits),*,
+                        #(#extra_inits,)*
                         _mode: core::marker::PhantomData,
                     }
                 }
@@ -599,7 +739,6 @@ fn main() {
         g.extend(quote! { pub const MAX_ERASE_SIZE: usize = #max_erase_size as usize; });
 
         g.extend(quote! {
-            #[cfg(not(stm32c5))]
             pub mod flash_regions { #flash_regions }
         });
     }
@@ -651,7 +790,7 @@ fn main() {
         clock_gen.chained_muxes.insert(
             "PER",
             &PeripheralRccRegister {
-                register: "AHBPERCKSELR",
+                register: "CCIPR1",
                 field: "PERSEL",
             },
         );
@@ -675,13 +814,6 @@ fn main() {
     }
     if chip_name.starts_with("stm32wb") && !chip_name.starts_with("stm32wba") {
         clock_gen.chained_muxes.insert(
-            "CLK48",
-            &PeripheralRccRegister {
-                register: "CCIPR",
-                field: "CLK48SEL",
-            },
-        );
-        clock_gen.chained_muxes.insert(
             "RFWKP",
             &PeripheralRccRegister {
                 register: "CSR",
@@ -689,22 +821,26 @@ fn main() {
             },
         );
     }
-    if chip_name.starts_with("stm32f7") {
+    // The 48 MHz clock (CLK48) is itself a mux on many families. Find the register holding
+    // CLK48SEL so that muxes with a CLK48 input (SDMMC, RNG, USB...) can follow it.
+    if let Some(register) = rcc_block.items.iter().find_map(|item| {
+        let BlockItemInner::Register(reg) = &item.inner else {
+            return None;
+        };
+        let fieldset = reg.fieldset?;
+        let fieldset = rcc_registers.ir.fieldsets.iter().find(|f| f.name == fieldset)?;
+        fieldset
+            .fields
+            .iter()
+            .any(|f| f.name == "clk48sel")
+            .then_some(item.name)
+    }) {
         clock_gen.chained_muxes.insert(
             "CLK48",
-            &PeripheralRccRegister {
-                register: "DCKCFGR2",
+            Box::leak(Box::new(PeripheralRccRegister {
+                register,
                 field: "CLK48SEL",
-            },
-        );
-    }
-    if chip_name.starts_with("stm32f4") && !chip_name.starts_with("stm32f410") {
-        clock_gen.chained_muxes.insert(
-            "CLK48",
-            &PeripheralRccRegister {
-                register: "DCKCFGR",
-                field: "CLK48SEL",
-            },
+            })),
         );
     }
 
@@ -775,7 +911,10 @@ fn main() {
             })
         }
 
-        fn gen_mux(&mut self, peripheral: &str, mux: &PeripheralRccRegister) -> TokenStream {
+        fn resolve_mux(
+            &self,
+            mux: &PeripheralRccRegister,
+        ) -> (proc_macro2::Ident, proc_macro2::Ident, proc_macro2::Ident, Vec<String>) {
             let ir = &self.rcc_registers.ir;
             let fieldset_name = mux.register.to_ascii_lowercase();
             let fieldset = ir
@@ -787,21 +926,40 @@ fn main() {
             let field = fieldset.fields.iter().find(|i| i.name == field_name).unwrap();
             let enum_name = field.enumm.unwrap();
             let enumm = ir.enums.iter().find(|i| i.name == enum_name).unwrap();
+            let variants = enumm
+                .variants
+                .iter()
+                .filter(|v| v.name != "Disable")
+                .map(|v| v.name.to_string())
+                .collect();
 
-            let fieldset_name = format_ident!("{}", fieldset_name);
-            let field_name = format_ident!("{}", field_name);
-            let enum_name = format_ident!("{}", enum_name);
+            (
+                format_ident!("{}", fieldset_name),
+                format_ident!("{}", field_name),
+                format_ident!("{}", enum_name),
+                variants,
+            )
+        }
+
+        fn is_stop_clock(name: &str) -> bool {
+            let lower = name.to_ascii_lowercase();
+            let (base, _) = Self::parse_mul_div(&lower);
+            matches!(base, "hsi" | "hsi16" | "hsi_ker" | "hsik" | "hsiker" | "lse" | "lsi")
+        }
+
+        fn gen_mux(&mut self, peripheral: &str, mux: &PeripheralRccRegister) -> TokenStream {
+            let (fieldset_name, field_name, enum_name, variants) = self.resolve_mux(mux);
 
             self.muxes
                 .insert((fieldset_name.clone(), field_name.clone(), enum_name.clone()));
 
             let mut match_arms = TokenStream::new();
 
-            for v in enumm.variants.iter().filter(|v| v.name != "Disable") {
-                let variant_name = format_ident!("{}", v.name);
-                let upper_snake = pascal_to_upper_snake(v.name);
-                let expr = if let Some(mux) = self.chained_muxes.get(upper_snake.as_str()) {
-                    self.gen_mux(peripheral, mux)
+            for v_name in variants {
+                let variant_name = format_ident!("{}", v_name);
+                let upper_snake = pascal_to_upper_snake(&v_name);
+                let expr = if let Some(mux) = self.chained_muxes.get(upper_snake.as_str()).cloned() {
+                    self.gen_mux(peripheral, &mux)
                 } else {
                     self.gen_clock(peripheral, &upper_snake)
                 };
@@ -820,6 +978,110 @@ fn main() {
                         #peripheral
                     )
                 }
+            }
+        }
+
+        fn gen_mux_survives_stop(&self, mux: &PeripheralRccRegister) -> TokenStream {
+            let (fieldset_name, field_name, enum_name, variants) = self.resolve_mux(mux);
+
+            let mut match_arms = TokenStream::new();
+
+            for v_name in variants {
+                let variant_name = format_ident!("{}", v_name);
+                let upper_snake = pascal_to_upper_snake(&v_name);
+                let expr = if let Some(mux) = self.chained_muxes.get(upper_snake.as_str()) {
+                    self.gen_mux_survives_stop(mux)
+                } else {
+                    let survives = Self::is_stop_clock(&upper_snake);
+                    quote! { #survives }
+                };
+                match_arms.extend(quote! {
+                    crate::pac::rcc::vals::#enum_name::#variant_name => #expr,
+                });
+            }
+
+            quote! {
+                match crate::pac::RCC.#fieldset_name().read().#field_name() {
+                    #match_arms
+                    #[allow(unreachable_patterns)]
+                    _ => false,
+                }
+            }
+        }
+
+        /// Wrap a kernel clock expression in a runtime read of its prescaler field,
+        /// dividing/multiplying accordingly (e.g. F1 `CFGR/ADCPRE`, C5
+        /// `CCIPR2/ADCDACPRE`).
+        fn wrap_prescaler(
+            &mut self,
+            peripheral: &str,
+            freq: TokenStream,
+            prescaler: &PeripheralRccRegister,
+        ) -> TokenStream {
+            let ir = &self.rcc_registers.ir;
+            let fieldset_name = prescaler.register.to_ascii_lowercase();
+            let fieldset = ir
+                .fieldsets
+                .iter()
+                .find(|i| i.name.eq_ignore_ascii_case(&fieldset_name))
+                .unwrap();
+            let field_name = prescaler.field.to_ascii_lowercase();
+            let field = fieldset.fields.iter().find(|i| i.name == field_name).unwrap();
+            let enum_name = field.enumm.unwrap();
+            let enumm = ir.enums.iter().find(|i| i.name == enum_name).unwrap();
+
+            let fieldset_name = format_ident!("{}", fieldset_name);
+            let field_name = format_ident!("{}", field_name);
+            let enum_name = format_ident!("{}", enum_name);
+
+            let mut match_arms = TokenStream::new();
+            for v in enumm.variants.iter() {
+                let variant_name = format_ident!("{}", v.name);
+                let (op, val): (_, u32) =
+                    if let Some(n) = v.name.strip_prefix("Div").and_then(|x| x.parse::<u32>().ok()) {
+                        (quote!(/), n)
+                    } else if let Some(n) = v.name.strip_prefix("Mul").and_then(|x| x.parse::<u32>().ok()) {
+                        (quote!(*), n)
+                    } else {
+                        panic!("unsupported clock prescaler variant {} in {}", v.name, enum_name)
+                    };
+                match_arms.extend(quote! {
+                    crate::pac::rcc::vals::#enum_name::#variant_name => freq #op #val,
+                });
+            }
+
+            quote! {
+                {
+                    let freq = #freq;
+                    match crate::pac::RCC.#fieldset_name().read().#field_name() {
+                        #match_arms
+                        #[allow(unreachable_patterns)]
+                        _ => panic!(
+                            "attempted to use peripheral '{}' but its clock prescaler is not set to \
+                             a valid value. Change 'config.rcc.mux' to another clock.",
+                            #peripheral
+                        )
+                    }
+                }
+            }
+        }
+
+        /// Kernel clock from the consolidated metapac `PeripheralRccMux`: a mux, a
+        /// parent clock (no mux), or either of those behind a prescaler.
+        fn gen_kernel(&mut self, peripheral: &str, mux: &PeripheralRccMux) -> TokenStream {
+            let base = if let (Some(register), Some(field)) = (mux.register, mux.field) {
+                self.gen_mux(peripheral, &PeripheralRccRegister { register, field })
+            } else if let Some(clock) = mux.clock {
+                self.gen_clock(peripheral, clock)
+            } else {
+                panic!(
+                    "peripheral '{}' has a kernel clock with neither a mux field nor a parent clock",
+                    peripheral
+                )
+            };
+            match &mux.prescaler {
+                Some(prescaler) => self.wrap_prescaler(peripheral, base, prescaler),
+                None => base,
             }
         }
     }
@@ -884,18 +1146,36 @@ fn main() {
             };
 
             let clock_frequency = match &rcc.kernel_clock {
-                PeripheralRccKernelClock::Mux(mux) => clock_gen.gen_mux(p.name, mux),
                 PeripheralRccKernelClock::Clock(clock) => clock_gen.gen_clock(p.name, clock),
+                PeripheralRccKernelClock::Mux(mux) => clock_gen.gen_kernel(p.name, mux),
             };
 
-            let bus_clock_frequency = clock_gen.gen_clock(p.name, &rcc.bus_clock);
-
-            // A refcount leak can result if the same field is shared by peripherals with different stop modes
-            // This condition should be checked in stm32-data
-            let stop_mode = match rcc.stop_mode {
-                StopMode::Standby => quote! { crate::rcc::StopMode::Standby },
-                StopMode::Stop2 => quote! { crate::rcc::StopMode::Stop2 },
-                StopMode::Stop1 => quote! { crate::rcc::StopMode::Stop1 },
+            let bus_clock_frequency = clock_gen.gen_clock(p.name, rcc.bus_clock);
+            // Without power data (only on chips with no low-power support) the peripheral blocks
+            // every Stop mode.
+            let power = p.power.unwrap_or(PeripheralPower {
+                active_deepest_mode: PowerMode::Sleep,
+                idle_deepest_mode: PowerMode::Sleep,
+            });
+            let idle_mode = power_mode_ident(power.idle_deepest_mode);
+            let active_mode = power_mode_ident(power.active_deepest_mode);
+            // `active_deepest_mode` assumes a kernel clock that runs in Stop: check the mux at runtime.
+            let active_mode = match &rcc.kernel_clock {
+                PeripheralRccKernelClock::Mux(PeripheralRccMux {
+                    register: Some(register),
+                    field: Some(field),
+                    ..
+                }) if power.active_deepest_mode != PowerMode::Sleep => {
+                    let survives = clock_gen.gen_mux_survives_stop(&PeripheralRccRegister { register, field });
+                    quote! {
+                        || if #survives {
+                            crate::rcc::PowerMode::#active_mode
+                        } else {
+                            crate::rcc::PowerMode::Sleep
+                        }
+                    }
+                }
+                _ => quote! { || crate::rcc::PowerMode::#active_mode },
             };
 
             g.extend(quote! {
@@ -913,7 +1193,9 @@ fn main() {
                             #enable_offset_and_bit,
                             #refcount_idx,
                             #[cfg(feature = "low-power")]
-                            #stop_mode,
+                            crate::rcc::PowerMode::#idle_mode,
+                            #[cfg(feature = "low-power")]
+                            #active_mode,
                         )
                     };
                 }
@@ -921,6 +1203,38 @@ fn main() {
                 impl crate::rcc::RccPeripheral for peripherals::#pname {}
             });
         }
+    }
+
+    // Generate the I2S clock accessor for every I2S-capable SPI. The I2S clock
+    // is usually just the SPI kernel clock, but when the metadata describes a
+    // separate kernel clock for the I2S extension block (e.g. STM32F3, where it
+    // is the RCC_CFGR.I2SSRC mux, resolved at runtime), the I2S driver uses that
+    // instead. This must run before the clock/mux tables below are generated,
+    // since it can register additional clocks and muxes.
+    for (p, regs) in &peripheral_list {
+        if regs.kind != "spi" || !regs.version.contains("i2s") {
+            continue;
+        }
+        let Some(peri) = p.name.strip_prefix("SPI") else {
+            continue;
+        };
+        let spi_peri = format_ident!("{}", p.name);
+
+        let ext = i2s_map
+            .get(format!("I2S{}", peri).as_str())
+            .and_then(|ep| ep.rcc.as_ref().map(|r| (ep.name, r)));
+        let (clk_peri, rcc) = match ext {
+            Some(ext) => ext,
+            None => (p.name, p.rcc.as_ref().expect("SPI peripheral without rcc")),
+        };
+        let i2s_clock = match &rcc.kernel_clock {
+            PeripheralRccKernelClock::Clock(clock) => clock_gen.gen_clock(clk_peri, clock),
+            PeripheralRccKernelClock::Mux(mux) => clock_gen.gen_kernel(clk_peri, mux),
+        };
+
+        g.extend(quote! {
+            impl_i2s_clock!(#spi_peri, #i2s_clock);
+        });
     }
 
     g.extend({
@@ -1010,6 +1324,84 @@ fn main() {
         }
     });
 
+    // The kernel clock selected for an LPTIM time driver, so the driver can check that it can run
+    // and whether it keeps running in Stop mode.
+    if let Some(p) = METADATA.peripherals.iter().find(|p| p.name == time_driver_singleton)
+        && p.registers.as_ref().is_some_and(|r| r.kind == "lptim")
+        && let Some(rcc) = &p.rcc
+        && let PeripheralRccKernelClock::Mux(mux) = &rcc.kernel_clock
+        && let (Some(register), Some(field)) = (mux.register, mux.field)
+    {
+        let ir = &clock_gen.rcc_registers.ir;
+        let fieldset_name = register.to_ascii_lowercase();
+        let fieldset = ir
+            .fieldsets
+            .iter()
+            .find(|i| i.name.eq_ignore_ascii_case(&fieldset_name))
+            .unwrap();
+        let field_name = field.to_ascii_lowercase();
+        let field = fieldset.fields.iter().find(|i| i.name == field_name).unwrap();
+        let enum_name = field.enumm.unwrap();
+        let enumm = ir.enums.iter().find(|i| i.name == enum_name).unwrap();
+
+        let mut name_arms = TokenStream::new();
+        for v in enumm.variants {
+            let variant = format_ident!("{}", v.name);
+            let name = pascal_to_upper_snake(v.name);
+            name_arms.extend(quote!(Sel::#variant => #name,));
+        }
+        let has = |name: &str| enumm.variants.iter().any(|v| v.name == name);
+        let is_lsi = if has("Lsi") {
+            quote!(sel() == Sel::Lsi)
+        } else {
+            quote!(false)
+        };
+        let is_lse = if has("Lse") {
+            quote!(sel() == Sel::Lse)
+        } else {
+            quote!(false)
+        };
+        let is_hsi = if has("Hsi") {
+            quote!(sel() == Sel::Hsi)
+        } else {
+            quote!(false)
+        };
+
+        let fieldset_name = format_ident!("{}", fieldset_name);
+        let field_name = format_ident!("{}", field_name);
+        let enum_name = format_ident!("{}", enum_name);
+        g.extend(quote! {
+            pub(crate) mod time_driver_clock {
+                use crate::pac::rcc::vals::#enum_name as Sel;
+
+                fn sel() -> Sel {
+                    crate::pac::RCC.#fieldset_name().read().#field_name()
+                }
+
+                /// Name of the selected clock.
+                pub(crate) fn name() -> &'static str {
+                    #[allow(unreachable_patterns)]
+                    match sel() {
+                        #name_arms
+                        _ => "?",
+                    }
+                }
+
+                pub(crate) fn is_lsi() -> bool {
+                    #is_lsi
+                }
+
+                pub(crate) fn is_lse() -> bool {
+                    #is_lse
+                }
+
+                pub(crate) fn is_hsi() -> bool {
+                    #is_hsi
+                }
+            }
+        });
+    }
+
     // Generate RCC
     clock_gen.clock_names.insert("sys".to_string());
     clock_gen.clock_names.insert("rtc".to_string());
@@ -1060,7 +1452,7 @@ fn main() {
     // ========
     // Generate fns to enable GPIO, DMA in RCC
 
-    for kind in ["mdma", "dma", "bdma", "dmamux", "gpdma", "gpio"] {
+    for kind in ["mdma", "dma", "bdma", "dmamux", "gpdma", "lpdma", "gpio"] {
         let mut gg = TokenStream::new();
 
         for (p, r) in &peripheral_list {
@@ -1364,18 +1756,18 @@ fn main() {
             ("timer", "BKIN2_COMP2"),
             quote!(crate::timer::BreakInputComparator2Pin<BkIn2>),
         ),
-        (("hrtim", "CHA1"), quote!(crate::hrtim::HRTimerPin<ChA>)),
-        (("hrtim", "CHA2"), quote!(crate::hrtim::HRTimerComplementaryPin<ChA>)),
-        (("hrtim", "CHB1"), quote!(crate::hrtim::HRTimerPin<ChB>)),
-        (("hrtim", "CHB2"), quote!(crate::hrtim::HRTimerComplementaryPin<ChB>)),
-        (("hrtim", "CHC1"), quote!(crate::hrtim::HRTimerPin<ChC>)),
-        (("hrtim", "CHC2"), quote!(crate::hrtim::HRTimerComplementaryPin<ChC>)),
-        (("hrtim", "CHD1"), quote!(crate::hrtim::HRTimerPin<ChD>)),
-        (("hrtim", "CHD2"), quote!(crate::hrtim::HRTimerComplementaryPin<ChD>)),
-        (("hrtim", "CHE1"), quote!(crate::hrtim::HRTimerPin<ChE>)),
-        (("hrtim", "CHE2"), quote!(crate::hrtim::HRTimerComplementaryPin<ChE>)),
-        (("hrtim", "CHF1"), quote!(crate::hrtim::HRTimerPin<ChF>)),
-        (("hrtim", "CHF2"), quote!(crate::hrtim::HRTimerComplementaryPin<ChF>)),
+        (("hrtim", "CHA1"), quote!(crate::hrtim::Out1Pin<TimA>)),
+        (("hrtim", "CHA2"), quote!(crate::hrtim::Out2Pin<TimA>)),
+        (("hrtim", "CHB1"), quote!(crate::hrtim::Out1Pin<TimB>)),
+        (("hrtim", "CHB2"), quote!(crate::hrtim::Out2Pin<TimB>)),
+        (("hrtim", "CHC1"), quote!(crate::hrtim::Out1Pin<TimC>)),
+        (("hrtim", "CHC2"), quote!(crate::hrtim::Out2Pin<TimC>)),
+        (("hrtim", "CHD1"), quote!(crate::hrtim::Out1Pin<TimD>)),
+        (("hrtim", "CHD2"), quote!(crate::hrtim::Out2Pin<TimD>)),
+        (("hrtim", "CHE1"), quote!(crate::hrtim::Out1Pin<TimE>)),
+        (("hrtim", "CHE2"), quote!(crate::hrtim::Out2Pin<TimE>)),
+        (("hrtim", "CHF1"), quote!(crate::hrtim::Out1Pin<TimF>)),
+        (("hrtim", "CHF2"), quote!(crate::hrtim::Out2Pin<TimF>)),
         (("lptim", "CH1"), quote!(crate::lptim::Channel1Pin)),
         (("lptim", "CH2"), quote!(crate::lptim::Channel2Pin)),
         (("lptim", "OUT"), quote!(crate::lptim::OutputPin)),
@@ -1706,8 +2098,31 @@ fn main() {
         (("lcd", "VLCD"), quote!(crate::lcd::VlcdPin)),
         (("dac", "OUT1"), quote!(crate::dac::DacPin<Ch1>)),
         (("dac", "OUT2"), quote!(crate::dac::DacPin<Ch2>)),
+        (("adf", "CCK0"), quote!(crate::adf::CckPin)),
+        (("adf", "CCK1"), quote!(crate::adf::CckPin)),
+        (("adf", "SDI0"), quote!(crate::adf::SdiPin)),
+        (("mdf", "CCK0"), quote!(crate::mdf::CckPin)),
+        (("mdf", "CCK1"), quote!(crate::mdf::CckPin)),
+        (("mdf", "CKI0"), quote!(crate::mdf::CkiPin)),
+        (("mdf", "CKI1"), quote!(crate::mdf::CkiPin)),
+        (("mdf", "CKI2"), quote!(crate::mdf::CkiPin)),
+        (("mdf", "CKI3"), quote!(crate::mdf::CkiPin)),
+        (("mdf", "CKI4"), quote!(crate::mdf::CkiPin)),
+        (("mdf", "CKI5"), quote!(crate::mdf::CkiPin)),
+        (("mdf", "SDI0"), quote!(crate::mdf::SdiPin)),
+        (("mdf", "SDI1"), quote!(crate::mdf::SdiPin)),
+        (("mdf", "SDI2"), quote!(crate::mdf::SdiPin)),
+        (("mdf", "SDI3"), quote!(crate::mdf::SdiPin)),
+        (("mdf", "SDI4"), quote!(crate::mdf::SdiPin)),
+        (("mdf", "SDI5"), quote!(crate::mdf::SdiPin)),
     ] {
         signals.entry(key).or_default().push(value);
+    }
+
+    // STM32U5 maps the external memory controller as kind "fsmc" (v5x1) but uses
+    // the same pin signals as FMC on other families.
+    for ((_, signal), traits) in signals.clone().into_iter().filter(|((kind, _), _)| *kind == "fmc") {
+        signals.entry(("fsmc", signal)).or_default().extend(traits);
     }
 
     // On some families the USB DM/DP signals are present as alternate functions,
@@ -1755,8 +2170,29 @@ fn main() {
                 }
             }
 
+            // OCTOSPIM v2 can't route single signals, only swap or multiplex the two ports. It's
+            // left in direct mode, its reset state, where port n carries OCTOSPIn (RM0517 §27.5.1).
+            let mut peri_name = p.name;
+            if regs.kind == "octospim" && regs.version == "v2" {
+                let (port, signal) = pin.signal.split_once('_').unwrap();
+                peri_name = match port {
+                    "P1" => "OCTOSPI1",
+                    "P2" => "OCTOSPI2",
+                    _ => panic!("unknown OCTOSPIM port {port}"),
+                };
+                key = (
+                    "octospi",
+                    match signal {
+                        // The ospi driver sets OCTOSPI_CR.CSSEL to NCS1.
+                        "NCS1" => "NCS",
+                        "NCS2" => continue,
+                        signal => signal,
+                    },
+                );
+            }
+
             for tr in signals.get(&key).unwrap_or(&Vec::new()) {
-                let mut peri = format_ident!("{}", p.name);
+                let mut peri = format_ident!("{}", peri_name);
 
                 let pin_name = {
                     // If we encounter a _C pin but the split_feature for this pin is not enabled, skip it
@@ -1775,7 +2211,7 @@ fn main() {
                 }
 
                 // OCTOSPIM is special
-                if p.name == "OCTOSPIM" {
+                if peri_name == "OCTOSPIM" {
                     // Some chips have OCTOSPIM but not OCTOSPI2.
                     if METADATA.peripherals.iter().any(|p| p.name == "OCTOSPI2") {
                         peri = format_ident!("{}", "OCTOSPI2");
@@ -1794,40 +2230,38 @@ fn main() {
                 }
 
                 // XSPIM  is special
+                let xspi_controllers = METADATA
+                    .peripherals
+                    .iter()
+                    .filter(|p| p.name.starts_with("XSPI") && p.name != "XSPIM")
+                    .count();
                 if p.name == "XSPIM" {
-                    if pin.signal.starts_with("P1") {
-                        peri = format_ident!("{}", "XSPI1");
-                    } else if pin.signal.starts_with("P2") {
-                        peri = format_ident!("{}", "XSPI2");
-                    } else {
-                        panic! {"malformed XSPIM pin: {:?}", pin}
+                    // XSPI Controllers can be mapped to any port via the manager
+                    for controller in 1..=xspi_controllers {
+                        peri = format_ident!("XSPI{}", controller.to_string());
+                        g.extend(quote! {
+                            pin_trait_impl!(#tr, #peri, #pin_name, #af);
+                        });
+                        // XSPI NCS pin to CSSEL mapping
+                        if pin.signal.contains("NCS") {
+                            let slot: u8 = if pin.signal.ends_with("NCS1") { 0 } else { 1 };
+                            g.extend(quote! {
+                                sel_trait_impl!(crate::xspi::NCSEither, #peri, #pin_name, #slot);
+                            });
+                        }
                     }
                 }
 
-                // MDIO and MDC are special
-                if pin.signal == "MDIO" || pin.signal == "MDC" {
+                // MDIO and MDC are special for ETH
+                if (pin.signal == "MDIO" || pin.signal == "MDC") && p.name.starts_with("ETH") {
                     peri = format_ident!("{}", "ETH_SMA");
-                }
-
-                // XSPI NCS pin to CSSEL mapping
-                if pin.signal.ends_with("NCS1") {
-                    g.extend(quote! {
-                        sel_trait_impl!(crate::xspi::NCSEither, #peri, #pin_name, 0);
-                    })
-                }
-                if pin.signal.ends_with("NCS2") {
-                    g.extend(quote! {
-                        sel_trait_impl!(crate::xspi::NCSEither, #peri, #pin_name, 1);
-                    })
                 }
 
                 // Many families have USB as an additional function, not an
                 // alternate function, where the pin must be left in analog
                 // mode and enabling AF will break USB.
-                if p.name.starts_with("USB") && (pin.signal == "DM" || pin.signal == "DP") {
-                    if pin.af.is_some() {
-                        cfgs.enable("usb_alternate_function");
-                    }
+                if p.name.starts_with("USB") && (pin.signal == "DM" || pin.signal == "DP") && pin.af.is_some() {
+                    cfgs.enable("usb_alternate_function");
                 }
 
                 let pin_trait_impl = if let Some(afio) = &p.afio {
@@ -1873,7 +2307,9 @@ fn main() {
                         quote!()
                     };
 
-                    if p.name == "OCTOSPIM" && (pin.signal.starts_with("P1_") || pin.signal.starts_with("P2_")) {
+                    if (peri_name == "OCTOSPIM" && (pin.signal.starts_with("P1_") || pin.signal.starts_with("P2_")))
+                        || p.name == "XSPIM"
+                    {
                         // already handled above
                         None
                     } else {
@@ -1969,7 +2405,8 @@ fn main() {
                 }
             }
 
-            if regs.kind == "comp" && (regs.version == "u5" || regs.version == "v1" || regs.version == "v2") {
+            // Keep this version list in sync with the `comp` module gate in `lib.rs`.
+            if regs.kind == "comp" && matches!(regs.version, "u5" | "v1" | "v2" | "u0") {
                 let peri = format_ident!("{}", p.name);
                 let pin_name = format_ident!("{}", pin.pin);
                 // Check if this peripheral has numbered signals (e.g. INP0/INP1 from extra YAML).
@@ -2035,6 +2472,7 @@ fn main() {
         (("adc", "ADC1"), quote!(crate::adc::RxDma)),
         (("adc", "ADC2"), quote!(crate::adc::RxDma)),
         (("adc", "ADC3"), quote!(crate::adc::RxDma)),
+        (("adc", "ADC4"), quote!(crate::adc::RxDma)),
         (("ucpd", "RX"), quote!(crate::ucpd::RxDma)),
         (("ucpd", "TX"), quote!(crate::ucpd::TxDma)),
         (("usart", "RX"), quote!(crate::usart::RxDma)),
@@ -2071,8 +2509,18 @@ fn main() {
         (("timer", "CH4"), quote!(crate::timer::Dma<Ch4>)),
         (("cordic", "WRITE"), quote!(crate::cordic::WriteDma)),
         (("cordic", "READ"), quote!(crate::cordic::ReadDma)),
+        (("adf", "FLT0"), quote!(crate::adf::RxDma<Flt0>)),
+        (("mdf", "FLT0"), quote!(crate::mdf::RxDma<Flt0>)),
+        (("mdf", "FLT1"), quote!(crate::mdf::RxDma<Flt1>)),
+        (("mdf", "FLT2"), quote!(crate::mdf::RxDma<Flt2>)),
+        (("mdf", "FLT3"), quote!(crate::mdf::RxDma<Flt3>)),
+        (("mdf", "FLT4"), quote!(crate::mdf::RxDma<Flt4>)),
+        (("mdf", "FLT5"), quote!(crate::mdf::RxDma<Flt5>)),
         (("xspi", "RX"), quote!(crate::xspi::XDma)),
         (("xspi", "RX"), quote!(crate::xspi::XDma)),
+        (("xspi", "XSPI1"), quote!(crate::xspi::XDma)),
+        (("xspi", "XSPI2"), quote!(crate::xspi::XDma)),
+        (("xspi", "XSPI3"), quote!(crate::xspi::XDma)),
     ]
     .into();
 
@@ -2089,56 +2537,47 @@ fn main() {
         (("timer", "TIMX_TI2_IN"), quote!(crate::timer::TimerInputTrigger<Ch2>)),
         (("timer", "TIMX_TI3_IN"), quote!(crate::timer::TimerInputTrigger<Ch3>)),
         (("timer", "TIMX_TI4_IN"), quote!(crate::timer::TimerInputTrigger<Ch4>)),
+        (("gpdma", "GPDMA_TRG"), quote!(crate::dma::Trigger)),
+        (("lpdma", "LPDMA_TRG"), quote!(crate::dma::Trigger)),
     ]
     .into();
 
     let mut trigger_list: BTreeSet<&str> = BTreeSet::new();
 
-    let trigger_expr = Regex::new(r"(?m)(.+?)(\d+)$").unwrap();
-
-    if chip_name.starts_with("stm32u5") {
-        signals.insert(("adc", "ADC4"), quote!(crate::adc::RxDma));
-    } else {
-        signals.insert(("adc", "ADC4"), quote!(crate::adc::RxDma));
-    }
-
-    if chip_name.starts_with("stm32wba") {
-        signals.insert(("adc", "ADC4"), quote!(crate::adc::RxDma));
-    }
-
-    // JPEG HAL is currently N6-only; only emit dma_trait impls there.
+    // JPEG HAL: emit dma_trait impls on chips that use RX/TX DMA signal names.
     // ST naming: jpeg_rx_dma = mem→peri (input), jpeg_tx_dma = peri→mem (output).
-    if chip_name.starts_with("stm32n6") {
+    if chip_name.starts_with("stm32h5")
+        || chip_name.starts_with("stm32n6")
+        || chip_name.starts_with("stm32u5f9")
+        || chip_name.starts_with("stm32u5g9")
+    {
         signals.insert(("jpeg", "RX"), quote!(crate::jpeg::DmaIn));
         signals.insert(("jpeg", "TX"), quote!(crate::jpeg::DmaOut));
     }
 
     if chip_name.starts_with("stm32g4") {
-        let line_number = chip_name.chars().skip(8).next().unwrap();
+        let line_number = chip_name.chars().nth(8).unwrap();
         if line_number == '3' || line_number == '4' {
             signals.insert(("adc", "ADC5"), quote!(crate::adc::RxDma));
         }
     }
 
     for (p, regs) in &peripheral_list {
-        if regs.kind == "adc" && (regs.version == "f3v3" || regs.version == "wb1") {
-            continue;
-        }
-
         for trigger in p.triggers {
-            let matches = trigger_expr.captures(trigger.signal).unwrap();
-            let signal = &matches[1];
-            let idx: u8 = (&matches[2]).parse().unwrap();
+            let (signal, idx) = split_trailing_number(trigger.signal)
+                .unwrap_or_else(|| panic!("trigger signal without index: {}", trigger.signal));
+            let idx: u8 = idx.try_into().unwrap();
 
             trigger_list.insert(trigger.source);
 
+            let source = format_ident!("{}", trigger.source);
+            let idx_q = quote!(#idx);
+
             if let Some(tr) = triggers.get(&(regs.kind, signal)) {
                 let peri = format_ident!("{}", p.name);
-                let source = format_ident!("{}", trigger.source);
-                let idx = quote!(#idx);
 
                 g.extend(quote! {
-                    trigger_trait_impl!(#tr, #peri, #source, #idx);
+                    trigger_trait_impl!(#tr, #peri, #source, #idx_q);
                 });
             }
         }
@@ -2190,6 +2629,21 @@ fn main() {
                     let request = if let Some(request) = ch.request {
                         let request = request as u8;
                         quote!(#request)
+                    } else if let Some(channel) = &ch.channel
+                        && ch.dmamux.is_none()
+                    {
+                        // Peripheral is connected directly to a DMA/BDMA channel without going
+                        // through a DMAMUX. In that case there is no separate "request number" —
+                        // the request IS the fixed channel index (e.g. BDMA1/DFSDM1 on H7A3/H7B3/H7B0,
+                        // see RM0455 §16.3.2). Verified only for that case; if other chip families
+                        // hit this branch, confirm the same equivalence holds for them too.
+                        let found_channel = METADATA
+                            .dma_channels
+                            .iter()
+                            .find(|dma| dma.name == *channel)
+                            .expect("DMA channel not found in metadata");
+                        let request = found_channel.channel as u8;
+                        quote!(#request)
                     } else {
                         quote!(())
                     };
@@ -2199,7 +2653,7 @@ fn main() {
                         let register = format_ident!("{}", remap_info.register.to_lowercase());
                         let setter = format_ident!("set_{}", remap_info.field.to_lowercase());
 
-                        let value = if is_bool_field("SYSCFG", &remap_info.register, &remap_info.field) {
+                        let value = if is_bool_field("SYSCFG", remap_info.register, remap_info.field) {
                             let bool_value = format_ident!("{}", remap_info.value > 0);
                             quote!(#bool_value)
                         } else {
@@ -2251,10 +2705,7 @@ fn main() {
     }) {
         for e in psc_enums.iter() {
             fn is_adc_name(e: &str) -> bool {
-                match e {
-                    "Presc" | "Adc4Presc" | "Adcpre" => true,
-                    _ => false,
-                }
+                matches!(e, "Presc" | "Adcpre")
             }
 
             fn is_rcc_name(e: &str) -> bool {
@@ -2278,7 +2729,7 @@ fn main() {
                         return Ok(f.simplify());
                     }
                 }
-                if n.contains("Disabled") {
+                if n == "Disable" || n.contains("Disabled") {
                     return Ok(Frac { num: 1, denom: 0 });
                 }
                 Err(())
@@ -2348,6 +2799,13 @@ fn main() {
             let sname = format_ident!("{}", irq.signal);
             pt.extend(quote!(pub type #sname = crate::interrupt::typelevel::#iname;));
         }
+        if let Some(regs) = &p.registers
+            && regs.kind == "spdifrx"
+            && p.interrupts.is_empty()
+        {
+            let iname = format_ident!("{}", p.name);
+            pt.extend(quote!(pub type GLOBAL = crate::interrupt::typelevel::#iname;));
+        }
 
         let pname = format_ident!("{}", p.name);
         mt.extend(quote!(pub mod #pname { #pt }));
@@ -2406,7 +2864,7 @@ fn main() {
         let pin_port = (port_num * 16 + pin_num) as u8;
         if pin.name != "PA13" && pin.name != "PA14" {
             init_gpio_analog.extend(quote! {
-                crate::gpio::set_as_analog(#pin_port);
+                crate::gpio::PinNumber::new(#pin_port).set_as_analog();
             });
         }
 
@@ -2439,14 +2897,104 @@ fn main() {
             let adc_num = p.name.strip_prefix("ADC").unwrap();
             let mut adc_common = None;
             for p2 in METADATA.peripherals {
-                if let Some(common_nums) = p2.name.strip_prefix("ADC").and_then(|s| s.strip_suffix("_COMMON")) {
-                    if common_nums.contains(adc_num) {
-                        adc_common = Some(p2);
-                    }
+                if let Some(common_nums) = p2.name.strip_prefix("ADC").and_then(|s| s.strip_suffix("_COMMON"))
+                    && common_nums.contains(adc_num)
+                    // Common peripherals without registers (their bits live in the ADC block).
+                    && p2.registers.is_some()
+                {
+                    adc_common = Some(p2);
                 }
             }
             let adc_common = adc_common.map(|p| p.name).unwrap_or("none");
-            let row = vec![p.name.to_string(), adc_common.to_string(), "adc".to_string()];
+            // Which driver implementation handles this instance: the first component of the
+            // register version (`v1_f4` -> legacy `v1`, ...). The U5 has both ADC generations
+            // in one register version; its `ADC4` block is a `v2` ADC. The H72x/H73x `ADC3`
+            // block is a second, 12-bit, `v3` layout next to the main one.
+            let family = match (regs.version, regs.block) {
+                ("v3_u5", "ADC4") => {
+                    cfgs.enable("adc_v2");
+                    cfgs.enable("adc_v2_u5");
+                    "v2"
+                }
+                ("v3_h7", "ADC3") => {
+                    cfgs.enable("adc_v3_h7_adc3");
+                    "v3"
+                }
+                (version, _) => version.split('_').next().unwrap(),
+            };
+            // Which configuration options the hardware has, so the `Config` enums only offer
+            // what this chip can do.
+            for (cfg, enable) in [
+                (
+                    "adc_oversampler",
+                    matches!(
+                        regs.version,
+                        "v2_l0"
+                            | "v2_g0"
+                            | "v2_wba"
+                            | "v3_l4"
+                            | "v3_g4"
+                            | "v3_h7"
+                            | "v3_u5"
+                            | "v3_u3"
+                            | "v3_n6"
+                            | "v3_c5"
+                    ),
+                ),
+                (
+                    "adc_oversampler_1024",
+                    matches!(
+                        (regs.version, regs.block),
+                        ("v3_u3" | "v3_n6" | "v3_c5", _) | ("v3_h7" | "v3_u5", "ADC")
+                    ),
+                ),
+                (
+                    "adc_sync_clock",
+                    matches!(
+                        regs.version,
+                        "v2_f0" | "v2_l0" | "v2_wb1" | "v2_g0" | "v3_f3" | "v3_l4" | "v3_g4" | "v3_h7"
+                    ),
+                ),
+                (
+                    "adc_sync_div1",
+                    matches!(
+                        regs.version,
+                        "v2_l0" | "v2_wb1" | "v2_g0" | "v3_f3" | "v3_l4" | "v3_g4" | "v3_h7"
+                    ),
+                ),
+                ("adc_presc_f4", regs.version == "v1_f4"),
+                ("adc_presc_l1", regs.version == "v1_l1"),
+                (
+                    "adc_presc_full",
+                    matches!(
+                        regs.version,
+                        "v2_l0" | "v2_wb1" | "v2_g0" | "v2_wba" | "v3_u5" | "v3_l4" | "v3_g4" | "v3_h7" | "v3_u3"
+                    ),
+                ),
+                (
+                    "adc_res6",
+                    !matches!(
+                        (regs.version, regs.block),
+                        ("v1_f1", _) | ("v3_h7", "ADC") | ("v3_u5", "ADC")
+                    ),
+                ),
+                (
+                    "adc_res14",
+                    matches!((regs.version, regs.block), ("v3_h7", "ADC") | ("v3_u5", "ADC")),
+                ),
+                ("adc_res16", (regs.version, regs.block) == ("v3_h7", "ADC")),
+            ] {
+                if enable {
+                    cfgs.enable(cfg);
+                }
+            }
+            // The Rust type name of the register block (`ADC` -> `Adc`, `ADC4` -> `Adc4`).
+            let block = {
+                let mut b = regs.block.to_ascii_lowercase();
+                b[..1].make_ascii_uppercase();
+                b
+            };
+            let row = vec![p.name.to_string(), adc_common.to_string(), block, family.to_string()];
             adc_table.push(row);
         }
 
@@ -2460,10 +3008,155 @@ fn main() {
             ];
             interrupts_table.push(row)
         }
+        if regs.kind == "spdifrx" && p.interrupts.is_empty() {
+            interrupts_table.push(vec![
+                p.name.to_string(),
+                regs.kind.to_string(),
+                regs.block.to_string(),
+                "GLOBAL".to_string(),
+                p.name.to_string(),
+            ]);
+        }
 
         let row = vec![regs.kind.to_string(), p.name.to_string()];
         peripherals_table.push(row);
     }
+
+    cfgs.declare_all(&[
+        "adc_vrefint_cal",
+        "adc_temp_cal",
+        "adc_temp_two_point",
+        "adc_temp_one_point",
+        "adc_temp_nominal",
+    ]);
+
+    if let Some(cal) = METADATA.adc_calibration {
+        if let Some(vref) = cal.vrefint {
+            cfgs.enable("adc_vrefint_cal");
+            let vref_mv = vref.vref_mv as u32;
+            let cal_bits = vref.cal_bits;
+            g.extend(quote! {
+                pub(crate) const ADC_VREF_CAL_MV: u32 = #vref_mv;
+                pub(crate) const ADC_VREF_CAL_BITS: u8 = #cal_bits;
+            });
+        }
+        if let Some(temp) = cal.temp {
+            match temp {
+                TempCalibration::TwoPoint(t) => {
+                    cfgs.enable("adc_temp_cal");
+                    cfgs.enable("adc_temp_two_point");
+                    let vref_mv = t.vref_mv as u32;
+                    let cal_bits = t.cal_bits;
+                    let cal1_temp_c = t.cal1_temp_c as i32;
+                    let cal2_temp_c = t.cal2_temp_c as i32;
+                    g.extend(quote! {
+                        pub(crate) const ADC_TEMP_CAL_MV: u32 = #vref_mv;
+                        pub(crate) const ADC_TEMP_CAL_BITS: u8 = #cal_bits;
+                        pub(crate) const ADC_TEMP_CAL1_C: i32 = #cal1_temp_c;
+                        pub(crate) const ADC_TEMP_CAL2_C: i32 = #cal2_temp_c;
+                    });
+                }
+                TempCalibration::OnePoint(t) => {
+                    cfgs.enable("adc_temp_cal");
+                    cfgs.enable("adc_temp_one_point");
+                    let vref_mv = t.vref_mv as u32;
+                    let cal_bits = t.cal_bits;
+                    let cal1_temp_c = t.cal1_temp_c as i32;
+                    let avg_slope_uv_per_c = t.avg_slope_uv_per_c;
+                    g.extend(quote! {
+                        pub(crate) const ADC_TEMP_CAL_MV: u32 = #vref_mv;
+                        pub(crate) const ADC_TEMP_CAL_BITS: u8 = #cal_bits;
+                        pub(crate) const ADC_TEMP_CAL1_C: i32 = #cal1_temp_c;
+                        pub(crate) const ADC_TEMP_AVG_SLOPE_UV_PER_C: i32 = #avg_slope_uv_per_c;
+                    });
+                }
+                TempCalibration::Nominal(t) => {
+                    cfgs.enable("adc_temp_nominal");
+                    let ref_temp_c = t.ref_temp_c as i32;
+                    let v_ref_mv = t.v_ref_mv as u32;
+                    let avg_slope_uv_per_c = t.avg_slope_uv_per_c;
+                    g.extend(quote! {
+                        pub(crate) const ADC_TEMP_REF_C: i32 = #ref_temp_c;
+                        pub(crate) const ADC_TEMP_VREF_MV: u32 = #v_ref_mv;
+                        pub(crate) const ADC_TEMP_AVG_SLOPE_UV_PER_C: i32 = #avg_slope_uv_per_c;
+                    });
+                }
+            }
+        }
+    }
+
+    // ========
+    // Generate the power modes
+
+    let power_modes: &[PowerMode] = match &METADATA.power {
+        Some(power) => power.modes,
+        None => &[PowerMode::Sleep],
+    };
+    let power_mode_variants: Vec<_> = power_modes.iter().map(|&m| power_mode_ident(m)).collect();
+    let power_mode_docs = power_modes.iter().map(|m| match m {
+        PowerMode::Sleep => "Sleep mode: the CPU clock is stopped, everything else keeps running.",
+        PowerMode::Stop0 => "Stop 0 mode.",
+        PowerMode::Stop1 => "Stop 1 mode.",
+        PowerMode::Stop2 => "Stop 2 mode.",
+        PowerMode::StopMr => "Stop mode with the main regulator on (STOP MR).",
+        PowerMode::StopLp => "Stop mode with the regulator in low-power mode (STOP LP).",
+        PowerMode::Stop => "Stop mode.",
+        PowerMode::Deepstop => "Deepstop mode.",
+        PowerMode::UltraDeepstop => "Ultra Deepstop mode.",
+    });
+    let power_mode_count = power_modes.len();
+    let deepest_power_mode = power_mode_variants.last().unwrap();
+
+    // On chips that select the Stop mode with a `LPMS` field, its values are named like the modes.
+    let pwr_lpms = peripheral_list
+        .iter()
+        .find(|(p, _)| p.name == "PWR")
+        .and_then(|(_, regs)| regs.ir.enums.iter().find(|e| e.name == "Lpms"));
+    let lpms_fn = match pwr_lpms {
+        Some(lpms) if power_modes.len() > 1 => {
+            let arms = power_mode_variants[1..].iter().map(|m| {
+                assert!(
+                    lpms.variants.iter().any(|v| v.name == m.to_string()),
+                    "PWR LPMS has no value for {m}"
+                );
+                quote!(Self::#m => crate::pac::pwr::vals::Lpms::#m,)
+            });
+            quote! {
+                /// The `LPMS` value that selects this mode. Not for `Sleep`, which `LPMS` doesn't select.
+                #[cfg(feature = "low-power")]
+                pub(crate) fn lpms(self) -> crate::pac::pwr::vals::Lpms {
+                    match self {
+                        Self::Sleep => unreachable!(),
+                        #(#arms)*
+                    }
+                }
+            }
+        }
+        _ => quote!(),
+    };
+
+    g.extend(quote! {
+        /// A power mode the chip can sleep in, named as in the reference manual.
+        ///
+        /// Only the modes this chip has and can resume from with program, peripheral-register and I/O
+        /// state kept.
+        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+        #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+        pub enum PowerMode {
+            #(
+                #[doc = #power_mode_docs]
+                #power_mode_variants,
+            )*
+        }
+
+        impl PowerMode {
+            #[cfg(feature = "low-power")]
+            pub(crate) const ALL: [PowerMode; #power_mode_count] = [#(PowerMode::#power_mode_variants),*];
+            /// The deepest mode.
+            pub const DEEPEST: PowerMode = PowerMode::#deepest_power_mode;
+            #lpms_fn
+        }
+    });
 
     let mut dmas = TokenStream::new();
     let has_dmamux = METADATA
@@ -2509,20 +3202,10 @@ fn main() {
         }
     }
 
+    let mut has_gpdma_2d = false;
+
     for ch in METADATA.dma_channels.iter() {
         let (dma_peri, _) = peripheral_map.get(ch.dma).unwrap();
-        let stop_mode = dma_peri
-            .rcc
-            .as_ref()
-            .map(|rcc| rcc.stop_mode.clone())
-            .unwrap_or_default();
-
-        let stop_mode = match stop_mode {
-            StopMode::Standby => quote! { Standby },
-            StopMode::Stop2 => quote! { Stop2 },
-            StopMode::Stop1 => quote! { Stop1 },
-        };
-
         let name = format_ident!("{}", ch.name);
 
         // Get the interrupt type for this DMA channel
@@ -2533,14 +3216,21 @@ fn main() {
         let irq_ident = format_ident!("{}", irq_name);
         let irq_type = quote!(crate::interrupt::typelevel::#irq_ident);
 
-        #[cfg(feature = "_dual-core")]
         let irq_pac = quote!(crate::pac::Interrupt::#irq_ident);
 
         g.extend(quote!(dma_channel_impl!(#name, #irq_type);));
 
+        if ch.supports_2d.unwrap_or(false) {
+            g.extend(quote!(dma_channel_2d_impl!(#name);));
+        }
+
         let dma = format_ident!("{}", ch.dma);
         let ch_num = ch.channel as usize;
         let bi = dma_peri.registers.as_ref().unwrap();
+
+        if ch.supports_2d.unwrap_or(false) && bi.kind == "gpdma" {
+            has_gpdma_2d = true;
+        }
 
         let dma_info = match bi.kind {
             "dma" => quote!(crate::dma::DmaInfo::Dma(crate::pac::#dma)),
@@ -2569,27 +3259,28 @@ fn main() {
             quote!()
         };
 
-        #[cfg(not(feature = "_dual-core"))]
+        let supports_2d_field = match bi.kind {
+            "gpdma" | "lpdma" => {
+                let supports_2d = ch.supports_2d.unwrap_or(false);
+                quote!(#[cfg(gpdma2d)] supports_2d: #supports_2d,)
+            }
+            _ => quote!(),
+        };
+
         dmas.extend(quote! {
             crate::dma::ChannelInfo {
                 dma: #dma_info,
                 num: #ch_num,
-                #[cfg(feature = "low-power")]
-                stop_mode: crate::rcc::StopMode::#stop_mode,
-                #dmamux
-            },
-        });
-        #[cfg(feature = "_dual-core")]
-        dmas.extend(quote! {
-            crate::dma::ChannelInfo {
-                dma: #dma_info,
-                num: #ch_num,
+                #supports_2d_field
+                #[cfg(any(feature = "_dual-core", feature = "low-power"))]
                 irq: #irq_pac,
-                #[cfg(feature = "low-power")]
-                stop_mode: crate::rcc::StopMode::#stop_mode,
                 #dmamux
             },
         });
+    }
+
+    if has_gpdma_2d {
+        cfgs.enable("gpdma2d");
     }
 
     g.extend(quote! {
@@ -2610,7 +3301,7 @@ fn main() {
     // Generate gpio_block() function
 
     let gpio_base = peripheral_map.get("GPIOA").unwrap().0.address as usize;
-    let gpio_stride = 0x400 as usize;
+    let gpio_stride = 0x400_usize;
 
     for (p, bi) in &peripheral_list {
         if bi.kind == "gpio" {
@@ -2643,7 +3334,7 @@ fn main() {
         ));
     }
 
-    // Generate constants identifying Tighly Coupled Ram regions
+    // Generate constants identifying Tightly Coupled RAM regions
     if let Some(m) = memory.iter().find(|m| m.name == "ITCM") {
         let start = m.address;
         let end = m.address + m.size;
@@ -2686,10 +3377,42 @@ fn main() {
         let total_flash_size = total_flash_size as usize;
         let write_size = (*write_sizes.iter().next().unwrap()) as usize;
 
+        // Merge adjacent/overlapping flash regions into contiguous blocks
+        let mut flash_regions_sorted: Vec<(usize, usize)> = flash_regions
+            .iter()
+            .map(|r| (r.address as usize, r.size as usize))
+            .collect();
+        flash_regions_sorted.sort_by_key(|(addr, _)| *addr);
+
+        let mut contiguous_regions: Vec<(usize, usize)> = Vec::new();
+        for (addr, size) in flash_regions_sorted {
+            if let Some((last_addr, last_size)) = contiguous_regions.last_mut() {
+                let last_end = *last_addr + *last_size;
+                if addr <= last_end {
+                    // Overlapping or adjacent — extend the current region
+                    let new_end = addr + size;
+                    if new_end > last_end {
+                        *last_size = new_end - *last_addr;
+                    }
+                } else {
+                    // Gap — start a new region
+                    contiguous_regions.push((addr, size));
+                }
+            } else {
+                contiguous_regions.push((addr, size));
+            }
+        }
+
+        let flash_region_count = contiguous_regions.len();
+        let region_tokens = contiguous_regions.iter().map(|(addr, size)| quote!((#addr, #size)));
+
         g.extend(quote!(
             pub const FLASH_BASE: usize = #flash_base;
             pub const FLASH_SIZE: usize = #total_flash_size;
             pub const WRITE_SIZE: usize = #write_size;
+            pub const FLASH_CONTIGUOUS_REGIONS: [(usize, usize); #flash_region_count] = [
+                #(#region_tokens),*
+            ];
         ));
     }
 
@@ -2798,6 +3521,7 @@ fn main() {
         // Configs for targeting groups of chips
         if &chip_name[..8] == "stm32wba" {
             cfgs.push(chip_name[..8].to_owned()); // stm32wba
+            cfgs.push(chip_name[..9].to_owned()); // stm32wba5 / stm32wba6
             cfgs.push(chip_name[..10].to_owned()); // stm32wba52
             cfgs.push(format!("package_{}", &chip_name[10..11]));
             cfgs.push(format!("flashsize_{}", &chip_name[11..12]));
@@ -2821,6 +3545,10 @@ fn main() {
             } else {
                 cfgs.push("stm32l4_nonplus".to_owned());
             }
+        }
+
+        if chip_name.starts_with("stm32h5e") || chip_name.starts_with("stm32h5f") {
+            cfgs.push("stm32h5ef".to_owned());
         }
 
         cfgs
@@ -2928,6 +3656,8 @@ fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path) {
 
     let flash = get_memory_range(memory, MemoryRegionKind::Flash);
     let ram = get_memory_range(memory, MemoryRegionKind::Ram);
+    let flash_end = flash.0 + flash.1;
+    let ram_end = ram.0 + ram.1;
 
     write!(memory_x, "MEMORY\n{{\n").unwrap();
     writeln!(
@@ -2946,7 +3676,49 @@ fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path) {
         ram.2
     )
     .unwrap();
-    write!(memory_x, "}}").unwrap();
+
+    // Regions not absorbed into the FLASH or RAM blocks above — either their
+    // kind isn't flash/ram, or they're same-kind but discontiguous from the
+    // chosen block (e.g. SRAM4, BKPSRAM). They sit outside the default
+    // layout, so they get a memory region of their own here.
+    let other: Vec<&MemoryRegion> = memory
+        .iter()
+        .filter(|m| m.size != 0)
+        .filter(|m| mem_filter(METADATA.name, m.name))
+        .filter(|m| {
+            let end = m.address + m.size;
+            !(m.address >= flash.0 && end <= flash_end) && !(m.address >= ram.0 && end <= ram_end)
+        })
+        .collect();
+    for m in &other {
+        writeln!(
+            memory_x,
+            "    {:<7} : ORIGIN = 0x{:08x}, LENGTH = {:>4}K /* {} */",
+            m.name,
+            m.address,
+            m.size / 1024,
+            m.name
+        )
+        .unwrap();
+    }
+    write!(memory_x, "}}\n").unwrap();
+
+    // NOLOAD sections collecting anything the user links into those regions
+    // (e.g. `#[link_section]` DMA descriptor tables).
+    if !other.is_empty() {
+        write!(memory_x, "\nSECTIONS\n{{\n").unwrap();
+        for m in &other {
+            let section = format!(".{}", m.name.to_ascii_lowercase());
+            writeln!(memory_x, "    {section} (NOLOAD) : {{").unwrap();
+            write!(
+                memory_x,
+                "        *({section})\n        *({section}.*)\n    }} > {}\n",
+                m.name
+            )
+            .unwrap();
+        }
+        write!(memory_x, "}}").unwrap();
+    }
 
     std::fs::write(out_dir.join("memory.x"), memory_x.as_bytes()).unwrap();
 }
@@ -2960,7 +3732,7 @@ fn get_memory_range(memory: &[MemoryRegion], kind: MemoryRegionKind) -> (u32, u3
     let mut names = Vec::new();
     let mut best: Option<(u32, u32, String)> = None;
     for m in mems {
-        if !mem_filter(&METADATA.name, &m.name) {
+        if !mem_filter(METADATA.name, m.name) {
             continue;
         }
 
@@ -3012,6 +3784,15 @@ fn parse_adc_pin_signal(signal: &str) -> Option<(u8, bool)> {
     } else {
         None
     }
+}
+
+/// Split `"FOO12"` into `("FOO", 12)`. Returns `None` if `s` doesn't end with a digit or is all digits.
+fn split_trailing_number(s: &str) -> Option<(&str, u32)> {
+    let prefix = s.trim_end_matches(|c: char| c.is_ascii_digit());
+    if prefix.is_empty() || prefix.len() == s.len() {
+        return None;
+    }
+    Some((prefix, s[prefix.len()..].parse().unwrap()))
 }
 
 #[derive(Copy, Clone, Debug)]

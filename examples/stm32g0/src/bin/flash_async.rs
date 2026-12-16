@@ -2,12 +2,14 @@
 #![no_main]
 
 use defmt::{info, unwrap};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::bind_interrupts;
 use embassy_stm32::flash::{Flash, InterruptHandler};
-use embassy_stm32::gpio::{AnyPin, Level, Output, Speed};
-use embassy_stm32::{Peri, bind_interrupts};
+use embassy_stm32::gpio::{Level, Output, Speed};
+use embassy_stm32::mode::Async;
 use embassy_time::Timer;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     FLASH => InterruptHandler;
@@ -18,10 +20,10 @@ async fn main(spawner: Spawner) {
     let p = embassy_stm32::init(Default::default());
     info!("Hello Flash!");
 
-    let mut f = Flash::new(p.FLASH, Irqs);
+    let mut f = Flash::new(p.FLASH, Irqs, Default::default());
 
     // Led should blink uninterrupted during erase operation
-    spawner.spawn(unwrap!(blinky(p.PB7.into())));
+    spawner.spawn(unwrap!(blinky(Output::new(p.PB7, Level::High, Speed::Low))));
 
     // Test on bank 2 so the CPU doesn't stall (code runs from bank 1).
     // G0B1RE has 512KB dual-bank flash: bank 2 starts at 256KB offset.
@@ -30,9 +32,7 @@ async fn main(spawner: Spawner) {
 }
 
 #[embassy_executor::task]
-async fn blinky(p: Peri<'static, AnyPin>) {
-    let mut led = Output::new(p, Level::High, Speed::Low);
-
+async fn blinky(mut led: Output<'static>) {
     loop {
         info!("high");
         led.set_high();
@@ -44,7 +44,7 @@ async fn blinky(p: Peri<'static, AnyPin>) {
     }
 }
 
-async fn test_flash(f: &mut Flash<'_>, offset: u32, size: u32) {
+async fn test_flash(f: &mut Flash<'_, Async>, offset: u32, size: u32) {
     info!("Testing offset: {=u32:#X}, size: {=u32:#X}", offset, size);
 
     info!("Reading...");

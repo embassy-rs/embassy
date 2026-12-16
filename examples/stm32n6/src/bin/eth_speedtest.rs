@@ -19,24 +19,25 @@
 // Direct PC<->board cable: set the PC's adapter to 192.168.137.1/24 and run
 // `python eth-speedtest.py <mode> --host 192.168.137.2`.
 
-use cortex_m::peripheral::MPU;
+use cortex_m::peripheral::{CPUID, MPU, SCB};
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
-use embassy_net::tcp::TcpSocket;
-use embassy_net::{Ipv4Address, Ipv4Cidr, StackResources, StaticConfigV4};
+use embassy_net::tcp::{TcpListener, TcpSocket};
+use embassy_net::wire::{IpCidr, Ipv4Addr, Ipv4Cidr};
+use embassy_net::{StackStorage, StaticPool};
 use embassy_stm32::eth::{Ethernet, GenericPhy, PacketQueue, Sma};
 use embassy_stm32::peripherals::{ETH_SMA, ETH1};
-use embassy_stm32::rcc::{CpuClk, IcConfig, Icint, Icsel, Pll, Plldivm, Pllpdiv, Pllsel, SysClk};
+use embassy_stm32::rcc::{CpuClk, IcConfig, Icint, Icsel, Pll, Plldivm, Pllpdiv, Pllsel, SupplyConfig, SysClk};
 use embassy_stm32::{Config, bind_interrupts, eth};
 use embassy_time::{Duration, Instant};
 use embedded_io_async::{Read, Write};
-use heapless::Vec;
-use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
+use static_cell::{ConstStaticCell, StaticCell};
 
 bind_interrupts!(struct Irqs {
-    ETH1 => eth::InterruptHandler;
+    ETH1 => eth::InterruptHandler<ETH1>;
 });
 
 type Device = Ethernet<'static, ETH1, GenericPhy<Sma<'static, ETH_SMA>>>;
@@ -48,11 +49,13 @@ const DURATION: Duration = Duration::from_secs(10);
 const CHUNK: usize = 4096;
 
 // Static address for the board, /24. PC is the gateway / peer at .1.
-const LOCAL_IP: Ipv4Address = Ipv4Address::new(192, 168, 137, 2);
-const GATEWAY: Ipv4Address = Ipv4Address::new(192, 168, 137, 1);
+const LOCAL_IP: Ipv4Addr = Ipv4Addr::new(192, 168, 137, 2);
+const GATEWAY: Ipv4Addr = Ipv4Addr::new(192, 168, 137, 1);
 
 fn rcc_config() -> Config {
     let mut config = Config::default();
+    // DK uses external SMPS (UM3300 Tab.6); embassy default = internal SMPS hangs init() at VOSRDY.
+    config.rcc.supply_config = SupplyConfig::External;
     // PLL1 = HSI(64 MHz) / 4 * 50 = 800 MHz.
     config.rcc.pll1 = Some(Pll::Oscillator {
         source: Pllsel::Hsi,
@@ -115,7 +118,7 @@ fn configure_dma_noncacheable(mpu: &mut MPU, base: u32, len: usize) {
 }
 
 #[embassy_executor::task]
-async fn net_task(mut runner: embassy_net::Runner<'static, Device>) -> ! {
+async fn net_task(mut runner: embassy_net::Runner<'static>) -> ! {
     runner.run().await
 }
 
@@ -171,17 +174,27 @@ fn report(label: &str, bytes: u64, elapsed: Duration) {
     );
 }
 
+#[inline(never)]
+fn enable_dcache(scb: &mut SCB, cpuid: &mut CPUID) {
+    scb.enable_dcache(cpuid);
+}
+
+#[inline(never)]
+fn enable_icache(scb: &mut SCB) {
+    scb.enable_icache();
+}
+
 #[embassy_executor::main]
 async fn main(spawner: Spawner) -> ! {
     let mut core_peri = unsafe { cortex_m::Peripherals::steal() };
     core_peri.SCB.invalidate_icache();
-    core_peri.SCB.enable_icache();
+    enable_icache(&mut core_peri.SCB);
 
     // The ethernet DMA is not cache-coherent. Rather than disable the whole
-    // D-cache (which makes smoltcp's software checksums and socket-buffer copies
+    // D-cache (which makes xarxa's software checksums and socket-buffer copies
     // crawl, capping throughput well below line rate), place ONLY the PacketQueue
     // in a non-cacheable MPU region and keep the D-cache enabled for everything
-    // else (stack, smoltcp state, TCP buffers).
+    // else (stack, xarxa state, TCP buffers).
     // TX is already at line rate with a small ring; give RX a deeper ring so it
     // can absorb bursts while net_task is busy (fewer drops -> fewer retransmits).
     static PACKETS: StaticCell<Aligned<PacketQueue<8, 8>>> = StaticCell::new();
@@ -191,17 +204,16 @@ async fn main(spawner: Spawner) -> ! {
         packets as *const _ as u32,
         core::mem::size_of_val(packets),
     );
-    core_peri.SCB.enable_dcache(&mut core_peri.CPUID);
+    enable_dcache(&mut core_peri.SCB, &mut core_peri.CPUID);
 
     let p = embassy_stm32::init(rcc_config());
     info!("eth speed test");
 
     let mac_addr = [0x00, 0x00, 0xDE, 0xCA, 0xFF, 0xEE];
 
-    let device = Ethernet::new_rgmii(
+    let device = unwrap!(Ethernet::new_rgmii(
         &mut packets.0,
         p.ETH1,
-        Irqs,
         p.PF0,  // RGMII_GTX_CLK
         p.PF11, // RGMII_TX_CTL
         p.PF12, // RGMII_TXD0
@@ -219,22 +231,25 @@ async fn main(spawner: Spawner) -> ! {
         p.ETH_SMA,
         p.PD12, // MDIO
         p.PD1,  // MDC
-    );
+        Irqs,
+    ));
 
-    let config = embassy_net::Config::ipv4_static(StaticConfigV4 {
-        address: Ipv4Cidr::new(LOCAL_IP, 24),
-        gateway: Some(GATEWAY),
-        dns_servers: Vec::new(),
-    });
-
-    static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
+    static STACK: StaticCell<StackStorage> = StaticCell::new();
     // Fixed seed: this is a local test, no need for entropy.
     let seed = 0x0123_4567_89ab_cdef;
-    let (stack, runner) = embassy_net::new(device, config, RESOURCES.init(StackResources::new()), seed);
+    // The ethernet DMA needs 8-byte aligned buffers, sized in multiples of 8.
+    static POOL: ConstStaticCell<StaticPool<1520, 16, 8>> = ConstStaticCell::new(StaticPool::new());
+    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), POOL.take(), seed);
+
+    // Add the network interface to the stack.
+    static DEVICE: StaticCell<Device> = StaticCell::new();
+    let iface = unwrap!(stack.add_iface_borrowed(DEVICE.init(device)));
+    unwrap!(iface.add_ip_addr(IpCidr::V4(Ipv4Cidr::new(LOCAL_IP, 24))));
+    unwrap!(stack.routes().add_default_ipv4_route(GATEWAY, iface.handle()));
 
     spawner.spawn(unwrap!(net_task(runner)));
 
-    stack.wait_link_up().await;
+    iface.wait_link_up().await;
     info!("link up, IP {}", LOCAL_IP);
 
     const TCP_BUFFER_SIZE: usize = 4096;
@@ -245,13 +260,22 @@ async fn main(spawner: Spawner) -> ! {
     let rx_buf = RX_BUF.init([0; TCP_BUFFER_SIZE]);
     let tx_buf = TX_BUF.init([0; TCP_BUFFER_SIZE]);
 
+    let mut listener = unwrap!(TcpListener::new(stack));
+    unwrap!(listener.listen(PORT));
+
     loop {
-        let mut socket = TcpSocket::new(stack, rx_buf, tx_buf);
+        info!("listening on :{}", PORT);
+        let token = match listener.accept().await {
+            Ok(token) => token,
+            Err(e) => {
+                warn!("accept error: {:?}", e);
+                continue;
+            }
+        };
+        let mut socket = unwrap!(TcpSocket::new(stack, &mut rx_buf[..], &mut tx_buf[..]));
         // Generous idle timeout so a stalled peer can't wedge us forever.
         socket.set_timeout(Some(Duration::from_secs(20)));
-
-        info!("listening on :{}", PORT);
-        if let Err(e) = socket.accept(PORT).await {
+        if let Err(e) = socket.accept(token).await {
             warn!("accept error: {:?}", e);
             continue;
         }

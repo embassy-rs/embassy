@@ -9,13 +9,12 @@
 use core::mem::ManuallyDrop;
 
 use embassy_hal_internal::Peri;
-#[cfg(not(stm32l0))]
 pub use stm32_metapac::timer::vals::{Bkinp as BreakComparatorPolarity, Bkp as BreakInputPolarity};
 // Re-export useful enums
 pub use stm32_metapac::timer::vals::{FilterValue, Mms as MasterMode, Sms as SlaveMode, Ts as TriggerSource};
 
 use super::*;
-use crate::dma::{self, Transfer, WritableRingBuffer};
+use crate::dma::{self, RingBufferTableSlot, Transfer, WritableRingBuffer};
 use crate::pac::timer::vals;
 use crate::rcc;
 use crate::time::Hertz;
@@ -200,22 +199,6 @@ pub enum OcrefClearSource {
     Etrf,
 }
 
-#[cfg(timer_v3)]
-impl From<OutputCompareMode> for crate::pac::timer::vals::OcmGp {
-    fn from(mode: OutputCompareMode) -> Self {
-        match mode {
-            OutputCompareMode::Frozen => crate::pac::timer::vals::OcmGp::Frozen,
-            OutputCompareMode::ActiveOnMatch => crate::pac::timer::vals::OcmGp::ActiveOnMatch,
-            OutputCompareMode::InactiveOnMatch => crate::pac::timer::vals::OcmGp::InactiveOnMatch,
-            OutputCompareMode::Toggle => crate::pac::timer::vals::OcmGp::Toggle,
-            OutputCompareMode::ForceInactive => crate::pac::timer::vals::OcmGp::ForceInactive,
-            OutputCompareMode::ForceActive => crate::pac::timer::vals::OcmGp::ForceActive,
-            OutputCompareMode::PwmMode1 => crate::pac::timer::vals::OcmGp::PwmMode1,
-            OutputCompareMode::PwmMode2 => crate::pac::timer::vals::OcmGp::PwmMode2,
-        }
-    }
-}
-
 impl From<OutputCompareMode> for crate::pac::timer::vals::Ocm {
     fn from(mode: OutputCompareMode) -> Self {
         match mode {
@@ -244,7 +227,7 @@ impl From<OutputCompareMode> for crate::pac::timer::vals::Ocm {
 }
 
 /// Timer output pin polarity.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum OutputPolarity {
     /// Active high (higher duty value makes the pin spend more time high).
@@ -284,21 +267,12 @@ pub enum RoundTo {
 #[cfg(timer_v2)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[derive(Default)]
 pub struct DitheringConfig {
     /// Enable/disable hardware dithering mode.
     pub enabled: bool,
     /// Fractional ARR nibble (`ARR_DITHER.DITHER`).
     pub arr_dither: u8,
-}
-
-#[cfg(timer_v2)]
-impl Default for DitheringConfig {
-    fn default() -> Self {
-        Self {
-            enabled: false,
-            arr_dither: 0,
-        }
-    }
 }
 
 /// Result of PSC/ARR calculation for timer configuration.
@@ -313,11 +287,13 @@ struct PscArrConfig {
     actual_period_clocks: u64,
 }
 
-/// Error returned when the requested timer period is out of range.
+/// Error returned when the requested timer configuration is out of range.
 ///
 /// This occurs when:
 /// - For `RoundTo::Faster`: The requested period is less than 2 (minimum achievable is 2, since ARR >= 1).
 /// - For `RoundTo::Slower`: The required prescaler exceeds 16 bits.
+/// - The requested frequency is zero.
+/// - Converting the requested period to timer clock cycles overflows `u64`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct OutOfRangeError;
@@ -337,10 +313,22 @@ pub struct OutOfRangeError;
 /// Returns `OutOfRangeError` when:
 /// - `RoundTo::Faster` and `period_clocks < 2`: Cannot achieve period <= 1 (minimum is 2 since ARR >= 1).
 /// - `RoundTo::Slower` and the required prescaler exceeds 16 bits.
-fn calculate_psc_arr(period_clocks: u64, round: RoundTo, max_arr_bits: usize) -> Result<PscArrConfig, OutOfRangeError> {
+fn calculate_psc_arr(
+    period_clocks: u64,
+    round: RoundTo,
+    max_arr_bits: usize,
+    center_aligned: bool,
+) -> Result<PscArrConfig, OutOfRangeError> {
     let max_arr: u64 = (1 << max_arr_bits) - 1;
 
+    // We want to pick psc and arr such that this equation is as close as possible:
+    // - In edge aligned mode:
+    //   period_clocks = (psc + 1) * (arr + 1)
+    // - In center aligned mode:
+    //   period_clocks = (psc + 1) * (2 * arr)
+
     // Minimum achievable period is 2 (psc=0, arr=1), since ARR=0 is not valid.
+    // This is the same for both edge aligned mode and center aligned mode.
     const MIN_PERIOD: u64 = 2;
 
     // For Faster, we need actual_period_clocks <= period_clocks
@@ -349,9 +337,18 @@ fn calculate_psc_arr(period_clocks: u64, round: RoundTo, max_arr_bits: usize) ->
         return Err(OutOfRangeError);
     }
 
-    // We need: period_clocks = (psc + 1) * (arr + 1)
-    // Calculate minimum prescaler needed: psc >= period_clocks / (max_arr + 1) - 1
-    let psc_min = period_clocks.saturating_sub(1) / (max_arr + 1);
+    // Calculate minimum psc such that it satisfies:
+    let psc_min = if center_aligned {
+        // In center aligned mode:   period_clocks <= (psc + 1) * (2 * max_arr)
+        // After rearranging:        psc >= period_clocks / (2 * max_arr) - 1
+        // But it is an integer, so: psc >= ceil(period_clocks / (2 * max_arr)) - 1
+        period_clocks.div_ceil(2 * max_arr).saturating_sub(1)
+    } else {
+        // In edge aligned mode:     period_clocks <= (psc + 1) * (max_arr + 1)
+        // After rearranging:        psc >= period_clocks / (max_arr + 1) - 1
+        // But it is an integer, so: psc >= ceil(period_clocks / (max_arr + 1)) - 1
+        period_clocks.div_ceil(max_arr + 1).saturating_sub(1)
+    };
     let psc: u16 = match psc_min.try_into() {
         Ok(v) => v,
         Err(_) => {
@@ -366,32 +363,64 @@ fn calculate_psc_arr(period_clocks: u64, round: RoundTo, max_arr_bits: usize) ->
     // Calculate arr for this prescaler
     let psc_plus_1 = u64::from(psc) + 1;
 
-    // actual_clocks = (psc + 1) * (arr + 1), so arr = actual_clocks / (psc + 1) - 1
-    // We want actual_clocks as close to period_clocks as possible, respecting rounding mode
-    let arr = match round {
-        RoundTo::Faster => {
-            // Round down: actual_clocks <= period_clocks
-            // arr + 1 <= period_clocks / (psc + 1)
-            // arr <= period_clocks / (psc + 1) - 1
-            (period_clocks / psc_plus_1).saturating_sub(1)
-        }
-        RoundTo::Slower => {
-            // Round up: actual_clocks >= period_clocks
-            // arr + 1 >= ceil(period_clocks / (psc + 1))
-            // arr >= ceil(period_clocks / (psc + 1)) - 1
-            period_clocks.div_ceil(psc_plus_1).saturating_sub(1)
-        }
-    };
+    // We pick arr such that actual_clocks is as close to period_clocks as possible, respecting rounding mode
+    if center_aligned {
+        // In center aligned mode: actual_clocks = (psc + 1) * (2 * arr)
+        let arr = match round {
+            RoundTo::Faster => {
+                // Round to faster means:    actual_clocks <= period_clocks
+                // So we want:               (psc + 1) * (2 * arr) <= period_clocks
+                // After rearranging:        arr <= period_clocks / (2 * (psc + 1))
+                // But it is an integer, so: arr <= floor(period_clocks / (2 * (psc + 1)))
+                period_clocks / (2 * psc_plus_1)
+            }
+            RoundTo::Slower => {
+                // Round to slower means:    actual_clocks >= period_clocks
+                // So we want:               (psc + 1) * (2 * arr) >= period_clocks
+                // After rearranging:        arr >= period_clocks / (2 * (psc + 1))
+                // But it is an integer, so: arr >= ceil(period_clocks / (2 * (psc + 1)))
+                period_clocks.div_ceil(2 * psc_plus_1)
+            }
+        };
 
-    // Clamp arr to valid range (min is 1, not 0)
-    let arr = arr.clamp(1, max_arr);
-    let actual_period_clocks = psc_plus_1 * (arr + 1);
+        // Clamp arr to valid range (min is 1, not 0)
+        let arr = arr.clamp(1, max_arr);
+        let actual_period_clocks = psc_plus_1 * (2 * arr);
 
-    Ok(PscArrConfig {
-        psc,
-        arr,
-        actual_period_clocks,
-    })
+        Ok(PscArrConfig {
+            psc,
+            arr,
+            actual_period_clocks,
+        })
+    } else {
+        // In edge aligned mode: actual_clocks = (psc + 1) * (arr + 1)
+        let arr = match round {
+            RoundTo::Faster => {
+                // Round to faster means:    actual_clocks <= period_clocks
+                // So we want:               (psc + 1) * (arr + 1) <= period_clocks
+                // After rearranging:        arr <= period_clocks / (psc + 1) - 1
+                // But it is an integer, so: arr <= floor(period_clocks / (psc + 1)) - 1
+                (period_clocks / psc_plus_1).saturating_sub(1)
+            }
+            RoundTo::Slower => {
+                // Round to faster means:    actual_clocks >= period_clocks
+                // So we want:               (psc + 1) * (arr + 1) >= period_clocks
+                // After rearranging:        arr >= period_clocks / (psc + 1) - 1
+                // But it is an integer, so: arr >= ceil(period_clocks / (psc + 1)) - 1
+                period_clocks.div_ceil(psc_plus_1).saturating_sub(1)
+            }
+        };
+
+        // Clamp arr to valid range (min is 1, not 0)
+        let arr = arr.clamp(1, max_arr);
+        let actual_period_clocks = psc_plus_1 * (arr + 1);
+
+        Ok(PscArrConfig {
+            psc,
+            arr,
+            actual_period_clocks,
+        })
+    }
 }
 
 /// Helper to round a division according to the rounding mode.
@@ -426,7 +455,7 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
         ManuallyDrop::new(Self { tim })
     }
 
-    /// Get access to the virutal core 16bit timer registers.
+    /// Get access to the virtual core 16bit timer registers.
     ///
     /// Note: This works even if the timer is more capable, because registers
     /// for the less capable timers are a subset. This allows writing a driver
@@ -436,14 +465,8 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
         unsafe { crate::pac::timer::TimCore::from_ptr(T::regs()) }
     }
 
-    #[cfg(not(stm32l0))]
     fn regs_gp32_unchecked(&self) -> crate::pac::timer::TimGp32 {
         unsafe { crate::pac::timer::TimGp32::from_ptr(T::regs()) }
-    }
-
-    #[cfg(stm32l0)]
-    fn regs_gp32_unchecked(&self) -> crate::pac::timer::TimGp16 {
-        unsafe { crate::pac::timer::TimGp16::from_ptr(T::regs()) }
     }
 
     /// Start the timer.
@@ -472,11 +495,15 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
         self.regs_core().cnt().write(|r| r.set_cnt(0));
     }
 
+    /// Get the current counter value.
+    pub fn get_counter(&self) -> T::Word {
+        unwrap!(self.regs_gp32_unchecked().cnt().read().try_into())
+    }
+
     /// get the capability of the timer
     pub fn bits(&self) -> TimerBits {
         match T::Word::bits() {
             16 => TimerBits::Bits16,
-            #[cfg(not(stm32l0))]
             32 => TimerBits::Bits32,
             _ => unreachable!(),
         }
@@ -484,82 +511,189 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
 
     /// Set the timer period in timer clock cycles.
     ///
-    /// The timer will count for `clocks` clock cycles before wrapping.
+    /// In the edge-aligned mode, the timer will wrap in given clock cycles.
+    /// In the center-aligned mode, the timer will count up and down in given clock cycles.
+    ///
     /// The actual period may differ from the requested value due to hardware
     /// limitations; the `round` parameter controls how rounding is performed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the requested period cannot be represented by the timer.
     pub fn set_period_clocks(&self, clocks: u64, round: RoundTo) {
-        self.set_period_clocks_internal(clocks, round, T::Word::bits());
+        unwrap!(self.try_set_period_clocks(clocks, round));
     }
 
-    pub(crate) fn set_period_clocks_internal(&self, clocks: u64, round: RoundTo, max_arr_bits: usize) {
-        // TODO: we might want to propagate errors to the user instead of panicking.
-        let config = unwrap!(calculate_psc_arr(clocks, round, max_arr_bits));
-        let arr: T::Word = unwrap!(T::Word::try_from(config.arr));
+    /// Try to set the timer period in timer clock cycles.
+    ///
+    /// In the edge-aligned mode, the timer will wrap in given clock cycles.
+    /// In the center-aligned mode, the timer will count up and down in given clock cycles.
+    ///
+    /// The actual period may differ from the requested value due to hardware
+    /// limitations; the `round` parameter controls how rounding is performed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OutOfRangeError`] if the requested period cannot be represented by the timer.
+    pub fn try_set_period_clocks(&self, clocks: u64, round: RoundTo) -> Result<(), OutOfRangeError> {
+        self.try_set_period_clocks_internal(clocks, round, T::Word::bits())
+    }
+
+    pub(crate) fn try_set_period_clocks_internal(
+        &self,
+        clocks: u64,
+        round: RoundTo,
+        max_arr_bits: usize,
+    ) -> Result<(), OutOfRangeError> {
+        let config = calculate_psc_arr(clocks, round, max_arr_bits, T::is_center_aligned())?;
+        let arr: T::Word = T::Word::try_from(config.arr).map_err(|_| OutOfRangeError)?;
 
         let regs = self.regs_gp32_unchecked();
         regs.psc().write_value(config.psc);
-        #[cfg(stm32l0)]
-        regs.arr().write(|r| r.set_arr(unwrap!(arr.try_into())));
-        #[cfg(not(stm32l0))]
         regs.arr().write_value(arr.into());
+        Ok(())
     }
 
-    /// Set the frequency of how many times per second the timer counts up to the max value or down to 0.
+    /// Set the frequency - how many times per second.
     ///
-    /// This means that in the default edge-aligned mode,
-    /// the timer counter will wrap around at the same frequency as is being set.
-    /// In center-aligned mode (which not all timers support), the wrap-around frequency is effectively halved
-    /// because it needs to count up and down.
+    /// In the edge-aligned mode, the timer will wrap-around at the same frequency as is being set
+    /// In the center-aligned mode, its the frequency of the timer counting both up and down,
+    /// so wrap-around frequency is effectively halved.
     ///
     /// The actual frequency may differ from the requested value due to hardware
     /// limitations; the `round` parameter controls how rounding is performed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the requested frequency is zero or cannot be represented by the timer.
     pub fn set_frequency(&self, frequency: Hertz, round: RoundTo) {
+        unwrap!(self.try_set_frequency(frequency, round));
+    }
+
+    /// Try to set the timer frequency.
+    ///
+    /// The actual frequency may differ from the requested value due to hardware
+    /// limitations; the `round` parameter controls how rounding is performed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OutOfRangeError`] if the requested frequency is zero or cannot be represented by the timer.
+    pub fn try_set_frequency(&self, frequency: Hertz, round: RoundTo) -> Result<(), OutOfRangeError> {
         let f = frequency.0;
-        assert!(f > 0);
+        if f == 0 {
+            return Err(OutOfRangeError);
+        }
         let timer_f = T::frequency().0 as u64;
         let clocks = div_round(timer_f, f as u64, round);
-        self.set_period_clocks(clocks, round);
+        self.try_set_period_clocks(clocks, round)
     }
 
     /// Set the timer period in milliseconds.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
     /// limitations; the `round` parameter controls how rounding is performed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the requested period cannot be represented by the timer.
     pub fn set_period_ms(&self, ms: u32, round: RoundTo) {
+        unwrap!(self.try_set_period_ms(ms, round));
+    }
+
+    /// Try to set the timer period in milliseconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OutOfRangeError`] if the requested period cannot be represented by the timer.
+    pub fn try_set_period_ms(&self, ms: u32, round: RoundTo) -> Result<(), OutOfRangeError> {
         let timer_f = T::frequency().0 as u64;
         let clocks = div_round(timer_f * ms as u64, 1_000, round);
-        self.set_period_clocks(clocks, round);
+        self.try_set_period_clocks(clocks, round)
     }
 
     /// Set the timer period in microseconds.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
     /// limitations; the `round` parameter controls how rounding is performed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the requested period cannot be represented by the timer.
     pub fn set_period_us(&self, us: u32, round: RoundTo) {
+        unwrap!(self.try_set_period_us(us, round));
+    }
+
+    /// Try to set the timer period in microseconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OutOfRangeError`] if the requested period cannot be represented by the timer.
+    pub fn try_set_period_us(&self, us: u32, round: RoundTo) -> Result<(), OutOfRangeError> {
         let timer_f = T::frequency().0 as u64;
         let clocks = div_round(timer_f * us as u64, 1_000_000, round);
-        self.set_period_clocks(clocks, round);
+        self.try_set_period_clocks(clocks, round)
     }
 
     /// Set the timer period in seconds.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
     /// limitations; the `round` parameter controls how rounding is performed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the requested period cannot be represented by the timer.
     pub fn set_period_secs(&self, secs: u32, round: RoundTo) {
+        unwrap!(self.try_set_period_secs(secs, round));
+    }
+
+    /// Try to set the timer period in seconds.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OutOfRangeError`] if the requested period cannot be represented by the timer.
+    pub fn try_set_period_secs(&self, secs: u32, round: RoundTo) -> Result<(), OutOfRangeError> {
         let timer_f = T::frequency().0 as u64;
         let clocks = timer_f * secs as u64;
-        self.set_period_clocks(clocks, round);
+        self.try_set_period_clocks(clocks, round)
     }
 
     /// Set the timer period using an `embassy_time::Duration`.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
     /// limitations; the `round` parameter controls how rounding is performed.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the requested period cannot be represented by the timer.
     #[cfg(feature = "time")]
     pub fn set_period(&self, period: embassy_time::Duration, round: RoundTo) {
+        unwrap!(self.try_set_period(period, round));
+    }
+
+    /// Try to set the timer period using an [`embassy_time::Duration`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OutOfRangeError`] if converting the period to timer clock cycles overflows or the resulting period
+    /// cannot be represented by the timer.
+    #[cfg(feature = "time")]
+    pub fn try_set_period(&self, period: embassy_time::Duration, round: RoundTo) -> Result<(), OutOfRangeError> {
         let timer_f = T::frequency().0 as u64;
-        let clocks = div_round(timer_f * period.as_ticks(), embassy_time::TICK_HZ, round);
-        self.set_period_clocks(clocks, round);
+        let timer_ticks = timer_f.checked_mul(period.as_ticks()).ok_or(OutOfRangeError)?;
+        let clocks = div_round(timer_ticks, embassy_time::TICK_HZ, round);
+        self.try_set_period_clocks(clocks, round)
     }
 
     /// Set tick frequency.
@@ -585,13 +719,19 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
         let regs = self.regs_core();
         let sr = regs.sr().read();
         if sr.uif() {
-            regs.sr().modify(|r| {
+            regs.sr().write(|r| {
+                r.0 = 0xFFFF_FFFF;
                 r.set_uif(false);
             });
             true
         } else {
             false
         }
+    }
+
+    /// Get update interrupt.
+    pub fn get_update_interrupt(&self) -> bool {
+        self.regs_core().sr().read().uif()
     }
 
     /// Enable/disable the update interrupt.
@@ -602,6 +742,14 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
     /// Enable/disable autoreload preload.
     pub fn set_autoreload_preload(&self, enable: bool) {
         self.regs_core().cr1().modify(|r| r.set_arpe(enable));
+    }
+
+    /// Set which events set the update interrupt flag and request DMA.
+    ///
+    /// Note: [`Self::generate_update_event`] and `set_max_compare_value` set this back to
+    /// [`vals::Urs::AnyEvent`].
+    pub fn set_update_request_source(&self, source: vals::Urs) {
+        self.regs_core().cr1().modify(|r| r.set_urs(source));
     }
 
     /// Enable/disable UIF status remapping.
@@ -623,13 +771,14 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
         let timer_f = T::frequency();
 
         let regs = self.regs_gp32_unchecked();
-        #[cfg(not(stm32l0))]
         let arr = regs.arr().read();
-        #[cfg(stm32l0)]
-        let arr = regs.arr().read().arr();
         let psc = regs.psc().read();
 
-        timer_f / arr / (psc + 1)
+        if T::is_center_aligned() {
+            timer_f / (2 * arr) / (psc + 1)
+        } else {
+            timer_f / (arr + 1) / (psc + 1)
+        }
     }
 
     /// Get the clock frequency of the timer (before prescaler is applied).
@@ -639,7 +788,7 @@ impl<'d, T: CoreInstance> Timer<'d, T> {
 }
 
 impl<'d, T: BasicNoCr2Instance> Timer<'d, T> {
-    /// Get access to the Baisc 16bit timer registers.
+    /// Get access to the Basic 16bit timer registers.
     ///
     /// Note: This works even if the timer is more capable, because registers
     /// for the less capable timers are a subset. This allows writing a driver
@@ -661,7 +810,7 @@ impl<'d, T: BasicNoCr2Instance> Timer<'d, T> {
 }
 
 impl<'d, T: BasicInstance> Timer<'d, T> {
-    /// Get access to the Baisc 16bit timer registers.
+    /// Get access to the Basic 16bit timer registers.
     ///
     /// Note: This works even if the timer is more capable, because registers
     /// for the less capable timers are a subset. This allows writing a driver
@@ -669,6 +818,11 @@ impl<'d, T: BasicInstance> Timer<'d, T> {
     /// more capable timers.
     pub fn regs_basic(&self) -> crate::pac::timer::TimBasic {
         unsafe { crate::pac::timer::TimBasic::from_ptr(T::regs()) }
+    }
+
+    /// Set Timer Master Mode
+    pub fn set_master_mode(&self, mms: MasterMode) {
+        self.regs_basic().cr2().modify(|w| w.set_mms(mms));
     }
 }
 
@@ -690,10 +844,7 @@ impl<'d, T: GeneralInstance1Channel> Timer<'d, T> {
 
     /// Get max compare value. This depends on the timer frequency and the clock frequency from RCC.
     pub fn get_max_compare_value(&self) -> T::Word {
-        #[cfg(not(stm32l0))]
-        return unwrap!(self.regs_gp32_unchecked().arr().read().try_into());
-        #[cfg(stm32l0)]
-        return unwrap!(self.regs_gp32_unchecked().arr().read().arr().try_into());
+        unwrap!(self.regs_gp32_unchecked().arr().read().try_into())
     }
 
     /// Set the max compare value.
@@ -704,10 +855,7 @@ impl<'d, T: GeneralInstance1Channel> Timer<'d, T> {
         let arr = ticks;
 
         let regs = self.regs_gp32_unchecked();
-        #[cfg(not(stm32l0))]
         regs.arr().write_value(arr.into());
-        #[cfg(stm32l0)]
-        regs.arr().write(|r| r.set_arr(unwrap!(arr.try_into())));
 
         regs.cr1().modify(|r| r.set_urs(vals::Urs::CounterOnly));
         regs.egr().write(|r| r.set_ug(true));
@@ -782,12 +930,32 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
 
     /// Clear input interrupt.
     pub fn clear_input_interrupt(&self, channel: Channel) {
-        self.regs_gp16().sr().modify(|r| r.set_ccif(channel.index(), false));
+        self.regs_gp16().sr().write(|r| {
+            r.0 = 0xFFFF_FFFF;
+            r.set_ccif(channel.index(), false);
+        });
     }
 
     /// Get input interrupt.
     pub fn get_input_interrupt(&self, channel: Channel) -> bool {
         self.regs_gp16().sr().read().ccif(channel.index())
+    }
+
+    /// Clear trigger interrupt.
+    ///
+    /// Returns whether the trigger interrupt flag was set.
+    pub fn clear_trigger_interrupt(&self) -> bool {
+        let regs = self.regs_gp16();
+        let sr = regs.sr().read();
+        if sr.tif() {
+            regs.sr().write(|r| {
+                r.0 = 0xFFFF_FFFF;
+                r.set_tif(false);
+            });
+            true
+        } else {
+            false
+        }
     }
 
     /// Enable input interrupt.
@@ -800,10 +968,10 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
         let raw_channel = channel.index();
         self.regs_gp16()
             .ccmr_input(raw_channel / 2)
-            .modify(|r| r.set_icpsc(raw_channel % 2, factor));
+            .modify(|r| r.set_icpsc(raw_channel % 2, vals::Icpsc::from_bits(factor)));
     }
 
-    #[cfg(not(stm32l0))]
+    #[cfg(not(timer_v1))]
     /// Set input TI selection.
     pub fn set_input_ti_seletion(&self, channel: Channel, tisel: u8) {
         let raw_channel = channel.index();
@@ -921,14 +1089,9 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
 
     /// Set compare value for a channel.
     pub fn set_compare_value(&self, channel: Channel, value: T::Word) {
-        #[cfg(not(stm32l0))]
         self.regs_gp32_unchecked()
             .ccr(channel.index())
             .write_value(value.into());
-        #[cfg(stm32l0)]
-        self.regs_gp16()
-            .ccr(channel.index())
-            .modify(|w| w.set_ccr(unwrap!(value.try_into())));
     }
 
     #[cfg(timer_v2)]
@@ -950,10 +1113,7 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
 
     /// Get compare value for a channel.
     pub fn get_compare_value(&self, channel: Channel) -> T::Word {
-        #[cfg(not(stm32l0))]
-        return unwrap!(self.regs_gp32_unchecked().ccr(channel.index()).read().try_into());
-        #[cfg(stm32l0)]
-        return unwrap!(self.regs_gp32_unchecked().ccr(channel.index()).read().ccr().try_into());
+        unwrap!(self.regs_gp32_unchecked().ccr(channel.index()).read().try_into())
     }
 
     pub(crate) fn clamp_compare_value<W: Word>(&mut self, channel: Channel) {
@@ -975,6 +1135,7 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'a,
         channel: Channel,
         dma_buf: &'a mut [W],
+        slot: &'a mut RingBufferTableSlot,
     ) -> WritableRingBuffer<'a, W> {
         #[allow(clippy::let_unit_value)] // eg. stm32f334
         let req = dma.request();
@@ -989,14 +1150,16 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
                 fifo_threshold: Some(FifoThreshold::Full),
                 #[cfg(not(any(bdma, gpdma, lpdma)))]
                 mburst: Burst::Incr8,
+                packing: crate::dma::Packing::ZeroExtendOrLeftTruncate,
                 ..Default::default()
             };
 
             WritableRingBuffer::new(
                 dma::Channel::new(dma, irq),
                 req,
-                self.regs_1ch().ccr(channel.index()).as_ptr() as *mut W,
+                self.regs_gp16().ccr(channel.index()).as_ptr() as *mut T::Word,
                 dma_buf,
+                slot,
                 dma_transfer_option,
             )
         }
@@ -1048,6 +1211,7 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
                 fifo_threshold: Some(FifoThreshold::Full),
                 #[cfg(not(any(bdma, gpdma, lpdma)))]
                 mburst: Burst::Incr8,
+                packing: crate::dma::Packing::ZeroExtendOrLeftTruncate,
                 ..Default::default()
             };
 
@@ -1056,7 +1220,7 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
                 .write(
                     request,
                     duty,
-                    self.regs_gp16().ccr(channel.index()).as_ptr() as *mut W,
+                    self.regs_gp16().ccr(channel.index()).as_ptr() as *mut T::Word,
                     dma_transfer_option,
                 )
                 .unchecked_extend_lifetime()
@@ -1175,11 +1339,6 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
         self.regs_gp16().dier().modify(|w| w.set_ccde(channel.index(), ccde))
     }
 
-    /// Set Timer Master Mode
-    pub fn set_master_mode(&self, mms: MasterMode) {
-        self.regs_gp16().cr2().modify(|w| w.set_mms(mms));
-    }
-
     /// Set Timer Slave Mode
     pub fn set_slave_mode(&self, sms: SlaveMode) {
         self.regs_gp16().smcr().modify(|r| r.set_sms(sms));
@@ -1191,7 +1350,6 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
     }
 
     /// Set Timer Etr_in Source
-    #[cfg(not(stm32l0))]
     pub fn set_etr_in_source(&self, val: u8) {
         self.regs_gp16().af1().modify(|w| w.set_etrsel(val));
     }
@@ -1217,7 +1375,6 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
     }
 }
 
-#[cfg(not(stm32l0))]
 impl<'d, T: GeneralInstance32bit4Channel> Timer<'d, T> {
     /// Get access to the general purpose 32bit timer registers.
     ///
@@ -1230,7 +1387,6 @@ impl<'d, T: GeneralInstance32bit4Channel> Timer<'d, T> {
     }
 }
 
-#[cfg(not(stm32l0))]
 impl<'d, T: AdvancedInstance1Channel> Timer<'d, T> {
     /// Get access to the general purpose 1 channel with one complementary 16bit timer registers.
     ///
@@ -1373,9 +1529,29 @@ impl<'d, T: AdvancedInstance1Channel> Timer<'d, T> {
     pub fn get_break_input_pin_enable(&self) -> bool {
         self.regs_1ch_cmp().af1().read().bkine()
     }
+
+    /// Enable/disable routing DFSDM1_BREAK0 to this timer's break input.
+    ///
+    /// # Note
+    /// This method targets the parts that implement the AF1 DFSDM break bit;
+    /// the field may be named differently on some parts (check the metapac).
+    /// On parts where the TRM does not describe the bit, the DFSDM break wire
+    /// is always connected to this break input, so a DFSDM break event triggers
+    /// it whenever break is enabled. The DFSDM must also route its own break
+    /// output (`BKSCD` for short-circuit, `BKAWH`/`BKAWL` for the analog
+    /// watchdog).
+    #[cfg(all(dfsdm, any(timer_v1, timer_v3)))]
+    pub fn set_break_dfsdm_enable(&self, enable: bool) {
+        self.regs_1ch_cmp().af1().modify(|w| w.set_bkdf1bke(enable));
+    }
+
+    /// Get DFSDM1_BREAK0 break input enable state.
+    #[cfg(all(dfsdm, any(timer_v1, timer_v3)))]
+    pub fn get_break_dfsdm_enable(&self) -> bool {
+        self.regs_1ch_cmp().af1().read().bkdf1bke()
+    }
 }
 
-#[cfg(not(stm32l0))]
 impl<'d, T: AdvancedInstance2Channel> Timer<'d, T> {
     /// Get access to the general purpose 2 channel with one complementary 16bit timer registers.
     ///
@@ -1388,7 +1564,6 @@ impl<'d, T: AdvancedInstance2Channel> Timer<'d, T> {
     }
 }
 
-#[cfg(not(stm32l0))]
 impl<'d, T: AdvancedInstance4Channel> Timer<'d, T> {
     /// Get access to the advanced timer registers.
     pub fn regs_advanced(&self) -> crate::pac::timer::TimAdv {
@@ -1418,6 +1593,11 @@ impl<'d, T: AdvancedInstance4Channel> Timer<'d, T> {
         self.regs_advanced()
             .ccer()
             .modify(|w| w.set_ccne(channel.index(), enable));
+    }
+
+    /// Get enable/disable state of a complementary channel.
+    pub fn get_complementary_channel_enable_state(&self, channel: Channel) -> bool {
+        self.regs_advanced().ccer().read().ccne(channel.index())
     }
 
     /// Set Output Idle State
@@ -1567,177 +1747,233 @@ impl<'d, T: AdvancedInstance4Channel> Timer<'d, T> {
     pub fn get_break2_input_pin_enable(&self) -> bool {
         self.regs_advanced().af2().read().bk2ine()
     }
+
+    /// Enable/disable routing DFSDM1_BREAK1 to this timer's break input 2.
+    ///
+    /// # Note
+    /// This method targets the parts that implement the AF2 DFSDM break bit;
+    /// the field may be named differently on some parts (check the metapac).
+    /// On parts where the TRM does not describe the bit, the DFSDM break wire
+    /// is always connected to this break input, so a DFSDM break event triggers
+    /// it whenever break is enabled. The DFSDM must also route its own break
+    /// output (`BKSCD` for short-circuit, `BKAWH`/`BKAWL` for the analog
+    /// watchdog).
+    #[cfg(all(dfsdm, any(timer_v1, timer_v3)))]
+    pub fn set_break2_dfsdm_enable(&self, enable: bool) {
+        self.regs_advanced().af2().modify(|w| w.set_bk2df1bk1e(enable));
+    }
+
+    /// Get DFSDM1_BREAK1 break input 2 enable state.
+    #[cfg(all(dfsdm, any(timer_v1, timer_v3)))]
+    pub fn get_break2_dfsdm_enable(&self) -> bool {
+        self.regs_advanced().af2().read().bk2df1bk1e()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// Test cases: (period_clocks, max_arr_bits, expect_fail_slower, expect_fail_faster)
-    const TEST_CASES: &[(u64, usize, bool, bool)] = &[
+    struct ExpactFail {
+        edge_slower: bool,
+        edge_faster: bool,
+        center_slower: bool,
+        center_faster: bool,
+    }
+
+    const FAIL_EDGE_SLOWER: ExpactFail = ExpactFail {
+        edge_slower: true,
+        edge_faster: false,
+        center_slower: false,
+        center_faster: false,
+    };
+    const FAIL_FASTER: ExpactFail = ExpactFail {
+        edge_slower: false,
+        edge_faster: true,
+        center_slower: false,
+        center_faster: true,
+    };
+    const NO_FAIL: ExpactFail = ExpactFail {
+        edge_slower: false,
+        edge_faster: false,
+        center_slower: false,
+        center_faster: false,
+    };
+
+    /// Test cases: (period_clocks, max_arr_bits, expect_fail)
+    const TEST_CASES: &[(u64, usize, ExpactFail)] = &[
         // Small periods (no prescaler needed for 16-bit)
         // period=0,1 fail for Faster because min achievable is 2 (arr=1)
-        (0, 16, false, true),
-        (1, 16, false, true),
-        (2, 16, false, false), // Minimum achievable period
-        (100, 16, false, false),
-        (1000, 16, false, false),
-        (65535, 16, false, false),
-        (65536, 16, false, false),
+        (0, 16, FAIL_FASTER),
+        (1, 16, FAIL_FASTER),
+        (2, 16, NO_FAIL), // Minimum achievable period
+        (100, 16, NO_FAIL),
+        (1000, 16, NO_FAIL),
+        (65535, 16, NO_FAIL),
+        (65536, 16, NO_FAIL),
         // Periods requiring prescaler for 16-bit
-        (65537, 16, false, false),
-        (100_000, 16, false, false),
-        (1_000_000, 16, false, false),
-        (10_000_000, 16, false, false),
+        (65537, 16, NO_FAIL),
+        (100_000, 16, NO_FAIL),
+        (1_000_000, 16, NO_FAIL),
+        (10_000_000, 16, NO_FAIL),
         // Edge cases around boundaries
-        (131070, 16, false, false), // 2 * 65535
-        (131072, 16, false, false), // 2 * 65536
-        (196605, 16, false, false), // 3 * 65535
+        (131070, 16, NO_FAIL), // 2 * 65535
+        (131072, 16, NO_FAIL), // 2 * 65536
+        (196605, 16, NO_FAIL), // 3 * 65535
         // 32-bit timer cases
-        (0, 32, false, true),
-        (1, 32, false, true),
-        (2, 32, false, false),
-        (100_000, 32, false, false),
-        (1_000_000_000, 32, false, false),
-        (4_294_967_295, 32, false, false), // u32::MAX
-        (4_294_967_296, 32, false, false), // u32::MAX + 1
+        (0, 32, FAIL_FASTER),
+        (1, 32, FAIL_FASTER),
+        (2, 32, NO_FAIL),
+        (100_000, 32, NO_FAIL),
+        (1_000_000_000, 32, NO_FAIL),
+        (4_294_967_295, 32, NO_FAIL), // u32::MAX
+        (4_294_967_296, 32, NO_FAIL), // u32::MAX + 1
         // Very large periods that would overflow 16-bit prescaler for Slower
         // max_arr for 16-bit is 65535, so max period with psc=65535 is 65536*65536 = 4_294_967_296
         // Anything larger than that fails for Slower (need actual >= requested, impossible)
         // For Faster, it still works (need actual <= requested, can always use max period)
-        (4_294_967_297, 16, true, false), // Just over 16-bit max, fails Slower only
+        (4_294_967_297, 16, FAIL_EDGE_SLOWER), // Just over 16-bit max, fails Slower only
     ];
 
-    fn actual_clocks(psc: u16, arr: u64) -> u64 {
-        (psc as u64 + 1) * (arr + 1)
+    fn actual_clocks(psc: u16, arr: u64, center_aligned: bool) -> u64 {
+        if center_aligned {
+            (psc as u64 + 1) * (2 * arr)
+        } else {
+            (psc as u64 + 1) * (arr + 1)
+        }
     }
 
     #[test]
     fn test_calculate_psc_arr() {
-        for &(period_clocks, max_arr_bits, expect_fail_slower, expect_fail_faster) in TEST_CASES {
+        for &(period_clocks, max_arr_bits, ref expect_fail) in TEST_CASES {
             let max_arr: u64 = (1 << max_arr_bits) - 1;
 
-            for round in [RoundTo::Slower, RoundTo::Faster] {
-                let expect_fail = match round {
-                    RoundTo::Slower => expect_fail_slower,
-                    RoundTo::Faster => expect_fail_faster,
-                };
-
-                let result = calculate_psc_arr(period_clocks, round, max_arr_bits);
-
-                if expect_fail {
-                    assert!(
-                        result.is_err(),
-                        "Expected failure for period_clocks={}, round={:?}, max_arr_bits={}, but got {:?}",
-                        period_clocks,
-                        round,
-                        max_arr_bits,
-                        result
-                    );
-                    continue;
-                }
-
-                let config = result.unwrap_or_else(|_| {
-                    panic!(
-                        "Unexpected failure for period_clocks={}, round={:?}, max_arr_bits={}",
-                        period_clocks, round, max_arr_bits
-                    )
-                });
-
-                // Verify actual_period_clocks matches (psc + 1) * (arr + 1)
-                let computed_actual = actual_clocks(config.psc, config.arr);
-                assert_eq!(
-                    config.actual_period_clocks, computed_actual,
-                    "actual_period_clocks mismatch for period_clocks={}, round={:?}",
-                    period_clocks, round
-                );
-
-                // Verify arr is within bounds (min is 1)
-                assert!(
-                    config.arr >= 1 && config.arr <= max_arr,
-                    "arr {} out of bounds [1, {}] for period_clocks={}, round={:?}",
-                    config.arr,
-                    max_arr,
-                    period_clocks,
-                    round
-                );
-
-                // Check rounding constraint
-                match round {
-                    RoundTo::Slower => {
-                        assert!(
-                            config.actual_period_clocks >= period_clocks,
-                            "Slower: actual {} < requested {} for period_clocks={}, max_arr_bits={}",
-                            config.actual_period_clocks,
-                            period_clocks,
-                            period_clocks,
-                            max_arr_bits
-                        );
-                    }
-                    RoundTo::Faster => {
-                        assert!(
-                            config.actual_period_clocks <= period_clocks,
-                            "Faster: actual {} > requested {} for period_clocks={}, max_arr_bits={}",
-                            config.actual_period_clocks,
-                            period_clocks,
-                            period_clocks,
-                            max_arr_bits
-                        );
-                    }
-                }
-
-                // Test mutations: verify the solution is not obviously suboptimal.
-                // Try all combinations of psc +/- 1 and arr +/- 1
-                // This doesn't guarantee optimality. but it's enough to catch dumb off-by-one bugs.
-                // Guaranteeing optimality would require searching all divisors of `period_clocks` which is obviously too expensive.
-                let mutations: [(i32, i64); 8] = [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)];
-
-                for (psc_delta, arr_delta) in mutations {
-                    let new_psc = config.psc as i32 + psc_delta;
-                    let new_arr = config.arr as i64 + arr_delta;
-
-                    // Skip invalid mutations
-                    if new_psc < 0 || new_psc > u16::MAX as i32 {
-                        continue;
-                    }
-                    if new_arr < 1 || new_arr > max_arr as i64 {
-                        continue;
-                    }
-
-                    let new_psc = new_psc as u16;
-                    let new_arr = new_arr as u64;
-                    let new_actual = actual_clocks(new_psc, new_arr);
-
-                    // Check if mutation satisfies the rounding constraint
-                    let satisfies_constraint = match round {
-                        RoundTo::Slower => new_actual >= period_clocks,
-                        RoundTo::Faster => new_actual <= period_clocks,
+            for center_aligned in [false, true] {
+                for round in [RoundTo::Slower, RoundTo::Faster] {
+                    let expect_fail = match (center_aligned, round) {
+                        (false, RoundTo::Slower) => expect_fail.edge_slower,
+                        (false, RoundTo::Faster) => expect_fail.edge_faster,
+                        (true, RoundTo::Slower) => expect_fail.center_slower,
+                        (true, RoundTo::Faster) => expect_fail.center_faster,
                     };
 
-                    if satisfies_constraint {
-                        // If it satisfies the constraint, it should not be better (closer) than our solution
-                        let our_distance = (config.actual_period_clocks as i64 - period_clocks as i64).abs();
-                        let new_distance = (new_actual as i64 - period_clocks as i64).abs();
+                    let result = calculate_psc_arr(period_clocks, round, max_arr_bits, center_aligned);
 
+                    if expect_fail {
                         assert!(
-                            new_distance >= our_distance,
-                            "Found better solution via mutation for period_clocks={}, round={:?}, max_arr_bits={}: \
-                             original (psc={}, arr={}, actual={}, dist={}) vs \
-                             mutated (psc={}, arr={}, actual={}, dist={})",
+                            result.is_err(),
+                            "Expected failure for period_clocks={}, round={:?}, max_arr_bits={}, but got {:?}",
                             period_clocks,
                             round,
                             max_arr_bits,
-                            config.psc,
-                            config.arr,
-                            config.actual_period_clocks,
-                            our_distance,
-                            new_psc,
-                            new_arr,
-                            new_actual,
-                            new_distance
+                            result
                         );
+                        continue;
                     }
-                    // If mutation doesn't satisfy constraint, that's fine - our solution is better
+
+                    let config = result.unwrap_or_else(|_| {
+                        panic!(
+                            "Unexpected failure for period_clocks={}, round={:?}, max_arr_bits={}",
+                            period_clocks, round, max_arr_bits
+                        )
+                    });
+
+                    // Verify actual_period_clocks is valid
+                    let computed_actual = actual_clocks(config.psc, config.arr, center_aligned);
+                    assert_eq!(
+                        config.actual_period_clocks, computed_actual,
+                        "actual_period_clocks mismatch for period_clocks={}, round={:?}",
+                        period_clocks, round
+                    );
+
+                    // Verify arr is within bounds (min is 1)
+                    assert!(
+                        config.arr >= 1 && config.arr <= max_arr,
+                        "arr {} out of bounds [1, {}] for period_clocks={}, round={:?}",
+                        config.arr,
+                        max_arr,
+                        period_clocks,
+                        round
+                    );
+
+                    // Check rounding constraint
+                    match round {
+                        RoundTo::Slower => {
+                            assert!(
+                                config.actual_period_clocks >= period_clocks,
+                                "Slower: actual {} < requested {} for period_clocks={}, max_arr_bits={}",
+                                config.actual_period_clocks,
+                                period_clocks,
+                                period_clocks,
+                                max_arr_bits
+                            );
+                        }
+                        RoundTo::Faster => {
+                            assert!(
+                                config.actual_period_clocks <= period_clocks,
+                                "Faster: actual {} > requested {} for period_clocks={}, max_arr_bits={}",
+                                config.actual_period_clocks,
+                                period_clocks,
+                                period_clocks,
+                                max_arr_bits
+                            );
+                        }
+                    }
+
+                    // Test mutations: verify the solution is not obviously suboptimal.
+                    // Try all combinations of psc +/- 1 and arr +/- 1
+                    // This doesn't guarantee optimality. but it's enough to catch dumb off-by-one bugs.
+                    // Guaranteeing optimality would require searching all divisors of `period_clocks` which is obviously too expensive.
+                    let mutations: [(i32, i64); 8] =
+                        [(-1, 0), (1, 0), (0, -1), (0, 1), (-1, -1), (-1, 1), (1, -1), (1, 1)];
+
+                    for (psc_delta, arr_delta) in mutations {
+                        let new_psc = config.psc as i32 + psc_delta;
+                        let new_arr = config.arr as i64 + arr_delta;
+
+                        // Skip invalid mutations
+                        if new_psc < 0 || new_psc > u16::MAX as i32 {
+                            continue;
+                        }
+                        if new_arr < 1 || new_arr > max_arr as i64 {
+                            continue;
+                        }
+
+                        let new_psc = new_psc as u16;
+                        let new_arr = new_arr as u64;
+                        let new_actual = actual_clocks(new_psc, new_arr, true);
+
+                        // Check if mutation satisfies the rounding constraint
+                        let satisfies_constraint = match round {
+                            RoundTo::Slower => new_actual >= period_clocks,
+                            RoundTo::Faster => new_actual <= period_clocks,
+                        };
+
+                        if satisfies_constraint {
+                            // If it satisfies the constraint, it should not be better (closer) than our solution
+                            let our_distance = (config.actual_period_clocks as i64 - period_clocks as i64).abs();
+                            let new_distance = (new_actual as i64 - period_clocks as i64).abs();
+
+                            assert!(
+                                new_distance >= our_distance,
+                                "Found better solution via mutation for period_clocks={}, round={:?}, max_arr_bits={}: \
+                                original (psc={}, arr={}, actual={}, dist={}) vs \
+                                mutated (psc={}, arr={}, actual={}, dist={})",
+                                period_clocks,
+                                round,
+                                max_arr_bits,
+                                config.psc,
+                                config.arr,
+                                config.actual_period_clocks,
+                                our_distance,
+                                new_psc,
+                                new_arr,
+                                new_actual,
+                                new_distance
+                            );
+                        }
+                        // If mutation doesn't satisfy constraint, that's fine - our solution is better
+                    }
                 }
             }
         }

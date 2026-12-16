@@ -4,11 +4,11 @@
 #[cfg(gpdma)]
 use stm32_metapac::gpdma::regs;
 #[cfg(gpdma)]
-use stm32_metapac::gpdma::vals::Dreq;
+use stm32_metapac::gpdma::vals::{Dreq, Swreq};
 #[cfg(not(gpdma))]
 use stm32_metapac::lpdma::regs;
 #[cfg(not(gpdma))]
-use stm32_metapac::lpdma::vals::Dreq;
+use stm32_metapac::lpdma::vals::Swreq;
 
 use crate::dma::word::{Word, WordSize};
 use crate::dma::{Dir, Request};
@@ -24,67 +24,126 @@ pub enum RunMode {
     Circular,
 }
 
-/// A linked-list item for linear GPDMA transfers.
+/// Configuration common to all linked-list item types.
+#[derive(Debug, Copy, Clone)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[non_exhaustive]
+pub struct ItemConfig {
+    /// Transfer complete event mode for this item.
+    pub transfer_complete_mode: super::TransferCompleteMode,
+    /// Hardware trigger for this item. Default `None`.
+    ///
+    /// [`TransferOptions::trigger`](super::TransferOptions) does not apply to linked-list items.
+    pub trigger: Option<super::TriggerConfig>,
+}
+
+impl Default for ItemConfig {
+    fn default() -> Self {
+        Self {
+            transfer_complete_mode: super::TransferCompleteMode::EachBlock,
+            trigger: None,
+        }
+    }
+}
+
+/// Backwards-compatible alias.
+pub type LinearItemConfig = ItemConfig;
+
+/// Trait for linked-list item types usable in a generic [`Table`].
+pub trait LinkedListItem: Copy + Default + Sized {
+    /// Per-item configuration passed at construction time.
+    type Config: Default + Copy;
+
+    /// Whether this item type requires a 2D-capable channel.
+    const IS_2D: bool;
+
+    /// Create a new read DMA transfer item (peripheral to memory).
+    ///
+    /// # Safety
+    /// The caller must ensure addresses and buffer remain valid for the transfer duration.
+    unsafe fn new_read<MW: Word, PW: Word>(
+        request: Request,
+        peri_addr: *mut PW,
+        buf: &mut [MW],
+        config: Self::Config,
+    ) -> Self;
+
+    /// Create a new write DMA transfer item (memory to peripheral).
+    ///
+    /// # Safety
+    /// The caller must ensure addresses and buffer remain valid for the transfer duration.
+    unsafe fn new_write<MW: Word, PW: Word>(
+        request: Request,
+        buf: &[MW],
+        peri_addr: *mut PW,
+        config: Self::Config,
+    ) -> Self;
+
+    /// Create a software-requested (`SWREQ`) memory-to-memory item: `len` words from `src` to
+    /// `dst`. Each side's address increments if asked: both for a copy between buffers, only
+    /// the source to write a buffer into a register, only the destination to fill a buffer.
+    ///
+    /// It runs when loaded, or on its trigger ([`ItemConfig::trigger`]).
+    ///
+    /// # Safety
+    /// The caller must ensure `src` and `dst` remain valid for the transfer duration.
+    unsafe fn new_copy<W: Word>(
+        src: *const W,
+        dst: *mut W,
+        len: usize,
+        incr_src: bool,
+        incr_dst: bool,
+        config: Self::Config,
+    ) -> Self;
+
+    /// Link to the next item at the given offset address.
+    fn link_to(&mut self, next: u16);
+
+    /// Unlink the next item (disables channel update bits).
+    fn unlink(&mut self);
+
+    /// The item's transfer count in number of destination words.
+    fn transfer_count(&self) -> usize;
+}
+
+/// The common fields shared by all linked-list item types (TR1, TR2, BR1, SAR, DAR).
 ///
-/// Also works for 2D-capable GPDMA channels, but does not use 2D capabilities.
-#[derive(Debug, Copy, Clone, Default)]
+/// This is the first 5 words of every GPDMA linked-list descriptor.
+/// Both [`LinearItem`] and [`TwoDItem`](super::two_d::TwoDItem) embed
+/// this as their first field so the `#[repr(C)]` hardware layout is preserved.
+#[derive(Copy, Clone, Default)]
 #[repr(C)]
-pub struct LinearItem {
+pub struct Item {
     /// Transfer register 1.
     pub tr1: regs::ChTr1,
     /// Transfer register 2.
     pub tr2: regs::ChTr2,
-    /// Block register 2.
+    /// Block register 1.
     pub br1: regs::ChBr1,
     /// Source address register.
     pub sar: u32,
     /// Destination address register.
     pub dar: u32,
-    /// Linked-list address register.
-    pub llr: regs::ChLlr,
 }
 
-impl LinearItem {
-    /// Create a new read DMA transfer (peripheral to memory).
-    pub unsafe fn new_read<'d, MW: Word, PW: Word>(request: Request, peri_addr: *mut PW, buf: &'d mut [MW]) -> Self {
-        Self::new_inner(
-            request,
-            Dir::PeripheralToMemory,
-            peri_addr as *const u32,
-            buf as *mut [MW] as *mut MW as *mut u32,
-            buf.len(),
-            true,
-            PW::size(),
-            MW::size(),
-        )
-    }
-
-    /// Create a new write DMA transfer (memory to peripheral).
-    pub unsafe fn new_write<'d, MW: Word, PW: Word>(request: Request, buf: &'d [MW], peri_addr: *mut PW) -> Self {
-        Self::new_inner(
-            request,
-            Dir::MemoryToPeripheral,
-            peri_addr as *const u32,
-            buf as *const [MW] as *const MW as *mut u32,
-            buf.len(),
-            true,
-            MW::size(),
-            PW::size(),
-        )
-    }
-
-    unsafe fn new_inner(
+impl Item {
+    /// Build a new item from raw transfer parameters.
+    ///
+    /// # Safety
+    /// The caller must ensure `src_addr` and `dst_addr` are valid for the transfer.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn new(
         request: Request,
         dir: Dir,
-        peri_addr: *const u32,
-        mem_addr: *mut u32,
-        mem_len: usize,
-        incr_mem: bool,
-        data_size: WordSize,
+        src_addr: *const u32,
+        dst_addr: *mut u32,
+        src_inc: bool,
+        dst_inc: bool,
+        src_size: WordSize,
         dst_size: WordSize,
+        mem_len: usize,
     ) -> Self {
-        // BNDT is specified as bytes, not as number of transfers.
-        let Ok(bndt) = (mem_len * data_size.bytes()).try_into() else {
+        let Ok(bndt) = (mem_len * src_size.bytes()).try_into() else {
             panic!("DMA transfers may not be larger than 65535 bytes.");
         };
 
@@ -92,40 +151,143 @@ impl LinearItem {
         br1.set_bndt(bndt);
 
         let mut tr1 = regs::ChTr1(0);
-        tr1.set_sdw(data_size.into());
+        tr1.set_sdw(src_size.into());
         tr1.set_ddw(dst_size.into());
-        tr1.set_sinc(dir == Dir::MemoryToPeripheral && incr_mem);
-        tr1.set_dinc(dir == Dir::PeripheralToMemory && incr_mem);
+        tr1.set_sinc(src_inc);
+        tr1.set_dinc(dst_inc);
+
+        #[cfg(gpdma)]
+        {
+            use stm32_metapac::gpdma::vals::Ap;
+            if dir == Dir::PeripheralToMemory {
+                tr1.set_sap(Ap::Port1); // peri
+                tr1.set_dap(Ap::Port0); // mem
+            } else {
+                tr1.set_sap(Ap::Port0); // mem
+                tr1.set_dap(Ap::Port1); // peri
+            }
+        }
 
         let mut tr2 = regs::ChTr2(0);
-        tr2.set_dreq(match dir {
-            Dir::MemoryToPeripheral => Dreq::DestinationPeripheral,
-            Dir::PeripheralToMemory => Dreq::SourcePeripheral,
-            Dir::MemoryToMemory => panic!("memory-to-memory transfers are not valid for LinearItem"),
-        });
+        // The LPDMA has no DREQ: on chips that also have a GPDMA the bit is reserved on LPDMA
+        // channels, so it is set regardless.
+        match dir {
+            #[cfg(gpdma)]
+            Dir::MemoryToPeripheral => tr2.set_dreq(Dreq::DestinationPeripheral),
+            #[cfg(gpdma)]
+            Dir::PeripheralToMemory => tr2.set_dreq(Dreq::SourcePeripheral),
+            #[cfg(not(gpdma))]
+            Dir::MemoryToPeripheral | Dir::PeripheralToMemory => {}
+            Dir::MemoryToMemory => tr2.set_swreq(Swreq::Software),
+        }
         tr2.set_reqsel(request);
-
-        let (sar, dar) = match dir {
-            Dir::MemoryToPeripheral => (mem_addr as _, peri_addr as _),
-            Dir::PeripheralToMemory => (peri_addr as _, mem_addr as _),
-            Dir::MemoryToMemory => panic!("memory-to-memory transfers are not valid for LinearItem"),
-        };
-
-        let llr = regs::ChLlr(0);
 
         Self {
             tr1,
             tr2,
             br1,
-            sar,
-            dar,
-            llr,
+            sar: src_addr as _,
+            dar: dst_addr as _,
         }
     }
 
-    /// Link to the next linear item at the given address.
+    /// Apply the common item configuration fields.
     ///
-    /// Enables channel update bits.
+    /// This is the single place to expand when new common config fields are added.
+    pub(super) fn apply_config(&mut self, config: &ItemConfig) {
+        self.tr2.set_tcem(config.transfer_complete_mode.into());
+        if let Some(trigger) = config.trigger {
+            self.tr2.set_trigsel(trigger.signal);
+            self.tr2.set_trigpol(trigger.polarity.into());
+            self.tr2.set_trigm(trigger.mode.into());
+        }
+    }
+
+    /// The item's transfer count in number of destination words.
+    pub fn transfer_count(&self) -> usize {
+        let word_size: WordSize = self.tr1.ddw().into();
+        self.br1.bndt() as usize / word_size.bytes()
+    }
+}
+
+/// A linked-list item for linear GPDMA transfers.
+///
+/// Also works for 2D-capable GPDMA channels, but does not use 2D capabilities.
+#[derive(Copy, Clone, Default)]
+#[repr(C)]
+pub struct LinearItem {
+    /// Common item fields (TR1, TR2, BR1, SAR, DAR).
+    pub item: Item,
+    /// Linked-list address register.
+    pub llr: regs::ChLlr,
+}
+
+impl LinkedListItem for LinearItem {
+    type Config = ItemConfig;
+    const IS_2D: bool = false;
+
+    unsafe fn new_read<MW: Word, PW: Word>(
+        request: Request,
+        peri_addr: *mut PW,
+        buf: &mut [MW],
+        config: Self::Config,
+    ) -> Self {
+        Self::new_inner(
+            request,
+            Dir::PeripheralToMemory,
+            peri_addr as *const u32,
+            buf as *mut [MW] as *mut MW as *mut u32,
+            false,
+            true,
+            PW::size(),
+            MW::size(),
+            buf.len(),
+            config,
+        )
+    }
+
+    unsafe fn new_write<MW: Word, PW: Word>(
+        request: Request,
+        buf: &[MW],
+        peri_addr: *mut PW,
+        config: Self::Config,
+    ) -> Self {
+        Self::new_inner(
+            request,
+            Dir::MemoryToPeripheral,
+            buf as *const [MW] as *const MW as *const u32,
+            peri_addr as *mut u32,
+            true,
+            false,
+            MW::size(),
+            PW::size(),
+            buf.len(),
+            config,
+        )
+    }
+
+    unsafe fn new_copy<W: Word>(
+        src: *const W,
+        dst: *mut W,
+        len: usize,
+        inc_src: bool,
+        inc_dst: bool,
+        config: Self::Config,
+    ) -> Self {
+        Self::new_inner(
+            Request::default(),
+            Dir::MemoryToMemory,
+            src as *const u32,
+            dst as *mut u32,
+            inc_src,
+            inc_dst,
+            W::size(),
+            W::size(),
+            len,
+            config,
+        )
+    }
+
     fn link_to(&mut self, next: u16) {
         let mut llr = regs::ChLlr(0);
 
@@ -142,31 +304,52 @@ impl LinearItem {
         self.llr = llr;
     }
 
-    /// Unlink the next linear item.
-    ///
-    /// Disables channel update bits.
     fn unlink(&mut self) {
         self.llr = regs::ChLlr(0);
     }
 
-    /// The item's transfer count in number of words.
     fn transfer_count(&self) -> usize {
-        let word_size: WordSize = self.tr1.ddw().into();
-        self.br1.bndt() as usize / word_size.bytes()
+        self.item.transfer_count()
+    }
+}
+
+impl LinearItem {
+    #[allow(clippy::too_many_arguments)]
+    unsafe fn new_inner(
+        request: Request,
+        dir: Dir,
+        src_addr: *const u32,
+        dst_addr: *mut u32,
+        src_inc: bool,
+        dst_inc: bool,
+        src_size: WordSize,
+        dst_size: WordSize,
+        mem_len: usize,
+        config: ItemConfig,
+    ) -> Self {
+        let mut item = Item::new(
+            request, dir, src_addr, dst_addr, src_inc, dst_inc, src_size, dst_size, mem_len,
+        );
+        item.apply_config(&config);
+
+        Self {
+            item,
+            llr: regs::ChLlr(0),
+        }
     }
 }
 
 /// A table of linked list items.
 #[repr(C)]
-pub struct Table<const ITEM_COUNT: usize> {
+pub struct Table<T: LinkedListItem, const N: usize> {
     /// The items.
-    pub items: [LinearItem; ITEM_COUNT],
+    pub items: [T; N],
 }
 
-impl<const ITEM_COUNT: usize> Table<ITEM_COUNT> {
+impl<T: LinkedListItem, const N: usize> Table<T, N> {
     /// Create a new table.
-    pub fn new(items: [LinearItem; ITEM_COUNT]) -> Self {
-        assert!(!items.is_empty());
+    pub fn new(items: [T; N]) -> Self {
+        assert!(N > 0);
 
         Self { items }
     }
@@ -181,11 +364,12 @@ impl<const ITEM_COUNT: usize> Table<ITEM_COUNT> {
         peri_addr: *mut PW,
         buffer: &mut [MW],
         direction: Dir,
-    ) -> Table<1> {
+        config: T::Config,
+    ) -> Table<T, 1> {
         let item = match direction {
-            Dir::MemoryToPeripheral => LinearItem::new_write(request, &buffer[..], peri_addr),
-            Dir::PeripheralToMemory => LinearItem::new_read(request, peri_addr, &mut buffer[..]),
-            Dir::MemoryToMemory => panic!("memory-to-memory transfers are not valid for LinearItem"),
+            Dir::MemoryToPeripheral => T::new_write(request, &buffer[..], peri_addr, config),
+            Dir::PeripheralToMemory => T::new_read(request, peri_addr, &mut buffer[..], config),
+            Dir::MemoryToMemory => panic!("memory-to-memory transfers are not valid for linked-list items"),
         };
 
         Table::new([item])
@@ -199,21 +383,21 @@ impl<const ITEM_COUNT: usize> Table<ITEM_COUNT> {
         peri_addr: *mut PW,
         buffer: &mut [MW],
         direction: Dir,
-    ) -> Table<2> {
-        // Buffer halves should be the same length.
+        config: T::Config,
+    ) -> Table<T, 2> {
         let half_len = buffer.len() / 2;
         assert_eq!(half_len * 2, buffer.len());
 
         let items = match direction {
             Dir::MemoryToPeripheral => [
-                LinearItem::new_write(request, &mut buffer[..half_len], peri_addr),
-                LinearItem::new_write(request, &mut buffer[half_len..], peri_addr),
+                T::new_write(request, &buffer[..half_len], peri_addr, config),
+                T::new_write(request, &buffer[half_len..], peri_addr, config),
             ],
             Dir::PeripheralToMemory => [
-                LinearItem::new_read(request, peri_addr, &mut buffer[..half_len]),
-                LinearItem::new_read(request, peri_addr, &mut buffer[half_len..]),
+                T::new_read(request, peri_addr, &mut buffer[..half_len], config),
+                T::new_read(request, peri_addr, &mut buffer[half_len..], config),
             ],
-            Dir::MemoryToMemory => panic!("memory-to-memory transfers are not valid for LinearItem"),
+            Dir::MemoryToMemory => panic!("memory-to-memory transfers are not valid for linked-list items"),
         };
 
         Table::new(items)
@@ -239,7 +423,7 @@ impl<const ITEM_COUNT: usize> Table<ITEM_COUNT> {
     pub fn transfer_count(&self) -> usize {
         let mut count = 0;
         for item in self.items {
-            count += item.transfer_count() as usize
+            count += item.transfer_count()
         }
 
         count
@@ -283,14 +467,26 @@ impl<const ITEM_COUNT: usize> Table<ITEM_COUNT> {
     }
 
     /// Linked list offset address (lower 16 address bits) at the selected index.
+    ///
+    /// The channel takes the upper 16 bits of every item's address from `LBAR`, which holds
+    /// [`Self::base_address`]: all items must lie in the same 64 KiB as the first. Panics for an
+    /// item outside it, which the channel would otherwise fetch from 64 KiB away. Aligning the
+    /// table to a power of two no smaller than itself rules this out.
     pub fn offset_address(&self, index: usize) -> u16 {
         assert!(self.items.len() > index);
 
-        let address = &raw const self.items[index] as _;
+        let address = &raw const self.items[index] as u32;
 
         // Ensure 32 bit address alignment.
         assert_eq!(address & 0b11, 0);
 
-        address
+        let last = address + core::mem::size_of::<T>() as u32 - 1;
+        assert!(
+            address >> 16 == self.base_address() as u32 && last >> 16 == self.base_address() as u32,
+            "linked-list item {} is not in the table's first 64 KiB",
+            index
+        );
+
+        address as u16
     }
 }

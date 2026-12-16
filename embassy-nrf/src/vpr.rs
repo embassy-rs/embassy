@@ -124,6 +124,17 @@ pub enum Error {
     Running,
 }
 
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::NotAligned => f.write_str("unaligned address"),
+            Self::Running => f.write_str("core is already running"),
+        }
+    }
+}
+
+impl core::error::Error for Error {}
+
 pub(crate) trait SealedInstance {
     fn regs() -> pac::vpr::Vpr;
 }

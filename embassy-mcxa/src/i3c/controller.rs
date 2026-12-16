@@ -1,9 +1,9 @@
 //! I3C Controller driver.
 
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 
 use embassy_hal_internal::Peri;
-use embassy_hal_internal::drop::OnDrop;
 use nxp_pac::i3c::{MdmactrlDmafb, MdmactrlDmatb};
 
 use super::{Async, AsyncMode, Blocking, Dma, Info, Instance, Mode, SclPin, SdaPin};
@@ -14,9 +14,7 @@ use crate::gpio::{AnyPin, SealedPin};
 pub use crate::i2c::controller::Speed;
 use crate::interrupt::typelevel;
 use crate::interrupt::typelevel::Interrupt;
-use crate::pac::i3c::{
-    Disto, Hkeep, Ibiresp, Ibitype, MctrlDir as I3cDir, MdatactrlRxtrig, MdatactrlTxtrig, Mstena, Request, State, Type,
-};
+use crate::pac::i3c::{Hkeep, Ibiresp, Ibitype, MdatactrlRxtrig, MdatactrlTxtrig, Mstena, Request, State, Type};
 
 const MAX_CHUNK_SIZE: usize = 256;
 
@@ -163,13 +161,36 @@ pub enum Payload {
     Yes,
 }
 
-impl From<Payload> for crate::pac::i3c::Nobyte {
-    fn from(value: Payload) -> Self {
+impl From<Payload> for bool {
+    fn from(value: Payload) -> bool {
         match value {
-            Payload::Yes => Self::Ibibyte,
-            Payload::No => Self::NoIbibyte,
+            Payload::Yes => false,
+            Payload::No => true,
         }
     }
+}
+
+/// In-band event surfaced by [`I3c::async_wait_for_ibi`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum IbiEvent {
+    /// A Hot-Join request — the target is asking to be admitted to the
+    /// bus. The controller should follow up with DAA (`ENTDAA`) to
+    /// assign it a dynamic address.
+    HotJoin,
+    /// A directed IBI from an already-addressed target, optionally with
+    /// `payload_len` bytes drained into the caller's buffer.
+    Ibi {
+        /// Dynamic address of the target that raised the IBI.
+        address: u8,
+        /// Number of payload bytes written into the caller's buffer.
+        payload_len: usize,
+    },
+    /// A Controller-Request (secondary-controller handoff request).
+    MasterRequest {
+        /// Address of the secondary controller requesting the bus.
+        address: u8,
+    },
 }
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
@@ -180,11 +201,11 @@ enum Dir {
     Read,
 }
 
-impl From<Dir> for I3cDir {
-    fn from(value: Dir) -> Self {
+impl From<Dir> for bool {
+    fn from(value: Dir) -> bool {
         match value {
-            Dir::Write => Self::Dirwrite,
-            Dir::Read => Self::Dirread,
+            Dir::Write => false,
+            Dir::Read => true,
         }
     }
 }
@@ -276,6 +297,12 @@ pub struct DeviceInfo {
     pub addr: u8,
 }
 
+impl Default for DeviceInfo {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DeviceInfo {
     // Create a new Device Info
     pub const fn new() -> Self {
@@ -310,7 +337,12 @@ impl<'d, M: Mode> I3c<'d, M> {
         let ClockConfig { power, source, div } = config.clock_config;
 
         // Enable clocks
-        let conf = I3cConfig { power, source, div };
+        let conf = I3cConfig {
+            power,
+            source,
+            div,
+            instance: T::CLOCK_INSTANCE,
+        };
 
         let parts = unsafe { enable_and_reset::<T>(&conf).map_err(SetupError::ClockSetup)? };
 
@@ -359,7 +391,7 @@ impl<'d, M: Mode> I3c<'d, M> {
             w.set_odbaud(odbaud as u8);
             w.set_i2cbaud(i2cbaud as u8);
             w.set_mstena(Mstena::MasterOn);
-            w.set_disto(Disto::Enable);
+            w.set_disto(false);
             w.set_hkeep(Hkeep::None);
             w.set_odstop(false);
             w.set_odhpp(odhpp_enabled);
@@ -707,10 +739,8 @@ impl<'d, M: Mode> I3c<'d, M> {
 
     /// DAA sequence
     pub fn daa(&mut self, devices: &mut [DeviceInfo], starting_address: u8) -> Result<(), IOError> {
-        let mut address = starting_address;
-
-        if address == 0 || address >= 0x7e || (address as usize) + devices.len() >= 0x7e {
-            return Err(IOError::AddressOutOfRange(address));
+        if starting_address == 0 || starting_address >= 0x7e || (starting_address as usize) + devices.len() >= 0x7e {
+            return Err(IOError::AddressOutOfRange(starting_address));
         }
 
         // Check if the bus is already in use.
@@ -726,8 +756,10 @@ impl<'d, M: Mode> I3c<'d, M> {
             w.set_request(Request::Processdaa);
         });
 
-        // Here
-        for device in devices {
+        // Enumerate responding targets. The loop is bounded by the caller's
+        // `devices` slice; DAA itself ends when no further target arbitrates,
+        // which the hardware signals via `mstatus.complete()` (see below).
+        'daa: for (device, address) in devices.iter_mut().zip(starting_address..) {
             // Wait for controller event
             loop {
                 let s = self.info.regs().mstatus().read();
@@ -737,7 +769,11 @@ impl<'d, M: Mode> I3c<'d, M> {
                 }
 
                 if s.complete() {
-                    return Err(IOError::Other);
+                    // DAA finished: no further target arbitrated. Every target
+                    // that responded has already been decoded and assigned in a
+                    // previous iteration, so this is the normal end of the
+                    // sequence, not an error. Fall through to the cleanup below.
+                    break 'daa;
                 }
 
                 if s.mctrldone() && s.state() == State::Daa {
@@ -770,8 +806,6 @@ impl<'d, M: Mode> I3c<'d, M> {
 
             // Trigger DAA processing
             self.info.regs().mctrl().write(|w| w.set_request(Request::Processdaa));
-
-            address += 1;
         }
 
         self.clear_flags();
@@ -894,7 +928,7 @@ impl<'d> AsyncEngine for I3c<'d, Async> {
         }
 
         // perform corrective action if the future is dropped
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             self.blocking_remediation(bus_type);
         });
 
@@ -953,8 +987,8 @@ impl<'d> AsyncEngine for I3c<'d, Async> {
             let _ = self.async_stop(bus_type).await;
         }
 
-        // defuse it if the future is not dropped
-        on_drop.defuse();
+        // dismiss it if the future is not dropped
+        DropGuard::dismiss(on_drop);
 
         result
     }
@@ -967,7 +1001,7 @@ impl<'d> AsyncEngine for I3c<'d, Async> {
         send_stop: SendStop,
     ) -> Result<(), IOError> {
         // perform corrective action if the future is dropped
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             self.blocking_remediation(bus_type);
         });
 
@@ -1012,8 +1046,8 @@ impl<'d> AsyncEngine for I3c<'d, Async> {
             self.async_stop(bus_type).await?;
         }
 
-        // defuse it if the future is not dropped
-        on_drop.defuse();
+        // dismiss it if the future is not dropped
+        DropGuard::dismiss(on_drop);
 
         Ok(())
     }
@@ -1074,12 +1108,14 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
         }
 
         // perform corrective action if the future is dropped
-        let on_drop = OnDrop::new(|| {
-            self.blocking_remediation(bus_type);
+        let on_drop = DropGuard::new((), |()| {
             self.info
                 .regs()
                 .mdmactrl()
                 .modify(|w| w.set_dmafb(MdmactrlDmafb::NotUsed));
+            let _ = self.info.regs().mdmactrl().read();
+            self.mode.rx_dma.stop();
+            self.blocking_remediation(bus_type);
         });
 
         let mut bytes_received: usize = 0;
@@ -1144,7 +1180,7 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
                 });
 
                 let st = self.info.regs().mstatus().read();
-                if self.mode.rx_dma.is_done() || st.complete() || st.errwarn() {
+                if self.mode.rx_dma.poll_complete(cx).is_ready() || st.complete() || st.errwarn() {
                     core::task::Poll::Ready(())
                 } else {
                     core::task::Poll::Pending
@@ -1155,18 +1191,22 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
             // Ensure DMA writes are visible to CPU
             cortex_m::asm::dsb();
 
-            // How many bytes did DMA actually move into this chunk?
-            let chunk_done = self.mode.rx_dma.transferred_bytes().min(chunk.len());
-
             // Cleanup
             self.info
                 .regs()
                 .mdmactrl()
                 .modify(|w| w.set_dmafb(MdmactrlDmafb::NotUsed));
-            unsafe {
-                self.mode.rx_dma.disable_request();
-                self.mode.rx_dma.clear_done();
+            let _ = self.info.regs().mdmactrl().read();
+            self.mode.rx_dma.stop();
+            if self.mode.rx_dma.errors().is_some() {
+                result = Err(IOError::Other);
+                break 'outer;
             }
+            // DADDR is stable after retirement and, unlike CITER, does not
+            // reload to BITER when a full chunk completes during shutdown.
+            let chunk_done = (self.mode.rx_dma.daddr() as usize)
+                .wrapping_sub(chunk.as_ptr() as usize)
+                .min(chunk.len());
 
             let st_after = self.info.regs().mstatus().read();
             bytes_received += chunk_done;
@@ -1216,8 +1256,8 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
             let _ = self.async_stop(bus_type).await;
         }
 
-        // defuse it if the future is not dropped
-        on_drop.defuse();
+        // dismiss it if the future is not dropped
+        DropGuard::dismiss(on_drop);
 
         result
     }
@@ -1230,12 +1270,14 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
         send_stop: SendStop,
     ) -> Result<(), IOError> {
         // perform corrective action if the future is dropped
-        let on_drop = OnDrop::new(|| {
-            self.blocking_remediation(bus_type);
+        let on_drop = DropGuard::new((), |()| {
             self.info
                 .regs()
                 .mdmactrl()
                 .modify(|w| w.set_dmatb(MdmactrlDmatb::NotUsed));
+            let _ = self.info.regs().mdmactrl().read();
+            self.mode.tx_dma.stop();
+            self.blocking_remediation(bus_type);
         });
 
         self.async_start(address, bus_type, Dir::Write, 0).await?;
@@ -1294,15 +1336,9 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
             }
 
             // Wait for completion asynchronously
-            core::future::poll_fn(|cx| {
-                let _ = self.mode.tx_dma.wait_cell().poll_wait(cx);
-                if self.mode.tx_dma.is_done() {
-                    core::task::Poll::Ready(())
-                } else {
-                    core::task::Poll::Pending
-                }
-            })
-            .await;
+            core::future::poll_fn(|cx| self.mode.tx_dma.poll_complete(cx))
+                .await
+                .map_err(|_| IOError::Other)?;
 
             // Ensure DMA writes are visible to CPU
             cortex_m::asm::dsb();
@@ -1311,10 +1347,8 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
                 .regs()
                 .mdmactrl()
                 .modify(|w| w.set_dmatb(MdmactrlDmatb::NotUsed));
-            unsafe {
-                self.mode.tx_dma.disable_request();
-                self.mode.tx_dma.clear_done();
-            }
+            let _ = self.info.regs().mdmactrl().read();
+            self.mode.tx_dma.stop();
         }
 
         // Wait until we have space in the TX FIFO.
@@ -1328,8 +1362,8 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
             self.async_stop(bus_type).await?;
         }
 
-        // defuse it if the future is not dropped
-        on_drop.defuse();
+        // dismiss it if the future is not dropped
+        DropGuard::dismiss(on_drop);
 
         Ok(())
     }
@@ -1528,7 +1562,25 @@ where
         Ok(())
     }
 
-    /// Wait for a target IBI, ACK it, and drain any payload bytes.
+    /// Emit an explicit IBI ACK/NACK response while the peripheral is parked in
+    /// the `IBIACK` manual-hold state.
+    ///
+    /// Required for Hot-Join and controller-request arbitration, which the
+    /// hardware never auto-answers (RM 53.7.31 `MSTATUS[IBIWON]`). Equivalent to
+    /// the SDK's `I3C_MasterEmitIBIResponse()`.
+    async fn async_emit_ibi_response(&self, response: Ibiresp) -> Result<(), IOError> {
+        self.info.regs().mctrl().write(|w| {
+            w.set_request(Request::Ibiacknack);
+            w.set_ibiresp(response);
+        });
+
+        self.async_wait_for_ctrldone().await?;
+        self.status()
+    }
+
+    /// Wait for any in-band event from a target — an IBI, a Hot-Join
+    /// request, or a Controller-Request (Master-Request) — ACK it, and
+    /// drain any payload bytes into `buf`.
     ///
     /// Returns the IBI target address and the number of payload bytes written into `buf`.
     /// The P3T1755 (and most sensors) set BCR\[2\]=0 so no payload bytes follow the address header;
@@ -1540,7 +1592,7 @@ where
     /// `fsl_i3c.c`) and is what spec-compliant targets expect before the
     /// next directed transfer. The caller should follow up with
     /// [`Self::async_read`] or [`Self::async_write`] as needed.
-    pub async fn async_wait_for_ibi(&mut self, buf: &mut [u8]) -> Result<(u8, usize), IOError> {
+    pub async fn async_wait_for_ibi(&mut self, buf: &mut [u8]) -> Result<IbiEvent, IOError> {
         // Step 1: Wait for SLVSTART (a target is asserting SDA low to request the bus).
         //
         // NOTE: we deliberately do *not* gate on `mstatus.state() == Slvreq`
@@ -1595,6 +1647,12 @@ where
         let ibi_addr = mstatus.ibiaddr();
         let ibi_type = mstatus.ibitype();
 
+        // Hot-Join and controller-request arbitration must be
+        // acknowledged explicitly by software.
+        if matches!(ibi_type, Ibitype::Hj | Ibitype::Mr) {
+            self.async_emit_ibi_response(Ibiresp::Ack).await?;
+        }
+
         // Step 5: For normal IBIs (not Hot-Join or Controller-Request), drain the RX FIFO payload.
         let mut payload_len = 0;
         if ibi_type == Ibitype::Ibi && !buf.is_empty() {
@@ -1648,9 +1706,19 @@ where
         // (`fsl_i3c.c` I3C_MasterTransferHandleIRQ → I3C_MasterEmitStop on
         // `kStatus_I3C_IBIWon`) and is what spec-compliant targets expect.
         self.clear_flags();
-        self.async_stop(BusType::I3cSdr).await?;
 
-        Ok((ibi_addr, payload_len))
+        if self.info.regs().mstatus().read().state() == State::Normact {
+            self.async_stop(BusType::I3cSdr).await?;
+        }
+
+        Ok(match ibi_type {
+            Ibitype::Hj => IbiEvent::HotJoin,
+            Ibitype::Mr => IbiEvent::MasterRequest { address: ibi_addr },
+            Ibitype::Ibi | Ibitype::None => IbiEvent::Ibi {
+                address: ibi_addr,
+                payload_len,
+            },
+        })
     }
 
     /// Read from address into buffer asynchronously.

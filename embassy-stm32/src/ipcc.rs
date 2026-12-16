@@ -8,11 +8,11 @@ use core::task::Poll;
 use embassy_hal_internal::Peri;
 use embassy_sync::waitqueue::AtomicWaker;
 
+use crate::atomic::AtomicModify;
 use crate::cpu::CoreId;
 use crate::interrupt::typelevel::Interrupt;
 use crate::peripherals::IPCC;
 use crate::rcc::SealedRccPeripheral;
-use crate::reg::AtomicModify;
 use crate::{interrupt, rcc};
 
 /// Interrupt handler.
@@ -237,7 +237,7 @@ impl<'a> IpccTxChannel<'a> {
 
     /// Wait for the tx channel to become clear
     pub async fn flush(&mut self) {
-        let _scoped_wake_guard = IPCC::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = crate::rcc::WakeGuard::new(IPCC::RCC_INFO.active_mode());
         let regs = IPCC::regs();
         let core = CoreId::current();
 
@@ -325,7 +325,7 @@ impl<'a> IpccRxChannel<'a> {
 
     /// Receive data from an IPCC channel. The closure is called to read the data when appropriate.
     pub async fn receive<R>(&mut self, mut f: impl FnMut() -> Option<R>) -> R {
-        let _scoped_wake_guard = IPCC::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = crate::rcc::WakeGuard::new(IPCC::RCC_INFO.active_mode());
         let regs = IPCC::regs();
         let core = CoreId::current();
 

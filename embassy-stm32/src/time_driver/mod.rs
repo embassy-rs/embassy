@@ -24,12 +24,7 @@ pub(crate) trait LPTimeDriver {
     fn time_until_next_alarm(&self, cs: CriticalSection) -> embassy_time::Duration;
 
     /// Set the minimum pause time beyond which the executor will enter a low-power state.
-    #[cfg(not(feature = "_lp-time-driver"))]
     fn set_min_stop_pause(&self, cs: CriticalSection, min_stop_pause: embassy_time::Duration);
-
-    /// Set the rtc but panic if it's already been set
-    #[cfg(not(feature = "_lp-time-driver"))]
-    fn set_rtc(&self, cs: CriticalSection, rtc: crate::rtc::Rtc);
 
     /// Pause the timer if ready; return err if not
     fn pause_time(&self, cs: CriticalSection) -> Result<(), ()>;
@@ -39,6 +34,6 @@ pub(crate) trait LPTimeDriver {
 }
 
 #[cfg_attr(feature = "_lp-time-driver", path = "lptim.rs")]
-#[cfg_attr(not(feature = "_lp-time-driver"), path = "gp16.rs")]
+#[cfg_attr(not(feature = "_lp-time-driver"), path = "tim.rs")]
 mod driver;
 pub(crate) use driver::*;

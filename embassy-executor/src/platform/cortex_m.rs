@@ -1,43 +1,55 @@
-#[unsafe(export_name = "__pender")]
+// A wake pends the interrupt on the core that wakes the task, so the interrupt
+// executor only works if the program runs on a single core.
+#[cfg(all(feature = "executor-interrupt", not(feature = "unsafe-assume-single-core")))]
+compile_error!("`executor-interrupt` requires the `unsafe-assume-single-core` feature.");
+
 #[cfg(any(feature = "executor-thread", feature = "executor-interrupt"))]
-fn __pender(context: *mut ()) {
-    unsafe {
-        // Safety: `context` is either `usize::MAX` created by `Executor::run`, or a valid interrupt
-        // request number given to `InterruptExecutor::start`.
+struct CortexMPender;
 
-        let context = context as usize;
+#[cfg(any(feature = "executor-thread", feature = "executor-interrupt"))]
+pender_impl!(CortexMPender);
 
-        #[cfg(feature = "executor-thread")]
-        // Try to make Rust optimize the branching away if we only use thread mode.
-        if !cfg!(feature = "executor-interrupt") || context == THREAD_PENDER {
-            core::arch::asm!("sev");
-            return;
-        }
+#[cfg(any(feature = "executor-thread", feature = "executor-interrupt"))]
+impl crate::pender::Pender for CortexMPender {
+    fn pend(context: *mut ()) {
+        unsafe {
+            // Safety: `context` is either `usize::MAX` created by `Executor::run`, or a valid interrupt
+            // request number given to `InterruptExecutor::start`.
 
-        #[cfg(feature = "executor-interrupt")]
-        {
-            use cortex_m::interrupt::InterruptNumber;
-            use cortex_m::peripheral::NVIC;
+            let context = context as usize;
 
-            #[derive(Clone, Copy)]
-            struct Irq(u16);
-            unsafe impl InterruptNumber for Irq {
-                fn number(self) -> u16 {
-                    self.0
-                }
+            #[cfg(feature = "executor-thread")]
+            // Try to make Rust optimize the branching away if we only use thread mode.
+            if !cfg!(feature = "executor-interrupt") || context == THREAD_PENDER {
+                core::arch::asm!("sev");
+                return;
             }
 
-            let irq = Irq(context as u16);
-
-            // STIR is faster, but is only available in v7 and higher.
-            #[cfg(not(armv6m))]
+            #[cfg(feature = "executor-interrupt")]
             {
-                let mut nvic: NVIC = core::mem::transmute(());
-                nvic.request(irq);
-            }
+                use cortex_m::interrupt::InterruptNumber;
+                use cortex_m::peripheral::NVIC;
 
-            #[cfg(armv6m)]
-            NVIC::pend(irq);
+                #[derive(Clone, Copy)]
+                struct Irq(u16);
+                unsafe impl InterruptNumber for Irq {
+                    fn number(self) -> u16 {
+                        self.0
+                    }
+                }
+
+                let irq = Irq(context as u16);
+
+                // STIR is faster, but is only available in v7 and higher.
+                #[cfg(not(armv6m))]
+                {
+                    let mut nvic: NVIC = core::mem::transmute(());
+                    nvic.request(irq);
+                }
+
+                #[cfg(armv6m)]
+                NVIC::pend(irq);
+            }
         }
     }
 }
@@ -103,6 +115,7 @@ mod thread {
             loop {
                 unsafe {
                     self.inner.poll();
+                    crate::trace_idle();
                     asm!("wfe");
                 };
             }
@@ -144,6 +157,9 @@ mod interrupt {
     ///
     /// It is somewhat more complex to use, it's recommended to use the thread-mode
     /// [`Executor`](crate::Executor) instead, if it works for your use case.
+    ///
+    /// It requires the `unsafe-assume-single-core` feature: a wake pends the interrupt on the
+    /// core that wakes the task, so it only works if the program runs on a single core.
     pub struct InterruptExecutor {
         started: Mutex<Cell<bool>>,
         executor: UnsafeCell<MaybeUninit<raw::Executor>>,
@@ -197,15 +213,18 @@ mod interrupt {
         ///
         /// [`SendSpawner`]: crate::SendSpawner
         pub fn start(&'static self, irq: impl InterruptNumber) -> crate::SendSpawner {
-            if critical_section::with(|cs| self.started.borrow(cs).replace(true)) {
-                panic!("InterruptExecutor::start() called multiple times on the same executor.");
-            }
-
-            unsafe {
-                (&mut *self.executor.get())
-                    .as_mut_ptr()
-                    .write(raw::Executor::new(irq.number() as *mut ()))
-            }
+            // Initialize the executor in the same critical section that sets `started`, so that
+            // `spawner()` never sees `started` before the executor is written.
+            critical_section::with(|cs| {
+                if self.started.borrow(cs).replace(true) {
+                    panic!("InterruptExecutor::start() called multiple times on the same executor.");
+                }
+                unsafe {
+                    (&mut *self.executor.get())
+                        .as_mut_ptr()
+                        .write(raw::Executor::new(irq.number() as *mut ()))
+                }
+            });
 
             let executor = unsafe { (&*self.executor.get()).assume_init_ref() };
 

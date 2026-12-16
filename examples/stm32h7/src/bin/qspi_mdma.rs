@@ -4,6 +4,7 @@
 #![allow(unused)]
 
 use defmt::{error, info};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::interrupt::typelevel::Binding;
 use embassy_stm32::mode::{Async, Blocking, Mode};
@@ -14,7 +15,7 @@ use embassy_stm32::qspi::enums::{
 use embassy_stm32::qspi::{self, Instance, InterruptHandler, MatchMode, Qspi, QuadDma, TransferConfig};
 use embassy_stm32::{Peri, bind_interrupts, dma};
 use embassy_time::{Duration, WithTimeout};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 // Commands from IS25LP064 datasheet.
 const WRITE_CMD: u8 = 0x32; // PPQ
@@ -48,7 +49,7 @@ const READ_PARAMS_BIT_ODS2: u8 = 1 << 7;
 // Memory array specifications as defined in the datasheet.
 const SECTOR_SIZE: u32 = 4096;
 const PAGE_SIZE: u32 = 256;
-const MAX_ADDRESS: u32 = 0x7FFFFF;
+const FLASH_SIZE: u32 = 8 * 1024 * 1024;
 
 // Max Sector Erase time is 300ms
 const SECTOR_ERASE_TIMEOUT: Duration = Duration::from_millis(600);
@@ -75,7 +76,6 @@ impl<MODE: Mode> Flash<'_, MODE> {
         let mut config = qspi::Config::default();
 
         config.memory_size = MemorySize::_8MiB;
-        config.address_size = AddressSize::_24bit;
         config.prescaler = 1;
         config.cs_high_time = ChipSelectHighTime::_2Cycle;
         config.fifo_threshold = FIFOThresholdLevel::_1Bytes;
@@ -83,7 +83,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
     }
 
     pub fn read(&mut self, address: u32, buffer: &mut [u8]) {
-        assert!(address + buffer.len() as u32 <= MAX_ADDRESS);
+        assert!(address + buffer.len() as u32 <= FLASH_SIZE);
 
         let transaction = TransferConfig {
             iwidth: QspiWidth::SING,
@@ -91,6 +91,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
             dwidth: QspiWidth::QUAD,
             instruction: FAST_READ_QUAD_IO_CMD,
             address: Some(address),
+            address_size: AddressSize::_24Bit,
             dummy: DummyCycles::_8,
         };
         self.qspi.blocking_read(buffer, transaction);
@@ -104,6 +105,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
             dwidth: QspiWidth::SING,
             instruction: 0x4B,
             address: Some(0x00),
+            address_size: AddressSize::_24Bit,
             dummy: DummyCycles::_8,
         };
         self.qspi.blocking_read(&mut buffer, transaction);
@@ -111,7 +113,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
     }
 
     pub fn write(&mut self, mut address: u32, data: &[u8]) {
-        assert!(address <= MAX_ADDRESS);
+        assert!(address < FLASH_SIZE);
         assert!(!data.is_empty());
         self.erase(address, data.len() as u32);
 
@@ -131,6 +133,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
                 dwidth: QspiWidth::QUAD,
                 instruction: WRITE_CMD,
                 address: Some(address),
+                address_size: AddressSize::_24Bit,
                 dummy: DummyCycles::_0,
             };
 
@@ -147,12 +150,12 @@ impl<MODE: Mode> Flash<'_, MODE> {
 
             // Jump to the next page.
             address += page_remainder;
-            address %= MAX_ADDRESS;
+            address %= FLASH_SIZE;
         }
     }
 
     pub fn erase(&mut self, mut address: u32, mut length: u32) {
-        assert!(address <= MAX_ADDRESS);
+        assert!(address < FLASH_SIZE);
         assert!(length > 0);
 
         loop {
@@ -164,6 +167,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
                 dwidth: QspiWidth::NONE,
                 instruction: SECTOR_ERASE_CMD,
                 address: Some(address),
+                address_size: AddressSize::_24Bit,
                 dummy: DummyCycles::_0,
             };
 
@@ -181,7 +185,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
 
             // Jump to the next sector.
             address += sector_remainder;
-            address %= MAX_ADDRESS;
+            address %= FLASH_SIZE;
         }
     }
 
@@ -192,6 +196,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
             dwidth: QspiWidth::NONE,
             instruction: WRITE_ENABLE_CMD,
             address: None,
+            address_size: AddressSize::_24Bit,
             dummy: DummyCycles::_0,
         };
         self.qspi.blocking_command(transaction);
@@ -213,6 +218,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
             dwidth: QspiWidth::SING,
             instruction: READ_STATUS_REGISTER_CMD,
             address: None,
+            address_size: AddressSize::_24Bit,
             dummy: DummyCycles::_0,
         };
         self.qspi.blocking_read(&mut status, transaction);
@@ -226,6 +232,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
             dwidth: QspiWidth::NONE,
             instruction: RESET_ENABLE_CMD,
             address: None,
+            address_size: AddressSize::_24Bit,
             dummy: DummyCycles::_0,
         };
         self.qspi.blocking_command(transaction);
@@ -236,6 +243,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
             dwidth: QspiWidth::NONE,
             instruction: RESET_MEMORY_CMD,
             address: None,
+            address_size: AddressSize::_24Bit,
             dummy: DummyCycles::_0,
         };
         self.qspi.blocking_command(transaction);
@@ -252,6 +260,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
             dwidth: QspiWidth::SING,
             instruction: WRITE_STATUS_REGISTER_CMD,
             address: None,
+            address_size: AddressSize::_24Bit,
             dummy: DummyCycles::_0,
         };
         self.qspi.blocking_write(&[value], transaction);
@@ -268,6 +277,7 @@ impl<MODE: Mode> Flash<'_, MODE> {
             dwidth: QspiWidth::SING,
             instruction: SET_READ_PARAMETERS_CMD,
             address: None,
+            address_size: AddressSize::_24Bit,
             dummy: DummyCycles::_0,
         };
         self.qspi.blocking_write(&[value], transaction);
@@ -325,7 +335,7 @@ impl<'a> Flash<'a, Async> {
     }
 
     pub async fn read_async(&mut self, address: u32, buffer: &mut [u8]) {
-        assert!(address + buffer.len() as u32 <= MAX_ADDRESS);
+        assert!(address + buffer.len() as u32 <= FLASH_SIZE);
 
         let transaction = TransferConfig {
             iwidth: QspiWidth::SING,
@@ -333,13 +343,14 @@ impl<'a> Flash<'a, Async> {
             dwidth: QspiWidth::QUAD,
             instruction: FAST_READ_QUAD_IO_CMD,
             address: Some(address),
+            address_size: AddressSize::_24Bit,
             dummy: DummyCycles::_8,
         };
         self.qspi.read_dma(buffer, transaction).await;
     }
 
     pub async fn write_async(&mut self, mut address: u32, data: &[u8]) {
-        assert!(address <= MAX_ADDRESS);
+        assert!(address < FLASH_SIZE);
         assert!(!data.is_empty());
         self.erase_async(address, data.len() as u32).await;
         let mut length = data.len() as u32;
@@ -358,6 +369,7 @@ impl<'a> Flash<'a, Async> {
                 dwidth: QspiWidth::QUAD,
                 instruction: WRITE_CMD,
                 address: Some(address),
+                address_size: AddressSize::_24Bit,
                 dummy: DummyCycles::_0,
             };
 
@@ -375,12 +387,12 @@ impl<'a> Flash<'a, Async> {
 
             // Jump to the next page.
             address += page_remainder;
-            address %= MAX_ADDRESS;
+            address %= FLASH_SIZE;
         }
     }
 
     pub async fn erase_async(&mut self, mut address: u32, mut length: u32) {
-        assert!(address <= MAX_ADDRESS);
+        assert!(address < FLASH_SIZE);
         assert!(length > 0);
 
         loop {
@@ -392,6 +404,7 @@ impl<'a> Flash<'a, Async> {
                 dwidth: QspiWidth::NONE,
                 instruction: SECTOR_ERASE_CMD,
                 address: Some(address),
+                address_size: AddressSize::_24Bit,
                 dummy: DummyCycles::_0,
             };
             self.qspi.blocking_command(transaction);
@@ -409,7 +422,7 @@ impl<'a> Flash<'a, Async> {
 
             // Jump to the next sector.
             address += sector_remainder;
-            address %= MAX_ADDRESS;
+            address %= FLASH_SIZE;
         }
     }
 
@@ -420,6 +433,7 @@ impl<'a> Flash<'a, Async> {
             dwidth: QspiWidth::SING,
             instruction: READ_STATUS_REGISTER_CMD,
             address: None,
+            address_size: AddressSize::_24Bit,
             dummy: DummyCycles::_0,
         };
 
@@ -463,7 +477,7 @@ async fn main(_spawner: Spawner) -> ! {
     info!("Write buffer: {:?}", data[0..32]);
 
     // Write it to the flash memory.
-    info!("Writting to flash");
+    info!("Writing to flash");
     flash.write_async(ADDRESS, &data).await;
 
     // Read it back.

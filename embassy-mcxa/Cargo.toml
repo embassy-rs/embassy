@@ -13,8 +13,63 @@ publish = false
 
 [package.metadata.embassy]
 build = [
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa2xx"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa5xx"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa175"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa176"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa185"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa186"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa255"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa256"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa265"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa266"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa276"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa286"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa287"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa456"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa457"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa536"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa537"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa556"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa557"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa566"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa567"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa577"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa175"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa176"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa185"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa186"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa255"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa256"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa265"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa266"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa276"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa286"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa287"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa456"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa457"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa536"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa537"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa556"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa557"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa566"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa567"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa577"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mcxa266", "time-driver-lptmr"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mcxa287", "time-driver-lptmr"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mcxa577", "time-driver-lptmr"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn235"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn236"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn246"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn247"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn526"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn527"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn536"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn537"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn546"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn547"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn556"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn557"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn946"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn947"]},
 ]
 
 [package.metadata.embassy_docs]
@@ -23,13 +78,45 @@ src_base_git = "https://github.com/embassy-rs/embassy/blob/$COMMIT/embassy-mcxa/
 
 features = ["defmt", "unstable-pac"]
 flavors = [
-    { name = "mcx-a256", target = "thumbv8m.main-none-eabihf", features = ["mcxa2xx"] },
-    { name = "mcx-a577", target = "thumbv8m.main-none-eabihf", features = ["mcxa5xx"] },
+    { name = "mcx-a175", target = "thumbv8m.main-none-eabihf", features = ["mcxa175"] },
+    { name = "mcx-a176", target = "thumbv8m.main-none-eabihf", features = ["mcxa176"] },
+    { name = "mcx-a185", target = "thumbv8m.main-none-eabihf", features = ["mcxa185"] },
+    { name = "mcx-a186", target = "thumbv8m.main-none-eabihf", features = ["mcxa186"] },
+    { name = "mcx-a255", target = "thumbv8m.main-none-eabihf", features = ["mcxa255"] },
+    { name = "mcx-a256", target = "thumbv8m.main-none-eabihf", features = ["mcxa256"] },
+    { name = "mcx-a265", target = "thumbv8m.main-none-eabihf", features = ["mcxa265"] },
+    { name = "mcx-a266", target = "thumbv8m.main-none-eabihf", features = ["mcxa266"] },
+    { name = "mcx-a276", target = "thumbv8m.main-none-eabihf", features = ["mcxa276"] },
+    { name = "mcx-a286", target = "thumbv8m.main-none-eabihf", features = ["mcxa286"] },
+    { name = "mcx-a287", target = "thumbv8m.main-none-eabihf", features = ["mcxa287"] },
+    { name = "mcx-a456", target = "thumbv8m.main-none-eabihf", features = ["mcxa456"] },
+    { name = "mcx-a457", target = "thumbv8m.main-none-eabihf", features = ["mcxa457"] },
+    { name = "mcx-a536", target = "thumbv8m.main-none-eabihf", features = ["mcxa536"] },
+    { name = "mcx-a537", target = "thumbv8m.main-none-eabihf", features = ["mcxa537"] },
+    { name = "mcx-a556", target = "thumbv8m.main-none-eabihf", features = ["mcxa556"] },
+    { name = "mcx-a557", target = "thumbv8m.main-none-eabihf", features = ["mcxa557"] },
+    { name = "mcx-a566", target = "thumbv8m.main-none-eabihf", features = ["mcxa566"] },
+    { name = "mcx-a567", target = "thumbv8m.main-none-eabihf", features = ["mcxa567"] },
+    { name = "mcx-a577", target = "thumbv8m.main-none-eabihf", features = ["mcxa577"] },
+    { name = "mcx-n235", target = "thumbv8m.main-none-eabihf", features = ["mcxn235"] },
+    { name = "mcx-n236", target = "thumbv8m.main-none-eabihf", features = ["mcxn236"] },
+    { name = "mcx-n246", target = "thumbv8m.main-none-eabihf", features = ["mcxn246"] },
+    { name = "mcx-n247", target = "thumbv8m.main-none-eabihf", features = ["mcxn247"] },
+    { name = "mcx-n526", target = "thumbv8m.main-none-eabihf", features = ["mcxn526"] },
+    { name = "mcx-n527", target = "thumbv8m.main-none-eabihf", features = ["mcxn527"] },
+    { name = "mcx-n536", target = "thumbv8m.main-none-eabihf", features = ["mcxn536"] },
+    { name = "mcx-n537", target = "thumbv8m.main-none-eabihf", features = ["mcxn537"] },
+    { name = "mcx-n546", target = "thumbv8m.main-none-eabihf", features = ["mcxn546"] },
+    { name = "mcx-n547", target = "thumbv8m.main-none-eabihf", features = ["mcxn547"] },
+    { name = "mcx-n556", target = "thumbv8m.main-none-eabihf", features = ["mcxn556"] },
+    { name = "mcx-n557", target = "thumbv8m.main-none-eabihf", features = ["mcxn557"] },
+    { name = "mcx-n946", target = "thumbv8m.main-none-eabihf", features = ["mcxn946"] },
+    { name = "mcx-n947", target = "thumbv8m.main-none-eabihf", features = ["mcxn947"] },
 ]
 
 [dependencies]
 bbqueue = { version = "0.7.0", features = ["disable-cache-padding"] }
-cortex-m = { version = "0.7", features = ["critical-section-single-core", "inline-asm"] }
+cortex-m = { version = "0.7", features = ["critical-section-single-core"] }
 # If you would like "device" to be an optional feature, please open an issue.
 cortex-m-rt = { version = "0.7", features = ["device"] }
 critical-section = "1.2.0"
@@ -37,59 +124,64 @@ defmt = { version = "1.0", optional = true }
 embassy-embedded-hal = { version = "0.6.0", path = "../embassy-embedded-hal" }
 embassy-futures = { version = "0.1.2", path = "../embassy-futures" }
 embassy-hal-internal = { version = "0.5.0", path = "../embassy-hal-internal", features = ["cortex-m", "prio-bits-3"] }
-embassy-sync = { version = "0.8.0", path = "../embassy-sync" }
+embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
 embedded-hal-02 = { package = "embedded-hal", version = "0.2.6", features = ["unproven"] }
 embedded-hal-1 = { package = "embedded-hal", version = "1.0" }
 embedded-hal-async = { version = "1.0" }
 embedded-hal-nb = { version = "1.0" }
 embedded-io = "0.7"
 embedded-io-async = { version = "0.7.0" }
-embedded-mcu-hal = { version = "0.2.0", optional = true }
+embedded-mcu-hal = { version = "0.3.0", optional = true }
 embedded-storage = "0.3.1"
+embedded-can = "0.4.1"
 
 # Custom executor support
 embassy-executor = { version = "0.10.0", path = "../embassy-executor" }
 
 # USB device driver trait layer
-embassy-usb-driver = { version = "0.2.2", path = "../embassy-usb-driver" }
+embassy-usb-driver = { version = "0.3.0", path = "../embassy-usb-driver" }
 
 # `time` dependencies
-embassy-time = { version = "0.5.1", path = "../embassy-time" }
-embassy-time-driver = { version = "0.2.2", path = "../embassy-time-driver", features = ["tick-hz-1_000_000"] }
+embassy-time = { version = "0.5.2", path = "../embassy-time" }
+embassy-time-driver = { version = "0.2.3", path = "../embassy-time-driver", features = ["tick-hz-1_000_000"] }
 embassy-time-queue-utils = { version = "0.3.2", path = "../embassy-time-queue-utils" }
 
 grounded = { version = "0.2.1", features = ["cas", "critical-section"] }
-heapless = "0.9"
 maitake-sync = { version = "0.3.0", default-features = false, features = ["critical-section", "no-cache-pad"] }
 nb = "1.1.0"
-# TEMPORARY: pinned to the branch behind upstream PR embassy-rs/nxp-pac#108, which
-# adds the MCXA577 USBHS/USBPHY register blocks this driver needs. Those registers
-# only exist on that branch until the PR merges. Switch both nxp-pac entries back to
-# a released/main rev of `https://github.com/embassy-rs/nxp-pac.git` once #108 merges.
-nxp-pac = { git = "https://github.com/bogdan-petru/nxp-pac.git", rev = "1a3fd38855dc1d9c81c3ecdf7be2188e363180f0", features = ["rt"] }
-paste = "1.0.15"
+nxp-pac = { git = "https://github.com/embassy-rs/nxp-pac.git", rev = "bc8d8f3ec87ca263986c7bfd05356109521375bc", features = ["rt"] }
+pastey = "0.2.3"
 
-rand-core-06 = { package = "rand_core", version = "0.6" }
-rand-core-09 = { package = "rand_core", version = "0.9" }
 rand-core-10 = { package = "rand_core", version = "0.10" }
 
 [build-dependencies]
-# TEMPORARY: see the note on the `[dependencies]` nxp-pac entry above. Switch back
-# to `https://github.com/embassy-rs/nxp-pac.git` once embassy-rs/nxp-pac#108 merges.
-nxp-pac = { git = "https://github.com/bogdan-petru/nxp-pac.git", rev = "1a3fd38855dc1d9c81c3ecdf7be2188e363180f0", default-features = false, features = ["metadata"] }
+nxp-pac = { git = "https://github.com/embassy-rs/nxp-pac.git", rev = "bc8d8f3ec87ca263986c7bfd05356109521375bc", default-features = false, features = ["metadata"] }
 proc-macro2 = "1.0.106"
 quote = "1.0.45"
-regex = "1.12.3"
-syn = "2.0.117"
-convert_case = "0.11"
+convert_case = "0.12"
 indexmap = "2.14.0"
 
 [features]
-default = ["rt", "swd-swo-as-gpio", "dma-ipd-req"]
+default = ["rt", "swd-swo-as-gpio", "dma-ipd-req", "time-driver-any"]
+
+## Default to OSTIMER0 unless an explicit time driver is selected.
+time-driver-any = ["rt"]
+## Explicitly use OSTIMER0 as the Embassy time driver, at 1 MHz.
+time-driver-ostimer = ["rt"]
+## Use LPTMR0 on FRO16K for continuous timekeeping, including Power Down, and
+## WAKETIMER0 for one-shot alarms. Reserves both peripherals. Requires FRO16K
+## enabled in the VSYS domain (and the VBAT domain on MCXA5); alarm resolution is
+## approximately 1 ms, and timestamp resolution is 1/16384 s (about 61 us).
+## Overrides time-driver-any; incompatible with explicit time-driver-ostimer.
+time-driver-lptmr = ["rt"]
 
 # Base defmt feature enables core + panic handler
 # Use with one logger feature: defmt-rtt (preferred) or defmt-uart (fallback)
-defmt = ["dep:defmt", "nxp-pac/defmt"]
+defmt = ["dep:defmt"]
+# Implement `defmt::Format` for PAC types.
+pac-defmt = ["nxp-pac/defmt"]
+# Implement `core::fmt::Debug` for PAC types.
+pac-debug = ["nxp-pac/debug"]
 
 # Enable optional embedded-mcu-hal traits
 embedded-mcu-hal = ["dep:embedded-mcu-hal"]
@@ -100,6 +192,7 @@ unstable-pac = []
 #
 # DISABLING this allows for use of SOSC, but reserves the GPIO pins required.
 # ENABLING this means SOSC cannot be set/configured, but makes the GPIO pins available
+# MCXA only: initial MCXN support does not reclaim oscillator pins for GPIO.
 sosc-as-gpio = []
 
 # Allows for using the ROSC (32k external clock) pins as normal GPIOs.
@@ -108,6 +201,7 @@ sosc-as-gpio = []
 # ENABLING this means the 32k clock cannot be set/configured, but makes the GPIO pins available
 #
 # NOTE: Only applicable to MCXA5xx.
+# No oscillator-pin reclamation is implemented on MCXN.
 rosc-32k-as-gpio = []
 
 # Allows for using SWDIO and SWCLK pins as normal GPIOs.
@@ -119,6 +213,7 @@ rosc-32k-as-gpio = []
 # in the HAL init function.
 #
 # This does NOT include the SWO pin.
+# MCXA only: on MCXN this does not change debug-pin modes or add GPIO support.
 swd-as-gpio = []
 
 # Allows for using the SWD SWO pins as a normal GPIO. This is not used for
@@ -126,12 +221,14 @@ swd-as-gpio = []
 #
 # If this feature is enabled, the relevant pin(s) will be set to floating inputs
 # in the HAL init function.
+# MCXA only: on MCXN this default feature does not reclaim the SWO pin.
 swd-swo-as-gpio = []
 
 # Allows for using the extra JTAG pins (TDI, ISPMODE_N) as normal GPIOs. You
 # must also select `swd-as-gpio`, `swd-swo-as-gpio`, and MAYBE `dangerous-reset-as-gpio`
 # to recover all JTAG pins. These are called "extras" because they aren't also used
 # for normal SWD/SWO.
+# MCXA only: initial MCXN support does not reclaim JTAG/ISP pins for GPIO.
 jtag-extras-as-gpio = []
 
 # Allows for using the reset pin as a normal GPIO.
@@ -139,6 +236,7 @@ jtag-extras-as-gpio = []
 # This is NOT recommended, and we have not currently tested whether it remains
 # possible to reset the device and reflash using probe-rs after enabling this
 # feature. Use at your own risk!
+# MCXA only: on MCXN this does not change reset-pin mode or add GPIO support.
 dangerous-reset-as-gpio = []
 
 # Unmasks DMA IPD_REQ hardware lines in AHBSC during init. (only on MCXA5xx)
@@ -148,9 +246,7 @@ dangerous-reset-as-gpio = []
 # This can either be another (trustzone secure) binary or from IFR0 CFPA Trustzone presets.
 dma-ipd-req = []
 
-# dummy feature to silence embassy-hal-internal lint
-#
-# This feature makes no change to embassy-mcxa's operation.
+## Runtime integration marker for embassy-hal-internal.
 rt = []
 
 # Enable perf counters
@@ -164,17 +260,60 @@ trace = []
 # If this feature is enabled, users should NOT enable `embassy-executor/platform-cortex-m` or any other executor platform.
 executor-platform = []
 
-# This feature is not done yet, don't use it!
-unstable-osc32k = []
+#
+# Chip selection
+#
+# Numeric chip selections share the PAC's matching S/T register maps.
+mcxn235 = ["_mcxn23x", "nxp-pac/mcxn235"]
+mcxn236 = ["_mcxn23x", "nxp-pac/mcxn236"]
+mcxn246 = ["_mcxn2xx", "nxp-pac/mcxn246"]
+mcxn247 = ["_mcxn2xx", "nxp-pac/mcxn247"]
+mcxn526 = ["_mcxn5xx", "nxp-pac/mcxn526"]
+mcxn527 = ["_mcxn5xx", "nxp-pac/mcxn527"]
+mcxn536 = ["_mcxn5xx", "nxp-pac/mcxn536"]
+mcxn537 = ["_mcxn5xx", "nxp-pac/mcxn537"]
+mcxn546 = ["_mcxn5xx", "nxp-pac/mcxn546"]
+mcxn547 = ["_mcxn5xx", "nxp-pac/mcxn547"]
+mcxn556 = ["_mcxn5xx", "nxp-pac/mcxn556"]
+mcxn557 = ["_mcxn5xx", "nxp-pac/mcxn557"]
+mcxn946 = ["_mcxn9xx", "nxp-pac/mcxn946"]
+mcxn947 = ["_mcxn9xx", "nxp-pac/mcxn947"]
 
-#
-# Chip family selection
-#
-mcxa2xx = ["nxp-pac/mcxa256"]
-mcxa5xx = ["nxp-pac/mcxa577"]
+mcxa175 = ["_mcxa2xx", "nxp-pac/mcxa175"]
+mcxa176 = ["_mcxa2xx", "nxp-pac/mcxa176"]
+mcxa185 = ["_mcxa2xx", "nxp-pac/mcxa185"]
+mcxa186 = ["_mcxa2xx", "nxp-pac/mcxa186"]
+mcxa255 = ["_mcxa2xx", "nxp-pac/mcxa255"]
+mcxa256 = ["_mcxa2xx", "nxp-pac/mcxa256"]
+mcxa265 = ["_mcxa2xx", "nxp-pac/mcxa265"]
+mcxa266 = ["_mcxa2xx", "nxp-pac/mcxa266"]
+mcxa276 = ["_mcxa2xx", "nxp-pac/mcxa276"]
+mcxa286 = ["_mcxa5xx", "nxp-pac/mcxa286"]
+mcxa287 = ["_mcxa5xx", "nxp-pac/mcxa287"]
+mcxa456 = ["_mcxa5xx", "nxp-pac/mcxa456"]
+mcxa457 = ["_mcxa5xx", "nxp-pac/mcxa457"]
+mcxa536 = ["_mcxa5xx", "nxp-pac/mcxa536"]
+mcxa537 = ["_mcxa5xx", "nxp-pac/mcxa537"]
+mcxa556 = ["_mcxa5xx", "nxp-pac/mcxa556"]
+mcxa557 = ["_mcxa5xx", "nxp-pac/mcxa557"]
+mcxa566 = ["_mcxa5xx", "nxp-pac/mcxa566"]
+mcxa567 = ["_mcxa5xx", "nxp-pac/mcxa567"]
+mcxa577 = ["_mcxa5xx", "nxp-pac/mcxa577"]
+
+# Compatibility aliases.
+mcxa2xx = ["mcxa266"]
+mcxa5xx = ["mcxa577"]
+
+_mcxa2xx = []
+_mcxa5xx = []
+_mcxn = []
+_mcxn2xx = ["_mcxn"]
+_mcxn23x = ["_mcxn2xx"]
+_mcxn5xx = ["_mcxn"]
+_mcxn9xx = ["_mcxn"]
 
 [dev-dependencies]
-embassy-executor = { version = "0.10.0", path = "../embassy-executor", features = ["platform-cortex-m", "executor-interrupt", "executor-thread"] }
+embassy-executor = { version = "0.10.0", path = "../embassy-executor", features = ["platform-cortex-m", "executor-thread"] }
 embedded-storage = "0.3.1"
 panic-halt = "1.0.0"
 static_cell = "2.1.1"

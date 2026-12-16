@@ -4,18 +4,15 @@
 
 use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::sync::atomic::{Ordering, compiler_fence};
 use core::task::Poll;
 
-use embassy_hal_internal::drop::OnDrop;
 use embassy_hal_internal::{Peri, PeripheralType};
 use embassy_sync::waitqueue::AtomicWaker;
-use fixed::types::I7F1;
 
-use crate::chip::EASY_DMA_SIZE;
-use crate::gpio::{AnyPin, DISCONNECTED, Pin as GpioPin, SealedPin};
+use crate::gpio::{DISCONNECTED, Flex, OutputDrive, Pull};
 use crate::interrupt::typelevel::Interrupt;
-use crate::pac::gpio::vals as gpiovals;
 use crate::pac::pdm::vals;
 pub use crate::pac::pdm::vals::Freq as Frequency;
 #[cfg(any(
@@ -26,6 +23,9 @@ pub use crate::pac::pdm::vals::Freq as Frequency;
 ))]
 pub use crate::pac::pdm::vals::Ratio;
 use crate::{interrupt, pac};
+
+/// The maximum buffer size (in 16-bit samples) that the PDM EasyDMA can transfer in one operation.
+pub const DMA_SIZE: usize = crate::util::easy_dma_max!(crate::pac::pdm::regs::Maxcnt, set_buffsize, buffsize);
 
 /// Interrupt handler
 pub struct InterruptHandler<T: Instance> {
@@ -74,6 +74,19 @@ pub enum Error {
     AlreadyRunning,
 }
 
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::BufferTooLong => f.write_str("buffer is too long"),
+            Self::BufferZeroLength => f.write_str("buffer is empty"),
+            Self::NotRunning => f.write_str("PDM is not running"),
+            Self::AlreadyRunning => f.write_str("PDM is already running"),
+        }
+    }
+}
+
+impl core::error::Error for Error {}
+
 static DUMMY_BUFFER: [i16; 1] = [0; 1];
 
 /// The state of a continuously running sampler. While it reflects
@@ -92,23 +105,26 @@ impl<'d> Pdm<'d> {
     /// Create PDM driver
     pub fn new<T: Instance>(
         pdm: Peri<'d, T>,
+        clk: Peri<'d, impl ClkPin<T>>,
+        din: Peri<'d, impl DinPin<T>>,
         _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
-        clk: Peri<'d, impl GpioPin>,
-        din: Peri<'d, impl GpioPin>,
         config: Config,
     ) -> Self {
-        Self::new_inner(pdm, clk.into(), din.into(), config)
+        Self::new_inner(pdm, Flex::new(clk), Flex::new(din), config)
     }
 
-    fn new_inner<T: Instance>(_pdm: Peri<'d, T>, clk: Peri<'d, AnyPin>, din: Peri<'d, AnyPin>, config: Config) -> Self {
+    fn new_inner<T: Instance>(_pdm: Peri<'d, T>, mut clk: Flex<'d>, mut din: Flex<'d>, config: Config) -> Self {
         let r = T::regs();
 
         // setup gpio pins
-        din.conf().write(|w| w.set_input(gpiovals::Input::Connect));
+        // The pins are left configured on drop.
+        din.set_as_input(Pull::None);
         r.psel().din().write_value(din.psel_bits());
+        din.persist();
         clk.set_low();
-        clk.conf().write(|w| w.set_dir(gpiovals::Dir::Output));
+        clk.set_as_input_output(Pull::None, OutputDrive::Standard);
         r.psel().clk().write_value(clk.psel_bits());
+        clk.persist();
 
         // configure
         r.pdmclkctrl().write(|w| w.set_freq(config.frequency));
@@ -142,17 +158,19 @@ impl<'d> Pdm<'d> {
         }
     }
 
-    fn _set_gain(r: pac::pdm::Pdm, gain_left: I7F1, gain_right: I7F1) {
-        let gain_to_bits = |gain: I7F1| -> vals::Gain {
-            let gain: i8 = gain.saturating_add(I7F1::from_bits(0x28)).to_bits().clamp(0, 0x50);
+    fn _set_gain(r: pac::pdm::Pdm, gain_left: i8, gain_right: i8) {
+        let gain_to_bits = |gain: i8| -> vals::Gain {
+            let gain = gain.saturating_add(0x28).clamp(0, 0x50);
             vals::Gain::from_bits(gain as u8)
         };
         r.gainl().write(|w| w.set_gainl(gain_to_bits(gain_left)));
         r.gainr().write(|w| w.set_gainr(gain_to_bits(gain_right)));
     }
 
-    /// Adjust the gain of the PDM microphone on the fly
-    pub fn set_gain(&mut self, gain_left: I7F1, gain_right: I7F1) {
+    /// Adjust the gain of the PDM microphone on the fly.
+    ///
+    /// Gains are in units of 0.5 dB, from -40 (-20 dB) to 40 (+20 dB). Values outside that range are clamped.
+    pub fn set_gain(&mut self, gain_left: i8, gain_right: i8) {
         Self::_set_gain(self.r, gain_left, gain_right)
     }
 
@@ -180,7 +198,7 @@ impl<'d> Pdm<'d> {
         if buffer.is_empty() {
             return Err(Error::BufferZeroLength);
         }
-        if buffer.len() > EASY_DMA_SIZE {
+        if buffer.len() > DMA_SIZE {
             return Err(Error::BufferTooLong);
         }
 
@@ -189,7 +207,7 @@ impl<'d> Pdm<'d> {
         }
 
         let r = self.r;
-        let drop = OnDrop::new(move || {
+        let drop = DropGuard::new((), move |()| {
             r.intenclr().write(|w| w.set_end(true));
             r.events_stopped().write_value(0);
 
@@ -219,7 +237,7 @@ impl<'d> Pdm<'d> {
         // wait till the user buffer is sampled
         self.wait_for_sample().await;
 
-        drop.defuse();
+        DropGuard::dismiss(drop);
 
         Ok(())
     }
@@ -248,7 +266,7 @@ impl<'d> Pdm<'d> {
     ///
     /// A sampler closure is provided that receives the buffer of samples, noting
     /// that the size of this buffer can be less than the original buffer's size.
-    /// A command is return from the closure that indicates whether the sampling
+    /// A command is returned from the closure that indicates whether the sampling
     /// should continue or stop.
     ///
     /// NOTE: The time spent within the callback supplied should not exceed the time
@@ -291,7 +309,7 @@ impl<'d> Pdm<'d> {
         let mut done = false;
 
         let r = self.r;
-        let drop = OnDrop::new(move || {
+        let drop = DropGuard::new((), move |()| {
             r.tasks_stop().write_value(1);
             // N.B. It would be better if this were async, but Drop only support sync code
             while r.events_stopped().read() != 0 {}
@@ -336,14 +354,14 @@ impl<'d> Pdm<'d> {
             Poll::Pending
         })
         .await;
-        drop.defuse();
+        DropGuard::dismiss(drop);
         Ok(())
     }
 }
 
 /// PDM microphone driver Config
 pub struct Config {
-    /// Use stero or mono operation
+    /// Use stereo or mono operation
     pub operation_mode: OperationMode,
     /// On which edge the left channel should be samples
     pub edge: Edge,
@@ -357,10 +375,10 @@ pub struct Config {
         feature = "_nrf91",
     ))]
     pub ratio: Ratio,
-    /// Gain left in dB
-    pub gain_left: I7F1,
-    /// Gain right in dB
-    pub gain_right: I7F1,
+    /// Gain left, in units of 0.5 dB, from -40 (-20 dB) to 40 (+20 dB). Values outside that range are clamped.
+    pub gain_left: i8,
+    /// Gain right, in units of 0.5 dB, from -40 (-20 dB) to 40 (+20 dB). Values outside that range are clamped.
+    pub gain_right: i8,
 }
 
 impl Default for Config {
@@ -376,8 +394,8 @@ impl Default for Config {
                 feature = "_nrf91",
             ))]
             ratio: Ratio::Ratio80,
-            gain_left: I7F1::ZERO,
-            gain_right: I7F1::ZERO,
+            gain_left: 0,
+            gain_right: 0,
         }
     }
 }
@@ -453,6 +471,18 @@ pub trait Instance: SealedInstance + PeripheralType + 'static + Send {
     /// Interrupt for this peripheral
     type Interrupt: interrupt::typelevel::Interrupt;
 }
+
+pin_trait!(
+    /// CLK pin trait.
+    ClkPin,
+    Instance
+);
+
+pin_trait!(
+    /// DIN pin trait.
+    DinPin,
+    Instance
+);
 
 macro_rules! impl_pdm {
     ($type:ident, $pac_type:ident, $irq:ident) => {

@@ -9,13 +9,15 @@
 use core::cell::RefCell;
 
 use defmt::*;
-use display_interface_spi::SPIInterface;
+use defmt_rtt as _;
 use embassy_embedded_hal::shared_bus::blocking::spi::SpiDeviceWithConfig;
 use embassy_executor::Spawner;
 use embassy_rp::clocks::RoscRng;
 use embassy_rp::gpio::{Level, Output};
+use embassy_rp::mode::Blocking;
 use embassy_rp::spi;
-use embassy_rp::spi::{Blocking, Spi};
+use embassy_rp::spi::Spi;
+use embassy_rp::time::Hertz;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
 use embassy_time::{Delay, Duration, Timer};
@@ -24,9 +26,10 @@ use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{PrimitiveStyleBuilder, Rectangle};
 use mipidsi::Builder;
+use mipidsi::interface::SpiInterface;
 use mipidsi::models::GC9A01;
 use mipidsi::options::{ColorInversion, ColorOrder};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 const DISPLAY_FREQ: u32 = 64_000_000;
 const LCD_X_RES: i32 = 240;
@@ -34,7 +37,7 @@ const LCD_Y_RES: i32 = 240;
 const FERRIS_WIDTH: u32 = 86;
 const FERRIS_HEIGHT: u32 = 64;
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_rp::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     let mut rng = RoscRng;
@@ -50,11 +53,11 @@ async fn main(_spawner: Spawner) {
 
     // create SPI
     let mut display_config = spi::Config::default();
-    display_config.frequency = DISPLAY_FREQ;
+    display_config.frequency = Hertz(DISPLAY_FREQ);
     display_config.phase = spi::Phase::CaptureOnSecondTransition;
     display_config.polarity = spi::Polarity::IdleHigh;
 
-    let spi: Spi<'_, _, Blocking> = Spi::new_blocking_txonly(p.SPI1, clk, mosi, display_config.clone());
+    let spi: Spi<'_, Blocking> = Spi::new_blocking_txonly(p.SPI1, clk, mosi, display_config.clone()).unwrap();
     let spi_bus: Mutex<NoopRawMutex, _> = Mutex::new(RefCell::new(spi));
 
     let display_spi = SpiDeviceWithConfig::new(&spi_bus, Output::new(display_cs, Level::High), display_config);
@@ -66,7 +69,8 @@ async fn main(_spawner: Spawner) {
     let _bl = Output::new(bl, Level::High);
 
     // display interface abstraction from SPI and DC
-    let di = SPIInterface::new(display_spi, dcx);
+    let mut buffer = [0_u8; 512];
+    let di = SpiInterface::new(display_spi, dcx, &mut buffer);
 
     // Define the display from the display interface and initialize it
     let mut display = Builder::new(GC9A01, di)

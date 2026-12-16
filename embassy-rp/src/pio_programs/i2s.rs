@@ -6,8 +6,8 @@ use crate::pio::{
     Common, Config, Direction, FifoJoin, Instance, LoadedProgram, PioBatch, PioPin, ShiftConfig, ShiftDirection,
     StateMachine,
 };
-use crate::pio_programs::clock_divider::calculate_pio_clock_divider;
-use crate::{Peri, dma, interrupt};
+use crate::pio_programs::clock_divider::calculate_pio_clock_divider_x256;
+use crate::{Peri, dma, interrupt, mode};
 
 /// This struct represents an I2S receiver & controller driver program
 pub struct PioI2sInProgram<'d, PIO: Instance> {
@@ -39,15 +39,19 @@ impl<'d, PIO: Instance> PioI2sInProgram<'d, PIO> {
 
 /// Pio backed I2S input driver
 pub struct PioI2sIn<'d, P: Instance, const S: usize> {
-    dma: dma::Channel<'d>,
+    dma: dma::Channel<'d, mode::Async>,
     sm: StateMachine<'d, P, S>,
 }
 
 impl<'d, P: Instance, const S: usize> PioI2sIn<'d, P, S> {
     /// Configure a state machine to act as both the controller (provider of SCK and WS) and receiver (of SD) for an I2S signal
+    #[allow(clippy::too_many_arguments)]
     pub fn new<D: dma::ChannelInstance>(
         common: &mut Common<'d, P>,
         mut sm: StateMachine<'d, P, S>,
+        data_pin: Peri<'d, impl PioPin>,
+        bit_clock_pin: Peri<'d, impl PioPin>,
+        lr_clock_pin: Peri<'d, impl PioPin>,
         dma: Peri<'d, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + 'd,
         // Whether or not to use the MCU's internal pull-down resistor, as the
@@ -55,9 +59,6 @@ impl<'d, P: Instance, const S: usize> PioI2sIn<'d, P, S> {
         // opt to just use an external pull down resistor to meet requirements of common
         // I2S microphones such as the INMP441
         data_pulldown: bool,
-        data_pin: Peri<'d, impl PioPin>,
-        bit_clock_pin: Peri<'d, impl PioPin>,
-        lr_clock_pin: Peri<'d, impl PioPin>,
         sample_rate: u32,
         bit_depth: u32,
         channels: u32,
@@ -75,7 +76,8 @@ impl<'d, P: Instance, const S: usize> PioI2sIn<'d, P, S> {
             cfg.use_program(&program.prg, &[&bit_clock_pin, &lr_clock_pin]);
             cfg.set_in_pins(&[&data_pin]);
             let clock_frequency = sample_rate * bit_depth * channels;
-            cfg.clock_divider = calculate_pio_clock_divider(clock_frequency * PIO_I2S_IN_PROGRAM_CLK_MULTIPLIER);
+            cfg.clock_divider_x256 =
+                calculate_pio_clock_divider_x256(clock_frequency * PIO_I2S_IN_PROGRAM_CLK_MULTIPLIER);
             cfg.shift_in = ShiftConfig {
                 threshold: 32,
                 direction: ShiftDirection::Left,
@@ -157,12 +159,13 @@ impl<'d, PIO: Instance> PioI2sOutProgram<'d, PIO> {
 
 /// Pio backed I2S output driver
 pub struct PioI2sOut<'d, P: Instance, const S: usize> {
-    dma: dma::Channel<'d>,
+    dma: dma::Channel<'d, mode::Async>,
     sm: StateMachine<'d, P, S>,
 }
 
 impl<'d, P: Instance, const S: usize> PioI2sOut<'d, P, S> {
     /// Configure a state machine to output I2S
+    #[allow(clippy::too_many_arguments)]
     pub fn new<D: dma::ChannelInstance>(
         common: &mut Common<'d, P>,
         mut sm: StateMachine<'d, P, S>,
@@ -185,7 +188,8 @@ impl<'d, P: Instance, const S: usize> PioI2sOut<'d, P, S> {
             let mut cfg = Config::default();
             cfg.use_program(&program.prg, &[&bit_clock_pin, &lr_clock_pin]);
             cfg.set_out_pins(&[&data_pin]);
-            cfg.clock_divider = calculate_pio_clock_divider(bclk_frequency * PIO_I2S_OUT_PROGRAM_CLK_MULTIPLIER);
+            cfg.clock_divider_x256 =
+                calculate_pio_clock_divider_x256(bclk_frequency * PIO_I2S_OUT_PROGRAM_CLK_MULTIPLIER);
             cfg.shift_out = ShiftConfig {
                 threshold: 32,
                 direction: ShiftDirection::Left,

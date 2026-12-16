@@ -136,9 +136,21 @@ pub enum AddressSize {
     /// 16-bit address
     _16Bit,
     /// 24-bit address
-    _24bit,
+    _24Bit,
     /// 32-bit address
-    _32bit,
+    _32Bit,
+}
+
+impl AddressSize {
+    /// The number of address bits for this address size
+    pub fn bit_width(self) -> u8 {
+        match self {
+            AddressSize::_8Bit => 8,
+            AddressSize::_16Bit => 16,
+            AddressSize::_24Bit => 24,
+            AddressSize::_32Bit => 32,
+        }
+    }
 }
 
 impl From<AddressSize> for u8 {
@@ -146,8 +158,8 @@ impl From<AddressSize> for u8 {
         match val {
             AddressSize::_8Bit => 0b00,
             AddressSize::_16Bit => 0b01,
-            AddressSize::_24bit => 0b10,
-            AddressSize::_32bit => 0b11,
+            AddressSize::_24Bit => 0b10,
+            AddressSize::_32Bit => 0b11,
         }
     }
 }
@@ -352,5 +364,35 @@ impl From<SampleShifting> for bool {
             SampleShifting::None => false,
             SampleShifting::HalfCycle => true,
         }
+    }
+}
+
+impl From<QspiMode> for crate::pac::quadspi::vals::FunctionalMode {
+    fn from(val: QspiMode) -> Self {
+        Self::from_bits(u8::from(val))
+    }
+}
+
+impl From<QspiWidth> for crate::pac::quadspi::vals::PhaseMode {
+    fn from(val: QspiWidth) -> Self {
+        Self::from_bits(u8::from(val))
+    }
+}
+
+impl From<AddressSize> for crate::pac::quadspi::vals::SizeInBits {
+    fn from(val: AddressSize) -> Self {
+        Self::from_bits(u8::from(val))
+    }
+}
+
+impl From<SampleShifting> for crate::pac::quadspi::vals::SampleShift {
+    fn from(val: SampleShifting) -> Self {
+        Self::from_bits(bool::from(val) as u8)
+    }
+}
+
+impl From<FlashSelection> for crate::pac::quadspi::vals::FlashSelect {
+    fn from(val: FlashSelection) -> Self {
+        Self::from_bits(bool::from(val) as u8)
     }
 }

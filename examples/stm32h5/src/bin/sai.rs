@@ -2,13 +2,15 @@
 #![no_main]
 
 use defmt::info;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::sai::{
     BitOrder, ClockStrobe, DataSize, FrameSyncOffset, FrameSyncPolarity, MasterClockDivider, Sai, word,
 };
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{Config, bind_interrupts, dma, peripherals, sai};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     GPDMA1_CHANNEL1 => dma::InterruptHandler<peripherals::GPDMA1_CH1>;
@@ -33,6 +35,7 @@ async fn main(_spawner: Spawner) {
             source: PllSource::Hse,
             prediv: PllPreDiv::Div5,
             mul: PllMul::Mul192,
+            fracn: None,
             divp: Some(PllDiv::Div25),
             divq: None,
             divr: None,
@@ -44,6 +47,7 @@ async fn main(_spawner: Spawner) {
 
     // DMA buffer
     let mut write_buffer = [0u32; 256];
+    let mut slot = RingBufferTableSlot::new();
 
     // Get SAI1 block A (transmitter)
     let (sai_a, _) = sai::split_subblocks(p.SAI1);
@@ -67,8 +71,9 @@ async fn main(_spawner: Spawner) {
         p.PE4, // FS_A — LRCLK
         p.PE2, // MCLK_A — master clock
         p.GPDMA1_CH1,
-        &mut write_buffer,
         Irqs,
+        &mut write_buffer,
+        &mut slot,
         sai_config,
     );
 
@@ -93,6 +98,11 @@ async fn main(_spawner: Spawner) {
     }
 
     info!("Test signal buffer prepared, starting playback loop");
+
+    // The SAI driver's `write` does not start the ring buffer automatically. The ring must
+    // be filled and started explicitly.
+    sai_a.write(&test_data).await.ok();
+    sai_a.start();
 
     loop {
         if let Err(e) = sai_a.write(&test_data).await {

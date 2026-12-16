@@ -2,6 +2,7 @@
 #![no_main]
 
 use defmt::{info, panic, unwrap};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
 use embassy_nrf::config::{ClockSpeed, Config as NrfConfig, HfclkSource};
@@ -9,11 +10,11 @@ use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::{self, Driver};
 use embassy_nrf::{Peri, bind_interrupts, peripherals};
 use embassy_time::{Duration, Timer};
-use embassy_usb::class::cdc_acm::{CdcAcmClass, State};
+use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Config as CdcAcmConfig, State};
 use embassy_usb::driver::EndpointError;
-use embassy_usb::{Builder, Config, UsbDeviceSpeed};
+use embassy_usb::{Builder, Config};
+use panic_probe as _;
 use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
 
 static CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
 static BOS_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
@@ -49,7 +50,6 @@ async fn main(spawner: Spawner) {
     config.serial_number = Some("12345678");
     config.max_power = 100;
     config.max_packet_size_0 = 64;
-    config.max_speed = UsbDeviceSpeed::High;
 
     let mut builder = Builder::new(
         driver,
@@ -60,7 +60,7 @@ async fn main(spawner: Spawner) {
         &mut CONTROL_BUFFER.init([0; 64])[..],
     );
 
-    let mut class = CdcAcmClass::new(&mut builder, STATE.init(State::new()), 64);
+    let mut class = CdcAcmClass::new(&mut builder, STATE.init(State::new()), CdcAcmConfig::new());
     let mut usb = builder.build();
 
     spawner.spawn(unwrap!(background_task()));
@@ -84,13 +84,13 @@ impl From<EndpointError> for Disconnected {
     fn from(val: EndpointError) -> Self {
         match val {
             EndpointError::BufferOverflow => panic!("Buffer overflow"),
-            EndpointError::Disabled => Disconnected,
+            _ => Disconnected,
         }
     }
 }
 
 async fn echo<'d>(class: &mut CdcAcmClass<'d, UsbDriver<'d>>) -> Result<(), Disconnected> {
-    let mut buf = [0; 64];
+    let mut buf = [0; 512];
     loop {
         let n = class.read_packet(&mut buf).await?;
         let data = &buf[..n];

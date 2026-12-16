@@ -2,11 +2,12 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::Config;
 use embassy_stm32::adc::{Adc, SampleTime};
 use embassy_time::Timer;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -46,14 +47,14 @@ async fn main(_spawner: Spawner) {
 
     info!("Hello World!");
 
-    let mut adc = Adc::new(p.ADC3);
+    let mut adc = Adc::new_blocking(p.ADC3, Default::default());
 
     let mut vrefint_channel = adc.enable_vrefint();
 
     loop {
-        let vrefint = adc.blocking_read(&mut vrefint_channel, SampleTime::Cycles325);
+        let vrefint = adc.blocking_read(&mut vrefint_channel, SampleTime::Cycles32_5);
         info!("vrefint: {}", vrefint);
-        let measured = adc.blocking_read(&mut p.PC0, SampleTime::Cycles325);
+        let measured = adc.blocking_read(&mut p.PC0, SampleTime::Cycles32_5);
         info!("measured: {}", measured);
         Timer::after_millis(500).await;
     }

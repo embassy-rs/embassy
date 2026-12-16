@@ -1,10 +1,9 @@
 //! IEEE 802.15.4 radio driver
 
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::sync::atomic::{Ordering, compiler_fence};
 use core::task::Poll;
-
-use embassy_hal_internal::drop::OnDrop;
 
 use super::{Error, InterruptHandler, TxPower};
 use crate::Peri;
@@ -314,7 +313,8 @@ impl<'d> Radio<'d> {
     ///
     /// This methods returns the `Ok` variant if the CRC included the packet was successfully
     /// validated by the hardware; otherwise it returns the `Err` variant. In either case, `packet`
-    /// will be updated with the received packet's data
+    /// will be updated with the received packet's data. If the received PHR (length) is invalid,
+    /// `Err(Error::InvalidLength)` is returned and `packet` must not be used.
     pub async fn receive(&mut self, packet: &mut Packet) -> Result<(), Error> {
         let s = self.state;
         let r = self.r;
@@ -322,7 +322,7 @@ impl<'d> Radio<'d> {
         // Start the read
         self.receive_start(packet);
 
-        let dropper = OnDrop::new(|| Self::receive_cancel());
+        let dropper = DropGuard::new((), |()| Self::receive_cancel());
 
         self.clear_all_interrupts();
         // wait until we have received something
@@ -342,7 +342,14 @@ impl<'d> Radio<'d> {
         .await;
 
         dma_end_fence();
-        dropper.defuse();
+        DropGuard::dismiss(dropper);
+
+        // The PHR is checked before the CRC: with a PHR shorter than the FCS the hardware CRC
+        // compare is meaningless and can report `CrcOk`, and `Packet::len` would underflow.
+        let phr = packet.buffer[Packet::PHY_HDR];
+        if !(Packet::CRC..=Packet::MAX_PSDU_LEN).contains(&phr) {
+            return Err(Error::InvalidLength(phr));
+        }
 
         let crc = r.rxcrc().read().rxcrc() as u16;
         if r.crcstatus().read().crcstatus() == vals::Crcstatus::CrcOk {

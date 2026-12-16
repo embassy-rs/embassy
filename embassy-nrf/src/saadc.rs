@@ -4,10 +4,10 @@
 
 use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::sync::atomic::{Ordering, compiler_fence};
 use core::task::Poll;
 
-use embassy_hal_internal::drop::OnDrop;
 use embassy_hal_internal::{Peri, impl_peripheral};
 use embassy_sync::waitqueue::AtomicWaker;
 #[cfg(not(feature = "_nrf54l"))]
@@ -24,6 +24,14 @@ use crate::{interrupt, pac, peripherals};
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub enum Error {}
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, _f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match *self {}
+    }
+}
+
+impl core::error::Error for Error {}
 
 /// Interrupt handler.
 pub struct InterruptHandler {
@@ -129,6 +137,9 @@ impl<'d> ChannelConfig<'d> {
 }
 
 const CNT_UNIT: usize = if cfg!(feature = "_nrf54l") { 2 } else { 1 };
+
+/// The maximum buffer size (in 16-bit samples) that the SAADC EasyDMA can transfer in one operation.
+pub const DMA_SIZE: usize = crate::util::easy_dma_max!(crate::pac::saadc::regs::Maxcnt, set_maxcnt, maxcnt) / CNT_UNIT;
 
 /// Value returned by the SAADC callback, deciding what happens next.
 #[derive(PartialEq)]
@@ -250,8 +261,10 @@ impl<'d, const N: usize> Saadc<'d, N> {
     /// consumption remains higher if sampling is not stopped explicitly). Cancellation will
     /// also cause the sampling to be stopped.
     pub async fn sample(&mut self, buf: &mut [i16; N]) {
+        const { core::assert!(N <= DMA_SIZE, "buffer is too long for the SAADC EasyDMA") }
+
         // In case the future is dropped, stop the task and wait for it to end.
-        let on_drop = OnDrop::new(Self::stop_sampling_immediately);
+        let on_drop = DropGuard::new((), |()| Self::stop_sampling_immediately());
 
         let r = Self::regs();
 
@@ -298,7 +311,7 @@ impl<'d, const N: usize> Saadc<'d, N> {
     ///
     /// A sampler closure is provided that receives the buffer of samples, noting
     /// that the size of this buffer can be less than the original buffer's size.
-    /// A command is return from the closure that indicates whether the sampling
+    /// A command is returned from the closure that indicates whether the sampling
     /// should continue or stop.
     ///
     /// NOTE: The time spent within the callback supplied should not exceed the time
@@ -368,7 +381,7 @@ impl<'d, const N: usize> Saadc<'d, N> {
         F: FnMut(&[[i16; N]]) -> CallbackResult,
     {
         // In case the future is dropped, stop the task and wait for it to end.
-        let on_drop = OnDrop::new(Self::stop_sampling_immediately);
+        let on_drop = DropGuard::new((), |()| Self::stop_sampling_immediately());
 
         let r = Self::regs();
 
@@ -389,6 +402,7 @@ impl<'d, const N: usize> Saadc<'d, N> {
 
         // Set up the initial DMA
         r.result().ptr().write_value(bufs[0].as_mut_ptr() as u32);
+        const { core::assert!(N0 * N <= DMA_SIZE, "buffer is too long for the SAADC EasyDMA") }
         r.result().maxcnt().write(|w| w.set_maxcnt((N0 * N * CNT_UNIT) as _));
 
         // Reset and enable the events
@@ -476,9 +490,9 @@ impl<'d> Saadc<'d, 1> {
     ///
     /// A sampler closure is provided that receives the buffer of samples, noting
     /// that the size of this buffer can be less than the original buffer's size.
-    /// A command is return from the closure that indicates whether the sampling
+    /// A command is returned from the closure that indicates whether the sampling
     /// should continue or stop.
-    pub async fn run_timer_sampler<I, S, const N0: usize>(
+    pub async fn run_timer_sampler<S, const N0: usize>(
         &mut self,
         bufs: &mut [[[i16; 1]; N0]; 2],
         sample_rate_divisor: u16,
@@ -781,7 +795,7 @@ pub(crate) trait SealedInput {
     fn connect(&self) -> vals::PselpConnect;
 }
 
-/// An input that can be used as either or negative end of a ADC differential in the SAADC periperhal.
+/// An input that can be used as either or negative end of a ADC differential in the SAADC peripheral.
 #[allow(private_bounds)]
 pub trait Input: SealedInput + Sized {
     /// Convert this SAADC input to a type-erased `AnyInput`.

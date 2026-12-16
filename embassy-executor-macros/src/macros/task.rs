@@ -1,7 +1,5 @@
 use std::str::FromStr;
 
-use darling::FromMeta;
-use darling::export::NestedMeta;
 use proc_macro2::{Span, TokenStream};
 use quote::{format_ident, quote};
 use syn::visit::{self, Visit};
@@ -9,13 +7,32 @@ use syn::{Expr, ExprLit, Lit, LitInt, ReturnType, Type, Visibility};
 
 use crate::util::*;
 
-#[derive(Debug, FromMeta, Default)]
+#[derive(Default)]
 struct Args {
-    #[darling(default)]
     pool_size: Option<syn::Expr>,
+    /// Task name with the `metadata-name` feature. Defaults to the function name.
+    name: Option<String>,
     /// Use this to override the `embassy_executor` crate path. Defaults to `::embassy_executor`.
-    #[darling(default)]
     embassy_executor: Option<syn::Expr>,
+}
+
+impl Args {
+    fn parse(args: TokenStream) -> syn::Result<Self> {
+        let mut res = Self::default();
+        let parser = syn::meta::parser(|meta| {
+            if meta.path.is_ident("pool_size") {
+                set_arg(&meta, &mut res.pool_size, parse_expr_arg(&meta)?)
+            } else if meta.path.is_ident("embassy_executor") {
+                set_arg(&meta, &mut res.embassy_executor, parse_expr_arg(&meta)?)
+            } else if meta.path.is_ident("name") {
+                set_arg(&meta, &mut res.name, parse_str_arg(&meta)?)
+            } else {
+                Err(meta.error("unknown argument"))
+            }
+        });
+        syn::parse::Parser::parse2(parser, args)?;
+        Ok(res)
+    }
 }
 
 pub fn run(args: TokenStream, item: TokenStream) -> TokenStream {
@@ -29,15 +46,10 @@ pub fn run(args: TokenStream, item: TokenStream) -> TokenStream {
         Err(e) => return token_stream_with_error(item, e),
     };
 
-    let args = match NestedMeta::parse_meta_list(args) {
-        Ok(x) => x,
-        Err(e) => return token_stream_with_error(item, e),
-    };
-
-    let args = match Args::from_list(&args) {
+    let args = match Args::parse(args) {
         Ok(x) => x,
         Err(e) => {
-            errors.extend(e.write_errors());
+            errors.extend(e.into_compile_error());
             Args::default()
         }
     };
@@ -50,6 +62,9 @@ pub fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     let embassy_executor = args
         .embassy_executor
         .unwrap_or(Expr::Verbatim(TokenStream::from_str("::embassy_executor").unwrap()));
+
+    // Taken out before `args` is shadowed by the function arguments below.
+    let task_name = args.name;
 
     let returns_impl_trait = match &f.sig.output {
         ReturnType::Type(_, ty) => matches!(**ty, Type::ImplTrait(_)),
@@ -115,7 +130,10 @@ pub fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     // Copy the generics + where clause to avoid more spurious errors.
     let generics = &f.sig.generics;
     let where_clause = &f.sig.generics.where_clause;
-    let unsafety = &f.sig.unsafety;
+    let unsafety = match &f.sig.safety {
+        syn::Safety::Unsafe(token) => Some(token),
+        _ => None,
+    };
     let visibility = &f.vis;
 
     // assemble the original input arguments,
@@ -139,7 +157,7 @@ pub fn run(args: TokenStream, item: TokenStream) -> TokenStream {
             if f.sig.asyncness.is_some() && matches!(**maybe_never, Type::Never(_)) =>
         {
             quote! {
-                #arrow impl ::core::future::Future<Output=#embassy_executor::_export::Never>
+                #arrow impl ::core::future::Future<Output=!>
             }
         }
         ReturnType::Type(arrow, maybe_never) if matches!(**maybe_never, Type::Never(_)) => quote! {
@@ -188,9 +206,19 @@ pub fn run(args: TokenStream, item: TokenStream) -> TokenStream {
     };
 
     let spawn = if returns_impl_trait {
-        quote!(spawn)
+        quote!(_spawn)
     } else {
         quote!(_spawn_async_fn)
+    };
+
+    // With `metadata-name`, the task is named after its function unless `name = "..."` was
+    // given; `#[main]` uses that to name the main task "main". The name is set when the task
+    // is initialized; a name set on the token afterwards overrides it.
+    let name = if cfg!(feature = "metadata-name") {
+        let name = task_name.unwrap_or_else(|| task_ident.to_string());
+        quote!(::core::option::Option::Some(#name))
+    } else {
+        quote!(::core::option::Option::None)
     };
 
     #[cfg(feature = "nightly")]
@@ -209,7 +237,7 @@ pub fn run(args: TokenStream, item: TokenStream) -> TokenStream {
 
         const __POOL_SIZE: usize = #pool_size;
         static POOL: #embassy_executor::raw::TaskPool<<() as _EmbassyInternalTaskTrait>::Fut, __POOL_SIZE> = #embassy_executor::raw::TaskPool::new();
-        unsafe { POOL.#spawn(move || <() as _EmbassyInternalTaskTrait>::construct(#(#full_args,)*)) }
+        unsafe { POOL.#spawn(#name, move || <() as _EmbassyInternalTaskTrait>::construct(#(#full_args,)*)) }
     };
     #[cfg(not(feature = "nightly"))]
     let mut task_outer_body = quote! {
@@ -226,7 +254,7 @@ pub fn run(args: TokenStream, item: TokenStream) -> TokenStream {
             {#embassy_executor::_export::task_pool_size::<_, _, _, __POOL_SIZE>(#task_inner_ident)},
             {#embassy_executor::_export::task_pool_align::<_, _, _, __POOL_SIZE>(#task_inner_ident)},
         > = unsafe { ::core::mem::transmute(#embassy_executor::_export::task_pool_new::<_, _, _, __POOL_SIZE>(#task_inner_ident)) };
-        unsafe { __task_pool_get(#task_inner_ident).#spawn(move || #task_inner_ident(#(#full_args,)*)) }
+        unsafe { __task_pool_get(#task_inner_ident).#spawn(#name, move || #task_inner_ident(#(#full_args,)*)) }
     };
 
     let task_outer_attrs = &f.attrs;

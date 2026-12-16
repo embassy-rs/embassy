@@ -1,9 +1,8 @@
 #![no_std]
 #![no_main]
 
-use core::cell::{Cell, RefCell};
-
 use defmt::{panic, *};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{Config, bind_interrupts, interrupt, peripherals, timer, usb};
@@ -11,21 +10,20 @@ use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::{CriticalSectionRawMutex, NoopRawMutex};
 use embassy_sync::signal::Signal;
 use embassy_sync::zerocopy_channel;
-use embassy_usb::class::uac1;
-use embassy_usb::class::uac1::speaker::{self, Speaker};
-use embassy_usb::driver::EndpointError;
+use embassy_usb::class::uac::device as uac1;
+use embassy_usb::class::uac::device::speaker::{self, FeatureUnitControls, Speaker};
+use embassy_usb::driver::{Endpoint as _, EndpointDisabledError, EndpointError, EndpointOut};
 use heapless::Vec;
 use micromath::F32Ext;
+use panic_probe as _;
 use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
 
 bind_interrupts!(struct Irqs {
     OTG_FS => usb::InterruptHandler<peripherals::USB_OTG_FS>;
 });
 
 const TIMER_CHANNEL: timer::Channel = timer::Channel::Ch1;
-static TIMER: Mutex<CriticalSectionRawMutex, RefCell<Option<timer::low_level::Timer<peripherals::TIM2>>>> =
-    Mutex::new(RefCell::new(None));
+static TIMER: Mutex<CriticalSectionRawMutex, Option<timer::low_level::Timer<peripherals::TIM2>>> = Mutex::new(None);
 
 // A counter signal that is written by the feedback timer, once every `FEEDBACK_REFRESH_PERIOD`.
 // At that point, a feedback value is sent to the host.
@@ -57,9 +55,9 @@ pub const USB_MAX_SAMPLE_COUNT: usize = USB_MAX_PACKET_SIZE / SAMPLE_SIZE;
 // The data type that is exchanged via the zero-copy channel (a sample vector).
 pub type SampleBlock = Vec<u32, USB_MAX_SAMPLE_COUNT>;
 
-// Feedback is provided in 10.14 format for full-speed endpoints.
+// Feedback values are in 16.16 format (sent as 10.14 on full-speed endpoints).
 pub const FEEDBACK_REFRESH_PERIOD: uac1::FeedbackRefresh = uac1::FeedbackRefresh::Period8Frames;
-const FEEDBACK_SHIFT: usize = 14;
+const FEEDBACK_SHIFT: usize = 16;
 
 const TICKS_PER_SAMPLE: f32 = (FEEDBACK_COUNTER_TICK_RATE as f32) / (SAMPLE_RATE_HZ as f32);
 
@@ -69,8 +67,14 @@ impl From<EndpointError> for Disconnected {
     fn from(val: EndpointError) -> Self {
         match val {
             EndpointError::BufferOverflow => panic!("Buffer overflow"),
-            EndpointError::Disabled => Disconnected {},
+            _ => Disconnected {},
         }
+    }
+}
+
+impl From<EndpointDisabledError> for Disconnected {
+    fn from(_: EndpointDisabledError) -> Self {
+        Disconnected {}
     }
 }
 
@@ -79,38 +83,31 @@ async fn feedback_handler<'d, T: usb::Instance + 'd>(
     feedback: &mut speaker::Feedback<'d, usb::Driver<'d, T>>,
     feedback_factor: f32,
 ) -> Result<(), Disconnected> {
-    let mut packet: Vec<u8, 4> = Vec::new();
-
     // Collects the fractional component of the feedback value that is lost by rounding.
     let mut rest = 0.0_f32;
 
     loop {
         let counter = FEEDBACK_SIGNAL.wait().await;
 
-        packet.clear();
-
         let raw_value = counter as f32 * feedback_factor + rest;
         let value = raw_value.round();
         rest = raw_value - value;
 
         let value = value as u32;
-        packet.push(value as u8).unwrap();
-        packet.push((value >> 8) as u8).unwrap();
-        packet.push((value >> 16) as u8).unwrap();
 
-        feedback.write_packet(&packet).await?;
+        feedback.write(value).await?;
         debug!("feedback sent {}", value);
     }
 }
 
 /// Handles streaming of audio data from the host.
-async fn stream_handler<'d, T: usb::Instance + 'd>(
-    stream: &mut speaker::Stream<'d, usb::Driver<'d, T>>,
+async fn stream_handler(
+    stream: &mut impl EndpointOut,
     sender: &mut zerocopy_channel::Sender<'static, NoopRawMutex, SampleBlock>,
 ) -> Result<(), Disconnected> {
     loop {
         let mut usb_data = [0u8; USB_MAX_PACKET_SIZE];
-        let data_size = stream.read_packet(&mut usb_data).await?;
+        let data_size = stream.read_transfer(&mut usb_data).await?;
 
         let word_count = data_size / SAMPLE_SIZE;
 
@@ -149,11 +146,11 @@ async fn audio_receiver_task(mut usb_audio_receiver: zerocopy_channel::Receiver<
 /// Receives audio samples from the host.
 #[embassy_executor::task]
 async fn usb_streaming_task(
-    mut stream: speaker::Stream<'static, usb::Driver<'static, peripherals::USB_OTG_FS>>,
+    mut stream: usb::Endpoint<'static, usb::Out>,
     mut sender: zerocopy_channel::Sender<'static, NoopRawMutex, SampleBlock>,
 ) {
     loop {
-        stream.wait_connection().await;
+        stream.wait_enabled().await;
         _ = stream_handler(&mut stream, &mut sender).await;
     }
 }
@@ -161,7 +158,7 @@ async fn usb_streaming_task(
 /// Sends sample rate feedback to the host.
 ///
 /// The `feedback_factor` scales the feedback timer's counter value so that the result is the number of samples that
-/// this device played back or "consumed" during one SOF period (1 ms) - in 10.14 format.
+/// this device played back or "consumed" during one SOF period (1 ms) - in 16.16 format.
 ///
 /// Ideally, the `feedback_factor` that is calculated below would be an integer for avoiding numerical errors.
 /// This is achieved by having `TICKS_PER_SAMPLE` be a power of two. For audio applications at a sample rate of 48 kHz,
@@ -178,11 +175,11 @@ async fn usb_feedback_task(mut feedback: speaker::Feedback<'static, usb::Driver<
     let feedback_factor =
         ((1 << FEEDBACK_SHIFT) as f32 / TICKS_PER_SAMPLE) / FEEDBACK_REFRESH_PERIOD.frame_count() as f32;
 
-    // Should be 2.3405714285714287...
+    // Should be 9.362285714285715...
     info!("Using a feedback factor of {}.", feedback_factor);
 
     loop {
-        feedback.wait_connection().await;
+        feedback.wait_enabled().await;
         _ = feedback_handler(&mut feedback, feedback_factor).await;
     }
 }
@@ -219,24 +216,24 @@ async fn usb_control_task(control_monitor: speaker::ControlMonitor<'static>) {
 /// This gives an (ideal) counter value of 336.000 for every update of the `FEEDBACK_SIGNAL`.
 #[interrupt]
 fn TIM2() {
-    static LAST_TICKS: Mutex<CriticalSectionRawMutex, Cell<u32>> = Mutex::new(Cell::new(0));
-    static FRAME_COUNT: Mutex<CriticalSectionRawMutex, Cell<usize>> = Mutex::new(Cell::new(0));
+    static LAST_TICKS: Mutex<CriticalSectionRawMutex, u32> = Mutex::new(0);
+    static FRAME_COUNT: Mutex<CriticalSectionRawMutex, usize> = Mutex::new(0);
 
-    critical_section::with(|cs| {
-        let mut guard = TIMER.borrow(cs).borrow_mut();
-        let timer = guard.as_mut().unwrap();
+    TIMER.lock(|timer| {
+        let timer = timer.as_mut().unwrap();
         if timer.get_input_interrupt(TIMER_CHANNEL) {
             let ticks = timer.get_capture_value(TIMER_CHANNEL);
 
-            let frame_count = FRAME_COUNT.borrow(cs);
-            let last_ticks = LAST_TICKS.borrow(cs);
-
-            frame_count.set(frame_count.get() + 1);
-            if frame_count.get() >= FEEDBACK_REFRESH_PERIOD.frame_count() {
-                frame_count.set(0);
-                FEEDBACK_SIGNAL.signal(ticks.wrapping_sub(last_ticks.get()));
-                last_ticks.set(ticks);
-            }
+            FRAME_COUNT.lock(|frame_count| {
+                *frame_count += 1;
+                if *frame_count >= FEEDBACK_REFRESH_PERIOD.frame_count() {
+                    *frame_count = 0;
+                    LAST_TICKS.lock(|last_ticks| {
+                        FEEDBACK_SIGNAL.signal(ticks.wrapping_sub(*last_ticks));
+                        *last_ticks = ticks;
+                    });
+                }
+            });
             // Clear trigger interrupt flag.
             timer.clear_input_interrupt(TIMER_CHANNEL);
         };
@@ -304,7 +301,7 @@ async fn main(spawner: Spawner) {
     // has to support it or USB won't work at all. See docs on `vbus_detection` for details.
     usb_config.vbus_detection = false;
 
-    let usb_driver = usb::Driver::new_fs(p.USB_OTG_FS, Irqs, p.PA12, p.PA11, ep_out_buffer, usb_config);
+    let usb_driver = usb::Driver::new_fs(p.USB_OTG_FS, p.PA12, p.PA11, Irqs, ep_out_buffer, usb_config);
 
     // Basic USB device configuration
     let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);
@@ -322,14 +319,27 @@ async fn main(spawner: Spawner) {
     );
 
     // Create the UAC1 Speaker class components
-    let (stream, feedback, control_monitor) = Speaker::new(
+    let Speaker {
+        stream,
+        feedback,
+        control_monitor,
+    } = Speaker::new(
         &mut builder,
         state,
-        USB_MAX_PACKET_SIZE as u16,
-        uac1::SampleWidth::Width4Byte,
-        &[SAMPLE_RATE_HZ],
-        &AUDIO_CHANNELS,
-        FEEDBACK_REFRESH_PERIOD,
+        speaker::Config {
+            sample_rates_hz: &[SAMPLE_RATE_HZ],
+            sample_width: SAMPLE_WIDTH,
+            channels: &AUDIO_CHANNELS,
+            // Master has no controls; left and right support mute and volume.
+            feature_unit: [
+                FeatureUnitControls::empty(),
+                FeatureUnitControls::MUTE | FeatureUnitControls::VOLUME,
+                FeatureUnitControls::MUTE | FeatureUnitControls::VOLUME,
+            ]
+            .into(),
+            max_packet_size: USB_MAX_PACKET_SIZE as u16,
+            feedback_refresh_period: FEEDBACK_REFRESH_PERIOD,
+        },
     );
 
     // Create the USB device
@@ -363,7 +373,7 @@ async fn main(spawner: Spawner) {
 
     tim2.start();
 
-    TIMER.lock(|p| p.borrow_mut().replace(tim2));
+    TIMER.lock(|p| p.replace(tim2));
 
     // Unmask the TIM2 interrupt.
     unsafe {

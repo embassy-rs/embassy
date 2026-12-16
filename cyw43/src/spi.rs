@@ -2,12 +2,13 @@ use core::slice;
 
 use aligned::{A4, Aligned};
 use embassy_futures::yield_now;
-use embassy_time::Timer;
+use embassy_time::{Duration, Timer};
 use embedded_hal_1::digital::OutputPin;
-use futures::FutureExt;
 
+use crate::WithContext;
 use crate::consts::*;
-use crate::runner::{BusConfig, BusType, SealedBus};
+use crate::runner::{BusType, SealedBus};
+use crate::util::try_until;
 
 /// Custom Spi Trait that _only_ supports the bus operation of the cyw43
 /// Implementors are expected to hold the CS pin low during an operation.
@@ -19,9 +20,13 @@ pub trait SpiBusCyw43 {
     /// Issues a read command on the bus
     /// `write` is expected to be a 32 bit cmd word
     /// `read` will contain the response of the device
-    /// Backplane reads have a response delay that produces one extra unspecified word at the beginning of `read`.
-    /// Callers that want to read `n` word from the backplane, have to provide a slice that is `n+1` words long.
+    /// Backplane reads have a 16-byte response delay that produces four unspecified words at the beginning of `read`.
+    /// Callers that want to read `n` words from the backplane have to provide a slice that is `n + 4` words long.
     async fn cmd_read(&mut self, write: u32, read: &mut [u32]) -> u32;
+
+    /// Called immediately before the device is power-cycled, to setup bus/pins
+    /// to the correct state required during reset.
+    async fn prepare_reset(&mut self) {}
 
     /// Wait for events from the Device. A typical implementation would wait for the IRQ pin to be high.
     /// The default implementation always reports ready, resulting in active polling of the device.
@@ -123,14 +128,14 @@ where
 
     async fn readn(&mut self, func: u8, addr: u32, len: u32) -> u32 {
         let cmd = cmd_word(READ, INC_ADDR, func, addr, len);
-        let mut buf = [0; 2];
-        // if we are reading from the backplane, we need an extra word for the response delay
-        let len = if func == FUNC_BACKPLANE { 2 } else { 1 };
+        let mut buf = [0u32; 1 + F1_RESPONSE_DELAY_BYTES / 4];
+        // backplane reads start with the response delay words
+        let len = if func == FUNC_BACKPLANE { buf.len() } else { 1 };
 
         self.status = self.spi.cmd_read(cmd, &mut buf[..len]).await;
 
-        // if we read from the backplane, the result is in the second word, after the response delay
-        if func == FUNC_BACKPLANE { buf[1] } else { buf[0] }
+        // the result is in the last word, after any response delay
+        buf[len - 1]
     }
 
     async fn writen(&mut self, func: u8, addr: u32, val: u32, len: u32) {
@@ -163,27 +168,36 @@ where
     SPI: SpiBusCyw43,
 {
     const TYPE: BusType = BusType::Spi;
-    type Config = ();
 
-    async fn init<'a>(&mut self, bluetooth_enabled: bool, config: &'a ()) -> crate::Result<BusConfig<'a>> {
+    async fn init<'a>(&mut self, bluetooth_enabled: bool) -> crate::Result<()> {
         fn cmp<R: Eq>(left: R, right: R) -> Result<(), ()> {
             if left == right { Ok(()) } else { Err(()) }
         }
 
+        // Device loses both on reset. 0xAAAAAAAA never matches, forcing a full window write.
+        self.backplane_window = 0xAAAA_AAAA;
+        self.status = 0;
+
         // Reset
         trace!("WL_REG off/on");
+        self.spi.prepare_reset().await;
         self.pwr.set_low().unwrap();
         Timer::after_millis(20).await;
         self.pwr.set_high().unwrap();
         Timer::after_millis(250).await;
 
+        // Timeout so that an error cannot hang init() forever. See embassy-rs/embassy#6948.
         trace!("read REG_BUS_TEST_RO");
-        while self
-            .read32_swapped(FUNC_BUS, REG_BUS_TEST_RO)
-            .inspect(|v| trace!("{:#x}", v))
-            .await
-            != FEEDBEAD
-        {}
+        try_until(
+            async || {
+                let v = self.read32_swapped(FUNC_BUS, REG_BUS_TEST_RO).await;
+                trace!("{:#x}", v);
+                v == FEEDBEAD
+            },
+            Duration::from_millis(500),
+        )
+        .await
+        .ctx("Timeout waiting for bus test register")?;
 
         trace!("write REG_BUS_TEST_RW");
         self.write32_swapped(FUNC_BUS, REG_BUS_TEST_RW, TEST_PATTERN).await;
@@ -195,7 +209,7 @@ where
         let val = self.read32_swapped(FUNC_BUS, REG_BUS_CTRL).await;
         trace!("{:#010b}", (val & 0xff));
 
-        // 32-bit word length, little endian (which is the default endianess).
+        // 32-bit word length, little endian (which is the default endianness).
         // TODO: C library is uint32_t val = WORD_LENGTH_32 | HIGH_SPEED_MODE| ENDIAN_BIG | INTERRUPT_POLARITY_HIGH | WAKE_UP | 0x4 << (8 * SPI_RESPONSE_DELAY) | INTR_WITH_STATUS << (8 * SPI_STATUS_ENABLE);
         trace!("write REG_BUS_CTRL");
         self.write32_swapped(
@@ -228,7 +242,7 @@ where
         cmp(val, TEST_PATTERN).map_err(|_| crate::Error)?;
 
         trace!("write SPI_RESP_DELAY_F1 CYW43_BACKPLANE_READ_PAD_LEN_BYTES");
-        self.write8(FUNC_BUS, SPI_RESP_DELAY_F1, WHD_BUS_SPI_BACKPLANE_READ_PADD_SIZE)
+        self.write8(FUNC_BUS, SPI_RESP_DELAY_F1, F1_RESPONSE_DELAY_BYTES as u8)
             .await;
 
         // TODO: Make sure error interrupt bits are clear?
@@ -255,7 +269,7 @@ where
         }
         self.write16(FUNC_BUS, REG_BUS_INTERRUPT_ENABLE, val).await;
 
-        Ok(BusConfig::Spi(config))
+        Ok(())
     }
 
     async fn wlan_read(&mut self, buf: &mut Aligned<A4, [u8]>) -> crate::Result<()> {
@@ -270,11 +284,12 @@ where
         Ok(())
     }
 
-    async fn wlan_write(&mut self, buf: &mut Aligned<A4, [u8]>) -> crate::Result<()> {
-        let len = buf.len() - 4;
-        buf[..4].copy_from_slice(&cmd_word(WRITE, INC_ADDR, FUNC_WLAN, 0, len as u32).to_le_bytes());
+    async fn wlan_write(&mut self, buf: &mut crate::util::WriteBuffer) -> crate::Result<()> {
+        let len = buf.buf().len() as u32;
+        buf.cmd()
+            .copy_from_slice(&cmd_word(WRITE, INC_ADDR, FUNC_WLAN, 0, len).to_le_bytes());
 
-        self.status = self.spi.cmd_write(slice32_ref(buf)).await;
+        self.status = self.spi.cmd_write(slice32_ref(buf.cmd_buf())).await;
 
         Ok(())
     }
@@ -289,24 +304,34 @@ where
         assert!(addr.is_multiple_of(4));
 
         while !data.is_empty() {
-            // Ensure transfer doesn't cross a window boundary.
+            // Ensure transfer doesn't cross a 4 KiB page, which nests inside the window,
+            // as pico-sdk's cybt_mem_read does.
             let window_offs = addr & BACKPLANE_ADDRESS_MASK;
-            let window_remaining = BACKPLANE_WINDOW_SIZE - window_offs as usize;
+            let page_remaining = BACKPLANE_PAGE_SIZE - (addr as usize & (BACKPLANE_PAGE_SIZE - 1));
 
-            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(window_remaining);
+            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(page_remaining);
 
             self.backplane_set_window(addr).await;
 
-            let cmd = cmd_word(READ, INC_ADDR, FUNC_BACKPLANE, window_offs, len as u32);
+            let cmd = cmd_word(
+                READ,
+                INC_ADDR,
+                FUNC_BACKPLANE,
+                window_offs | BACKPLANE_ADDRESS_32BIT_FLAG,
+                len as u32,
+            );
 
-            // round `buf` to word boundary, add one extra word for the response delay
+            // round `buf` to word boundary, add the response delay words
             self.status = self
                 .spi
-                .cmd_read(cmd, &mut slice32_mut(buf)[..len.div_ceil(4) + 1])
+                .cmd_read(
+                    cmd,
+                    &mut slice32_mut(buf)[..len.div_ceil(4) + F1_RESPONSE_DELAY_BYTES / 4],
+                )
                 .await;
 
-            // when writing out the data, we skip the response-delay byte
-            data[..len].copy_from_slice(&buf[4..][..len]);
+            // when writing out the data, we skip the response delay bytes
+            data[..len].copy_from_slice(&buf[F1_RESPONSE_DELAY_BYTES..][..len]);
 
             // Advance ptr.
             addr += len as u32;
@@ -326,16 +351,23 @@ where
         assert!(addr.is_multiple_of(4));
 
         while !data.is_empty() {
-            // Ensure transfer doesn't cross a window boundary.
+            // Ensure transfer doesn't cross a 4 KiB page, which nests inside the window,
+            // as pico-sdk's cybt_mem_write does.
             let window_offs = addr & BACKPLANE_ADDRESS_MASK;
-            let window_remaining = BACKPLANE_WINDOW_SIZE - window_offs as usize;
+            let page_remaining = BACKPLANE_PAGE_SIZE - (addr as usize & (BACKPLANE_PAGE_SIZE - 1));
 
-            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(window_remaining);
+            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(page_remaining);
             buf[4..][..len].copy_from_slice(&data[..len]);
 
             self.backplane_set_window(addr).await;
 
-            let cmd = cmd_word(WRITE, INC_ADDR, FUNC_BACKPLANE, window_offs, len as u32);
+            let cmd = cmd_word(
+                WRITE,
+                INC_ADDR,
+                FUNC_BACKPLANE,
+                window_offs | BACKPLANE_ADDRESS_32BIT_FLAG,
+                len as u32,
+            );
             slice32_mut(buf)[0] = cmd;
 
             self.status = self.spi.cmd_write(&slice32_ref(buf)[..len.div_ceil(4) + 1]).await;

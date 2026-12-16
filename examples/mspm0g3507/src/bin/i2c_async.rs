@@ -6,12 +6,13 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::bind_interrupts;
-use embassy_mspm0::i2c::{Config, I2c, InterruptHandler};
-use embassy_mspm0::peripherals::I2C1;
+use embassy_msp::bind_interrupts;
+use embassy_msp::i2c::{Config, I2c, InterruptHandler};
+use embassy_msp::peripherals::I2C1;
 use embassy_time::Timer;
-use {defmt_rtt as _, panic_halt as _};
+use panic_probe as _;
 
 const ADDRESS: u8 = 0x6a;
 
@@ -21,7 +22,7 @@ bind_interrupts!(struct Irqs {
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) -> ! {
-    let p = embassy_mspm0::init(Default::default());
+    let p = embassy_msp::init(Default::default());
 
     let instance = p.I2C1;
     let scl = p.PB2;

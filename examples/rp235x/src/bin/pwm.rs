@@ -8,14 +8,15 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_rp::Peri;
 use embassy_rp::peripherals::{PIN_4, PIN_25, PWM_SLICE2, PWM_SLICE4};
 use embassy_rp::pwm::{Config, Pwm, SetDutyCycle};
 use embassy_time::Timer;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_rp::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
     spawner.spawn(pwm_set_config(p.PWM_SLICE4, p.PIN_25).unwrap());
@@ -56,7 +57,7 @@ async fn pwm_set_dutycycle(slice2: Peri<'static, PWM_SLICE2>, pin4: Peri<'static
 
     let mut c = Config::default();
     c.top = period;
-    c.divider = divider.into();
+    c.divider_x16 = (divider as u16) << 4;
 
     let mut pwm = Pwm::new_output_a(slice2, pin4, c.clone());
 

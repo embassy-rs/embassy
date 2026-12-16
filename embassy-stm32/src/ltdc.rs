@@ -1,4 +1,5 @@
 //! LTDC - LCD-TFT Display Controller
+//!
 //! See ST application note AN4861: Introduction to LCD-TFT display controller (LTDC) on STM32 MCUs for high level details
 //! This module was tested against the stm32h735g-dk using the RM0468 ST reference manual for detailed register information
 
@@ -9,11 +10,12 @@ use core::task::Poll;
 use embassy_hal_internal::PeripheralType;
 use embassy_sync::waitqueue::AtomicWaker;
 use stm32_metapac::ltdc::regs::{Dccr, Isr};
-use stm32_metapac::ltdc::vals::{Bf1, Bf2, Cfuif, Clif, Crrif, Cterrif, Pf, Vbr};
+use stm32_metapac::ltdc::vals::{Bf1, Bf2, Pf};
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::interrupt::typelevel::Interrupt;
 use crate::interrupt::{self};
+use crate::rcc::{MaybeWakeGuard, PowerMode};
 use crate::{Peri, peripherals, rcc};
 
 static LTDC_WAKER: AtomicWaker = AtomicWaker::new();
@@ -141,6 +143,8 @@ pub struct Ltdc<'d, T: Instance, I: Interface = Rgb888> {
     _peri: Peri<'d, T>,
     _pins: Option<I::Pins<'d>>,
     _interface: PhantomData<I>,
+    // The display refresh needs the pixel clock, which stops in Stop modes.
+    wake_guard: MaybeWakeGuard,
 }
 
 /// LTDC interrupt handler.
@@ -240,7 +244,7 @@ impl PixelFormat {
             PixelFormat::ARGB8888 | PixelFormat::ABGR8888 | PixelFormat::RGBA8888 | PixelFormat::BGRA8888 => 4,
             PixelFormat::RGB888 => 3,
             PixelFormat::RGB565 | PixelFormat::BGR565 => 2,
-            PixelFormat::FLEXIBLE => todo!("Flexable pixels are not yet implemented"),
+            PixelFormat::FLEXIBLE => todo!("Flexible pixels are not yet implemented"),
         }
     }
 }
@@ -259,6 +263,8 @@ pub enum LtdcLayer {
 impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
     unsafe fn on_interrupt() {
         cortex_m::asm::dsb();
+        // The line interrupt is one-shot: left enabled, LIF would fire again every frame.
+        T::regs().ier().modify(|w| w.set_lie(false));
         Ltdc::<T>::enable_interrupts(false);
         LTDC_WAKER.wake();
     }
@@ -268,7 +274,6 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb565> {
     /// Create a new RGB565 LTDC instance
     pub fn new_with_pins(
         peri: Peri<'d, T>,
-        _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         clk: Peri<'d, impl ClkPin<T>>,
         hsync: Peri<'d, impl HsyncPin<T>>,
         vsync: Peri<'d, impl VsyncPin<T>>,
@@ -289,6 +294,7 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb565> {
         r5: Peri<'d, impl R5Pin<T>>,
         r6: Peri<'d, impl R6Pin<T>>,
         r7: Peri<'d, impl R7Pin<T>>,
+        _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
         Self::setup_clocks();
         let pins = [
@@ -318,6 +324,7 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb565> {
             _peri: peri,
             _pins: Some(pins),
             _interface: PhantomData,
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
         }
     }
 }
@@ -326,7 +333,6 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb666> {
     /// Create a new RGB666 LTDC instance
     pub fn new_with_pins(
         peri: Peri<'d, T>,
-        _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         clk: Peri<'d, impl ClkPin<T>>,
         hsync: Peri<'d, impl HsyncPin<T>>,
         vsync: Peri<'d, impl VsyncPin<T>>,
@@ -349,6 +355,7 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb666> {
         r5: Peri<'d, impl R5Pin<T>>,
         r6: Peri<'d, impl R6Pin<T>>,
         r7: Peri<'d, impl R7Pin<T>>,
+        _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
         Self::setup_clocks();
         let pins = [
@@ -380,6 +387,7 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb666> {
             _peri: peri,
             _pins: Some(pins),
             _interface: PhantomData,
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
         }
     }
 }
@@ -389,7 +397,6 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb888> {
     #[allow(clippy::too_many_arguments)]
     pub fn new_with_pins(
         peri: Peri<'d, T>,
-        _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
         clk: Peri<'d, impl ClkPin<T>>,
         hsync: Peri<'d, impl HsyncPin<T>>,
         vsync: Peri<'d, impl VsyncPin<T>>,
@@ -418,6 +425,7 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb888> {
         r5: Peri<'d, impl R5Pin<T>>,
         r6: Peri<'d, impl R6Pin<T>>,
         r7: Peri<'d, impl R7Pin<T>>,
+        _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
     ) -> Self {
         Self::setup_clocks();
         let pins = [
@@ -455,6 +463,7 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb888> {
             _peri: peri,
             _pins: Some(pins),
             _interface: PhantomData,
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
         }
     }
 }
@@ -467,6 +476,7 @@ impl<'d, T: Instance> Ltdc<'d, T, DSI> {
             _peri: peri,
             _pins: None,
             _interface: PhantomData,
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
         }
     }
 }
@@ -545,6 +555,7 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
     ///
     /// This does need to be called if init has already been called
     pub fn enable(&mut self) {
+        self.wake_guard.enable();
         T::regs().gcr().modify(|w| w.set_ltdcen(true));
         assert!(T::regs().gcr().read().ltdcen())
     }
@@ -552,7 +563,8 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
     /// Unset the enable bit in the control register and assert that it has been disabled
     pub fn disable(&mut self) {
         T::regs().gcr().modify(|w| w.set_ltdcen(false));
-        assert!(!T::regs().gcr().read().ltdcen())
+        assert!(!T::regs().gcr().read().ltdcen());
+        self.wake_guard.disable();
     }
 
     /// Initialise and enable the layer
@@ -645,12 +657,12 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
     #[inline(always)]
     fn check_error_interrupt(&self, isr: Isr) -> Result<(), Error> {
         if isr.fuif() {
-            T::regs().icr().write(|w| w.set_cfuif(Cfuif::Clear));
+            T::regs().icr().write(|w| w.set_cfuif(true));
             return Err(Error::FifoUnderrun);
         }
 
         if isr.terrif() {
-            T::regs().icr().write(|w| w.set_cterrif(Cterrif::Clear));
+            T::regs().icr().write(|w| w.set_cterrif(true));
             return Err(Error::TransferError);
         }
 
@@ -667,7 +679,7 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
             }
 
             if isr.rrif() {
-                T::regs().icr().write(|w| w.set_crrif(Crrif::Clear));
+                T::regs().icr().write(|w| w.set_crrif(true));
                 return Poll::Ready(Ok(()));
             }
 
@@ -676,7 +688,7 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
 
             // configure a shadow reload for the next blanking period
             T::regs().srcr().write(|w| {
-                w.set_vbr(Vbr::Reload);
+                w.set_vbr(true);
             });
 
             Poll::Pending
@@ -690,12 +702,12 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
         let mut bits = T::regs().isr().read();
 
         // if all clear
-        if !bits.fuif() && !bits.lif() && !bits.rrif() && !bits.terrif() {
+        if !bits.fuif() && !bits.rrif() && !bits.terrif() {
             // wait for interrupt
             poll_fn(|cx| {
                 // quick check to avoid registration if already done.
                 let bits = T::regs().isr().read();
-                if bits.fuif() || bits.lif() || bits.rrif() || bits.terrif() {
+                if bits.fuif() || bits.rrif() || bits.terrif() {
                     return Poll::Ready(());
                 }
 
@@ -709,13 +721,13 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
 
                 // configure a shadow reload for the next blanking period
                 T::regs().srcr().write(|w| {
-                    w.set_vbr(Vbr::Reload);
+                    w.set_vbr(true);
                 });
 
                 // need to check condition after register to avoid a race
                 // condition that would result in lost notifications.
                 let bits = T::regs().isr().read();
-                if bits.fuif() || bits.lif() || bits.rrif() || bits.terrif() {
+                if bits.fuif() || bits.rrif() || bits.terrif() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
@@ -753,13 +765,13 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
 
         poll_fn(|cx| {
             if T::regs().isr().read().lif() {
-                T::regs().icr().write(|w| w.set_clif(Clif::Clear));
+                T::regs().icr().write(|w| w.set_clif(true));
                 return Poll::Ready(());
             }
 
             LTDC_WAKER.register(cx.waker());
 
-            T::regs().icr().write(|w| w.set_clif(Clif::Clear));
+            T::regs().icr().write(|w| w.set_clif(true));
             T::regs().ier().modify(|w| w.set_lie(true));
 
             T::Interrupt::unpend();
@@ -776,9 +788,9 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
 
     fn clear_interrupt_flags() {
         T::regs().icr().write(|w| {
-            w.set_cfuif(Cfuif::Clear);
-            w.set_crrif(Crrif::Clear);
-            w.set_cterrif(Cterrif::Clear);
+            w.set_cfuif(true);
+            w.set_crrif(true);
+            w.set_cterrif(true);
         });
     }
 

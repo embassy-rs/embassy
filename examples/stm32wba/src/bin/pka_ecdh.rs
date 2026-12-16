@@ -26,13 +26,14 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_stm32::pka::{EccPoint, EcdsaCurveParams, Pka};
 use embassy_stm32::rcc::{
     AHB5Prescaler, AHBPrescaler, APBPrescaler, PllDiv, PllMul, PllPreDiv, PllSource, Sysclk, VoltageScale, mux,
 };
 use embassy_stm32::rng::Rng;
 use embassy_stm32::{Config, bind_interrupts, peripherals};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     PKA => embassy_stm32::pka::InterruptHandler<peripherals::PKA>;
@@ -75,7 +76,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
     // Generate Alice's private key
     let mut alice_private = [0u8; 32];
-    if let Err(e) = rng.async_fill_bytes(&mut alice_private).await {
+    if let Err(e) = rng.fill_bytes(&mut alice_private).await {
         error!("Failed to generate Alice's private key: {:?}", e);
         loop {
             cortex_m::asm::wfi();
@@ -113,7 +114,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
     // Generate Bob's private key
     let mut bob_private = [0u8; 32];
-    if let Err(e) = rng.async_fill_bytes(&mut bob_private).await {
+    if let Err(e) = rng.fill_bytes(&mut bob_private).await {
         error!("Failed to generate Bob's private key: {:?}", e);
         loop {
             cortex_m::asm::wfi();

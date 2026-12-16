@@ -4,12 +4,13 @@
 #![no_main]
 
 use defmt::{Format, error, info};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::gpio::Output;
-use embassy_stm32::ucpd::{self, CcPhy, CcPull, CcSel, CcVState, Ucpd};
+use embassy_stm32::ucpd::{self, CcPhy, CcPull, CcSel, CcVState, RxBuffers, Ucpd};
 use embassy_stm32::{Config, bind_interrupts, dma, peripherals};
 use embassy_time::{Duration, with_timeout};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     UCPD1 => ucpd::InterruptHandler<peripherals::UCPD1>;
@@ -59,7 +60,7 @@ async fn main(_spawner: Spawner) {
 
     info!("Hello World!");
 
-    let mut ucpd = Ucpd::new(p.UCPD1, Irqs {}, p.PB13, p.PB14, Default::default());
+    let mut ucpd = Ucpd::new(p.UCPD1, p.PB13, p.PB14, Irqs {}, Default::default());
     ucpd.cc_phy().set_pull(CcPull::Sink);
 
     // This pin controls the dead-battery mode on the attached TCPP01-M12.
@@ -82,7 +83,8 @@ async fn main(_spawner: Spawner) {
         }
         CableOrientation::DebugAccessoryMode => panic!("No PD communication in DAM"),
     };
-    let (_cc_phy, mut pd_phy) = ucpd.split_pd_phy(p.GPDMA1_CH0, p.GPDMA1_CH1, Irqs, cc_sel);
+    let mut rx_buffers = RxBuffers::new();
+    let (_cc_phy, mut pd_phy) = ucpd.split_pd_phy(p.GPDMA1_CH0, p.GPDMA1_CH1, Irqs, cc_sel, &mut rx_buffers);
 
     loop {
         // Enough space for the longest non-extended data message.

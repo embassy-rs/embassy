@@ -12,7 +12,7 @@ use crate::clocks::config::VddLevel;
 pub use crate::clocks::periph_helpers::Div4;
 use crate::clocks::{ClockError, PoweredClock, WakeGuard, with_clocks};
 use crate::gpio::{AnyPin, SealedPin};
-use crate::pac::mrcc::{ClkdivHalt, ClkdivReset, ClkdivUnstab, ClkoutClkselMux as Mux};
+use crate::pac::mrcc::ClkoutClkselMux as Mux;
 use crate::peripherals::CLKOUT;
 
 /// A peripheral representing the CLKOUT pseudo-peripheral
@@ -34,16 +34,19 @@ pub enum ClockOutSel {
     #[cfg(not(feature = "sosc-as-gpio"))]
     ClkIn,
     /// 16KHz oscillator
-    #[cfg(feature = "mcxa2xx")]
+    #[cfg(feature = "_mcxa2xx")]
     Clk16K,
-    /// Either the 16K or 32K oscillator, depending on settings
-    #[cfg(feature = "mcxa5xx")]
+    /// RTC-selected low-power clock output.
+    ///
+    /// Unsupported: CLK_SEL and CLKO_DIS belong to the independently owned RTC,
+    /// so CLKOUT cannot guarantee this route's frequency or availability.
+    #[cfg(all(feature = "_mcxa5xx", not(feature = "rosc-32k-as-gpio")))]
     LpOsc,
     /// Output of PLL1
-    #[cfg(feature = "mcxa2xx")]
+    #[cfg(feature = "_mcxa2xx")]
     Pll1Clk,
     /// Output of divided PLL1
-    #[cfg(feature = "mcxa5xx")]
+    #[cfg(feature = "_mcxa5xx")]
     Pll1ClkDiv,
     /// Main System CPU clock, divided by 6
     SlowClk,
@@ -137,7 +140,7 @@ impl Drop for ClockOut<'_> {
 /// Check whether the given clock selection is valid
 fn check_sel(sel: ClockOutSel, level: PoweredClock, divisor: u32) -> Result<(u32, Mux, Option<WakeGuard>), ClockError> {
     let res = with_clocks(|c| {
-        #[cfg(feature = "mcxa2xx")]
+        #[cfg(feature = "_mcxa2xx")]
         let (freq, mux, fmax, expected) = {
             let (freq, mux) = match sel {
                 ClockOutSel::Fro12M => (c.ensure_fro_hf_active(&level)?, Mux::Clkroot12m),
@@ -155,15 +158,15 @@ fn check_sel(sel: ClockOutSel, level: PoweredClock, divisor: u32) -> Result<(u32
             };
             (freq, mux, fmax, expected)
         };
-        #[cfg(feature = "mcxa5xx")]
+        #[cfg(feature = "_mcxa5xx")]
         let (freq, mux, fmax, expected) = {
             let (freq, mux) = match sel {
                 ClockOutSel::Fro12M => (c.ensure_fro_hf_active(&level)?, Mux::I0Clkroot12m),
                 ClockOutSel::FroHfDiv => (c.ensure_fro_hf_div_active(&level)?, Mux::I1ClkrootFircDiv),
                 #[cfg(not(feature = "sosc-as-gpio"))]
                 ClockOutSel::ClkIn => (c.ensure_clk_in_active(&level)?, Mux::I2ClkrootSosc),
-                // TODO: we need this to be an lp_osc clock
-                ClockOutSel::LpOsc => (c.ensure_clk_32k_vdd_core_active(&level)?, Mux::I3ClkrootLposc),
+                #[cfg(not(feature = "rosc-32k-as-gpio"))]
+                ClockOutSel::LpOsc => return Err(ClockError::NotImplemented { clock: "lp_osc" }),
                 ClockOutSel::Pll1ClkDiv => (c.ensure_pll1_clk_div_active(&level)?, Mux::I5ClkrootSpllDiv),
                 ClockOutSel::SlowClk => (c.ensure_slow_clk_active(&level)?, Mux::I6ClkrootSlow),
             };
@@ -200,17 +203,23 @@ fn setup_clkout(mux: Mux, div: Div4) {
 
     // Set up clkdiv
     mrcc.mrcc_clkout_clkdiv().write(|w| {
-        w.set_halt(ClkdivHalt::Off);
-        w.set_reset(ClkdivReset::Off);
+        w.set_halt(true);
+        w.set_reset(true);
         w.set_div(div.into_bits());
     });
     mrcc.mrcc_clkout_clkdiv().write(|w| {
-        w.set_halt(ClkdivHalt::On);
-        w.set_reset(ClkdivReset::On);
+        w.set_halt(false);
+        w.set_reset(false);
         w.set_div(div.into_bits());
     });
 
-    while mrcc.mrcc_clkout_clkdiv().read().unstab() == ClkdivUnstab::On {}
+    // Wait for the divider to report a stable output.
+    //
+    // UNSTAB reads 0b while the divider clock is stable and 1b while it is not
+    // (MCXA2xx RM Rev 2 14.5.2.81, MCXA5xx RM Rev 1 22.5.2.112), so the loop
+    // must spin while the field reads `Off`. Comparing against `On` spun while
+    // the clock was already stable instead.
+    while mrcc.mrcc_clkout_clkdiv().read().unstab() {}
 }
 
 /// Stop the
@@ -220,8 +229,8 @@ fn disable_clkout() {
     // TODO: restore the pin to hi-z or something?
     let mrcc = crate::pac::MRCC0;
     mrcc.mrcc_clkout_clkdiv().write(|w| {
-        w.set_reset(ClkdivReset::Off);
-        w.set_halt(ClkdivHalt::Off);
+        w.set_reset(true);
+        w.set_halt(true);
         w.set_div(0);
     });
     mrcc.mrcc_clkout_clksel().write(|w| w.0 = 0b111);
@@ -242,18 +251,18 @@ pub(crate) mod sealed {
     #[macro_export]
     macro_rules! impl_clkout_pin {
         ($pin:ident, $func:ident) => {
-            impl crate::clkout::sealed::ClockOutPin for crate::peripherals::$pin {
+            impl $crate::clkout::sealed::ClockOutPin for $crate::peripherals::$pin {
                 fn mux(&self) {
-                    use crate::gpio::SealedPin;
+                    use $crate::gpio::SealedPin;
 
-                    self.set_function(crate::pac::port::Mux::$func);
-                    self.set_pull(crate::gpio::Pull::Disabled);
+                    self.set_function($crate::pac::port::Mux::$func);
+                    self.set_pull($crate::gpio::Pull::Disabled);
 
                     // TODO: we may want to expose these as options to allow the slew rate
                     // and drive strength for clocks if they are particularly high speed.
                     //
-                    // self.set_drive_strength(crate::pac::port::pcr::Dse::Dse1);
-                    // self.set_slew_rate(crate::pac::port::pcr::Sre::Sre0);
+                    // self.set_drive_strength($crate::pac::port::pcr::Dse::Dse1);
+                    // self.set_slew_rate($crate::pac::port::pcr::Sre::Sre0);
                 }
             }
         };

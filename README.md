@@ -17,7 +17,7 @@ Rust's [async/await](https://rust-lang.github.io/async-book/) allows for unprece
     - [embassy-stm32](https://docs.embassy.dev/embassy-stm32/), for all STM32 microcontroller families.
     - [embassy-nrf](https://docs.embassy.dev/embassy-nrf/), for the Nordic Semiconductor nRF52, nRF53, nRF54 and nRF91 series.
     - [embassy-rp](https://docs.embassy.dev/embassy-rp/), for the Raspberry Pi RP2040 and RP23xx microcontrollers.
-    - [embassy-mspm0](https://docs.embassy.dev/embassy-mspm0/), for the Texas Instruments MSPM0 microcontrollers.
+    - [embassy-msp](https://docs.embassy.dev/embassy-msp/), for the Texas Instruments MSPM0 microcontrollers.
     - [embassy-mcxa](https://docs.embassy.dev/embassy-mcxa/), for NXP's MCX-A series of microcontrollers.
     - [esp-rs](https://github.com/esp-rs), for the Espressif Systems ESP32 series of chips.
         - Embassy HAL support for Espressif chips, as well as Async Wi-Fi, Bluetooth, and ESP-NOW, is being developed in the [esp-rs/esp-hal](https://github.com/esp-rs/esp-hal) repository.
@@ -37,6 +37,7 @@ Rust's [async/await](https://rust-lang.github.io/async-book/) allows for unprece
 
 - **Networking** -
   The [embassy-net](https://docs.embassy.dev/embassy-net/) network stack implements extensive networking functionality, including Ethernet, IP, TCP, UDP, ICMP, and DHCP. Async drastically simplifies managing timeouts and serving multiple connections concurrently.
+  [embassy-ptp-driver](https://docs.embassy.dev/embassy-ptp-driver/) provides a network-stack-independent interface for reading and adjusting PTP hardware clocks.
 
 - **Bluetooth**
     - The [trouble](https://github.com/embassy-rs/trouble) crate provides a Bluetooth Low Energy 4.x and 5.x Host that runs on any microcontroller implementing the [bt-hci](https://github.com/embassy-rs/bt-hci) traits (currently
@@ -106,7 +107,8 @@ Examples are found in the
 * `examples/nrf5340` run on the `nrf5340-dk` board (PCA10095).
 * `examples/stm32xx` for the various STM32 families.
 * `examples/rp` are for the RP2040 and RP235x chips.
-* `examples/mcxa` run on the `FRDM-MCXA266` board.
+* `examples/mcxa266` run on the `FRDM-MCXA266` board.
+* `examples/mcxa577` run on the `FRDM-MCXA577` board.
 * `examples/std` are designed to run locally on your PC.
 
 ### Running examples

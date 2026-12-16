@@ -2,9 +2,10 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::flash::Flash;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -13,7 +14,9 @@ async fn main(_spawner: Spawner) {
 
     let addr: u32 = 0x40000 - 2 * 1024;
 
-    let mut f = Flash::new_blocking(p.FLASH).into_blocking_regions().bank1_region;
+    let mut f = Flash::new_blocking(p.FLASH, Default::default())
+        .into_blocking_regions()
+        .bank1_region;
 
     info!("Reading...");
     let mut buf = [0u8; 32];

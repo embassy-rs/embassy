@@ -39,7 +39,26 @@ pub enum Error {
     ChannelInUse,
     /// CRC check failed
     CrcFailed(u16),
+    /// Received PHY header (length) is invalid
+    InvalidLength(u8),
 }
+
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::BufferTooLong => f.write_str("buffer was too long"),
+            Self::BufferTooShort => f.write_str("buffer was too short"),
+            Self::BufferNotInRAM => {
+                f.write_str("buffer not in RAM: buffer is likely in flash which nRF DMA cannot access")
+            }
+            Self::ChannelInUse => f.write_str("channel in use"),
+            Self::CrcFailed(v0) => write!(f, "CRC check failed: {v0:#06x}"),
+            Self::InvalidLength(v0) => write!(f, "invalid received length: {v0}"),
+        }
+    }
+}
+
+impl core::error::Error for Error {}
 
 /// Interrupt handler
 pub struct InterruptHandler<T: Instance> {

@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::fmt::Write;
 use std::path::PathBuf;
 use std::{env, fs};
@@ -32,7 +32,7 @@ fn main() {
         println!("cargo:rerun-if-env-changed={crate_name}_{name}");
     }
 
-    let mut configs = HashMap::new();
+    let mut configs = BTreeMap::new();
     for (name, default) in CONFIGS {
         configs.insert(
             *name,
@@ -59,26 +59,26 @@ fn main() {
             cfg.seen_env = true;
         }
 
-        if let Some(feature) = var.strip_prefix("CARGO_FEATURE_") {
-            if let Some(i) = feature.rfind('_') {
-                let name = &feature[..i];
-                let value = &feature[i + 1..];
-                if let Some(cfg) = configs.get_mut(name) {
-                    let Ok(value) = value.parse::<usize>() else {
-                        panic!("Invalid value for feature {name}: {value}")
-                    };
+        if let Some(feature) = var.strip_prefix("CARGO_FEATURE_")
+            && let Some(i) = feature.rfind('_')
+        {
+            let name = &feature[..i];
+            let value = &feature[i + 1..];
+            if let Some(cfg) = configs.get_mut(name) {
+                let Ok(value) = value.parse::<usize>() else {
+                    panic!("Invalid value for feature {name}: {value}")
+                };
 
-                    // envvars take priority.
-                    if !cfg.seen_env {
-                        assert!(
-                            !cfg.seen_feature,
-                            "multiple values set for feature {}: {} and {}",
-                            name, cfg.value, value
-                        );
+                // envvars take priority.
+                if !cfg.seen_env {
+                    assert!(
+                        !cfg.seen_feature,
+                        "multiple values set for feature {}: {} and {}",
+                        name, cfg.value, value
+                    );
 
-                        cfg.value = value;
-                        cfg.seen_feature = true;
-                    }
+                    cfg.value = value;
+                    cfg.seen_feature = true;
                 }
             }
         }

@@ -9,14 +9,13 @@ use embassy_executor::Spawner;
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::flash::{Flash, WRITE_SIZE};
 use embassy_stm32::gpio::{Level, Output, Pull, Speed};
-use embassy_stm32::{bind_interrupts, interrupt};
+use embassy_stm32::{bind_interrupts, peripherals};
 use embassy_sync::mutex::Mutex;
 use embassy_time::Timer;
-use panic_reset as _;
 
 bind_interrupts!(
     pub struct Irqs{
-        EXTI2_3 => exti::InterruptHandler<interrupt::typelevel::EXTI2_3>;
+        EXTI2_3 => exti::InterruptHandler<peripherals::EXTI2>;
 });
 
 #[cfg(feature = "skip-include")]
@@ -27,10 +26,10 @@ static APP_B: &[u8] = include_bytes!("../../b.bin");
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
     let p = embassy_stm32::init(Default::default());
-    let flash = Flash::new_blocking(p.FLASH);
+    let flash = Flash::new_blocking(p.FLASH, Default::default());
     let flash = Mutex::new(BlockingAsync::new(flash));
 
-    let mut button = ExtiInput::new(p.PB2, p.EXTI2, Pull::Up, Irqs);
+    let mut button = ExtiInput::new_async(p.PB2, p.EXTI2, Pull::Up, Irqs);
 
     let mut led = Output::new(p.PB5, Level::Low, Speed::Low);
 
@@ -51,5 +50,10 @@ async fn main(_spawner: Spawner) {
     updater.mark_updated().await.unwrap();
     led.set_low();
     Timer::after_secs(1).await;
+    cortex_m::peripheral::SCB::sys_reset();
+}
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
     cortex_m::peripheral::SCB::sys_reset();
 }

@@ -7,7 +7,6 @@ mod _version;
 
 mod config;
 
-use core::future::Future;
 use core::iter;
 use core::marker::PhantomData;
 
@@ -15,7 +14,7 @@ pub use config::*;
 use embassy_hal_internal::Peri;
 use embassy_sync::waitqueue::AtomicWaker;
 #[cfg(feature = "time")]
-use embassy_time::{Duration, Instant};
+use embassy_time::Duration;
 use mode::MasterMode;
 pub use mode::{Master, MultiMaster};
 
@@ -23,9 +22,17 @@ use crate::dma::ChannelAndRequest;
 use crate::gpio::Flex;
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
-use crate::rcc::{RccInfo, SealedRccPeripheral};
+use crate::pac::i2c::I2c as Regs;
+use crate::rcc::SealedRccPeripheral;
 use crate::time::Hertz;
+use crate::wait::{Timeout, TimeoutError};
 use crate::{interrupt, peripherals};
+
+impl From<TimeoutError> for Error {
+    fn from(_: TimeoutError) -> Self {
+        Error::Timeout
+    }
+}
 
 /// I2C error.
 #[derive(Debug, PartialEq, Eq, Copy, Clone)]
@@ -131,8 +138,8 @@ pub struct I2c<'d, M: Mode, IM: MasterMode> {
     info: &'static Info,
     state: &'static State,
     kernel_clock: Hertz,
-    tx_dma: Option<ChannelAndRequest<'d>>,
-    rx_dma: Option<ChannelAndRequest<'d>>,
+    tx_dma: M::IfAsync<Option<ChannelAndRequest<'d>>>,
+    rx_dma: M::IfAsync<Option<ChannelAndRequest<'d>>>,
     #[cfg(feature = "time")]
     timeout: Duration,
     _marker: PhantomData<M>,
@@ -155,6 +162,9 @@ impl<'d> I2c<'d, Async, Master> {
         + 'd,
         config: Config,
     ) -> Self {
+        unsafe { T::EventInterrupt::enable() };
+        unsafe { T::ErrorInterrupt::enable() };
+
         Self::new_inner(
             peri,
             new_pin!(scl, config.scl_af()),
@@ -165,7 +175,10 @@ impl<'d> I2c<'d, Async, Master> {
         )
     }
 
-    /// Create a new I2C driver.
+    /// Create a new I2C driver without DMA.
+    ///
+    /// Async transfers move each byte from the event interrupt instead.
+    #[cfg(any(i2c_v2, i2c_v3))]
     pub fn new_no_dma<T: Instance, #[cfg(afio)] A>(
         peri: Peri<'d, T>,
         scl: Peri<'d, if_afio!(impl SclPin<T, A>)>,
@@ -175,6 +188,9 @@ impl<'d> I2c<'d, Async, Master> {
         + 'd,
         config: Config,
     ) -> Self {
+        unsafe { T::EventInterrupt::enable() };
+        unsafe { T::ErrorInterrupt::enable() };
+
         Self::new_inner(
             peri,
             new_pin!(scl, config.scl_af()),
@@ -188,6 +204,10 @@ impl<'d> I2c<'d, Async, Master> {
 
 impl<'d> I2c<'d, Blocking, Master> {
     /// Create a new blocking I2C driver.
+    ///
+    /// This doesn't unmask the event/error NVIC lines since no handler is bound here.
+    /// Blocking master and slave methods poll status registers directly and do not
+    /// enable peripheral-level interrupts.
     pub fn new_blocking<T: Instance, #[cfg(afio)] A>(
         peri: Peri<'d, T>,
         scl: Peri<'d, if_afio!(impl SclPin<T, A>)>,
@@ -198,8 +218,8 @@ impl<'d> I2c<'d, Blocking, Master> {
             peri,
             new_pin!(scl, config.scl_af()),
             new_pin!(sda, config.sda_af()),
-            None,
-            None,
+            (),
+            (),
             config,
         )
     }
@@ -211,13 +231,10 @@ impl<'d, M: Mode> I2c<'d, M, Master> {
         _peri: Peri<'d, T>,
         _scl: Option<Flex<'d>>,
         _sda: Option<Flex<'d>>,
-        tx_dma: Option<ChannelAndRequest<'d>>,
-        rx_dma: Option<ChannelAndRequest<'d>>,
+        tx_dma: M::IfAsync<Option<ChannelAndRequest<'d>>>,
+        rx_dma: M::IfAsync<Option<ChannelAndRequest<'d>>>,
         config: Config,
     ) -> Self {
-        unsafe { T::EventInterrupt::enable() };
-        unsafe { T::ErrorInterrupt::enable() };
-
         let mut this = Self {
             info: T::info(),
             state: T::state(),
@@ -248,45 +265,14 @@ impl<'d, M: Mode> I2c<'d, M, Master> {
 
 impl<'d, M: Mode, IM: MasterMode> I2c<'d, M, IM> {
     fn timeout(&self) -> Timeout {
-        Timeout {
-            #[cfg(feature = "time")]
-            deadline: Instant::now() + self.timeout,
-        }
-    }
-}
-
-#[derive(Copy, Clone)]
-struct Timeout {
-    #[cfg(feature = "time")]
-    deadline: Instant,
-}
-
-#[allow(dead_code)]
-impl Timeout {
-    #[inline]
-    fn check(self) -> Result<(), Error> {
-        #[cfg(feature = "time")]
-        if Instant::now() > self.deadline {
-            return Err(Error::Timeout);
-        }
-
-        Ok(())
-    }
-
-    #[inline]
-    fn with<R>(self, fut: impl Future<Output = Result<R, Error>>) -> impl Future<Output = Result<R, Error>> {
         #[cfg(feature = "time")]
         {
-            use futures_util::FutureExt;
-
-            embassy_futures::select::select(embassy_time::Timer::at(self.deadline), fut).map(|r| match r {
-                embassy_futures::select::Either::First(_) => Err(Error::Timeout),
-                embassy_futures::select::Either::Second(r) => r,
-            })
+            Timeout::new(self.timeout)
         }
-
         #[cfg(not(feature = "time"))]
-        fut
+        {
+            Timeout::new()
+        }
     }
 }
 
@@ -301,11 +287,6 @@ impl State {
             waker: AtomicWaker::new(),
         }
     }
-}
-
-struct Info {
-    regs: crate::pac::i2c::I2c,
-    rcc: RccInfo,
 }
 
 peri_trait!(
@@ -384,6 +365,18 @@ impl<'d, M: Mode, IM: MasterMode> embedded_hal_02::blocking::i2c::WriteRead for 
 
     fn write_read(&mut self, address: u8, write: &[u8], read: &mut [u8]) -> Result<(), Self::Error> {
         self.blocking_write_read(address, write, read)
+    }
+}
+
+impl<'d, M: Mode, IM: MasterMode> embedded_hal_02::blocking::i2c::Transactional for I2c<'d, M, IM> {
+    type Error = Error;
+
+    fn exec(
+        &mut self,
+        address: u8,
+        operations: &mut [embedded_hal_02::blocking::i2c::Operation<'_>],
+    ) -> Result<(), Self::Error> {
+        self.blocking_transaction_inner(address, operations)
     }
 }
 
@@ -544,22 +537,78 @@ impl FrameOptions {
 /// # Returns
 /// An iterator over (operation, frame) pairs, or an error if the transaction is invalid
 ///
-#[allow(dead_code)]
-fn operation_frames<'a, 'b: 'a>(
-    operations: &'a mut [embedded_hal_1::i2c::Operation<'b>],
-) -> Result<impl IntoIterator<Item = (&'a mut embedded_hal_1::i2c::Operation<'b>, FrameOptions)>, Error> {
-    use embedded_hal_1::i2c::Operation::{Read, Write};
+/// One operation of an I2C transaction, abstracted over which `embedded-hal` version
+/// it came from so the transaction machinery can be shared between the two.
+pub(crate) trait TransactionOp {
+    /// Is this a read operation?
+    fn is_read(&self) -> bool;
+    /// Number of bytes the operation transfers.
+    fn len(&self) -> usize;
+    /// The buffer to write from, if this is a write.
+    fn write_buf(&self) -> Option<&[u8]>;
+    /// The buffer to read into, if this is a read.
+    fn read_buf(&mut self) -> Option<&mut [u8]>;
+}
 
+impl TransactionOp for embedded_hal_1::i2c::Operation<'_> {
+    fn is_read(&self) -> bool {
+        matches!(self, Self::Read(_))
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Read(buf) => buf.len(),
+            Self::Write(buf) => buf.len(),
+        }
+    }
+    fn write_buf(&self) -> Option<&[u8]> {
+        match self {
+            Self::Write(buf) => Some(buf),
+            Self::Read(_) => None,
+        }
+    }
+    fn read_buf(&mut self) -> Option<&mut [u8]> {
+        match self {
+            Self::Read(buf) => Some(buf),
+            Self::Write(_) => None,
+        }
+    }
+}
+
+impl TransactionOp for embedded_hal_02::blocking::i2c::Operation<'_> {
+    fn is_read(&self) -> bool {
+        matches!(self, Self::Read(_))
+    }
+    fn len(&self) -> usize {
+        match self {
+            Self::Read(buf) => buf.len(),
+            Self::Write(buf) => buf.len(),
+        }
+    }
+    fn write_buf(&self) -> Option<&[u8]> {
+        match self {
+            Self::Write(buf) => Some(buf),
+            Self::Read(_) => None,
+        }
+    }
+    fn read_buf(&mut self) -> Option<&mut [u8]> {
+        match self {
+            Self::Read(buf) => Some(buf),
+            Self::Write(_) => None,
+        }
+    }
+}
+
+#[allow(dead_code)]
+fn operation_frames<'a, O: TransactionOp>(
+    operations: &'a mut [O],
+) -> Result<impl IntoIterator<Item = (&'a mut O, FrameOptions)>, Error> {
     // Validate that no read operations have empty buffers before starting the transaction.
     // Empty read operations would risk halting with an error mid-transaction.
     //
     // Note: We could theoretically allow empty read operations within consecutive read
     // sequences as long as the final merged read has at least one byte, but this would
     // complicate the logic significantly and create error-prone edge cases.
-    if operations.iter().any(|op| match op {
-        Read(read) => read.is_empty(),
-        Write(_) => false,
-    }) {
+    if operations.iter().any(|op| op.is_read() && op.len() == 0) {
         return Err(Error::Overrun);
     }
 
@@ -582,32 +631,31 @@ fn operation_frames<'a, 'b: 'a>(
         //
         // The third property is checked for all operations since the resulting frame
         // configurations are identical for write operations regardless of ACK/NACK treatment.
-        let frame = match (is_first_of_type, next_op) {
+        let next_is_read = next_op.map(|op| op.is_read());
+        let frame = match (is_first_of_type, next_is_read) {
             // First operation of type, and it's also the final operation overall
             (true, None) => FrameOptions::FirstAndLastFrame,
             // First operation of type, next operation is also a read (continue read sequence)
-            (true, Some(Read(_))) => FrameOptions::FirstAndNextFrame,
+            (true, Some(true)) => FrameOptions::FirstAndNextFrame,
             // First operation of type, next operation is write (end current sequence)
-            (true, Some(Write(_))) => FrameOptions::FirstFrame,
+            (true, Some(false)) => FrameOptions::FirstFrame,
 
             // Continuation operation, and it's the final operation overall
             (false, None) => FrameOptions::LastFrame,
             // Continuation operation, next operation is also a read (continue read sequence)
-            (false, Some(Read(_))) => FrameOptions::NextFrame,
+            (false, Some(true)) => FrameOptions::NextFrame,
             // Continuation operation, next operation is write (end current sequence, no stop)
-            (false, Some(Write(_))) => FrameOptions::LastFrameNoStop,
+            (false, Some(false)) => FrameOptions::LastFrameNoStop,
         };
 
         // Pre-calculate whether the next operation will be the first of its type.
         // This is done here because we consume `current_op` as the iterator value
         // and cannot access it in the next iteration.
-        next_first_operation = match (&current_op, next_op) {
+        next_first_operation = match next_is_read {
             // No next operation
-            (_, None) => false,
-            // Operation type changes: next will be first of its type
-            (Read(_), Some(Write(_))) | (Write(_), Some(Read(_))) => true,
-            // Operation type continues: next will not be first of its type
-            (Read(_), Some(Read(_))) | (Write(_), Some(Write(_))) => false,
+            None => false,
+            // The next operation is the first of its type iff the type changes.
+            Some(next_is_read) => next_is_read != current_op.is_read(),
         };
 
         Some((current_op, frame))

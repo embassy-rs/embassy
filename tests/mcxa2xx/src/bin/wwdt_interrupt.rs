@@ -6,14 +6,16 @@ teleprobe_meta::target!(b"frdm-mcx-a266");
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicBool, Ordering};
 
+use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_mcxa as hal;
 use embassy_time::{Duration, Timer};
 use hal::bind_interrupts;
 use hal::config::Config;
 use hal::interrupt::typelevel::{self, Handler};
 use hal::peripherals::WWDT0;
 use hal::wwdt::{Instance, InterruptHandler, Watchdog};
-use {defmt_rtt as _, embassy_mcxa as hal, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(
     struct Irqs {
@@ -41,6 +43,7 @@ async fn main(_spawner: Spawner) {
     let wwdt_config = hal::wwdt::Config {
         timeout: Duration::from_millis(50),
         warning: Some(Duration::from_micros(4000)),
+        clock: Default::default(),
     };
 
     let mut watchdog = Watchdog::new(p.WWDT0, Irqs, wwdt_config).unwrap();
@@ -57,11 +60,13 @@ async fn main(_spawner: Spawner) {
         watchdog.feed();
     }
 
-    for _ in 1..=5 {
-        assert!(!INTERRUPT_TRIGGERED.load(Ordering::Relaxed));
-        Timer::after_millis(10).await;
-    }
+    // The warning is due 46ms after feeding. Check comfortably before it;
+    // repeated relative sleeps can accumulate coarse-alarm rounding past it.
+    Timer::after_millis(20).await;
+    assert!(!INTERRUPT_TRIGGERED.load(Ordering::Relaxed));
 
+    // Then wait beyond the warning without feeding.
+    Timer::after_millis(40).await;
     assert!(INTERRUPT_TRIGGERED.load(Ordering::Relaxed));
     defmt::info!("Test OK");
     cortex_m::asm::bkpt();

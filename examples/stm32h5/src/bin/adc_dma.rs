@@ -2,12 +2,13 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_stm32::adc::{self, Adc, AdcChannel, RxDma, SampleTime};
+use embassy_stm32::adc::{self, Adc, AdcChannel, BasicAdcRegs, RxDma, SampleTime};
 use embassy_stm32::peripherals::{ADC1, ADC2, GPDMA1_CH0, GPDMA1_CH1, PA0, PA1, PA2, PA3};
 use embassy_stm32::{Config, Peri, bind_interrupts, dma, interrupt};
 use embassy_time::{Duration, Instant, Ticker};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     GPDMA1_CHANNEL0 => dma::InterruptHandler<GPDMA1_CH0>;
@@ -25,6 +26,7 @@ async fn main(spawner: Spawner) {
             source: PllSource::Hsi,
             prediv: PllPreDiv::Div4,
             mul: PllMul::Mul25,
+            fracn: None,
             divp: Some(PllDiv::Div2),
             divq: Some(PllDiv::Div4), // SPI1 cksel defaults to pll1_q
             divr: None,
@@ -33,6 +35,7 @@ async fn main(spawner: Spawner) {
             source: PllSource::Hsi,
             prediv: PllPreDiv::Div4,
             mul: PllMul::Mul25,
+            fracn: None,
             divp: None,
             divq: None,
             divr: Some(PllDiv::Div4), // 100mhz
@@ -75,14 +78,15 @@ async fn adc_task<'a, T, D, I>(
     adc: Peri<'a, T>,
     mut dma: Peri<'a, D>,
     irq: I,
-    mut pin1: impl AdcChannel<T>,
-    mut pin2: impl AdcChannel<T>,
+    mut pin1: impl AdcChannel<'_, T>,
+    mut pin2: impl AdcChannel<'_, T>,
 ) where
-    T: adc::DefaultInstance,
+    T: adc::Instance,
+    T::Regs: BasicAdcRegs<SampleTime = SampleTime>,
     D: RxDma<T>,
     I: interrupt::typelevel::Binding<D::Interrupt, dma::InterruptHandler<D>> + Copy,
 {
-    let mut adc = Adc::new(adc);
+    let mut adc = Adc::new_blocking(adc, adc::Config::default());
 
     info!("adc init");
 
@@ -92,12 +96,12 @@ async fn adc_task<'a, T, D, I>(
     loop {
         // This is not a true continuous read as there is downtime between each
         // call to `Adc::read` where the ADC is sitting idle.
-        adc.read(
+        adc.read_sequence(
             dma.reborrow(),
             irq,
             [
-                (pin1.reborrow_adc(), SampleTime::Cycles25),
-                (pin2.reborrow_adc(), SampleTime::Cycles25),
+                (pin1.reborrow_adc(), SampleTime::Cycles2_5),
+                (pin2.reborrow_adc(), SampleTime::Cycles2_5),
             ]
             .into_iter(),
             None,

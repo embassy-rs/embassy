@@ -1,17 +1,32 @@
 //! GPDMA ring buffer implementation.
 //!
-//! FIXME: Add request_pause functionality?
 //! FIXME: Stop the DMA, if a user does not queue new transfers (chain of linked-list items ends automatically).
 use core::future::poll_fn;
+use core::mem::MaybeUninit;
 use core::sync::atomic::{Ordering, fence};
 use core::task::Waker;
 
 use super::{Channel, STATE, TransferOptions};
-use crate::dma::gpdma::linked_list::{RunMode, Table};
-use crate::dma::ringbuffer::{DmaCtrl, Error, ReadableDmaRingBuffer, WritableDmaRingBuffer};
+use crate::dma::gpdma::linked_list::{LinearItem, RunMode, Table};
+use crate::dma::ringbuffer::{DmaCtrl, ReadableDmaRingBuffer, WritableDmaRingBuffer};
 use crate::dma::word::Word;
-use crate::dma::{Dir, Request};
-use crate::rcc::WakeGuard;
+use crate::dma::{Dir, Request, RingBufferError};
+use crate::rcc::{MaybeWakeGuard, PowerMode};
+
+/// Storage for the ring buffer DMA linked-list table.
+/// `Table<LinearItem, 1>` is 24 bytes.
+pub struct RingBufferTableSlot {
+    pub(crate) inner: MaybeUninit<Table<LinearItem, 1>>,
+}
+
+impl RingBufferTableSlot {
+    /// Create storage for the ring buffer DMA linked-list table.
+    pub const fn new() -> Self {
+        Self {
+            inner: MaybeUninit::uninit(),
+        }
+    }
+}
 
 /// DmaCtrl implementation for GPDMA linked-list ring buffers.
 ///
@@ -83,45 +98,65 @@ impl<'a> DmaCtrl for DmaCtrlImpl<'a> {
 /// Ringbuffer for receiving data using GPDMA linked-list mode.
 pub struct ReadableRingBuffer<'a, W: Word> {
     channel: Channel<'a>,
-    _wake_guard: WakeGuard,
+    wake_guard: MaybeWakeGuard,
     ringbuf: ReadableDmaRingBuffer<'a, W>,
-    table: Table<1>,
-    options: TransferOptions,
 }
 
 impl<'a, W: Word> ReadableRingBuffer<'a, W> {
-    /// Create a new ring buffer.
+    /// Create a new empty ring buffer.
+    ///
+    /// You must call [`start`](Self::start) after creating ring buffer for it to work.
     ///
     /// Transfer options are applied to the individual linked list items.
     /// Half-transfer and transfer-complete IRQs are always enabled (same as BDMA ring
     /// buffers) so async `read_exact` / `write_exact` can wake at half-buffer boundaries.
     pub unsafe fn new<PW: Word>(
-        channel: Channel<'a>,
+        mut channel: Channel<'a>,
         request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
+        slot: &'a mut RingBufferTableSlot,
         mut options: TransferOptions,
     ) -> Self {
         options.half_transfer_ir = true;
         options.complete_transfer_ir = true;
 
-        let table = Table::<1>::new_circular::<W, PW>(request, peri_addr, buffer, Dir::PeripheralToMemory);
+        let table = slot.inner.write(Table::<LinearItem, 1>::new_circular::<W, PW>(
+            request,
+            peri_addr,
+            buffer,
+            Dir::PeripheralToMemory,
+            Default::default(),
+        ));
+
+        unsafe {
+            channel.configure_linked_list_raw(
+                table.base_address(),
+                table.offset_address(0),
+                1,
+                table.transfer_count(),
+                options,
+                false,
+            );
+        }
+
+        table.link(RunMode::Circular);
+
+        DmaCtrlImpl::new(channel.reborrow()).reset_complete_count();
 
         Self {
-            _wake_guard: channel.info().wake_guard(),
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             channel,
             ringbuf: ReadableDmaRingBuffer::new(buffer),
-            table,
-            options,
         }
     }
 
     /// Start the ring buffer operation.
+    ///
+    /// You must call this after creating ring buffer for it to work.
     pub fn start(&mut self) {
-        // Apply the default configuration to the channel.
-        unsafe { self.channel.configure_linked_list(&self.table, self.options) };
-        self.table.link(RunMode::Circular);
-        self.channel.start();
+        self.wake_guard.enable();
+        self.channel.request_resume(); // clear SUSP if previously paused
     }
 
     /// Set the frame alignment for the ring buffer.
@@ -141,8 +176,8 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
     /// If not all of the elements were read, then there will be some elements in the buffer remaining
     /// The length remaining is the capacity, ring_buf.sync_len(), less the elements remaining after the read
     /// Error is returned if the portion to be read was overwritten by the DMA controller.
-    pub fn read(&mut self, buf: &mut [W]) -> Result<(usize, usize), Error> {
-        self.ringbuf.read(&mut DmaCtrlImpl::new(self.channel.reborrow()), buf)
+    pub fn read(&mut self, buf: &mut [W]) -> Result<(usize, usize), RingBufferError> {
+        Ok(self.ringbuf.read(&mut DmaCtrlImpl::new(self.channel.reborrow()), buf)?)
     }
 
     /// Read an exact number of elements from the ringbuffer.
@@ -156,14 +191,15 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
     /// ring buffer was created with a buffer of size 'N':
     /// - If M equals N/2 or N/2 divides evenly into M, this function will return every N/2 elements read on the DMA source.
     /// - Otherwise, this function may need up to N/2 extra elements to arrive before returning.
-    pub async fn read_exact(&mut self, buffer: &mut [W]) -> Result<usize, Error> {
-        self.ringbuf
+    pub async fn read_exact(&mut self, buffer: &mut [W]) -> Result<usize, RingBufferError> {
+        Ok(self
+            .ringbuf
             .read_exact(&mut DmaCtrlImpl::new(self.channel.reborrow()), buffer)
-            .await
+            .await?)
     }
 
     /// The current length of the ringbuffer
-    pub fn len(&mut self) -> Result<usize, Error> {
+    pub fn len(&mut self) -> Result<usize, RingBufferError> {
         Ok(self.ringbuf.sync_len(&mut DmaCtrlImpl::new(self.channel.reborrow()))?)
     }
 
@@ -190,25 +226,11 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
         DmaCtrlImpl::new(self.channel.reborrow()).set_waker(waker);
     }
 
-    /// Request the transfer to pause, keeping the existing configuration for this channel.
-    ///
-    /// To resume the transfer, call [`request_resume`](Self::request_resume) again.
-    /// This doesn't immediately stop the transfer, you have to wait until [`is_running`](Self::is_running) returns false.
-    pub fn request_pause(&mut self) {
-        self.channel.request_pause()
-    }
-
-    /// Request the transfer to resume after having been paused.
-    pub fn request_resume(&mut self) {
-        self.channel.request_resume()
-    }
-
-    /// Request the DMA to reset.
-    ///
-    /// The configuration for this channel will **not be preserved**. If you need to restart the transfer
-    /// at a later point with the same configuration, see [`request_pause`](Self::request_pause) instead.
-    pub fn request_reset(&mut self) {
-        self.channel.request_reset()
+    /// Stop the ring buffer operation and release its low-power Stop blocker.
+    /// To resume the transfer, call [`start`](Self::start).
+    pub fn stop(&mut self) {
+        self.channel.pause_and_wait();
+        self.wake_guard.disable();
     }
 
     /// Return whether this transfer is still running.
@@ -219,6 +241,9 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
         self.channel.is_running()
     }
 
+    /// Warning:
+    /// This function is legacy and on GPDMA has no effect except waiting.
+    ///
     /// Stop the DMA transfer and await until the buffer is full.
     ///
     /// This disables the DMA transfer's circular mode so that the transfer
@@ -226,7 +251,7 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
     ///
     /// This is designed to be used with streaming input data such as the
     /// I2S/SAI or ADC.
-    pub async fn stop(&mut self) {
+    pub async fn disable_circular_and_wait(&mut self) {
         // wait until cr.susp reads as true
         poll_fn(|cx| {
             self.set_waker(cx.waker());
@@ -238,7 +263,7 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
 
 impl<'a, W: Word> Drop for ReadableRingBuffer<'a, W> {
     fn drop(&mut self) {
-        self.request_pause();
+        self.channel.request_reset();
         while self.is_running() {}
 
         // "Subsequent reads and writes cannot be moved ahead of preceding reads."
@@ -249,46 +274,65 @@ impl<'a, W: Word> Drop for ReadableRingBuffer<'a, W> {
 /// Ringbuffer for writing data using GPDMA linked-list mode.
 pub struct WritableRingBuffer<'a, W: Word> {
     channel: Channel<'a>,
-    _wake_guard: WakeGuard,
+    wake_guard: MaybeWakeGuard,
     ringbuf: WritableDmaRingBuffer<'a, W>,
-    table: Table<1>,
-    options: TransferOptions,
 }
 
 impl<'a, W: Word> WritableRingBuffer<'a, W> {
-    /// Create a new ring buffer.
+    /// Create a new ring buffer filled with the given buffer data.
+    ///
+    /// You must call [`start`](Self::start) after creating ring buffer for it to work.
     ///
     /// Transfer options are applied to the individual linked list items.
     /// Half-transfer and transfer-complete IRQs are always enabled (same as BDMA ring
     /// buffers) so async `read_exact` / `write_exact` can wake at half-buffer boundaries.
     pub unsafe fn new<PW: Word>(
-        channel: Channel<'a>,
+        mut channel: Channel<'a>,
         request: Request,
         peri_addr: *mut PW,
         buffer: &'a mut [W],
+        slot: &'a mut RingBufferTableSlot,
         mut options: TransferOptions,
     ) -> Self {
         options.half_transfer_ir = true;
         options.complete_transfer_ir = true;
 
-        let table = Table::<1>::new_circular::<W, PW>(request, peri_addr, buffer, Dir::MemoryToPeripheral);
+        let table = slot.inner.write(Table::<LinearItem, 1>::new_circular::<W, PW>(
+            request,
+            peri_addr,
+            buffer,
+            Dir::MemoryToPeripheral,
+            Default::default(),
+        ));
+
+        unsafe {
+            channel.configure_linked_list_raw(
+                table.base_address(),
+                table.offset_address(0),
+                1,
+                table.transfer_count(),
+                options,
+                false,
+            );
+        }
+
+        table.link(RunMode::Circular);
+
+        DmaCtrlImpl::new(channel.reborrow()).reset_complete_count();
 
         Self {
-            _wake_guard: channel.info().wake_guard(),
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             channel,
             ringbuf: WritableDmaRingBuffer::new(buffer),
-            table,
-            options,
         }
     }
 
     /// Start the ring buffer operation.
+    ///
+    /// You must call this after creating ring buffer for it to work.
     pub fn start(&mut self) {
-        // Apply the default configuration to the channel.
-        unsafe { self.channel.configure_linked_list(&self.table, self.options) };
-        self.table.link(RunMode::Circular);
-
-        self.channel.start();
+        self.wake_guard.enable();
+        self.channel.request_resume(); // clear SUSP if previously paused
     }
 
     /// Clear all data in the ring buffer.
@@ -296,34 +340,32 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         self.ringbuf.reset(&mut DmaCtrlImpl::new(self.channel.reborrow()));
     }
 
-    /// Write elements directly to the raw buffer.
-    /// This can be used to fill the buffer before starting the DMA transfer.
-    pub fn write_immediate(&mut self, buf: &[W]) -> Result<(usize, usize), Error> {
-        self.ringbuf.write_immediate(buf)
-    }
-
     /// Write elements from the ring buffer
     /// Return a tuple of the length written and the length remaining in the buffer
-    pub fn write(&mut self, buf: &[W]) -> Result<(usize, usize), Error> {
-        self.ringbuf.write(&mut DmaCtrlImpl::new(self.channel.reborrow()), buf)
+    pub fn write(&mut self, buf: &[W]) -> Result<(usize, usize), RingBufferError> {
+        Ok(self
+            .ringbuf
+            .write(&mut DmaCtrlImpl::new(self.channel.reborrow()), buf)?)
     }
 
     /// Write an exact number of elements to the ringbuffer.
-    pub async fn write_exact(&mut self, buffer: &[W]) -> Result<usize, Error> {
-        self.ringbuf
+    pub async fn write_exact(&mut self, buffer: &[W]) -> Result<usize, RingBufferError> {
+        Ok(self
+            .ringbuf
             .write_exact(&mut DmaCtrlImpl::new(self.channel.reborrow()), buffer)
-            .await
+            .await?)
     }
 
     /// Wait for any ring buffer write error.
-    pub async fn wait_write_error(&mut self) -> Result<usize, Error> {
-        self.ringbuf
+    pub async fn wait_write_error(&mut self) -> Result<usize, RingBufferError> {
+        Ok(self
+            .ringbuf
             .wait_write_error(&mut DmaCtrlImpl::new(self.channel.reborrow()))
-            .await
+            .await?)
     }
 
-    /// The current length of the ringbuffer
-    pub fn len(&mut self) -> Result<usize, Error> {
+    /// The free capacity of the ring buffer.
+    pub fn len(&mut self) -> Result<usize, RingBufferError> {
         Ok(self.ringbuf.sync_len(&mut DmaCtrlImpl::new(self.channel.reborrow()))?)
     }
 
@@ -344,26 +386,11 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         DmaCtrlImpl::new(self.channel.reborrow()).set_waker(waker);
     }
 
-    /// Request the DMA to suspend.
-    ///
-    /// To resume the transfer, call [`request_resume`](Self::request_resume) again.
-    ///
-    /// This doesn't immediately stop the transfer, you have to wait until [`is_running`](Self::is_running) returns false.
-    pub fn request_pause(&mut self) {
-        self.channel.request_pause()
-    }
-
-    /// Request the DMA to resume transfers after being suspended.
-    pub fn request_resume(&mut self) {
-        self.channel.request_resume()
-    }
-
-    /// Request the DMA to reset.
-    ///
-    /// The configuration for this channel will **not be preserved**. If you need to restart the transfer
-    /// at a later point with the same configuration, see [`request_pause`](Self::request_pause) instead.
-    pub fn request_reset(&mut self) {
-        self.channel.request_reset()
+    /// Stop the ring buffer operation and release its low-power Stop blocker.
+    /// To resume the transfer, call [`start`](Self::start).
+    pub fn stop(&mut self) {
+        self.channel.pause_and_wait();
+        self.wake_guard.disable();
     }
 
     /// Return whether DMA is still running.
@@ -374,6 +401,9 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         self.channel.is_running()
     }
 
+    /// Warning:
+    /// This function is legacy and on GPDMA has no effect except waiting.
+    ///
     /// Stop the DMA transfer and await until the buffer is full.
     ///
     /// This disables the DMA transfer's circular mode so that the transfer
@@ -383,7 +413,7 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
     /// I2S/SAI or ADC.
     ///
     /// When using the UART, you probably want `request_stop()`.
-    pub async fn stop(&mut self) {
+    pub async fn disable_circular_and_wait(&mut self) {
         // wait until cr.susp reads as true
         poll_fn(|cx| {
             self.set_waker(cx.waker());
@@ -395,7 +425,7 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
 
 impl<'a, W: Word> Drop for WritableRingBuffer<'a, W> {
     fn drop(&mut self) {
-        self.request_pause();
+        self.channel.request_reset();
         while self.is_running() {}
 
         // "Subsequent reads and writes cannot be moved ahead of preceding reads."

@@ -19,32 +19,28 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_stm32::aes::{self, Aes};
-use embassy_stm32::peripherals::{AES, PKA, RNG};
-use embassy_stm32::pka::{self, Pka};
-use embassy_stm32::rng::{self, Rng};
 use embassy_stm32::{Config, bind_interrupts, rcc};
-use embassy_stm32_wpan::bluetooth::HCI;
 use embassy_stm32_wpan::bluetooth::gap::types::OwnAddressType;
 use embassy_stm32_wpan::bluetooth::gap::{AdvData, AdvParams, AdvType, GapEvent};
-use embassy_stm32_wpan::bluetooth::gap_init::{AddressType, GapInitParams};
+use embassy_stm32_wpan::bluetooth::gap_init::GapInitParams;
 use embassy_stm32_wpan::bluetooth::gatt::{
     CHAR_VALUE_HANDLE_OFFSET, CccdValue, CharProperties, CharacteristicHandle, GattEventMask, SecurityPermissions,
     ServiceHandle, ServiceType, Uuid, is_cccd_handle, is_value_handle,
 };
+use embassy_stm32_wpan::bluetooth::{BleEvent, EventBuffer, HCI};
 use embassy_stm32_wpan::{HighInterruptHandler, LowInterruptHandler, Platform, new_platform};
-use stm32wb_hci::Event;
-use stm32wb_hci::vendor::event::{AttExchangeMtuResponse, VendorEvent};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
+use stm32wb_hci::aci::AciEvent;
+use stm32wb_hci::aci::att::AttExchangeMtuRespEvent;
+use stm32wb_hci::aci::values::AddressType;
+use stm32wb_hci::adv_data::AdvFlags;
 
 // ---- Test configuration ----
-const ADDR_TYPE: OwnAddressType = OwnAddressType::Random;
+const ADDR_TYPE: OwnAddressType = OwnAddressType::StaticRandom;
 
 bind_interrupts!(struct Irqs {
-    RNG => rng::InterruptHandler<RNG>;
-    AES => aes::InterruptHandler<AES>;
-    PKA => pka::InterruptHandler<PKA>;
     RADIO => HighInterruptHandler;
     HASH => LowInterruptHandler;
 });
@@ -74,19 +70,14 @@ async fn main(spawner: Spawner) {
     let mut config = Config::default();
     config.rcc = rcc::Config::new_wpan();
 
-    let p = embassy_stm32::init(config);
+    let _p = embassy_stm32::init(config);
 
     info!("Embassy STM32WBA6 GATT Server Example");
 
     // Initialize hardware peripherals required by BLE stack
-    let (platform, runtime) = new_platform!(
-        Rng::new(p.RNG, Irqs),
-        Pka::new(p.PKA, Irqs),
-        Aes::new_blocking(p.AES, Irqs),
-        8
-    );
+    let (platform, runtime) = new_platform!(8);
 
-    info!("Hardware peripherals initialized (RNG, AES, PKA)");
+    info!("BLE platform initialized");
 
     // Spawn the BLE runner task (required for proper BLE operation)
     spawner.spawn(ble_runner_task(platform).expect("Failed to spawn BLE runner"));
@@ -108,26 +99,29 @@ async fn main(spawner: Spawner) {
     let mut gatt = ble.gatt_server();
 
     // Create custom service
-    let service_uuid = Uuid::from_u16(CUSTOM_SERVICE_UUID);
+    let service_uuid = Uuid::Uuid16(CUSTOM_SERVICE_UUID);
     let service_handle = gatt
-        .add_service(service_uuid, ServiceType::Primary, 6)
+        .add_service(ble.controller(), service_uuid, ServiceType::Primary, 6)
+        .await
         .expect("Failed to add service");
     info!("Service created: handle 0x{:04X}", service_handle.0);
 
     // Add data characteristic with read/write/notify
-    let char_uuid = Uuid::from_u16(DATA_CHAR_UUID);
+    let char_uuid = Uuid::Uuid16(DATA_CHAR_UUID);
     let char_properties = CharProperties::READ | CharProperties::WRITE | CharProperties::NOTIFY;
     let data_char_handle = gatt
         .add_characteristic(
+            ble.controller(),
             service_handle,
             char_uuid,
             32, // Max 32 bytes
             char_properties,
-            SecurityPermissions::NONE,
-            GattEventMask::ATTRIBUTE_MODIFIED,
+            SecurityPermissions::empty(),
+            GattEventMask::ATTRIBUTE_WRITE,
             0,
             true, // Variable length
         )
+        .await
         .expect("Failed to add characteristic");
     info!("Characteristic created: handle 0x{:04X}", data_char_handle.0);
     info!(
@@ -138,7 +132,8 @@ async fn main(spawner: Spawner) {
 
     // Set initial value
     let initial_value = b"Hello!";
-    gatt.update_characteristic_value(service_handle, data_char_handle, 0, initial_value)
+    gatt.update_characteristic_value(ble.controller(), service_handle, data_char_handle, 0, initial_value)
+        .await
         .expect("Failed to set initial value");
 
     // Application state
@@ -152,10 +147,14 @@ async fn main(spawner: Spawner) {
 
     // Create advertising data
     let mut adv_data = AdvData::new();
-    adv_data.add_flags(0x06).expect("Failed to add flags");
-    adv_data.add_name("Embassy-GATT").expect("Failed to add name");
-    adv_data
-        .add_service_uuid_16(CUSTOM_SERVICE_UUID)
+    adv_data = adv_data
+        .flags(AdvFlags::LE_GENERAL_DISCOVERABLE | AdvFlags::BR_EDR_NOT_SUPPORTED)
+        .expect("Failed to add flags");
+    adv_data = adv_data
+        .complete_local_name(b"Embassy-GATT")
+        .expect("Failed to add name");
+    adv_data = adv_data
+        .complete_uuid16_list(&[CUSTOM_SERVICE_UUID])
         .expect("Failed to add service UUID");
 
     let adv_params = AdvParams {
@@ -177,21 +176,22 @@ async fn main(spawner: Spawner) {
     info!("Waiting for connections...");
 
     // Main event loop
+    let mut event_buf = EventBuffer::new();
     loop {
-        let event = ble.read_event().await;
+        let event = ble.read_event(&mut event_buf).await;
 
         // Process GAP events (connections)
-        if let Some(gap_event) = ble.process_event(&event) {
+        if let Some(gap_event) = ble.process_event(&event).await {
             match gap_event {
                 GapEvent::Connected(conn) => {
-                    info!("Connected: handle 0x{:04X}", conn.handle.0);
-                    state.current_conn_handle = Some(conn.handle.0);
+                    info!("Connected: handle 0x{:04X}", conn.handle.raw());
+                    state.current_conn_handle = Some(conn.handle.raw());
                     state.notifications_enabled = false; // Reset on new connection
                 }
                 GapEvent::Disconnected { handle, reason } => {
                     info!(
                         "Disconnected: handle 0x{:04X}, reason 0x{:02X} ({})",
-                        handle.0,
+                        handle.raw(),
                         reason.as_u8(),
                         Display2Format(&reason)
                     );
@@ -210,17 +210,17 @@ async fn main(spawner: Spawner) {
 
         // Process GATT events
         match &event {
-            Event::Vendor(VendorEvent::GattAttributeModified(attribute)) => {
+            BleEvent::Vendor(AciEvent::GattAttributeModified(attribute)) => {
                 info!(
                     "Attribute modified: conn 0x{:04X}, attr 0x{:04X}, {} bytes",
-                    attribute.conn_handle,
+                    attribute.connection_handle.raw(),
                     attribute.attr_handle,
-                    attribute.data().len(),
+                    attribute.attr_data.len(),
                 );
 
                 // Check if this is a CCCD write (notification enable/disable)
-                if is_cccd_handle(state.data_char_handle.0, attribute.attr_handle.0) {
-                    let cccd = CccdValue::from_bytes(attribute.data());
+                if is_cccd_handle(state.data_char_handle.0, attribute.attr_handle) {
+                    let cccd = CccdValue::from_bytes(attribute.attr_data);
                     state.notifications_enabled = cccd.notifications;
                     info!(
                         "CCCD updated: notifications={}, indications={}",
@@ -234,8 +234,8 @@ async fn main(spawner: Spawner) {
                     }
                 }
                 // Check if this is a characteristic value write
-                else if is_value_handle(state.data_char_handle.0, attribute.attr_handle.0) {
-                    info!("Characteristic value written: {:?}", attribute.data());
+                else if is_value_handle(state.data_char_handle.0, attribute.attr_handle) {
+                    info!("Characteristic value written: {:?}", attribute.attr_data);
 
                     // Echo the data back as a notification if enabled
                     if state.notifications_enabled {
@@ -243,10 +243,19 @@ async fn main(spawner: Spawner) {
                             // Increment counter and append to response
                             state.counter = state.counter.wrapping_add(1);
                             let mut response: heapless::Vec<u8, 33> = heapless::Vec::new();
-                            let _ = response.extend_from_slice(attribute.data());
+                            let _ = response.extend_from_slice(attribute.attr_data);
                             let _ = response.push(state.counter);
 
-                            match gatt.notify(conn, state.service_handle, state.data_char_handle, &response) {
+                            match gatt
+                                .notify(
+                                    ble.controller(),
+                                    conn,
+                                    state.service_handle,
+                                    state.data_char_handle,
+                                    &response,
+                                )
+                                .await
+                            {
                                 Ok(()) => {
                                     info!("Notification sent: {} bytes", response.len());
                                 }
@@ -259,18 +268,18 @@ async fn main(spawner: Spawner) {
                 }
             }
 
-            Event::Vendor(VendorEvent::GattNotificationComplete(attr_handle)) => {
+            BleEvent::Vendor(AciEvent::GattNotificationComplete(attr_handle)) => {
                 info!("Notification complete: conn attr 0x{:04X}", attr_handle);
             }
 
-            Event::Vendor(VendorEvent::AttExchangeMtuResponse(AttExchangeMtuResponse {
-                conn_handle,
+            BleEvent::Vendor(AciEvent::AttExchangeMtuResp(AttExchangeMtuRespEvent {
+                connection_handle: conn_handle,
                 server_rx_mtu,
             })) => {
-                info!("MTU exchanged: conn 0x{:04X}, MTU={}", conn_handle.0, server_rx_mtu);
+                info!("MTU exchanged: conn 0x{:04X}, MTU={}", conn_handle.raw(), server_rx_mtu);
                 // Update connection MTU
                 if let Some(conn) = ble.get_connection_mut(*conn_handle) {
-                    conn.update_mtu(*server_rx_mtu as u16);
+                    conn.update_mtu(*server_rx_mtu);
                 }
             }
 

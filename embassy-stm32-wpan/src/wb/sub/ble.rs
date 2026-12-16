@@ -2,6 +2,8 @@
 use core::cell::RefCell;
 #[cfg(feature = "bt-hci")]
 use core::future::poll_fn;
+#[cfg(feature = "bt-hci")]
+use core::marker::PhantomData;
 use core::ptr;
 #[cfg(feature = "bt-hci")]
 use core::sync::atomic::{AtomicBool, Ordering};
@@ -183,16 +185,54 @@ pub struct ControllerAdapter<'d> {
     ipcc_ble_event_channel: Mutex<NoopRawMutex, IpccRxChannel<'d>>,
     ipcc_hci_acl_tx_data_channel: Mutex<NoopRawMutex, IpccTxChannel<'d>>,
     ipcc_hci_acl_rx_data_channel: Mutex<NoopRawMutex, ProtectedChannel<'d>>,
-    slot: blocking_mutex::NoopMutex<RefCell<Option<bt_hci::cmd::Opcode>>>,
+    slot: RefCell<Option<bt_hci::cmd::Opcode>>,
     signal: Signal<NoopRawMutex, Option<EvtBox<Ble<'d>>>>,
     waker: AtomicWaker,
-    pending_evt: blocking_mutex::NoopMutex<RefCell<Option<EvtBox<Ble<'d>>>>>,
     cc_no_status: AtomicBool,
 }
 
 #[cfg(feature = "bt-hci")]
 impl<'d> embedded_io::ErrorType for ControllerAdapter<'d> {
     type Error = embedded_io::ErrorKind;
+}
+
+#[cfg(feature = "bt-hci")]
+pub struct Buffer<'a> {
+    evt: Option<EvtBox<Ble<'static>>>,
+    _lifetime: PhantomData<&'a ()>,
+}
+
+#[cfg(feature = "bt-hci")]
+impl<'a> Buffer<'a> {
+    const fn new() -> Self {
+        Self {
+            evt: None,
+            _lifetime: PhantomData,
+        }
+    }
+
+    fn push(
+        &mut self,
+        evt: EvtBox<Ble<'static>>,
+    ) -> Result<bt_hci::ControllerToHostPacket<'a>, embedded_io::ErrorKind> {
+        use bt_hci::{ControllerToHostPacket, FromHciBytes};
+
+        use crate::util::to_err;
+
+        let res = unsafe {
+            ControllerToHostPacket::from_hci_bytes(evt.serial_unchecked())
+                .map_err(to_err)
+                .map(|(pkt, _)| pkt)?
+        };
+
+        self.evt.replace(evt);
+
+        Ok(res)
+    }
+
+    fn pop(&mut self) -> Option<EvtBox<Ble<'static>>> {
+        self.evt.take()
+    }
 }
 
 #[cfg(feature = "bt-hci")]
@@ -203,7 +243,7 @@ struct SlotGuard<'d, 'a> {
 #[cfg(feature = "bt-hci")]
 impl<'d, 'a> Drop for SlotGuard<'d, 'a> {
     fn drop(&mut self) {
-        self.controller.slot.borrow().borrow_mut().take();
+        self.controller.slot.borrow_mut().take();
         self.controller.signal.reset();
         self.controller.waker.wake();
     }
@@ -217,10 +257,9 @@ impl<'d> ControllerAdapter<'d> {
             ipcc_ble_event_channel: Mutex::new(controller.ipcc_ble_event_channel),
             ipcc_hci_acl_tx_data_channel: Mutex::new(controller.ipcc_hci_acl_tx_data_channel),
             ipcc_hci_acl_rx_data_channel: Mutex::new(controller.ipcc_hci_acl_rx_data_channel),
-            slot: blocking_mutex::NoopMutex::const_new(NoopRawMutex::new(), RefCell::new(None)),
+            slot: RefCell::new(None),
             signal: Signal::new(),
             waker: AtomicWaker::new(),
-            pending_evt: blocking_mutex::NoopMutex::const_new(NoopRawMutex::new(), RefCell::new(None)),
             cc_no_status: AtomicBool::new(false),
         }
     }
@@ -231,7 +270,7 @@ impl<'d> ControllerAdapter<'d> {
         poll_fn(|cx| {
             self.waker.register(cx.waker());
 
-            let mut slot = self.slot.borrow().borrow_mut();
+            let mut slot = self.slot.borrow_mut();
 
             if slot.is_some() || self.cc_no_status.load(Ordering::Acquire) {
                 Poll::Pending
@@ -248,7 +287,7 @@ impl<'d> ControllerAdapter<'d> {
         use bt_hci::cmd::Cmd;
         use bt_hci::cmd::controller_baseband::Reset;
 
-        let slot = self.slot.borrow().borrow_mut();
+        let slot = self.slot.borrow_mut();
 
         if let Some(waiting_opcode) = *slot
             && waiting_opcode == opcode
@@ -259,37 +298,6 @@ impl<'d> ControllerAdapter<'d> {
         }
     }
 
-    async fn read_pkt(
-        &self,
-    ) -> Result<(EvtBox<Ble<'d>>, bt_hci::ControllerToHostPacket<'static>), embedded_io::ErrorKind> {
-        use bt_hci::{ControllerToHostPacket, FromHciBytes};
-
-        use crate::util::to_err;
-
-        let evt: EvtBox<Ble<'d>> = self
-            .ipcc_ble_event_channel
-            .lock()
-            .await
-            .receive(|| unsafe {
-                if let Some(node_ptr) =
-                    critical_section::with(|cs| LinkedListNode::remove_head(cs, EVT_QUEUE.as_mut_ptr()))
-                {
-                    Some(EvtBox::new(node_ptr.cast()))
-                } else {
-                    None
-                }
-            })
-            .await;
-
-        let pkt = unsafe {
-            ControllerToHostPacket::from_hci_bytes(evt.serial_unchecked())
-                .map_err(to_err)
-                .map(|(pkt, _)| pkt)?
-        };
-
-        Ok((evt, pkt))
-    }
-
     async fn exec_cmd<C: bt_hci::WriteHci + bt_hci::cmd::Cmd, R>(
         &self,
         cmd: &C,
@@ -297,10 +305,9 @@ impl<'d> ControllerAdapter<'d> {
             &bt_hci::event::CommandCompleteWithStatus<'_>,
         ) -> Result<R, bt_hci::cmd::Error<embedded_io::ErrorKind>>,
     ) -> Result<R, bt_hci::cmd::Error<embedded_io::ErrorKind>> {
-        use bt_hci::WriteHci;
         use bt_hci::cmd::Error as CmdError;
         use bt_hci::param::Error as ParamError;
-        use bt_hci::transport::WithIndicator;
+        use bt_hci::transport::{PacketToController, WithIndicator};
 
         use crate::util::make_cc_with_cs;
 
@@ -332,9 +339,15 @@ impl<'d> ControllerAdapter<'d> {
 
 #[cfg(feature = "bt-hci")]
 impl<'d> bt_hci::controller::Controller for ControllerAdapter<'d> {
+    type Buffer<'a> = Buffer<'a>;
+
+    #[inline]
+    fn alloc_buf(&self) -> Result<Self::Buffer<'_>, Self::Error> {
+        Ok(Buffer::new())
+    }
+
     async fn write_acl_data(&self, packet: &bt_hci::data::AclPacket<'_>) -> Result<(), Self::Error> {
-        use bt_hci::WriteHci;
-        use bt_hci::transport::WithIndicator;
+        use bt_hci::transport::{PacketToController, WithIndicator};
 
         self.ipcc_hci_acl_tx_data_channel
             .lock()
@@ -354,7 +367,7 @@ impl<'d> bt_hci::controller::Controller for ControllerAdapter<'d> {
         todo!()
     }
 
-    async fn read<'a>(&self, _buf: &'a mut [u8]) -> Result<bt_hci::ControllerToHostPacket<'a>, Self::Error> {
+    async fn read<'a>(&self, buf: &'a mut Self::Buffer<'_>) -> Result<bt_hci::ControllerToHostPacket<'a>, Self::Error> {
         use bt_hci::event::{CommandComplete, CommandStatus, EventKind};
         use bt_hci::{ControllerToHostPacket, FromHciBytes};
         use embassy_futures::select::{Either, select};
@@ -362,15 +375,34 @@ impl<'d> bt_hci::controller::Controller for ControllerAdapter<'d> {
         use crate::util::to_err;
 
         // Drop the pending evt so that the memory manager can clean it up
-        self.pending_evt.borrow().borrow_mut().take();
+        buf.pop();
         if self.cc_no_status.swap(false, Ordering::AcqRel) {
             self.waker.wake();
         }
 
+        let buf = blocking_mutex::NoopMutex::const_new(NoopRawMutex::new(), buf);
+
         match select(
             async {
                 loop {
-                    let (evt, pkt) = self.read_pkt().await?;
+                    let pkt = unsafe {
+                        let evt = self
+                            .ipcc_ble_event_channel
+                            .lock()
+                            .await
+                            .receive(|| {
+                                if let Some(node_ptr) =
+                                    critical_section::with(|cs| LinkedListNode::remove_head(cs, EVT_QUEUE.as_mut_ptr()))
+                                {
+                                    Some(EvtBox::new(node_ptr.cast()))
+                                } else {
+                                    None
+                                }
+                            })
+                            .await;
+
+                        buf.lock(|buf| buf.push(evt))?
+                    };
 
                     match pkt {
                         ControllerToHostPacket::Event(ref event) => match event.kind {
@@ -379,58 +411,44 @@ impl<'d> bt_hci::controller::Controller for ControllerAdapter<'d> {
                                 if !e.has_status() {
                                     // Store the pending event and block commands until the next read
                                     self.cc_no_status.store(true, Ordering::Release);
-                                    self.pending_evt.borrow().borrow_mut().replace(evt);
 
                                     return Ok(pkt);
                                 }
 
-                                self.signal_cmd(e.cmd_opcode, evt);
+                                self.signal_cmd(e.cmd_opcode, buf.lock(|buf| buf.pop()).unwrap());
                                 continue;
                             }
                             EventKind::CommandStatus => {
                                 let e = CommandStatus::from_hci_bytes_complete(event.data).map_err(to_err)?;
 
-                                self.signal_cmd(e.cmd_opcode, evt);
+                                self.signal_cmd(e.cmd_opcode, buf.lock(|buf| buf.pop()).unwrap());
                                 continue;
                             }
                             _ => {
-                                // Store the pending event so that it isn't dropped until the next read
-                                self.pending_evt.borrow().borrow_mut().replace(evt);
-
                                 return Ok(pkt);
                             }
                         },
                         _ => {
-                            // Store the pending event so that it isn't dropped until the next read
-                            self.pending_evt.borrow().borrow_mut().replace(evt);
-
                             return Ok(pkt);
                         }
                     }
                 }
             },
             async {
-                let (evt, pkt) = self
-                    .ipcc_hci_acl_rx_data_channel
-                    .lock()
-                    .await
-                    .lock()
-                    .await
-                    .receive(|| unsafe {
-                        let evt: EvtBox<Ble<'d>> = EvtBox::new(HCI_ACL_DATA_BUFFER.as_mut_ptr() as *mut _);
+                let pkt = unsafe {
+                    let evt = self
+                        .ipcc_hci_acl_rx_data_channel
+                        .lock()
+                        .await
+                        .lock()
+                        .await
+                        .receive(|| Some(EvtBox::new(HCI_ACL_DATA_BUFFER.as_mut_ptr() as *mut _)))
+                        .await;
 
-                        Some(
-                            ControllerToHostPacket::from_hci_bytes(evt.serial_unchecked())
-                                .map(|(pkt, _)| (evt, pkt))
-                                .map_err(to_err),
-                        )
-                    })
-                    .await?;
+                    buf.lock(|buf| buf.push(evt))?
+                };
 
-                // Store the pending event so that it isn't dropped until the next read
-                self.pending_evt.borrow().borrow_mut().replace(evt);
-
-                return Ok(pkt);
+                Ok(pkt)
             },
         )
         .await

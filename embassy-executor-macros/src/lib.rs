@@ -17,6 +17,8 @@ use macros::*;
 /// * The function must not use generics.
 /// * The optional `pool_size` attribute must be 1 or greater.
 ///
+/// With the `metadata-name` feature, the task is named after the function, or after the optional
+/// `name` argument. See `MetadataRef::set_name` to replace it at runtime.
 ///
 /// ## Examples
 ///
@@ -33,6 +35,16 @@ use macros::*;
 ///
 /// ``` rust
 /// #[embassy_executor::task(pool_size = 4)]
+/// async fn mytask() {
+///     // Function body
+/// }
+/// ```
+///
+/// Declaring a task with an explicit name. With the `metadata-name` feature it is named
+/// `"blinker"`; without it, the argument is ignored:
+///
+/// ``` rust
+/// #[embassy_executor::task(name = "blinker")]
 /// async fn mytask() {
 ///     // Function body
 /// }
@@ -70,7 +82,7 @@ pub fn main_cortex_m(args: TokenStream, item: TokenStream) -> TokenStream {
     main::run(args.into(), item.into(), &main::ARCH_CORTEX_M).into()
 }
 
-/// Creates a new `executor` instance and declares an application entry point for Cortex-A/R
+/// Creates a new `executor` instance and declares an application entry point for AArch32
 /// spawning the corresponding function body as an async task.
 ///
 /// The following restrictions apply:
@@ -91,33 +103,8 @@ pub fn main_cortex_m(args: TokenStream, item: TokenStream) -> TokenStream {
 /// }
 /// ```
 #[proc_macro_attribute]
-pub fn main_cortex_ar(args: TokenStream, item: TokenStream) -> TokenStream {
-    main::run(args.into(), item.into(), &main::ARCH_CORTEX_AR).into()
-}
-
-/// Creates a new `executor` instance and declares an application entry point for Zynq7000
-/// spawning the corresponding function body as an async task.
-///
-/// The following restrictions apply:
-///
-/// * The function must accept exactly 1 parameter, an `embassy_executor::Spawner` handle that it
-///   can use to spawn additional tasks.
-/// * The function must be declared `async`.
-/// * The function must not use generics.
-/// * Only a single `main` task may be declared.
-///
-/// ## Examples
-/// Spawning a task:
-///
-/// ``` rust
-/// #[embassy_executor::main]
-/// async fn main(_s: embassy_executor::Spawner) {
-///     // Function body
-/// }
-/// ```
-#[proc_macro_attribute]
-pub fn main_z7(args: TokenStream, item: TokenStream) -> TokenStream {
-    main::run(args.into(), item.into(), &main::ARCH_Z7).into()
+pub fn main_aarch32(args: TokenStream, item: TokenStream) -> TokenStream {
+    main::run(args.into(), item.into(), &main::ARCH_AARCH32).into()
 }
 
 /// Creates a new `executor` instance and declares an architecture agnostic application entry point spawning

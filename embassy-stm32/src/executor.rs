@@ -19,8 +19,8 @@
 //! async fn main(spawner: Spawner) {
 //!     // initialize the platform...
 //!     let mut config = embassy_stm32::Config::default();
-//!     // the default value, but can be adjusted
-//!     config.min_stop_pause = Duration::from_millis(250);
+//!     // defaults to 0; raise if short sleeps should stay in WFI (e.g. Duration::from_micros(500))
+//!     config.min_stop_pause = Duration::from_micros(0);
 //!     // when enabled the power-consumption is much higher during stop, but debugging and RTT is working
 //!     config.enable_debug_during_sleep = false;
 //!     let p = embassy_stm32::init(config);
@@ -29,45 +29,52 @@
 //! }
 //! ```
 
-#[unsafe(export_name = "__pender")]
 #[cfg(any(feature = "executor-thread", feature = "executor-interrupt"))]
-fn __pender(context: *mut ()) {
-    // Safety: `context` is either `usize::MAX` created by `Executor::run`, or a valid interrupt
-    // request number given to `InterruptExecutor::start`.
+struct Stm32Pender;
 
-    let context = context as usize;
+#[cfg(any(feature = "executor-thread", feature = "executor-interrupt"))]
+embassy_executor::pender_impl!(Stm32Pender);
 
-    #[cfg(feature = "executor-thread")]
-    // Try to make Rust optimize the branching away if we only use thread mode.
-    if !cfg!(feature = "executor-interrupt") || context == THREAD_PENDER {
-        thread::SIGNAL_WORK_THREAD_MODE.store(true, core::sync::atomic::Ordering::SeqCst);
-        return;
-    }
+#[cfg(any(feature = "executor-thread", feature = "executor-interrupt"))]
+impl embassy_executor::pender::Pender for Stm32Pender {
+    fn pend(context: *mut ()) {
+        // Safety: `context` is either `usize::MAX` created by `Executor::run`, or a valid interrupt
+        // request number given to `InterruptExecutor::start`.
 
-    #[cfg(feature = "executor-interrupt")]
-    unsafe {
-        use cortex_m::interrupt::InterruptNumber;
-        use cortex_m::peripheral::NVIC;
+        let context = context as usize;
 
-        #[derive(Clone, Copy)]
-        struct Irq(u16);
-        unsafe impl InterruptNumber for Irq {
-            fn number(self) -> u16 {
-                self.0
+        #[cfg(feature = "executor-thread")]
+        // Try to make Rust optimize the branching away if we only use thread mode.
+        if !cfg!(feature = "executor-interrupt") || context == THREAD_PENDER {
+            thread::SIGNAL_WORK_THREAD_MODE.store(true, core::sync::atomic::Ordering::SeqCst);
+            return;
+        }
+
+        #[cfg(feature = "executor-interrupt")]
+        unsafe {
+            use cortex_m::interrupt::InterruptNumber;
+            use cortex_m::peripheral::NVIC;
+
+            #[derive(Clone, Copy)]
+            struct Irq(u16);
+            unsafe impl InterruptNumber for Irq {
+                fn number(self) -> u16 {
+                    self.0
+                }
             }
+
+            let irq = Irq(context as u16);
+
+            // STIR is faster, but is only available in v7 and higher.
+            #[cfg(not(armv6m))]
+            {
+                let mut nvic: NVIC = core::mem::transmute(());
+                nvic.request(irq);
+            }
+
+            #[cfg(armv6m)]
+            NVIC::pend(irq);
         }
-
-        let irq = Irq(context as u16);
-
-        // STIR is faster, but is only available in v7 and higher.
-        #[cfg(not(armv6m))]
-        {
-            let mut nvic: NVIC = core::mem::transmute(());
-            nvic.request(irq);
-        }
-
-        #[cfg(armv6m)]
-        NVIC::pend(irq);
     }
 }
 
@@ -142,6 +149,7 @@ mod thread {
                             SIGNAL_WORK_THREAD_MODE.store(false, core::sync::atomic::Ordering::SeqCst);
                         } else {
                             // if not, sleep waiting for interrupt
+                            embassy_executor::trace_idle();
                             crate::low_power::sleep(cs);
                         }
                     });
@@ -238,15 +246,18 @@ mod interrupt {
         ///
         /// [`SendSpawner`]: embassy_executor::SendSpawner
         pub fn start(&'static self, irq: impl InterruptNumber) -> embassy_executor::SendSpawner {
-            if critical_section::with(|cs| self.started.borrow(cs).replace(true)) {
-                panic!("InterruptExecutor::start() called multiple times on the same executor.");
-            }
-
-            unsafe {
-                (&mut *self.executor.get())
-                    .as_mut_ptr()
-                    .write(raw::Executor::new(irq.number() as *mut ()))
-            }
+            // Initialize the executor in the same critical section that sets `started`, so that
+            // `spawner()` never sees `started` before the executor is written.
+            critical_section::with(|cs| {
+                if self.started.borrow(cs).replace(true) {
+                    panic!("InterruptExecutor::start() called multiple times on the same executor.");
+                }
+                unsafe {
+                    (&mut *self.executor.get())
+                        .as_mut_ptr()
+                        .write(raw::Executor::new(irq.number() as *mut ()))
+                }
+            });
 
             let executor = unsafe { (&*self.executor.get()).assume_init_ref() };
 

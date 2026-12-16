@@ -13,8 +13,12 @@
 mod imx335;
 
 use core::cell::RefCell;
+use core::ops::ControlFlow;
 
+use aligned::Aligned;
+use block_device_driver::BlockDevice as _;
 use defmt::{error, info, unwrap};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::block_on;
 use embassy_futures::select::{Either3, select3};
@@ -29,15 +33,14 @@ use embassy_stm32::i2c::I2c;
 use embassy_stm32::ltdc::{self, Ltdc, LtdcLayer, LtdcLayerConfig, PixelFormat};
 use embassy_stm32::peripherals::DCMIPP;
 use embassy_stm32::rcc::mux::{Dcmippsel, Ltdcsel};
-use embassy_stm32::rcc::{CpuClk, IcConfig, Icint, Icsel, Pll, Plldivm, Pllpdiv, Pllsel, SysClk};
+use embassy_stm32::rcc::{CpuClk, IcConfig, Icint, Icsel, Pll, Plldivm, Pllpdiv, Pllsel, SupplyConfig, SysClk};
 use embassy_stm32::rif::{RifMaster, RifMasterAttributes, RifPeripheral, RifPeripheralAttributes};
 use embassy_stm32::sdmmc::Sdmmc;
-use embassy_stm32::sdmmc::sd::{Addressable, Card, CmdBlock, DataBlock, StorageDevice};
 use embassy_stm32::time::Hertz;
-use embassy_stm32::{Config, bind_interrupts, interrupt, pac, peripherals};
-use embassy_time::Timer;
+use embassy_stm32::{Config, bind_interrupts, pac, peripherals};
+use embassy_time::{Delay, Timer};
 use embedded_sdmmc::{Block, BlockCount, BlockDevice, BlockIdx, Mode, TimeSource, Timestamp, VolumeIdx, VolumeManager};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 #[path = "../rk050hr18c.rs"]
 mod rk050hr18c;
@@ -49,8 +52,8 @@ bind_interrupts!(struct Irqs {
     LTDC_LO => ltdc::InterruptHandler<peripherals::LTDC>;
     CSI    => csi::InterruptHandler<peripherals::CSI>;
     DCMIPP => dcmipp::InterruptHandler<peripherals::DCMIPP>;
-    EXTI13 => exti::InterruptHandler<interrupt::typelevel::EXTI13>;
-    EXTI0  => exti::InterruptHandler<interrupt::typelevel::EXTI0>;
+    EXTI13 => exti::InterruptHandler<peripherals::EXTI13>;
+    EXTI0 => exti::InterruptHandler<peripherals::EXTI0>;
     SDMMC2 => embassy_stm32::sdmmc::InterruptHandler<peripherals::SDMMC2>;
 });
 
@@ -148,8 +151,8 @@ async fn main(_spawner: Spawner) {
     let mut panel = Rk050Hr18c::new(p.PE1, p.PQ3, p.PQ6);
     panel.power_on().await;
     let mut ltdc = Ltdc::<_, ltdc::Rgb888>::new_with_pins(
-        p.LTDC, Irqs, p.PB13, p.PB14, p.PE11, p.PG13, p.PG15, p.PA7, p.PB2, p.PG6, p.PH3, p.PH6, p.PA8, p.PA2, p.PG12,
-        p.PG1, p.PA1, p.PA0, p.PB15, p.PB12, p.PB11, p.PG8, p.PG0, p.PD9, p.PD15, p.PB4, p.PH4, p.PA15, p.PG11, p.PD8,
+        p.LTDC, p.PB13, p.PB14, p.PE11, p.PG13, p.PG15, p.PA7, p.PB2, p.PG6, p.PH3, p.PH6, p.PA8, p.PA2, p.PG12, p.PG1,
+        p.PA1, p.PA0, p.PB15, p.PB12, p.PB11, p.PG8, p.PG0, p.PD9, p.PD15, p.PB4, p.PH4, p.PA15, p.PG11, p.PD8, Irqs,
     );
     ltdc.init(&LTDC_CONFIG);
     let layer_config = LtdcLayerConfig {
@@ -162,7 +165,7 @@ async fn main(_spawner: Spawner) {
     };
     ltdc.init_layer(&layer_config, None);
     ltdc.init_buffer(LtdcLayer::Layer1, FB0_BASE as *const ());
-    pac::LTDC.srcr().write(|w| w.set_imr(pac::ltdc::vals::Imr::Reload));
+    pac::LTDC.srcr().write(|w| w.set_imr(true));
 
     // ---- SD card ----
     // Bump the per-block data-transfer timeout. The default of 5e6 cycles
@@ -171,14 +174,14 @@ async fn main(_spawner: Spawner) {
     // enough that we get an error only when the card is genuinely dead.
     let mut sd_cfg = embassy_stm32::sdmmc::Config::default();
     sd_cfg.data_transfer_timeout = 200_000_000;
-    let mut sd = Sdmmc::new_4bit(p.SDMMC2, Irqs, p.PC2, p.PC3, p.PC4, p.PC5, p.PC0, p.PE4, sd_cfg);
-    let mut cmd_block = CmdBlock::new();
-    #[allow(deprecated)]
-    let mut sd_state = match StorageDevice::new_sd_card(&mut sd, &mut cmd_block, Hertz(24_000_000)).await {
-        Ok(storage) => {
-            info!("sd: card ready, {} blocks", storage.card().size());
+    let mut sd = Sdmmc::new_4bit(p.SDMMC2, p.PC2, p.PC3, p.PC4, p.PC5, p.PC0, p.PE4, Irqs, sd_cfg);
+    let mut sd_state = match SdCard::new_sd_card(&mut sd, 24_000_000, Delay).await {
+        Ok(mut storage) => {
+            let num_blocks = (unwrap!(storage.size().await) / 512) as u32;
+            info!("sd: card ready, {} blocks", num_blocks);
             let block_dev = EmbassyBlockDevice {
                 inner: RefCell::new(storage),
+                num_blocks,
             };
             let mut volume_mgr: VolumeManager<_, _> = VolumeManager::new(block_dev, FixedTime);
             let next_idx = scan_next_index(&mut volume_mgr);
@@ -192,8 +195,8 @@ async fn main(_spawner: Spawner) {
     };
 
     // ---- Buttons ----
-    let mut wb_button = ExtiInput::new(p.PC13, p.EXTI13, Pull::Down, Irqs); // B2 = WB
-    let mut save_button = ExtiInput::new(p.PE0, p.EXTI0, Pull::Down, Irqs); // B4 = Tamper = save
+    let mut wb_button = ExtiInput::new_async(p.PC13, p.EXTI13, Pull::Down, Irqs); // B2 = WB
+    let mut save_button = ExtiInput::new_async(p.PE0, p.EXTI0, Pull::Down, Irqs); // B4 = Tamper = save
 
     // ---- Start streaming ----
     unsafe {
@@ -393,7 +396,7 @@ fn write_bmp_to_sd<'a, 'b>(
     volume_mgr: &mut VolumeManager<EmbassyBlockDevice<'a, 'b>, FixedTime>,
     file_idx: u32,
     pixels: &[u16],
-) -> Result<(), embedded_sdmmc::Error<embassy_stm32::sdmmc::Error>> {
+) -> Result<(), embedded_sdmmc::Error<sdio::MmcError>> {
     let volume = volume_mgr.open_volume(VolumeIdx(0))?;
     let root = volume.open_root_dir()?;
     let mut name = heapless::String::<13>::new();
@@ -468,7 +471,7 @@ fn write_bmp_to_sd<'a, 'b>(
 
 fn scan_next_index<'a, 'b>(volume_mgr: &mut VolumeManager<EmbassyBlockDevice<'a, 'b>, FixedTime>) -> u32 {
     let mut max: i64 = -1;
-    let res: Result<(), embedded_sdmmc::Error<embassy_stm32::sdmmc::Error>> = (|| {
+    let res: Result<(), embedded_sdmmc::Error<sdio::MmcError>> = (|| {
         let volume = volume_mgr.open_volume(VolumeIdx(0))?;
         let root = volume.open_root_dir()?;
         root.iterate_dir(|entry| {
@@ -483,6 +486,7 @@ fn scan_next_index<'a, 'b>(volume_mgr: &mut VolumeManager<EmbassyBlockDevice<'a,
                     }
                 }
             }
+            ControlFlow::Continue(())
         })?;
         Ok(())
     })();
@@ -494,23 +498,22 @@ fn scan_next_index<'a, 'b>(volume_mgr: &mut VolumeManager<EmbassyBlockDevice<'a,
 
 // ---- BlockDevice glue ----
 
+type SdCard<'a, 'b> = sdio::BlockDevice<sdio::sd::Card, &'a mut Sdmmc<'b>, Delay, 512>;
+
 struct EmbassyBlockDevice<'a, 'b> {
-    inner: RefCell<StorageDevice<'a, 'b, Card>>,
+    inner: RefCell<SdCard<'a, 'b>>,
+    num_blocks: u32,
 }
 
 impl<'a, 'b> BlockDevice for EmbassyBlockDevice<'a, 'b> {
-    type Error = embassy_stm32::sdmmc::Error;
+    type Error = sdio::MmcError;
 
     fn read(&self, blocks: &mut [Block], start_block_idx: BlockIdx) -> Result<(), Self::Error> {
         let mut inner = self.inner.borrow_mut();
         for (i, block) in blocks.iter_mut().enumerate() {
-            let mut data = DataBlock([0u32; 128]);
-            block_on(inner.read_block(start_block_idx.0 + i as u32, &mut data))?;
-            // DataBlock is repr-transparent over [u32; 128] = 512 bytes.
-            // SAFETY: same size, properly aligned.
-            unsafe {
-                core::ptr::copy_nonoverlapping(data.0.as_ptr() as *const u8, block.contents.as_mut_ptr(), 512);
-            }
+            let mut data = [Aligned([0u8; 512])];
+            block_on(inner.read(start_block_idx.0 + i as u32, &mut data))?;
+            block.contents.copy_from_slice(&*data[0]);
         }
         Ok(())
     }
@@ -518,19 +521,14 @@ impl<'a, 'b> BlockDevice for EmbassyBlockDevice<'a, 'b> {
     fn write(&self, blocks: &[Block], start_block_idx: BlockIdx) -> Result<(), Self::Error> {
         let mut inner = self.inner.borrow_mut();
         for (i, block) in blocks.iter().enumerate() {
-            let mut data = DataBlock([0u32; 128]);
-            unsafe {
-                core::ptr::copy_nonoverlapping(block.contents.as_ptr(), data.0.as_mut_ptr() as *mut u8, 512);
-            }
-            block_on(inner.write_block(start_block_idx.0 + i as u32, &data))?;
+            let data = [Aligned(block.contents)];
+            block_on(inner.write(start_block_idx.0 + i as u32, &data))?;
         }
         Ok(())
     }
 
     fn num_blocks(&self) -> Result<BlockCount, Self::Error> {
-        let inner = self.inner.borrow();
-        let bytes = inner.card().size();
-        Ok(BlockCount((bytes / 512) as u32))
+        Ok(BlockCount(self.num_blocks))
     }
 }
 
@@ -553,6 +551,11 @@ impl TimeSource for FixedTime {
 
 fn rcc_config() -> Config {
     let mut config = Config::default();
+    // The STM32N6570-DK supplies VCORE from an external SMPS (board default, UM3300
+    // Table 6). The embassy default (SupplyConfig::Smps) enables the *internal* SMPS,
+    // so VOSRDY never reaches the selected VOS level and init() hangs in the voltage-
+    // scaling wait. Selecting External clears SDEN → VOSRDY/ACTVOSRDY read ready.
+    config.rcc.supply_config = SupplyConfig::External;
     config.rcc.pll1 = Some(Pll::Oscillator {
         source: Pllsel::Hsi,
         divm: Plldivm::Div4,

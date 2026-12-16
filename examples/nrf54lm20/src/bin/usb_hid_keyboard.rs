@@ -4,23 +4,22 @@
 use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
 use embassy_nrf::config::{ClockSpeed, Config as NrfConfig, HfclkSource};
 use embassy_nrf::usb::vbus_detect::HardwareVbusDetect;
 use embassy_nrf::usb::{self, Driver};
 use embassy_nrf::{bind_interrupts, peripherals};
-use embassy_usb::class::hid::{
-    HidBootProtocol, HidProtocolMode, HidReaderWriter, HidSubclass, ReportId, RequestHandler, State,
-};
+use embassy_usb::class::hid::device::{HidReaderWriter, RequestHandler, State};
+use embassy_usb::class::hid::{HidBootProtocol, HidProtocolMode, HidSubclass, KeyboardReport, ReportId};
 use embassy_usb::control::OutResponse;
-use embassy_usb::{Builder, Config, Handler, UsbDeviceSpeed};
+use embassy_usb::{Builder, Config, Handler};
+use panic_probe as _;
 use static_cell::StaticCell;
-use usbd_hid::descriptor::{KeyboardReport, SerializedDescriptor};
-use {defmt_rtt as _, panic_probe as _};
 
 static CONFIGURED: AtomicBool = AtomicBool::new(false);
-static HID_PROTOCOL_MODE: AtomicU8 = AtomicU8::new(HidProtocolMode::Boot as u8);
+static HID_PROTOCOL_MODE: AtomicU8 = AtomicU8::new(HidProtocolMode::Report as u8);
 static EP_OUT_BUFFER: StaticCell<[u8; 2048]> = StaticCell::new();
 
 bind_interrupts!(pub struct Irqs {
@@ -49,7 +48,6 @@ async fn main(_spawner: Spawner) {
     config.serial_number = Some("12345678");
     config.max_power = 100;
     config.max_packet_size_0 = 64;
-    config.max_speed = UsbDeviceSpeed::High;
     config.composite_with_iads = false;
     config.device_class = 0;
     config.device_sub_class = 0;
@@ -73,21 +71,22 @@ async fn main(_spawner: Spawner) {
     );
     builder.handler(&mut device_handler);
 
-    let hid_config = embassy_usb::class::hid::Config {
-        report_descriptor: KeyboardReport::desc(),
+    let hid_config = embassy_usb::class::hid::device::Config {
+        report_descriptor: KeyboardReport::DESCRIPTOR,
         request_handler: Some(&mut request_handler),
         poll_ms: 60,
         max_packet_size: 64,
         hid_subclass: HidSubclass::Boot,
         hid_boot_protocol: HidBootProtocol::Keyboard,
+        interface_name: None,
     };
 
     let hid = HidReaderWriter::<_, 1, 8>::new(&mut builder, &mut state, hid_config);
     let mut usb = builder.build();
-    let (_reader, mut writer) = hid.split();
+    let (reader, mut writer) = hid.split();
 
     let usb_fut = usb.run();
-    let keyboard_fut = async {
+    let in_fut = async {
         loop {
             embassy_time::Timer::after_secs(3).await;
             if !CONFIGURED.load(Ordering::Acquire) {
@@ -102,12 +101,10 @@ async fn main(_spawner: Spawner) {
                 }
             } else {
                 let report = KeyboardReport {
+                    modifiers: 0,
                     keycodes: [4, 0, 0, 0, 0, 0],
-                    leds: 0,
-                    modifier: 0,
-                    reserved: 0,
                 };
-                match writer.write_serialize(&report).await {
+                match writer.write(&report.to_bytes()).await {
                     Ok(()) => {}
                     Err(e) => warn!("Failed to send report: {:?}", e),
                 }
@@ -126,12 +123,10 @@ async fn main(_spawner: Spawner) {
                 }
             } else {
                 let report = KeyboardReport {
+                    modifiers: 0,
                     keycodes: [0, 0, 0, 0, 0, 0],
-                    leds: 0,
-                    modifier: 0,
-                    reserved: 0,
                 };
-                match writer.write_serialize(&report).await {
+                match writer.write(&report.to_bytes()).await {
                     Ok(()) => {}
                     Err(e) => warn!("Failed to send report: {:?}", e),
                 }
@@ -139,30 +134,21 @@ async fn main(_spawner: Spawner) {
         }
     };
 
-    join(usb_fut, keyboard_fut).await;
+    let out_fut = async {
+        reader.run(false, &mut MyRequestHandler).await;
+    };
+
+    join(usb_fut, join(in_fut, out_fut)).await;
 }
 
 struct MyRequestHandler;
 
-struct MyDeviceHandler;
-
-impl Handler for MyDeviceHandler {
-    fn enabled(&mut self, enabled: bool) {
-        if !enabled {
-            CONFIGURED.store(false, Ordering::Release);
-        }
-    }
-
-    fn reset(&mut self) {
-        CONFIGURED.store(false, Ordering::Release);
-    }
-
-    fn configured(&mut self, configured: bool) {
-        CONFIGURED.store(configured, Ordering::Release);
-    }
-}
-
 impl RequestHandler for MyRequestHandler {
+    fn reset(&mut self) {
+        info!("Device reset, reverting to report HID protocol");
+        HID_PROTOCOL_MODE.store(HidProtocolMode::Report as u8, Ordering::Relaxed);
+    }
+
     fn get_report(&mut self, id: ReportId, _buf: &mut [u8]) -> Option<usize> {
         info!("Get report for {:?}", id);
         None
@@ -189,5 +175,23 @@ impl RequestHandler for MyRequestHandler {
     fn get_idle_ms(&mut self, id: Option<ReportId>) -> Option<u32> {
         info!("Get idle rate for {:?}", id);
         None
+    }
+}
+
+struct MyDeviceHandler;
+
+impl Handler for MyDeviceHandler {
+    fn enabled(&mut self, enabled: bool) {
+        if !enabled {
+            CONFIGURED.store(false, Ordering::Release);
+        }
+    }
+
+    fn reset(&mut self) {
+        CONFIGURED.store(false, Ordering::Release);
+    }
+
+    fn configured(&mut self, configured: bool) {
+        CONFIGURED.store(configured, Ordering::Release);
     }
 }

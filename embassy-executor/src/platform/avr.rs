@@ -1,10 +1,11 @@
 #[cfg(feature = "executor-interrupt")]
-compile_error!("`executor-interrupt` is not supported with `arch-avr`.");
+compile_error!("`executor-interrupt` is not supported with `platform-avr`.");
 
 #[cfg(feature = "executor-thread")]
 pub use thread::*;
 #[cfg(feature = "executor-thread")]
 mod thread {
+    use core::arch::asm;
     use core::marker::PhantomData;
 
     pub use embassy_executor_macros::main_avr as main;
@@ -14,10 +15,15 @@ mod thread {
 
     static SIGNAL_WORK_THREAD_MODE: AtomicBool = AtomicBool::new(false);
 
-    #[unsafe(export_name = "__pender")]
-    fn __pender(_context: *mut ()) {
-        SIGNAL_WORK_THREAD_MODE.store(true, Ordering::SeqCst);
+    struct AvrPender;
+
+    impl crate::pender::Pender for AvrPender {
+        fn pend(_context: *mut ()) {
+            SIGNAL_WORK_THREAD_MODE.store(true, Ordering::SeqCst);
+        }
     }
+
+    pender_impl!(AvrPender);
 
     /// avr Executor
     pub struct Executor {
@@ -57,12 +63,13 @@ mod thread {
 
             loop {
                 unsafe {
-                    avr_device::interrupt::disable();
+                    asm!("cli");
                     if !SIGNAL_WORK_THREAD_MODE.swap(false, Ordering::SeqCst) {
-                        avr_device::interrupt::enable();
-                        avr_device::asm::sleep();
+                        asm!("sei");
+                        crate::trace_idle();
+                        asm!("sleep", options(preserves_flags));
                     } else {
-                        avr_device::interrupt::enable();
+                        asm!("sei");
                         self.inner.poll();
                     }
                 }

@@ -9,7 +9,6 @@ use super::low_level::{CountingMode, OutputPolarity, RoundTo, Timer};
 use super::simple_pwm::PwmPin;
 use super::{AdvancedInstance4Channel, Ch1, Ch2, Ch3, Ch4, Channel, TimerComplementaryPin};
 use crate::Peri;
-#[cfg(not(stm32c5))]
 use crate::dma::word::Word;
 use crate::gpio::{AfType, Flex, OutputType};
 #[cfg(timer_v2)]
@@ -17,11 +16,12 @@ pub use crate::pac::timer::vals::{Bkbid as BreakBidirectionalMode, Bkdsrm as Bre
 pub use crate::pac::timer::vals::{
     Bkinp as BreakComparatorPolarity, Bkp as BreakInputPolarity, Ccds, Ckd, Mms2, Ossi, Ossr,
 };
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 use crate::timer::TimerChannel;
 #[cfg(timer_v2)]
 use crate::timer::low_level::DitheringConfig;
-use crate::timer::low_level::OutputCompareMode;
+use crate::timer::low_level::{MasterMode, OutputCompareMode};
 use crate::timer::simple_pwm::PwmPinConfig;
 
 /// Complementary PWM pin wrapper.
@@ -36,12 +36,15 @@ pub struct ComplementaryPwmPin<'d, T, C, #[cfg(afio)] A> {
 impl<'d, T: AdvancedInstance4Channel, C: TimerChannel, #[cfg(afio)] A> if_afio!(ComplementaryPwmPin<'d, T, C, A>) {
     /// Create a new  complementary PWM pin instance.
     pub fn new(pin: Peri<'d, if_afio!(impl TimerComplementaryPin<T, C, A>)>, output_type: OutputType) -> Self {
-        critical_section::with(|_| {
-            pin.set_low();
-            set_as_af!(pin, AfType::output(output_type, crate::gpio::Speed::VeryHigh));
+        let pin = critical_section::with(|_| {
+            set_as_af!(
+                pin,
+                AfType::output(output_type, crate::gpio::Speed::VeryHigh),
+                Flex::set_low
+            )
         });
         ComplementaryPwmPin {
-            pin: Flex::new(pin),
+            pin,
             phantom: PhantomData,
         }
     }
@@ -51,18 +54,13 @@ impl<'d, T: AdvancedInstance4Channel, C: TimerChannel, #[cfg(afio)] A> if_afio!(
         pin: Peri<'d, if_afio!(impl TimerComplementaryPin<T, C, A>)>,
         pin_config: PwmPinConfig,
     ) -> Self {
-        critical_section::with(|_| {
-            pin.set_low();
-            #[cfg(gpio_v1)]
-            set_as_af!(pin, AfType::output(pin_config.output_type, pin_config.speed));
-            #[cfg(gpio_v2)]
-            pin.set_as_af(
-                pin.af_num(),
-                AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull),
-            );
-        });
+        #[cfg(gpio_v1)]
+        let af_type = AfType::output(pin_config.output_type, pin_config.speed);
+        #[cfg(gpio_v2)]
+        let af_type = AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull);
+        let pin = critical_section::with(|_| set_as_af!(pin, af_type, Flex::set_low));
         ComplementaryPwmPin {
-            pin: Flex::new(pin),
+            pin,
             phantom: PhantomData,
         }
     }
@@ -79,6 +77,7 @@ pub struct ComplementaryPwm<'d, T: AdvancedInstance4Channel> {
     _ch3n: Option<Flex<'d>>,
     _ch4: Option<Flex<'d>>,
     _ch4n: Option<Flex<'d>>,
+    _wake_guard: WakeGuard,
 }
 
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -144,6 +143,7 @@ impl<'d, T: AdvancedInstance4Channel> ComplementaryPwm<'d, T> {
             _ch3n,
             _ch4,
             _ch4n,
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         this.inner.set_counting_mode(counting_mode);
@@ -414,6 +414,20 @@ impl<'d, T: AdvancedInstance4Channel> ComplementaryPwm<'d, T> {
         self.inner.get_break_input_pin_enable()
     }
 
+    /// Enable/disable routing DFSDM1_BREAK0 to this timer's break input.
+    ///
+    /// See `Timer::set_break_dfsdm_enable` for the part-availability caveat.
+    #[cfg(all(dfsdm, any(timer_v1, timer_v3)))]
+    pub fn set_break_dfsdm_enable(&mut self, enable: bool) {
+        self.inner.set_break_dfsdm_enable(enable);
+    }
+
+    /// Get DFSDM1_BREAK0 break input enable state.
+    #[cfg(all(dfsdm, any(timer_v1, timer_v3)))]
+    pub fn get_break_dfsdm_enable(&self) -> bool {
+        self.inner.get_break_dfsdm_enable()
+    }
+
     /// Enable/disable comparator output as break input 2 source.
     pub fn set_break2_comparator_enable(&mut self, comp_index: usize, enable: bool) {
         self.inner.set_break2_comparator_enable(comp_index, enable);
@@ -444,6 +458,25 @@ impl<'d, T: AdvancedInstance4Channel> ComplementaryPwm<'d, T> {
         self.inner.get_break2_input_pin_enable()
     }
 
+    /// Enable/disable routing DFSDM1_BREAK1 to this timer's break input 2.
+    ///
+    /// See `Timer::set_break2_dfsdm_enable` for the part-availability caveat.
+    #[cfg(all(dfsdm, any(timer_v1, timer_v3)))]
+    pub fn set_break2_dfsdm_enable(&mut self, enable: bool) {
+        self.inner.set_break2_dfsdm_enable(enable);
+    }
+
+    /// Get DFSDM1_BREAK1 break input 2 enable state.
+    #[cfg(all(dfsdm, any(timer_v1, timer_v3)))]
+    pub fn get_break2_dfsdm_enable(&self) -> bool {
+        self.inner.get_break2_dfsdm_enable()
+    }
+
+    /// Set Master Slave Mode
+    pub fn set_master_mode(&mut self, mms: MasterMode) {
+        self.inner.set_master_mode(mms);
+    }
+
     /// Set Master Slave Mode 2
     pub fn set_mms2(&mut self, mms2: Mms2) {
         self.inner.set_mms2_selection(mms2);
@@ -466,87 +499,116 @@ impl<'d, T: AdvancedInstance4Channel> ComplementaryPwm<'d, T> {
         self.inner.enable_channel(channel, false);
     }
 
+    /// Enable or disable the main output (`CCxE`) of the given channel on its own.
+    ///
+    /// The complementary output (`CCxNE`) is left exactly as it is, so a channel's
+    /// two outputs can be switched independently. While only one of the two is
+    /// enabled the hardware drives it straight from `OCxREF`, with no dead time
+    /// inserted, and the complementary output on its own is not inverted; the
+    /// output that is disabled is released by the timer, so its pin floats unless
+    /// `OSSR`/`OSSI` select an off-state level. Dead time is inserted again as soon
+    /// as both outputs of the channel are enabled.
+    ///
+    /// [`enable`](Self::enable) and [`disable`](Self::disable) keep switching both
+    /// outputs of a channel together.
+    pub fn set_main_output_enable(&mut self, channel: Channel, enable: bool) {
+        self.inner.enable_channel(channel, enable);
+    }
+
+    /// Enable or disable the complementary output (`CCxNE`) of the given channel on its own.
+    ///
+    /// The main output (`CCxE`) is left exactly as it is. See
+    /// [`set_main_output_enable`](Self::set_main_output_enable) for what the
+    /// hardware drives while only one output of a channel is enabled.
+    pub fn set_complementary_output_enable(&mut self, channel: Channel, enable: bool) {
+        self.inner.enable_complementary_channel(channel, enable);
+    }
+
+    /// Whether the main output (`CCxE`) of the given channel is enabled.
+    pub fn main_output_enabled(&self, channel: Channel) -> bool {
+        self.inner.get_channel_enable_state(channel)
+    }
+
+    /// Whether the complementary output (`CCxNE`) of the given channel is enabled.
+    pub fn complementary_output_enabled(&self, channel: Channel) -> bool {
+        self.inner.get_complementary_channel_enable_state(channel)
+    }
+
     /// Set PWM frequency.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around at the same frequency as is being set
+    /// In the center-aligned mode, its the frequency of the timer counting both up and down,
+    /// so wrap-around frequency is effectively halved.
+    ///
     /// The actual frequency may differ from the requested value due to hardware
-    /// limitations. The timer will round towards a slower (longer) period.
+    /// limitations. The timer will round towards a longer period (slower).
     ///
     /// Note: that the frequency will not be applied in the timer until an update event
     /// occurs.
     pub fn set_frequency(&mut self, freq: Hertz) {
-        let multiplier = if self.inner.get_counting_mode().is_center_aligned() {
-            2u64
-        } else {
-            1u64
-        };
-        let timer_f = T::frequency().0 as u64;
-        let clocks = timer_f / (freq.0 as u64 * multiplier);
-        self.inner.set_period_clocks_internal(clocks, RoundTo::Slower, 16);
+        self.inner.set_frequency(freq, RoundTo::Slower);
+    }
+
+    /// Get the PWM driver frequency.
+    pub fn get_frequency(&self) -> Hertz {
+        self.inner.get_frequency()
     }
 
     /// Set the PWM period in milliseconds.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
-    /// limitations. The timer will round towards a slower (longer) period.
+    /// limitations. The timer will round towards a longer period (slower).
     ///
     /// Note: that the period will not be applied in the timer until an update event
     /// occurs.
     pub fn set_period_ms(&mut self, ms: u32) {
-        let timer_f = T::frequency().0 as u64;
-        let mut clocks = timer_f * ms as u64 / 1_000;
-        if self.inner.get_counting_mode().is_center_aligned() {
-            clocks = clocks / 2;
-        }
-        self.inner.set_period_clocks(clocks, RoundTo::Slower);
+        self.inner.set_period_ms(ms, RoundTo::Slower);
     }
 
     /// Set the PWM period in microseconds.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
-    /// limitations. The timer will round towards a slower (longer) period.
+    /// limitations. The timer will round towards a longer period (slower).
     ///
     /// Note: that the period will not be applied in the timer until an update event
     /// occurs.
     pub fn set_period_us(&mut self, us: u32) {
-        let timer_f = T::frequency().0 as u64;
-        let mut clocks = timer_f * us as u64 / 1_000_000;
-        if self.inner.get_counting_mode().is_center_aligned() {
-            clocks = clocks / 2;
-        }
-        self.inner.set_period_clocks(clocks, RoundTo::Slower);
+        self.inner.set_period_us(us, RoundTo::Slower);
     }
 
     /// Set the PWM period in seconds.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
-    /// limitations. The timer will round towards a slower (longer) period.
+    /// limitations. The timer will round towards a longer period (slower).
     ///
     /// Note: that the period will not be applied in the timer until an update event
     /// occurs.
     pub fn set_period_secs(&mut self, secs: u32) {
-        let timer_f = T::frequency().0 as u64;
-        let mut clocks = timer_f * secs as u64;
-        if self.inner.get_counting_mode().is_center_aligned() {
-            clocks = clocks / 2;
-        }
-        self.inner.set_period_clocks(clocks, RoundTo::Slower);
+        self.inner.set_period_secs(secs, RoundTo::Slower);
     }
 
     /// Set the PWM period using an `embassy_time::Duration`.
     ///
+    /// In the edge-aligned mode, the timer will wrap-around in given period.
+    /// In the center-aligned mode, given period includes counting both up and down.
+    ///
     /// The actual period may differ from the requested value due to hardware
-    /// limitations. The timer will round towards a slower (longer) period.
+    /// limitations. The timer will round towards a longer period (slower).
     ///
     /// Note: that the period will not be applied in the timer until an update event
     /// occurs.
     #[cfg(feature = "time")]
     pub fn set_period(&mut self, period: embassy_time::Duration) {
-        let timer_f = T::frequency().0 as u64;
-        let mut clocks = timer_f * period.as_ticks() / embassy_time::TICK_HZ;
-        if self.inner.get_counting_mode().is_center_aligned() {
-            clocks = clocks / 2;
-        }
-        self.inner.set_period_clocks(clocks, RoundTo::Slower);
+        self.inner.set_period(period, RoundTo::Slower);
     }
 
     /// Get max duty value.
@@ -609,7 +671,6 @@ impl<'d, T: AdvancedInstance4Channel> ComplementaryPwm<'d, T> {
         self.inner.set_dead_time_value(value);
     }
 
-    #[cfg(not(stm32c5))]
     /// Generate a sequence of PWM waveform
     ///
     /// Note:
@@ -630,7 +691,6 @@ impl<'d, T: AdvancedInstance4Channel> ComplementaryPwm<'d, T> {
         self.inner.set_cc_dma_enable_state(C::CHANNEL, false);
     }
 
-    #[cfg(not(stm32c5))]
     /// Generate a sequence of PWM waveform
     ///
     /// Note:
@@ -649,7 +709,6 @@ impl<'d, T: AdvancedInstance4Channel> ComplementaryPwm<'d, T> {
         self.inner.enable_update_dma(false);
     }
 
-    #[cfg(not(stm32c5))]
     /// Generate a multichannel sequence of PWM waveforms using DMA triggered by timer update events.
     ///
     /// This method utilizes the timer's DMA burst transfer capability to update multiple CCRx registers
@@ -817,16 +876,16 @@ fn compute_dead_time_value(value: u16) -> (Ckd, u8) {
 
         let target = value / outdiv;
         let (these_bits, result) = match target {
-            0..127 | 127 => (target as u8, target),
-            128..254 | 254..256 => {
+            0..=127 => (target as u8, target),
+            128..256 => {
                 let tmp = div_round(value, outdiv * 2);
                 ((tmp as u8 - 64) | 0b100_00000, tmp * 2)
             }
-            256..504 | 504..508 => {
+            256..508 => {
                 let tmp = div_round(value, outdiv * 8);
                 ((tmp as u8 - 32) | 0b110_00000, tmp * 8)
             }
-            508..512 | 512..1008 => {
+            508..1008 => {
                 let tmp = div_round(value, outdiv * 16);
                 ((tmp as u8 - 32) | 0b111_00000, tmp * 16)
             }
@@ -926,7 +985,7 @@ mod tests {
         for dtg in 0u8..=255u8 {
             let dt = reference_dtg_to_dt(dtg);
             let (ckd, bits) = compute_dead_time_value(dt);
-            assert_eq!(ckd, Ckd::Div1);
+            assert!(ckd == Ckd::Div1);
             assert_eq!(bits, dtg);
         }
     }
@@ -937,7 +996,7 @@ mod tests {
             let dt = reference_dtg_to_dt(dtg);
             if dt * 2 > 1008 {
                 let (ckd, bits) = compute_dead_time_value(dt * 2);
-                assert_eq!(ckd, Ckd::Div2);
+                assert!(ckd == Ckd::Div2);
                 assert_eq!(bits, dtg);
             }
         }
@@ -949,7 +1008,7 @@ mod tests {
             let dt = reference_dtg_to_dt(dtg);
             if dt * 4 > 1008 * 2 {
                 let (ckd, bits) = compute_dead_time_value(dt * 4);
-                assert_eq!(ckd, Ckd::Div4);
+                assert!(ckd == Ckd::Div4);
                 assert_eq!(bits, dtg);
             }
         }

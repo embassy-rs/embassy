@@ -2,12 +2,13 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_stm32::adc::{Adc, AdcChannel, Resolution, SampleTime};
+use embassy_stm32::adc::{Adc, AdcChannel, Config, Resolution, SampleTime};
 use embassy_stm32::peripherals::DMA1_CH1;
 use embassy_stm32::{bind_interrupts, dma};
 use embassy_time::Timer;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     DMA1_CHANNEL1 => dma::InterruptHandler<DMA1_CH1>;
@@ -21,7 +22,9 @@ async fn main(_spawner: Spawner) {
     info!("ADC STM32C0 example.");
 
     // We need to set certain sample time to be able to read temp sensor.
-    let mut adc = Adc::new(p.ADC1, Resolution::Bits12);
+    let mut adc_config = Config::default();
+    adc_config.resolution = Some(Resolution::Bits12);
+    let mut adc = Adc::new_blocking(p.ADC1, adc_config);
     let mut temperature = adc.enable_temperature();
     let mut vrefint = adc.enable_vrefint();
 
@@ -30,28 +33,28 @@ async fn main(_spawner: Spawner) {
 
     for _ in 0..5 {
         info!("============================");
-        let blocking_temp = adc.blocking_read(&mut temperature, SampleTime::Cycles125);
-        let blocking_vref = adc.blocking_read(&mut vrefint, SampleTime::Cycles125);
-        let blocing_pin0 = adc.blocking_read(&mut p.PA0, SampleTime::Cycles125);
+        let blocking_temp = adc.blocking_read(&mut temperature, SampleTime::Cycles12_5);
+        let blocking_vref = adc.blocking_read(&mut vrefint, SampleTime::Cycles12_5);
+        let blocing_pin0 = adc.blocking_read(&mut p.PA0, SampleTime::Cycles12_5);
         info!(
             "Blocking ADC read: vref = {}, temp = {}, pin0 = {}.",
             blocking_vref, blocking_temp, blocing_pin0
         );
 
-        adc.read(
+        adc.read_sequence(
             dma.reborrow(),
             Irqs,
             [
-                (vrefint.reborrow_adc(), SampleTime::Cycles125),
-                (temperature.reborrow_adc(), SampleTime::Cycles125),
-                (p.PA0.reborrow_adc(), SampleTime::Cycles125),
+                (vrefint.reborrow_adc(), SampleTime::Cycles12_5),
+                (temperature.reborrow_adc(), SampleTime::Cycles12_5),
+                (p.PA0.reborrow_adc(), SampleTime::Cycles12_5),
             ]
             .into_iter(),
             None,
             &mut read_buffer,
         )
         .await;
-        // Values are ordered according to hardware ADC channel number!
+        // Values are ordered according to the sequence.
         info!(
             "DMA ADC read in set: vref = {}, temp = {}, pin0 = {}.",
             read_buffer[0], read_buffer[1], read_buffer[2]

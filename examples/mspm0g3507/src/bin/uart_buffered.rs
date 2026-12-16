@@ -6,11 +6,11 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::uart::{self, BufferedUart, Config};
-use embassy_mspm0::{bind_interrupts, peripherals};
-use embedded_io_async::{Read, Write};
-use {defmt_rtt as _, panic_halt as _};
+use embassy_msp::uart::{self, BufferedUart, Config};
+use embassy_msp::{bind_interrupts, peripherals};
+use panic_probe as _;
 
 bind_interrupts!(
     struct Irqs {
@@ -22,7 +22,7 @@ bind_interrupts!(
 async fn main(_spawner: Spawner) -> ! {
     info!("Hello world!");
 
-    let p = embassy_mspm0::init(Default::default());
+    let p = embassy_msp::init(Default::default());
 
     let instance = p.UART0;
     let tx = p.PA10;

@@ -7,15 +7,13 @@
 //! one receiver is not received by any other.
 //!
 //! This queue takes a Mutex type so that various
-//! targets can be attained. For example, a ThreadModeMutex can be used
-//! for single-core Cortex-M targets where messages are only passed
-//! between tasks running in thread mode. Similarly, a CriticalSectionMutex
-//! can also be used for single-core targets where messages are to be
+//! targets can be attained. For example, a CriticalSectionMutex
+//! can be used for single-core targets where messages are to be
 //! passed from exception mode e.g. out of an interrupt handler.
 //!
 //! This module provides a bounded channel that has a limit on the number of
-//! messages that it can store, and if this limit is reached, trying to send
-//! another message will result in an error being returned.
+//! messages that it can store. If this limit is reached, trying to send
+//! another message either waits or returns an error depending on the function.
 //!
 //! # Example: Message passing between task and interrupt handler
 //!
@@ -43,7 +41,6 @@
 //! }
 //! ```
 
-use core::cell::RefCell;
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
@@ -210,6 +207,13 @@ impl<'ch, T> DynamicSender<'ch, T> {
     /// See [`Channel::poll_ready_to_send()`]
     pub fn poll_ready_to_send(&self, cx: &mut Context<'_>) -> Poll<()> {
         self.channel.poll_ready_to_send(cx)
+    }
+
+    /// Returns whether the channel is full.
+    ///
+    /// See [`Channel::is_full()`]
+    pub fn is_full(&self) -> bool {
+        self.channel.is_full()
     }
 }
 
@@ -655,6 +659,8 @@ pub(crate) trait DynamicChannel<T> {
     fn poll_ready_to_receive(&self, cx: &mut Context<'_>) -> Poll<()>;
 
     fn poll_receive(&self, cx: &mut Context<'_>) -> Poll<T>;
+
+    fn is_full(&self) -> bool;
 }
 
 /// Error returned by [`try_receive`](Channel::try_receive).
@@ -819,7 +825,7 @@ pub struct Channel<M, T, const N: usize>
 where
     M: RawMutex,
 {
-    inner: Mutex<M, RefCell<ChannelState<T, N>>>,
+    inner: Mutex<M, ChannelState<T, N>>,
 }
 
 impl<M, T, const N: usize> Channel<M, T, N>
@@ -837,12 +843,12 @@ where
     /// ```
     pub const fn new() -> Self {
         Self {
-            inner: Mutex::new(RefCell::new(ChannelState::new())),
+            inner: Mutex::new(ChannelState::new()),
         }
     }
 
     fn lock<R>(&self, f: impl FnOnce(&mut ChannelState<T, N>) -> R) -> R {
-        self.inner.lock(|rc| f(&mut *unwrap!(rc.try_borrow_mut())))
+        self.inner.lock(f)
     }
 
     fn try_receive_with_context(&self, cx: Option<&mut Context<'_>>) -> Result<T, TryReceiveError> {
@@ -876,12 +882,12 @@ where
     }
 
     /// Get a sender for this channel.
-    pub fn sender(&self) -> Sender<'_, M, T, N> {
+    pub const fn sender(&self) -> Sender<'_, M, T, N> {
         Sender { channel: self }
     }
 
     /// Get a receiver for this channel.
-    pub fn receiver(&self) -> Receiver<'_, M, T, N> {
+    pub const fn receiver(&self) -> Receiver<'_, M, T, N> {
         Receiver { channel: self }
     }
 
@@ -1019,6 +1025,10 @@ where
 
     fn poll_receive(&self, cx: &mut Context<'_>) -> Poll<T> {
         Channel::poll_receive(self, cx)
+    }
+
+    fn is_full(&self) -> bool {
+        Channel::is_full(self)
     }
 }
 

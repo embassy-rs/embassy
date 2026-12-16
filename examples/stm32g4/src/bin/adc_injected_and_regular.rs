@@ -6,13 +6,13 @@
 #![no_std]
 #![no_main]
 
-use core::cell::RefCell;
-
 use defmt::info;
+use defmt_rtt as _;
 use embassy_stm32::adc::{
     Adc, AdcChannel as _, Exten, InjectedAdc, InjectedAdcTrigger, RegularAdcTrigger, SampleTime, VrefInt,
 };
-use embassy_stm32::interrupt::typelevel::{ADC1_2, Interrupt};
+use embassy_stm32::dma::RingBufferTableSlot;
+use embassy_stm32::mode::Blocking;
 use embassy_stm32::pac::adc::Adc as AdcRegs;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::complementary_pwm::{ComplementaryPwm, Mms2};
@@ -20,14 +20,18 @@ use embassy_stm32::timer::low_level::CountingMode;
 use embassy_stm32::triggers::TIM1_TRGO2;
 use embassy_stm32::{Config, Peri, bind_interrupts, dma, interrupt, peripherals};
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
+use panic_probe as _;
 use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
 
-static ADC1_HANDLE: CriticalSectionMutex<RefCell<Option<InjectedAdc<AdcRegs>>>> =
-    CriticalSectionMutex::new(RefCell::new(None));
+static ADC1_HANDLE: CriticalSectionMutex<Option<InjectedAdc<'static, AdcRegs, Blocking>>> =
+    CriticalSectionMutex::new(None);
+
+// static ADC1_HANDLE: CriticalSectionMutex<Option<InjectedAdc<'static, AdcRegs, Async>>> =
+//     CriticalSectionMutex::new(None);
 
 bind_interrupts!(struct Irqs {
     DMA1_CHANNEL1 => dma::InterruptHandler<peripherals::DMA1_CH1>;
+    // ADC1_2 => embassy_stm32::adc::InterruptHandler<ADC1>;
 });
 
 /// This example showcases how to use both regular ADC conversions with DMA and injected ADC
@@ -78,7 +82,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
     pwm.set_mms2(Mms2::Update);
 
     // Configure regular conversions with DMA
-    let mut adc1 = Adc::new(p.ADC1, Default::default());
+    let mut adc1 = Adc::new_blocking(p.ADC1, Default::default());
 
     let vrefint = adc1.enable_vrefint();
 
@@ -87,36 +91,38 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
     let vrefint_channel = VREFINT.init(vrefint).reborrow_adc();
     let pc1 = PC1.init(p.PC1).reborrow_adc();
-    let regular_sequence = [(vrefint_channel, SampleTime::Cycles2475), (pc1, SampleTime::Cycles2475)].into_iter();
+    let regular_sequence = [
+        (vrefint_channel, SampleTime::Cycles247_5),
+        (pc1, SampleTime::Cycles247_5),
+    ]
+    .into_iter();
 
     // Configurations of Injected ADC measurements
     static PA2: StaticCell<Peri<'static, peripherals::PA2>> = StaticCell::new();
 
     let pa2 = PA2.init(p.PA2).reborrow_adc();
-    let injected_sequence = [(pa2, SampleTime::Cycles2475)];
+    let injected_sequence = [(pa2, SampleTime::Cycles247_5)];
 
     // Configure DMA for retrieving regular ADC measurements
     let dma1_ch1 = p.DMA1_CH1;
     // Using buffer of double size means the half-full interrupts will generate at the expected rate
     let mut readings = [0u16; 4];
+    let mut slot = RingBufferTableSlot::new();
 
     let (mut ring_buffered_adc, injected_adc) = adc1.into_ring_buffered_and_injected(
         dma1_ch1,
         &mut readings,
+        &mut slot,
         Irqs,
         regular_sequence,
-        RegularAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge),
+        Some(RegularAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge)),
         injected_sequence,
         InjectedAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge),
-        true,
+        Blocking,
     );
 
     // Store ADC globally to allow access from ADC interrupt
-    critical_section::with(|cs| {
-        ADC1_HANDLE.borrow(cs).replace(Some(injected_adc));
-    });
-    // Enable interrupt for ADC1_2
-    unsafe { ADC1_2::enable() };
+    ADC1_HANDLE.lock(|handle| handle.replace(injected_adc));
 
     // Main loop for reading regular ADC measurements periodically
     let mut data = [0u16; 2];
@@ -137,14 +143,14 @@ async fn main(_spawner: embassy_executor::Spawner) {
 }
 
 /// Use ADC1_2 interrupt to retrieve injected ADC measurements
-/// Interrupt must be unsafe as hardware can invoke it any-time. Critical sections ensure safety
+/// Interrupt must be unsafe as hardware can invoke it any-time. The mutex ensures safety
 /// within the interrupt.
 #[interrupt]
 unsafe fn ADC1_2() {
-    critical_section::with(|cs| {
-        if let Some(injected_adc) = ADC1_HANDLE.borrow(cs).borrow_mut().as_mut() {
+    ADC1_HANDLE.lock(|handle| {
+        if let Some(injected_adc) = handle.as_mut() {
             let mut injected_data = [0u16; 1];
-            injected_adc.read_injected_samples(&mut injected_data);
+            injected_adc.read_latest(&mut injected_data);
             info!("Injected reading of PA2: {}", injected_data[0]);
         }
     });

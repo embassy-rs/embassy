@@ -82,21 +82,21 @@ use cortex_m::interrupt::InterruptNumber;
 use cortex_m::peripheral::NVIC;
 use cortex_m::register::basepri;
 use critical_section;
+use embassy_crypto::{Aes128, Aes128Ccm, Aes128Cmac, p256};
 use embassy_stm32::NVIC_PRIO_BITS;
-use embassy_stm32::aes::{AesEcb, Direction};
-use embassy_stm32::mode::Async;
 use embassy_stm32::pac::{FLASH, PWR, RCC};
-use embassy_stm32::peripherals::PKA as PkaPeriph;
-use embassy_stm32::pka::{EccPoint, EcdsaCurveParams, Pka};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::zerocopy_channel;
-use embassy_time::{Duration, Instant, block_for};
+use embassy_time::{Duration, Instant};
+#[cfg(not(feature = "ble-stack-llo"))]
 use stm32_bindings::ble::BLEPLATCB_TimerExpiry;
 
 use crate::controller::ChannelPacket;
 use crate::platform::Platform;
 use crate::wba::bindings::{link_layer, mac};
 use crate::wba::host_if::{TASK_BLE_HOST_MASK, TASK_PRIO_BLE_HOST};
+use crate::wba::ll_sys_if::{TASK_LINK_LAYER_MASK, TASK_PRIO_LINK_LAYER};
+use crate::wba::platform::P256Request;
 use crate::wba::util_seq;
 
 // RADIO interrupt numbers for STM32WBA
@@ -144,13 +144,62 @@ static RADIO_SW_LOW_ISR_RUNNING_HIGH_PRIO: AtomicBool = AtomicBool::new(false);
 static AHB5_SWITCHED_OFF: AtomicBool = AtomicBool::new(false);
 static RADIO_SLEEP_TIMER_VAL: AtomicU32 = AtomicU32::new(0);
 
+static mut RADIO_EVT_GUARD: embassy_stm32::rcc::MaybeWakeGuard =
+    embassy_stm32::rcc::MaybeWakeGuard::new(embassy_stm32::rcc::PowerMode::Sleep);
+static mut RCO_CLBR_GUARD: embassy_stm32::rcc::MaybeWakeGuard =
+    embassy_stm32::rcc::MaybeWakeGuard::new(embassy_stm32::rcc::PowerMode::Sleep);
+static mut SLPTMR_HSE_GUARD: embassy_stm32::rcc::MaybeWakeGuard =
+    embassy_stm32::rcc::MaybeWakeGuard::new(embassy_stm32::rcc::PowerMode::Sleep);
+
+// ============================================================================
+// Event flow control (BLECB_Indication back-pressure)
+// ============================================================================
+//
+// When the event channel is full, BLECB_Indication returns BLE_STATUS_FAILED
+// instead of dropping the event, and the BLE stack keeps it:
+//   - ACI events stay in the host event FIFO, retried by the next BleStack_Process
+//   - HCI events are re-queued at the front of their link layer queue, which
+//     stays busy until ll_intf_chng_evnt_hndlr_state clears it
+
+/// Set by BLECB_Indication when it refused an event (channel full).
+static EVENT_FLOW_STALLED: AtomicBool = AtomicBool::new(false);
+
+/// Set once a slot was freed after a refusal; consumed in the sequencer context.
+static EVENT_FLOW_RESUME: AtomicBool = AtomicBool::new(false);
+
+/// Request a resume of the event flow. Called after a channel slot is freed.
+#[cfg(feature = "bt-hci")]
+pub(crate) fn resume_event_flow() {
+    if EVENT_FLOW_STALLED.swap(false, Ordering::AcqRel) {
+        EVENT_FLOW_RESUME.store(true, Ordering::Release);
+        util_seq::UTIL_SEQ_SetTask(TASK_BLE_HOST_MASK, TASK_PRIO_BLE_HOST);
+        util_seq::seq_pend();
+    }
+}
+
+/// Resume the event flow if requested.
+///
+/// Matches ST's BLE_ResumeFlowProcessCallback, except for the mask (see below).
+///
+/// IMPORTANT: Must run in the sequencer context, before BleStack_Process.
+pub(crate) fn resume_event_flow_in_sequencer() {
+    if EVENT_FLOW_RESUME.swap(false, Ordering::AcqRel) {
+        // One bit per link layer event queue: bits 0..=5 -> queues 0x0F, 0x11, 0x10, 0x12, 0x13, 0x14.
+        // ST uses 0x0F, which never clears queue 0x14 (end-of-radio-activity events) and stalls the flow.
+        unsafe {
+            link_layer::ll_intf_chng_evnt_hndlr_state(link_layer::change_state_options_t { combined_value: 0x3F });
+        }
+        // Re-run the link layer so it re-sends the parked event
+        util_seq::UTIL_SEQ_SetTask(TASK_LINK_LAYER_MASK, TASK_PRIO_LINK_LAYER);
+    }
+}
+
 // Critical-section restore token for IRQ enable/disable pairing.
 // Only written when the IRQ disable counter transitions 0->1, and consumed when it transitions 1->0.
 static mut CS_RESTORE_STATE: Option<critical_section::RestoreState> = None;
 
-// Optional hardware RNG instance for true random number generation.
-// The RNG peripheral pointer is stored here to be used by LINKLAYER_PLAT_GetRNG.
-// This must be set by the application using `set_rng_instance` before the link layer requests random numbers.
+// Global platform reference, set by `Controller::new` and used by the BLE
+// stack's platform callbacks (P-256 requests, event channel).
 pub(crate) static mut PLATFORM: Option<&'static Platform> = None;
 
 pub(crate) static mut EVENT_CHANNEL: Option<zerocopy_channel::Sender<'static, CriticalSectionRawMutex, ChannelPacket>> =
@@ -165,104 +214,27 @@ const fn get_channel() -> &'static mut zerocopy_channel::Sender<'static, Critica
 }
 
 // ============================================================================
-// AES-128 ECB Hardware Acceleration (Embassy driver)
+// AES-128 ECB (embassy-crypto driver)
 // ============================================================================
 
-/// Perform AES-128 ECB encryption using the Embassy AES driver.
+/// Perform AES-128 ECB encryption using the `embassy-crypto` driver registered
+/// for [`Aes128`] (selected by the final binary).
 fn aes_ecb_encrypt(key: &[u8; 16], input: &[u8; 16], output: &mut [u8; 16]) {
-    get_platform().borrow_aes(|aes| {
-        let cipher = AesEcb::new(key);
-        let mut ctx = aes.start(&cipher, Direction::Encrypt);
-        aes.payload_blocking(&mut ctx, input, output, true).unwrap();
-        aes.finish_blocking(ctx).unwrap();
-    });
+    let cipher = Aes128::new(key);
+    let mut block = *input;
+    cipher.encrypt_block(&mut block);
+    *output = block;
 }
 
 // ============================================================================
-// AES-CMAC (RFC 4493) Implementation
+// AES-CMAC (RFC 4493), via the `embassy-crypto` CMAC driver
 // ============================================================================
 
 /// Stored CMAC key for multi-step CMAC operations
 static mut CMAC_KEY: [u8; 16] = [0u8; 16];
 
-/// Left-shift a 16-byte block by 1 bit and conditionally XOR with Rb (0x87)
-fn cmac_shift_and_xor(input: &[u8; 16]) -> [u8; 16] {
-    let mut output = [0u8; 16];
-    let mut carry: u8 = 0;
-    for i in (0..16).rev() {
-        output[i] = (input[i] << 1) | carry;
-        carry = input[i] >> 7;
-    }
-    // If MSB of input was set, XOR last byte with 0x87 (Rb constant for AES-128)
-    if input[0] & 0x80 != 0 {
-        output[15] ^= 0x87;
-    }
-    output
-}
-
-/// Generate CMAC subkeys K1 and K2 from the cipher key
-fn cmac_generate_subkeys(key: &[u8; 16]) -> ([u8; 16], [u8; 16]) {
-    let zero_block = [0u8; 16];
-    let mut l = [0u8; 16];
-    aes_ecb_encrypt(key, &zero_block, &mut l);
-
-    let k1 = cmac_shift_and_xor(&l);
-    let k2 = cmac_shift_and_xor(&k1);
-
-    (k1, k2)
-}
-
-/// Compute AES-CMAC tag per RFC 4493
-fn cmac_compute(key: &[u8; 16], input: &[u8], output: &mut [u8; 16]) {
-    let (k1, k2) = cmac_generate_subkeys(key);
-
-    let n = input.len();
-    let n_blocks = if n == 0 { 1 } else { (n + 15) / 16 };
-    let complete = n != 0 && (n % 16 == 0);
-
-    // Prepare the last block
-    let mut last_block = [0u8; 16];
-    if complete {
-        // Complete block: XOR with K1
-        let start = (n_blocks - 1) * 16;
-        for i in 0..16 {
-            last_block[i] = input[start + i] ^ k1[i];
-        }
-    } else {
-        // Incomplete block: pad with 10...0, XOR with K2
-        let start = (n_blocks - 1) * 16;
-        let remaining = n - start;
-        for i in 0..remaining {
-            last_block[i] = input[start + i];
-        }
-        last_block[remaining] = 0x80; // padding bit
-        // rest is already 0
-        for i in 0..16 {
-            last_block[i] ^= k2[i];
-        }
-    }
-
-    // CBC-MAC chain: X starts as zero, then X = AES(K, X ^ M_i)
-    let mut x = [0u8; 16];
-    for i in 0..n_blocks - 1 {
-        let start = i * 16;
-        let mut y = [0u8; 16];
-        for j in 0..16 {
-            y[j] = x[j] ^ input[start + j];
-        }
-        aes_ecb_encrypt(key, &y, &mut x);
-    }
-
-    // Final block
-    let mut y = [0u8; 16];
-    for j in 0..16 {
-        y[j] = x[j] ^ last_block[j];
-    }
-    aes_ecb_encrypt(key, &y, output);
-}
-
 // ============================================================================
-// PKA P-256 Hardware Acceleration (Embassy driver)
+// P-256 scalar multiplication (embassy-crypto driver)
 // ============================================================================
 
 /// Call BLEPLATCB_PkaComplete if a PKA callback was deferred.
@@ -273,8 +245,8 @@ pub fn dispatch_pka_callback() {
 }
 
 /// Convert u32 LE word array (index 0 = LSW) to big-endian byte array.
-/// This is needed because the BLE stack uses u32 LE words, but the Embassy
-/// PKA driver uses big-endian byte arrays.
+/// This is needed because the BLE stack uses u32 LE words, while `embassy-crypto`
+/// uses big-endian byte arrays.
 fn words_le_to_be_bytes(words: &[u32; 8], bytes: &mut [u8; 32]) {
     for i in 0..8 {
         let be = words[7 - i].to_be_bytes();
@@ -289,38 +261,56 @@ fn be_bytes_to_words_le(bytes: &[u8], words: &mut [u32; 8]) {
     }
 }
 
-/// Perform P-256 ECC scalar multiplication using the Embassy PKA driver.
-/// k and point coordinates are u32 arrays in LE word order (index 0 = LSW).
-/// Returns 0 on success, non-zero on error.
-pub async fn pka_p256_mul(
-    pka: &mut Pka<'static, PkaPeriph, Async>,
-    k: &[u32; 8],
-    px: &[u32; 8],
-    py: &[u32; 8],
-    rx: &mut [u32; 8],
-    ry: &mut [u32; 8],
-) {
-    // Convert from BLE stack u32 LE words to big-endian bytes for Embassy PKA driver
-    let mut k_be = [0u8; 32];
-    let mut px_be = [0u8; 32];
-    let mut py_be = [0u8; 32];
-    words_le_to_be_bytes(k, &mut k_be);
-    words_le_to_be_bytes(px, &mut px_be);
-    words_le_to_be_bytes(py, &mut py_be);
+/// Encode a scalar and affine point as BLE-stack u32 LE words.
+/// All-zero words signal an error to `BLEPLAT_PkaReadP256Key`/`BLEPLAT_PkaReadDhKey`.
+fn p256_point_to_words(p: &p256::Point) -> ([u32; 8], [u32; 8]) {
+    let Some(affine) = p.to_affine() else {
+        return ([0u32; 8], [0u32; 8]);
+    };
+    let mut x = [0u32; 8];
+    let mut y = [0u32; 8];
+    be_bytes_to_words_le(&affine.x, &mut x);
+    be_bytes_to_words_le(&affine.y, &mut y);
+    (x, y)
+}
 
-    let curve = EcdsaCurveParams::nist_p256();
-    let mut result = EccPoint::new(32);
+/// Compute a P-256 operation requested by the BLE stack, using the
+/// `embassy-crypto` arithmetic driver registered for [`p256`].
+///
+/// `k` and the point coordinates are u32 arrays in LE word order (index 0 = LSW).
+/// Returns all-zero coordinates on any error (invalid scalar, point off the
+/// curve, or the point at infinity).
+pub fn p256_compute(req: &P256Request) -> ([u32; 8], [u32; 8]) {
+    fn scalar_from_words(words: &[u32; 8]) -> Option<p256::Scalar> {
+        let mut be = [0u8; 32];
+        words_le_to_be_bytes(words, &mut be);
+        p256::Scalar::from_bytes(&be).ok()
+    }
 
-    match pka.ecc_mul(&curve, &k_be, &px_be, &py_be, &mut result).await {
-        Ok(()) => {
-            // Convert result from big-endian bytes back to u32 LE words
-            be_bytes_to_words_le(&result.x[..32], rx);
-            be_bytes_to_words_le(&result.y[..32], ry);
+    match req {
+        P256Request::PublicKey { k } => {
+            let Some(scalar) = scalar_from_words(k) else {
+                warn!("PKA P-256 key: invalid scalar");
+                return ([0u32; 8], [0u32; 8]);
+            };
+            p256_point_to_words(&p256::Point::mul_base(&scalar))
         }
-        Err(e) => {
-            warn!("PKA ECC mul failed: {}", e);
+        P256Request::DhKey { k, peer_x, peer_y } => {
+            let (Some(scalar), Some(point)) = (scalar_from_words(k), point_from_words(peer_x, peer_y)) else {
+                warn!("PKA P-256 DH: invalid scalar or peer point");
+                return ([0u32; 8], [0u32; 8]);
+            };
+            p256_point_to_words(&point.mul(&scalar))
         }
     }
+}
+
+fn point_from_words(x: &[u32; 8], y: &[u32; 8]) -> Option<p256::Point> {
+    let mut x_be = [0u8; 32];
+    let mut y_be = [0u8; 32];
+    words_le_to_be_bytes(x, &mut x_be);
+    words_le_to_be_bytes(y, &mut y_be);
+    p256::Point::from_xy(&x_be, &y_be).ok()
 }
 
 // ============================================================================
@@ -345,6 +335,35 @@ pub fn earliest_timer_deadline() -> Instant {
             .min()
             .unwrap_or(Instant::MAX)
     }
+}
+
+/// Forget the platform state of a BLE stack instance that is being torn down.
+///
+/// The host stack memory is zeroed right after, so a timer left armed would
+/// later call `BLEPLATCB_TimerExpiry` into a stack that no longer exists, and a
+/// stalled event flow or a P-256 request would carry over into the next one.
+pub(crate) fn reset_ble_platform_state() {
+    let mut cancelled = 0;
+    unsafe {
+        for slot in TIMER_SLOTS.iter_mut() {
+            if slot.0 != TIMER_SLOT_FREE {
+                cancelled += 1;
+            }
+
+            *slot = (TIMER_SLOT_FREE, Instant::MAX);
+        }
+    }
+
+    EVENT_FLOW_STALLED.store(false, Ordering::Release);
+    EVENT_FLOW_RESUME.store(false, Ordering::Release);
+    disable_low_power_hooks();
+
+    if let Some(platform) = unsafe { PLATFORM.as_ref() } {
+        platform.get_p256_req().reset();
+        platform.get_p256_resp().reset();
+    }
+
+    debug!("BLE platform reset: {} timer(s) cancelled", cancelled);
 }
 
 #[cfg(feature = "ble-stack-llo")]
@@ -646,6 +665,10 @@ pub(crate) unsafe fn run_radio_high_isr() {
     if let Some(cb) = load_callback(&RADIO_CALLBACK) {
         cb();
     }
+
+    RCC.radioenr().modify(|w| w.set_stradioclkon(false));
+    cortex_m::asm::isb();
+
     // Wake the BLE runner task to process any resulting events
     util_seq::seq_pend();
 }
@@ -685,66 +708,6 @@ pub unsafe extern "C" fn LINKLAYER_PLAT_ClockInit() {
     compiler_fence(Ordering::SeqCst);
 
     trace!("LINKLAYER_PLAT_ClockInit: radio clock enabled");
-}
-
-// /**
-//   * @brief  Link Layer active waiting loop.
-//   * @param  delay: delay in us
-//   * @retval None
-//   */
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn LINKLAYER_PLAT_DelayUs(delay: u32) {
-    //   static uint8_t lock = 0;
-    //   uint32_t t0;
-    //   uint32_t primask_bit;
-    //
-    //   /* Enter critical section */
-    //   primask_bit= __get_PRIMASK();
-    //   __disable_irq();
-    //
-    //   if (lock == 0U)
-    //   {
-    //     /* Initialize counter */
-    //     /* Reset cycle counter to prevent overflow
-    //        As a us counter, it is assumed than even with re-entrancy,
-    //        overflow will never happen before re-initializing this counter */
-    //     DWT->CYCCNT = 0U;
-    //     /* Enable DWT by safety but should be useless (as already set) */
-    //     SET_BIT(DCB->DEMCR, DCB_DEMCR_TRCENA_Msk);
-    //     /* Enable counter */
-    //     SET_BIT(DWT->CTRL, DWT_CTRL_CYCCNTENA_Msk);
-    //   }
-    //   /* Increment 're-entrance' counter */
-    //   lock++;
-    //   /* Get starting time stamp */
-    //   t0 = DWT->CYCCNT;
-    //   /* Exit critical section */
-    //  __set_PRIMASK(primask_bit);
-    //
-    //   /* Turn us into cycles */
-    //   delay = delay * (SystemCoreClock / 1000000U);
-    //   delay += t0;
-    //
-    //   /* Busy waiting loop */
-    //   while (DWT->CYCCNT < delay)
-    //   {
-    //   };
-    //
-    //   /* Enter critical section */
-    //   primask_bit= __get_PRIMASK();
-    //   __disable_irq();
-    //   if (lock == 1U)
-    //   {
-    //     /* Disable counter */
-    //     CLEAR_BIT(DWT->CTRL, DWT_CTRL_CYCCNTENA_Msk);
-    //   }
-    //   /* Decrement 're-entrance' counter */
-    //   lock--;
-    //   /* Exit critical section */
-    //  __set_PRIMASK(primask_bit);
-    //
-    trace!("LINKLAYER_PLAT_DelayUs: delay={}", delay);
-    block_for(Duration::from_micros(u64::from(delay)));
 }
 
 // /**
@@ -866,38 +829,6 @@ pub unsafe extern "C" fn LINKLAYER_PLAT_AclkCtrl(enable: u8) {
 //   * @param  len: number of byte of anthropy to get.
 //   * @retval None
 //   */
-/// Poll the hardware RNG directly to fill `buf`.
-///
-/// Used as a fallback when the async pipe is transiently empty — e.g. when the
-/// BLE link layer requests entropy inside `seq_resume()`, where we cannot yield
-/// to let `run_rng` replenish the pipe.  Reading DR is safe even while the
-/// embassy RNG driver holds the peripheral: the hardware immediately starts
-/// generating the next word after each DR read, so the async driver simply
-/// waits for the next DRDY interrupt.
-unsafe fn fill_from_hardware_rng(buf: &mut [u8]) {
-    use embassy_stm32::pac::RNG;
-    let mut i = 0;
-    while i < buf.len() {
-        loop {
-            let sr = RNG.sr().read();
-            if sr.seis() || sr.ceis() {
-                RNG.sr().modify(|w| {
-                    w.set_seis(false);
-                    w.set_ceis(false);
-                });
-            }
-            if sr.drdy() {
-                break;
-            }
-        }
-        let word = RNG.dr().read();
-        let bytes = word.to_le_bytes();
-        let to_copy = (buf.len() - i).min(4);
-        buf[i..i + to_copy].copy_from_slice(&bytes[..to_copy]);
-        i += to_copy;
-    }
-}
-
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn LINKLAYER_PLAT_GetRNG(ptr_rnd: *mut u8, len: u32) {
     trace!("LINKLAYER_PLAT_GetRNG: ptr_rnd={:?}, len={}", ptr_rnd, len);
@@ -905,11 +836,9 @@ pub unsafe extern "C" fn LINKLAYER_PLAT_GetRNG(ptr_rnd: *mut u8, len: u32) {
         return;
     }
 
-    let buf = core::slice::from_raw_parts_mut(ptr_rnd, len as usize);
-    let from_pipe = get_platform().try_fill_bytes(buf);
-    if from_pipe < buf.len() {
-        fill_from_hardware_rng(&mut buf[from_pipe..]);
-    }
+    // Blocking driver registered by the final binary (e.g. the
+    // `embassy-crypto-rng` feature of `embassy-stm32`).
+    embassy_crypto::rng_fill_bytes(core::slice::from_raw_parts_mut(ptr_rnd, len as usize));
 
     trace!("LINKLAYER_PLAT_GetRNG: generated {} random bytes", len);
 }
@@ -1201,6 +1130,9 @@ pub unsafe extern "C" fn LINKLAYER_PLAT_StartRadioEvt() {
     // Enable radio bus clock during Sleep/Stop modes (RADIOSMEN bit)
     // This keeps the radio clock alive while the radio is active
     RCC.ahb5smenr().modify(|w| w.set_radiosmen(true));
+    critical_section::with(|_| unsafe {
+        RADIO_EVT_GUARD.enable();
+    });
 
     nvic_set_priority(RADIO_INTR_NUM, pack_priority(mac::RADIO_INTR_PRIO_HIGH));
     nvic_enable(RADIO_INTR_NUM);
@@ -1218,6 +1150,9 @@ pub unsafe extern "C" fn LINKLAYER_PLAT_StopRadioEvt() {
     // Disable radio bus clock during Sleep/Stop modes (RADIOSMEN bit)
     // Radio is no longer active, so the clock can be gated
     RCC.ahb5smenr().modify(|w| w.set_radiosmen(false));
+    critical_section::with(|_| unsafe {
+        RADIO_EVT_GUARD.disable();
+    });
 
     nvic_set_priority(RADIO_INTR_NUM, pack_priority(mac::RADIO_INTR_PRIO_LOW));
 }
@@ -1230,15 +1165,9 @@ pub unsafe extern "C" fn LINKLAYER_PLAT_StopRadioEvt() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn LINKLAYER_PLAT_RCOStartClbr() {
     trace!("LINKLAYER_PLAT_RCOStartClbr");
-    // #if (CFG_LPM_LEVEL != 0)
-    //   PWR_DisableSleepMode();
-    //   /* Disabling stop mode prevents also from entering in standby */
-    //   UTIL_LPM_SetStopMode(1U << CFG_LPM_LL_HW_RCO_CLBR, UTIL_LPM_DISABLE);
-    // #endif /* (CFG_LPM_LEVEL != 0) */
-    // #if (CFG_SCM_SUPPORTED == 1)
-    //   scm_setsystemclock(SCM_USER_LL_HW_RCO_CLBR, HSE_32MHZ);
-    //   while (LL_PWR_IsActiveFlag_VOS() == 0);
-    // #endif /* (CFG_SCM_SUPPORTED == 1) */
+    critical_section::with(|_| unsafe {
+        RCO_CLBR_GUARD.enable();
+    });
 }
 
 // /**
@@ -1249,13 +1178,9 @@ pub unsafe extern "C" fn LINKLAYER_PLAT_RCOStartClbr() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn LINKLAYER_PLAT_RCOStopClbr() {
     trace!("LINKLAYER_PLAT_RCOStopClbr");
-    // #if (CFG_LPM_LEVEL != 0)
-    //   PWR_EnableSleepMode();
-    //   UTIL_LPM_SetStopMode(1U << CFG_LPM_LL_HW_RCO_CLBR, UTIL_LPM_ENABLE);
-    // #endif /* (CFG_LPM_LEVEL != 0) */
-    // #if (CFG_SCM_SUPPORTED == 1)
-    //   scm_setsystemclock(SCM_USER_LL_HW_RCO_CLBR, HSE_16MHZ);
-    // #endif /* (CFG_SCM_SUPPORTED == 1) */
+    critical_section::with(|_| unsafe {
+        RCO_CLBR_GUARD.disable();
+    });
 }
 
 // /**
@@ -1348,8 +1273,8 @@ pub unsafe extern "C" fn LINKLAYER_DEBUG_SIGNAL_TOGGLE() {
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn BLEPLAT_Init() {
     trace!("BLEPLAT_Init");
-    // AES and PKA clocks are enabled by their respective Embassy driver constructors
-    // (Aes::new_blocking and Pka::new_blocking call rcc::enable_and_reset)
+    // AES and P-256 operations go through `embassy-crypto`'s link-time drivers,
+    // which take care of their own peripheral setup. Nothing to do here.
 }
 
 /// Get random numbers from RNG
@@ -1365,14 +1290,11 @@ pub unsafe extern "C" fn BLEPLAT_RngGet(n: u8, val: *mut u32) {
         return;
     }
 
-    let buf = core::slice::from_raw_parts_mut(val as *mut u8, n as usize * 4);
-    let from_pipe = get_platform().try_fill_bytes(buf);
-    if from_pipe < buf.len() {
-        fill_from_hardware_rng(&mut buf[from_pipe..]);
-    }
+    embassy_crypto::rng_fill_bytes(core::slice::from_raw_parts_mut(val as *mut u8, n as usize * 4));
 }
 
-/// AES ECB encrypt function using hardware AES peripheral.
+/// AES ECB encrypt function using the `embassy-crypto` driver registered
+/// for [`Aes128`].
 ///
 /// Used by the BLE stack for random address hash calculation and
 /// other cryptographic operations.
@@ -1394,7 +1316,34 @@ pub unsafe extern "C" fn BLEPLAT_AesEcbEncrypt(key: *const u8, input: *const u8,
     let input_slice: &[u8; 16] = &*(input as *const [u8; 16]);
     let output_slice: &mut [u8; 16] = &mut *(output as *mut [u8; 16]);
 
-    aes_ecb_encrypt(key_slice, input_slice, output_slice);
+    // ST's `bleplat.h` documents `key` here as "Little Endian format" -- i.e.
+    // byte-reversed relative to the standard AES/NIST convention `aes_ecb_encrypt`
+    // (and the CMAC/CCM code built on top of it) uses everywhere else. ST's own
+    // C platform driver (`hw_aes.c`) implements this via the STM32 AES
+    // peripheral's `HW_AES_REV` key mode, which -- together with the
+    // peripheral's fixed DINR/DOUTR word-write order -- also byte-reverses the
+    // data block and the output relative to the standard convention.
+    // `RndAddr_Check_Resolvable_Address` (in the closed
+    // `stm32wba_ble_stack_full.a`), the only direct caller of this extern "C"
+    // entry point, is written against that exact convention.
+    //
+    // The reversal must happen HERE, at the C-ABI boundary the closed library
+    // crosses -- NOT inside the shared `aes_ecb_encrypt` helper, which CMAC
+    // (RFC 4493, `cmac_compute`) and CCM also call directly for unrelated
+    // internal purposes that correctly expect the standard convention.
+    let mut rev_key = [0u8; 16];
+    let mut rev_input = [0u8; 16];
+    for i in 0..16 {
+        rev_key[i] = key_slice[15 - i];
+        rev_input[i] = input_slice[15 - i];
+    }
+
+    let mut rev_output = [0u8; 16];
+    aes_ecb_encrypt(&rev_key, &rev_input, &mut rev_output);
+
+    for i in 0..16 {
+        output_slice[i] = rev_output[15 - i];
+    }
 }
 
 /// AES CMAC set key function.
@@ -1418,7 +1367,8 @@ pub unsafe extern "C" fn BLEPLAT_AesCmacSetKey(key: *const u8) {
 /// AES CMAC compute function (RFC 4493).
 ///
 /// Computes a 16-byte CMAC tag over the input data using the key
-/// previously set by BLEPLAT_AesCmacSetKey.
+/// previously set by BLEPLAT_AesCmacSetKey, via the `embassy-crypto`
+/// CMAC driver registered for [`Aes128Cmac`].
 ///
 /// # Arguments
 /// * `input` - Input data
@@ -1441,189 +1391,26 @@ pub unsafe extern "C" fn BLEPLAT_AesCmacCompute(input: *const u8, input_length: 
 
     let output_slice: &mut [u8; 16] = &mut *(output_tag as *mut [u8; 16]);
 
-    cmac_compute(&CMAC_KEY, input_slice, output_slice);
+    *output_slice = Aes128Cmac::mac(&CMAC_KEY, input_slice);
 }
 
 // ============================================================================
-// AES-CCM (RFC 3610 / NIST SP 800-38C) Implementation
-// Built on top of AES-ECB hardware acceleration.
+// AES-CCM (RFC 3610 / NIST SP 800-38C), via the `embassy-crypto` CCM driver
 // ============================================================================
 
-/// XOR 16-byte blocks: dst ^= src
-fn xor_block(dst: &mut [u8; 16], src: &[u8; 16]) {
-    for i in 0..16 {
-        dst[i] ^= src[i];
-    }
-}
-
-/// Format the CCM B0 block (first block for CBC-MAC).
-/// flags = 64*Adata + 8*((t-2)/2) + (q-1) where q = 15 - iv_length
-fn ccm_format_b0(iv: &[u8], iv_length: usize, add_length: usize, input_length: u32, tag_length: usize) -> [u8; 16] {
-    let q = 15 - iv_length; // number of bytes for message length encoding
-    let adata = if add_length > 0 { 1 } else { 0 };
-    let flags = (adata << 6) | ((((tag_length as u8) - 2) / 2) << 3) | ((q as u8) - 1);
-
-    let mut b0 = [0u8; 16];
-    b0[0] = flags;
-    b0[1..1 + iv_length].copy_from_slice(&iv[..iv_length]);
-
-    // Encode message length in the last q bytes (big-endian)
-    let len_bytes = input_length.to_be_bytes();
-    for i in 0..q {
-        let src_idx = 4usize.saturating_sub(q) + i;
-        if src_idx < 4 {
-            b0[16 - q + i] = len_bytes[src_idx];
-        }
-    }
-    b0
-}
-
-/// Format CCM counter block Ai. flags = (q-1), then IV, then counter.
-fn ccm_format_ctr(iv: &[u8], iv_length: usize, counter: u32) -> [u8; 16] {
-    let q = 15 - iv_length;
-    let mut a = [0u8; 16];
-    a[0] = (q as u8) - 1;
-    a[1..1 + iv_length].copy_from_slice(&iv[..iv_length]);
-
-    // Counter in last q bytes (big-endian)
-    let ctr_bytes = counter.to_be_bytes();
-    for i in 0..q {
-        let src_idx = 4usize.saturating_sub(q) + i;
-        if src_idx < 4 {
-            a[16 - q + i] = ctr_bytes[src_idx];
-        }
-    }
-    a
-}
-
-/// AES-CCM encrypt or decrypt (RFC 3610).
-/// mode: 0 = encrypt, 1 = decrypt
-/// Returns BLEPLAT_OK (0) on success, BLEPLAT_ERROR (-5) on failure.
-fn aes_ccm_crypt(
-    mode: u8,
-    key: &[u8; 16],
-    iv: &[u8],
-    iv_length: usize,
-    aad: &[u8],
-    input: &[u8],
-    tag_length: usize,
-    tag: &mut [u8],
-    output: &mut [u8],
-) -> i32 {
-    let input_length = input.len() as u32;
-
-    // ---- CBC-MAC to compute/verify authentication tag ----
-    // For encryption: compute CBC-MAC over (B0 || AAD || plaintext)
-    // For decryption: compute CBC-MAC over (B0 || AAD || decrypted plaintext)
-    // We do the decryption first if needed, then compute tag.
-
-    // ---- CTR mode for encryption/decryption ----
-    // A0 is used to encrypt the tag, A1..An encrypt the payload
-    let mut ctr: u32 = 1;
-    let payload = input;
-    let payload_len = payload.len();
-
-    // CTR-mode encrypt/decrypt the payload
-    for offset in (0..payload_len).step_by(16) {
-        let a_i = ccm_format_ctr(iv, iv_length, ctr);
-        let mut keystream = [0u8; 16];
-        aes_ecb_encrypt(key, &a_i, &mut keystream);
-
-        let chunk_len = core::cmp::min(16, payload_len - offset);
-        for j in 0..chunk_len {
-            output[offset + j] = payload[offset + j] ^ keystream[j];
-        }
-        ctr += 1;
-    }
-
-    // Determine plaintext for CBC-MAC
-    let plaintext: &[u8] = if mode == 0 { input } else { &output[..payload_len] };
-
-    // Helper: CBC-MAC step — mac = AES(key, mac XOR block)
-    // Uses a temp buffer to avoid aliasing &mac and &mut mac.
-    let mut mac = [0u8; 16];
-    #[allow(unused_assignments)]
-    let mut tmp = [0u8; 16];
-
-    // CBC-MAC: start with B0
-    let b0 = ccm_format_b0(iv, iv_length, aad.len(), input_length, tag_length);
-    aes_ecb_encrypt(key, &b0, &mut mac);
-
-    // CBC-MAC: process AAD if present
-    if !aad.is_empty() {
-        // AAD header: encode length (assume < 65280, so 2-byte encoding)
-        let mut block = [0u8; 16];
-        let aad_len = aad.len();
-        block[0] = (aad_len >> 8) as u8;
-        block[1] = (aad_len & 0xFF) as u8;
-
-        let first_chunk = core::cmp::min(aad_len, 14);
-        block[2..2 + first_chunk].copy_from_slice(&aad[..first_chunk]);
-        xor_block(&mut mac, &block);
-        tmp = mac;
-        aes_ecb_encrypt(key, &tmp, &mut mac);
-
-        // Remaining AAD blocks
-        let mut aad_offset = first_chunk;
-        while aad_offset < aad_len {
-            let mut block = [0u8; 16];
-            let chunk = core::cmp::min(16, aad_len - aad_offset);
-            block[..chunk].copy_from_slice(&aad[aad_offset..aad_offset + chunk]);
-            xor_block(&mut mac, &block);
-            tmp = mac;
-            aes_ecb_encrypt(key, &tmp, &mut mac);
-            aad_offset += 16;
-        }
-    }
-
-    // CBC-MAC: process plaintext
-    for offset in (0..plaintext.len()).step_by(16) {
-        let mut block = [0u8; 16];
-        let chunk = core::cmp::min(16, plaintext.len() - offset);
-        block[..chunk].copy_from_slice(&plaintext[offset..offset + chunk]);
-        xor_block(&mut mac, &block);
-        tmp = mac;
-        aes_ecb_encrypt(key, &tmp, &mut mac);
-    }
-
-    // Encrypt the tag with A0
-    let a0 = ccm_format_ctr(iv, iv_length, 0);
-    let mut s0 = [0u8; 16];
-    aes_ecb_encrypt(key, &a0, &mut s0);
-
-    if mode == 0 {
-        // Encryption: output tag = CBC-MAC XOR S0
-        for i in 0..tag_length {
-            tag[i] = mac[i] ^ s0[i];
-        }
-    } else {
-        // Decryption: verify tag
-        let mut expected_tag = [0u8; 16];
-        for i in 0..tag_length {
-            expected_tag[i] = mac[i] ^ s0[i];
-        }
-        for i in 0..tag_length {
-            if tag[i] != expected_tag[i] {
-                return -5; // BLEPLAT_ERROR: authentication failure
-            }
-        }
-    }
-
-    0 // BLEPLAT_OK
-}
-
-/// AES-CCM encryption/decryption for the BLE stack.
+/// AES-CCM encryption/decryption for the BLE stack, via the `embassy-crypto`
+/// driver registered for [`Aes128Ccm`].
 ///
 /// # Arguments
 /// * `mode` - 0 for encryption, 1 for decryption
-/// * `key` - 16-byte AES key (Little Endian)
-/// * `iv_length` - IV length in bytes
+/// * `key` - 16-byte AES key
+/// * `iv_length` - IV length in bytes (7-13)
 /// * `iv` - IV data
 /// * `add_length` - Additional Authenticated Data length
 /// * `add` - AAD data
 /// * `input_length` - Input data length
 /// * `input` - Data to encrypt/decrypt
-/// * `tag_length` - CCM tag length
+/// * `tag_length` - CCM tag length (4, 6, 8, 10, 12, 14 or 16 bytes)
 /// * `tag` - CCM tag (written on encrypt, verified on decrypt)
 /// * `output` - Result data
 #[unsafe(no_mangle)]
@@ -1645,13 +1432,15 @@ pub unsafe extern "C" fn BLEPLAT_AesCcmCrypt(
         mode, iv_length, add_length, input_length, tag_length
     );
 
+    const BLEPLAT_ERROR: core::ffi::c_int = -5;
+
     if key.is_null() || iv.is_null() || tag.is_null() || output.is_null() {
         error!("BLEPLAT_AesCcmCrypt: null pointer");
-        return -5; // BLEPLAT_ERROR
+        return BLEPLAT_ERROR;
     }
     if input.is_null() && input_length > 0 {
         error!("BLEPLAT_AesCcmCrypt: null input with non-zero length");
-        return -5;
+        return BLEPLAT_ERROR;
     }
 
     let key_slice: &[u8; 16] = &*(key as *const [u8; 16]);
@@ -1669,17 +1458,24 @@ pub unsafe extern "C" fn BLEPLAT_AesCcmCrypt(
     let tag_slice = core::slice::from_raw_parts_mut(tag, tag_length as usize);
     let output_slice = core::slice::from_raw_parts_mut(output, input_length as usize);
 
-    aes_ccm_crypt(
-        mode,
-        key_slice,
-        iv_slice,
-        iv_length as usize,
-        aad_slice,
-        input_slice,
-        tag_length as usize,
-        tag_slice,
-        output_slice,
-    ) as core::ffi::c_int
+    let cipher = Aes128Ccm::new(key_slice);
+
+    let result = if mode == 0 {
+        output_slice.copy_from_slice(input_slice);
+        cipher.encrypt(iv_slice, aad_slice, output_slice, tag_slice)
+    } else {
+        output_slice.copy_from_slice(input_slice);
+        cipher.decrypt(iv_slice, aad_slice, output_slice, tag_slice)
+    };
+
+    match result {
+        Ok(()) => 0, // BLEPLAT_OK
+        // Includes `Error::InvalidSignature` on tag mismatch when decrypting.
+        Err(e) => {
+            warn!("BLEPLAT_AesCcmCrypt failed: {:?}", e);
+            BLEPLAT_ERROR
+        }
+    }
 }
 
 /// Start a BLE stack timer using embassy_time.
@@ -1820,20 +1616,13 @@ pub unsafe extern "C" fn BLEPLAT_PkaStartP256Key(local_private_key: *const u32) 
 
     let k: &[u32; 8] = &*(local_private_key as *const [u32; 8]);
 
-    // Convert P-256 generator point from big-endian bytes to u32 LE words
-    let curve = EcdsaCurveParams::nist_p256();
-    let mut gx_words = [0u32; 8];
-    let mut gy_words = [0u32; 8];
-    be_bytes_to_words_le(curve.generator_x, &mut gx_words);
-    be_bytes_to_words_le(curve.generator_y, &mut gy_words);
-
     if get_platform().get_p256_req().signaled() {
-        error!("BLEPLAT_PkaStartDhKey: signal not empty");
+        error!("BLEPLAT_PkaStartP256Key: signal not empty");
         return -1;
     }
 
     get_platform().get_p256_resp().reset();
-    get_platform().get_p256_req().signal((*k, gx_words, gy_words));
+    get_platform().get_p256_req().signal(P256Request::PublicKey { k: *k });
 
     BLEPLAT_OK
 }
@@ -1908,7 +1697,11 @@ pub unsafe extern "C" fn BLEPLAT_PkaStartDhKey(local_private_key: *const u32, re
     }
 
     get_platform().get_p256_resp().reset();
-    get_platform().get_p256_req().signal((*k, px, py));
+    get_platform().get_p256_req().signal(P256Request::DhKey {
+        k: *k,
+        peer_x: px,
+        peer_y: py,
+    });
 
     BLEPLAT_OK
 }
@@ -2004,7 +1797,9 @@ pub unsafe extern "C" fn BLECB_Indication(data: *const u8, length: u16, ext_data
     debug!("Raw Event: {:x} {:x}", event_data, ext_data);
 
     let Some(mut slot) = get_channel().try_send() else {
-        return 0;
+        // Channel full - refuse the event so the stack keeps it (see "Event flow control")
+        EVENT_FLOW_STALLED.store(true, Ordering::Release);
+        return stm32_bindings::ble::BLE_STATUS_FAILED as u8;
     };
 
     slot.copy_from(event_data, ext_data);
@@ -2013,4 +1808,106 @@ pub unsafe extern "C" fn BLECB_Indication(data: *const u8, length: u16, ext_data
     util_seq::UTIL_SEQ_SetTask(TASK_BLE_HOST_MASK, TASK_PRIO_BLE_HOST);
 
     0 // Success
+}
+
+// ============================================================================
+// Low-power (Stop1/Stop2) integration hooks for embassy-stm32
+// ============================================================================
+
+/// Returns remaining microseconds until the earliest scheduled Link Layer or OS timer event,
+/// or `None` if no timers/events are currently scheduled.
+fn next_radio_event_us() -> Option<u64> {
+    let sw_active = unsafe { link_layer::os_timer_get_active_sw_timers_number() };
+    let sw_rem = unsafe { link_layer::os_timer_get_earliest_time() };
+    #[allow(unused_mut)]
+    let mut earliest = if sw_active > 0 || sw_rem > 0 {
+        Some(sw_rem)
+    } else {
+        None
+    };
+
+    #[cfg(feature = "wba-ble")]
+    {
+        let mut ble_rem: u32 = u32::MAX;
+        if unsafe { link_layer::ll_intf_le_get_remaining_time_for_next_event(&mut ble_rem) } == link_layer::SUCCESS
+            && ble_rem < u32::MAX
+        {
+            let ble_rem = u64::from(ble_rem);
+            earliest = Some(earliest.map_or(ble_rem, |e| e.min(ble_rem)));
+        }
+    }
+
+    earliest
+}
+
+fn wba_before_stop() -> Result<(), ()> {
+    use super::ll_sys::ll_sys_dp_slp::{ll_sys_dp_slp_enter, ll_sys_dp_slp_get_state};
+
+    if unsafe { link_layer::os_timer_is_any_near_sw_timer_hg_prio() } != 0 {
+        return Err(());
+    }
+
+    if unsafe { ll_sys_dp_slp_get_state() } == link_layer::ll_sys_dp_slp_state_t_LL_SYS_DP_SLP_ENABLED {
+        return Ok(());
+    }
+
+    // Account for HSE/PLL clock restore on exit in addition to the ST Link Layer deep-sleep margin.
+    const CLOCK_RESTORE_MARGIN_US: u32 = 500;
+    let wakeup_margin_us = mac::CFG_LPM_STDBY_WAKEUP_TIME.saturating_add(CLOCK_RESTORE_MARGIN_US);
+    let duration_us = match next_radio_event_us() {
+        Some(rem_us) => {
+            if rem_us <= u64::from(wakeup_margin_us) {
+                return Err(());
+            }
+            (rem_us - u64::from(wakeup_margin_us)).min(u64::from(u32::MAX - 1)) as u32
+        }
+        None => u32::MAX,
+    };
+
+    if unsafe { ll_sys_dp_slp_enter(duration_us) } != link_layer::ll_sys_status_t_LL_SYS_OK {
+        return Err(());
+    }
+
+    Ok(())
+}
+
+fn wba_before_wfi() {
+    unsafe { LINKLAYER_PLAT_NotifyWFIEnter() };
+}
+
+fn wba_after_wfi() {
+    use super::ll_sys::ll_sys_dp_slp::{ll_sys_dp_slp_exit, ll_sys_dp_slp_get_state};
+
+    unsafe { LINKLAYER_PLAT_NotifyWFIExit() };
+
+    if unsafe { ll_sys_dp_slp_get_state() } == link_layer::ll_sys_dp_slp_state_t_LL_SYS_DP_SLP_ENABLED {
+        unsafe { ll_sys_dp_slp_exit() };
+    }
+}
+
+pub(crate) fn enable_low_power_hooks() {
+    use embassy_stm32::pac::rcc::vals::Radiostsel;
+
+    // The radio sleep timer runs from LSE or LSI in Stop. HSE/1000 stops with HSE.
+    if RCC.bdcr().read().radiostsel() == Radiostsel::HseDiv1000 {
+        critical_section::with(|_| unsafe {
+            SLPTMR_HSE_GUARD.enable();
+        });
+    }
+
+    embassy_stm32::rcc::set_radio_sleep_hooks(Some(embassy_stm32::rcc::RadioSleepHooks {
+        before_stop: wba_before_stop,
+        before_wfi: wba_before_wfi,
+        after_wfi: wba_after_wfi,
+    }));
+}
+
+pub(crate) fn disable_low_power_hooks() {
+    embassy_stm32::rcc::set_radio_sleep_hooks(None);
+    AHB5_SWITCHED_OFF.store(false, Ordering::Release);
+    critical_section::with(|_| unsafe {
+        RADIO_EVT_GUARD.disable();
+        RCO_CLBR_GUARD.disable();
+        SLPTMR_HSE_GUARD.disable();
+    });
 }

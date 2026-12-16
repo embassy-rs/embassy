@@ -1,21 +1,20 @@
 //! PIO driver.
 use core::future::Future;
 use core::marker::PhantomData;
+use core::mem::ManuallyDrop;
 use core::pin::Pin as FuturePin;
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 use core::task::{Context, Poll};
 
 use embassy_hal_internal::{Peri, PeripheralType};
 use embassy_sync::waitqueue::AtomicWaker;
-use fixed::FixedU32;
-use fixed::types::extra::U8;
 use pio::{Program, SideSet, Wrap};
 
 use crate::dma::{self, Transfer, Word};
-use crate::gpio::{self, AnyPin, Drive, Level, Pull, SealedPin, SlewRate};
+use crate::gpio::{self, Drive, Flex, Level, Pull, SlewRate};
 use crate::interrupt::typelevel::{Binding, Handler, Interrupt};
 use crate::relocate::RelocatedProgram;
-use crate::{RegExt, pac, peripherals};
+use crate::{RegExt, mode, pac, peripherals};
 
 mod instr;
 
@@ -23,7 +22,7 @@ mod instr;
 pub use pio as program;
 
 /// Wakers for interrupts and FIFOs.
-pub struct Wakers([AtomicWaker; 12]);
+struct Wakers([AtomicWaker; 12]);
 
 impl Wakers {
     #[inline(always)]
@@ -116,7 +115,7 @@ impl<PIO: Instance> Handler<PIO::Interrupt> for InterruptHandler<PIO> {
         let ints = PIO::PIO.irqs(0).ints().read().0;
         for bit in 0..12 {
             if ints & (1 << bit) != 0 {
-                PIO::wakers().0[bit].wake();
+                PIO::state().wakers.0[bit].wake();
             }
         }
         PIO::PIO.irqs(0).inte().write_clear(|m| m.0 = ints);
@@ -140,16 +139,14 @@ impl<'a, 'd, PIO: Instance, const SM: usize> FifoOutFuture<'a, 'd, PIO, SM> {
 impl<'a, 'd, PIO: Instance, const SM: usize> Future for FifoOutFuture<'a, 'd, PIO, SM> {
     type Output = ();
     fn poll(self: FuturePin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        //debug!("Poll {},{}", PIO::PIO_NO, SM);
         let value = self.value;
         if self.get_mut().sm_tx.try_push(value) {
             Poll::Ready(())
         } else {
-            PIO::wakers().fifo_out()[SM].register(cx.waker());
+            PIO::state().wakers.fifo_out()[SM].register(cx.waker());
             PIO::PIO.irqs(0).inte().write_set(|m| {
                 m.0 = TXNFULL_MASK << SM;
             });
-            // debug!("Pending");
             Poll::Pending
         }
     }
@@ -179,15 +176,13 @@ impl<'a, 'd, PIO: Instance, const SM: usize> FifoInFuture<'a, 'd, PIO, SM> {
 impl<'a, 'd, PIO: Instance, const SM: usize> Future for FifoInFuture<'a, 'd, PIO, SM> {
     type Output = u32;
     fn poll(mut self: FuturePin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        //debug!("Poll {},{}", PIO::PIO_NO, SM);
         if let Some(v) = self.sm_rx.try_pull() {
             Poll::Ready(v)
         } else {
-            PIO::wakers().fifo_in()[SM].register(cx.waker());
+            PIO::state().wakers.fifo_in()[SM].register(cx.waker());
             PIO::PIO.irqs(0).inte().write_set(|m| {
                 m.0 = RXNEMPTY_MASK << SM;
             });
-            //debug!("Pending");
             Poll::Pending
         }
     }
@@ -212,8 +207,6 @@ pub struct IrqFuture<'a, 'd, PIO: Instance> {
 impl<'a, 'd, PIO: Instance> Future for IrqFuture<'a, 'd, PIO> {
     type Output = ();
     fn poll(self: FuturePin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        //debug!("Poll {},{}", PIO::PIO_NO, SM);
-
         // Check if IRQ flag is already set
         if PIO::PIO.irq().read().0 & (1 << self.irq_no) != 0 {
             if self.clear_flag {
@@ -222,7 +215,7 @@ impl<'a, 'd, PIO: Instance> Future for IrqFuture<'a, 'd, PIO> {
             return Poll::Ready(());
         }
 
-        PIO::wakers().irq()[self.irq_no as usize].register(cx.waker());
+        PIO::state().wakers.irq()[self.irq_no as usize].register(cx.waker());
         PIO::PIO.irqs(0).inte().write_set(|m| {
             m.0 = SMIRQ_MASK << self.irq_no;
         });
@@ -240,7 +233,9 @@ impl<'a, 'd, PIO: Instance> Drop for IrqFuture<'a, 'd, PIO> {
 
 /// Type representing a PIO pin.
 pub struct Pin<'l, PIO: Instance> {
-    pin: Peri<'l, AnyPin>,
+    /// Never dropped: the pin stays connected to the PIO for as long as its state machines may
+    /// use it, see [`Common::make_pio_pin()`].
+    pin: ManuallyDrop<Flex<'l>>,
     pio: PhantomData<PIO>,
 }
 
@@ -248,68 +243,63 @@ impl<'l, PIO: Instance> Pin<'l, PIO> {
     /// Set the pin's drive strength.
     #[inline]
     pub fn set_drive_strength(&mut self, strength: Drive) {
-        self.pin.pad_ctrl().modify(|w| {
-            w.set_drive(match strength {
-                Drive::_2mA => pac::pads::vals::Drive::_2mA,
-                Drive::_4mA => pac::pads::vals::Drive::_4mA,
-                Drive::_8mA => pac::pads::vals::Drive::_8mA,
-                Drive::_12mA => pac::pads::vals::Drive::_12mA,
-            });
-        });
+        self.pin.set_drive_strength(strength)
     }
 
     /// Set the pin's slew rate.
     #[inline]
     pub fn set_slew_rate(&mut self, slew_rate: SlewRate) {
-        self.pin.pad_ctrl().modify(|w| {
-            w.set_slewfast(slew_rate == SlewRate::Fast);
-        });
+        self.pin.set_slew_rate(slew_rate)
     }
 
     /// Set the pin's pull.
     #[inline]
     pub fn set_pull(&mut self, pull: Pull) {
-        self.pin.pad_ctrl().modify(|w| {
-            w.set_pue(pull == Pull::Up);
-            w.set_pde(pull == Pull::Down);
-        });
+        self.pin.set_pull(pull)
     }
 
     /// Set the pin's schmitt trigger.
     #[inline]
     pub fn set_schmitt(&mut self, enable: bool) {
-        self.pin.pad_ctrl().modify(|w| {
-            w.set_schmitt(enable);
-        });
+        self.pin.set_schmitt(enable)
     }
 
     /// Configure the output logic inversion of this pin.
     #[inline]
     pub fn set_output_inversion(&mut self, invert: bool) {
-        self.pin.gpio().ctrl().modify(|w| {
-            w.set_outover(if invert {
-                pac::io::vals::Outover::Invert
-            } else {
-                pac::io::vals::Outover::Normal
-            })
-        });
+        self.pin.set_output_inversion(invert)
     }
 
     /// Configure the output enable inversion of this pin
     #[inline]
     pub fn set_output_enable_inversion(&mut self, invert: bool) {
-        self.pin.gpio().ctrl().modify(|w| {
-            w.set_oeover(if invert {
-                pac::io::vals::Oeover::Invert
-            } else {
-                pac::io::vals::Oeover::Normal
-            })
-        })
+        self.pin.set_output_enable_inversion(invert)
     }
 
     /// Set the pin's input sync bypass.
+    ///
+    /// Prefer [`Config::set_input_sync_bypass`]: `input_sync_bypass` is indexed
+    /// relative to the PIO's `GPIOBASE`, which is only established by
+    /// [`StateMachine::set_config`]. If calling this directly (e.g. to clear a
+    /// bypass), do so after configuring the state machine.
+    ///
+    /// Panics if the pin is outside the PIO's current `GPIOBASE` window.
     pub fn set_input_sync_bypass(&mut self, bypass: bool) {
-        let mask = 1 << self.pin();
+        #[cfg(feature = "rp2040")]
+        let offset = 0u8;
+        #[cfg(feature = "_rp235x")]
+        let offset = if PIO::PIO.gpiobase().read().gpiobase() { 16 } else { 0 };
+
+        let rel = match self.pin().checked_sub(offset) {
+            Some(rel) if rel < 32 => rel,
+            _ => panic!(
+                "pin {} is outside the PIO's GPIOBASE window {}..{}; use Config::set_input_sync_bypass or call this after StateMachine::set_config",
+                self.pin(),
+                offset,
+                offset + 32
+            ),
+        };
+        let mask = 1u32 << rel;
         if bypass {
             PIO::PIO.input_sync_bypass().write_set(|w| *w = mask);
         } else {
@@ -319,18 +309,12 @@ impl<'l, PIO: Instance> Pin<'l, PIO> {
 
     /// Set the pin's input sync bypass.
     pub fn set_input_inversion(&mut self, invert: bool) {
-        self.pin.gpio().ctrl().modify(|w| {
-            w.set_inover(if invert {
-                pac::io::vals::Inover::Invert
-            } else {
-                pac::io::vals::Inover::Normal
-            })
-        })
+        self.pin.set_input_inversion(invert)
     }
 
     /// Get the underlying pin number.
     pub fn pin(&self) -> u8 {
-        self.pin._pin()
+        self.pin.pin_number().pin()
     }
 }
 
@@ -397,23 +381,39 @@ impl<'d, PIO: Instance, const SM: usize> StateMachineRx<'d, PIO, SM> {
         FifoInFuture::new(self)
     }
 
-    fn dreq() -> crate::pac::dma::vals::TreqSel {
+    /// Get the Data Request value for the RX FIFO.
+    ///
+    /// This value can be used to configure DMA channel pacing.
+    pub fn dreq(&self) -> crate::pac::dma::vals::TreqSel {
         crate::pac::dma::vals::TreqSel::from(PIO::PIO_NO * 8 + SM as u8 + 4)
+    }
+
+    /// Get the address of the RX FIFO.
+    ///
+    /// This address can be used to configure DMA transfers from the FIFO.
+    /// To manually read a word from the FIFO, use [`try_pull`][`Self::try_pull`]
+    /// or [`pull`][`Self::pull`].
+    pub fn fifo_address(&self) -> *mut u32 {
+        PIO::PIO.rxf(SM).as_ptr()
     }
 
     /// Prepare DMA transfer from RX FIFO.
     pub fn dma_pull<'a, W: Word>(
         &'a mut self,
-        ch: &'a mut dma::Channel<'_>,
+        ch: &'a mut dma::Channel<'_, mode::Async>,
         data: &'a mut [W],
         bswap: bool,
     ) -> Transfer<'a> {
-        unsafe { ch.read(PIO::PIO.rxf(SM).as_ptr() as *const W, data, Self::dreq(), bswap) }
+        unsafe { ch.read(self.fifo_address() as *const W, data, self.dreq(), bswap) }
     }
 
     /// Prepare a repeated DMA transfer from RX FIFO.
-    pub fn dma_pull_discard<'a, W: Word>(&'a mut self, ch: &'a mut dma::Channel<'_>, len: usize) -> Transfer<'a> {
-        unsafe { ch.read_discard(PIO::PIO.rxf(SM).as_ptr(), len, Self::dreq()) }
+    pub fn dma_pull_discard<'a, W: Word>(
+        &'a mut self,
+        ch: &'a mut dma::Channel<'_, mode::Async>,
+        len: usize,
+    ) -> Transfer<'a> {
+        unsafe { ch.read_discard(self.fifo_address(), len, self.dreq()) }
     }
 }
 
@@ -477,23 +477,38 @@ impl<'d, PIO: Instance, const SM: usize> StateMachineTx<'d, PIO, SM> {
         FifoOutFuture::new(self, value)
     }
 
-    fn dreq() -> crate::pac::dma::vals::TreqSel {
+    /// Get the Data Request value for the TX FIFO.
+    ///
+    /// This value can be used to configure DMA channel pacing.
+    pub fn dreq(&self) -> crate::pac::dma::vals::TreqSel {
         crate::pac::dma::vals::TreqSel::from(PIO::PIO_NO * 8 + SM as u8)
+    }
+
+    /// Get the address of the TX FIFO.
+    ///
+    /// To manually read a word from the FIFO, use [`try_push`][`Self::try_push`]
+    /// or [`push`][`Self::push`].
+    pub fn fifo_address(&self) -> *mut u32 {
+        PIO::PIO.txf(SM).as_ptr()
     }
 
     /// Prepare a DMA transfer to TX FIFO.
     pub fn dma_push<'a, W: Word>(
         &'a mut self,
-        ch: &'a mut dma::Channel<'_>,
+        ch: &'a mut dma::Channel<'_, mode::Async>,
         data: &'a [W],
         bswap: bool,
     ) -> Transfer<'a> {
-        unsafe { ch.write(data, PIO::PIO.txf(SM).as_ptr() as *mut W, Self::dreq(), bswap) }
+        unsafe { ch.write(data, self.fifo_address() as *mut W, self.dreq(), bswap) }
     }
 
     /// Prepare a repeated DMA transfer to TX FIFO.
-    pub fn dma_push_zeros<'a, W: Word>(&'a mut self, ch: &'a mut dma::Channel<'_>, len: usize) -> Transfer<'a> {
-        unsafe { ch.write_zeros(len, PIO::PIO.txf(SM).as_ptr() as *mut W, Self::dreq()) }
+    pub fn dma_push_zeros<'a, W: Word>(
+        &'a mut self,
+        ch: &'a mut dma::Channel<'_, mode::Async>,
+        len: usize,
+    ) -> Transfer<'a> {
+        unsafe { ch.write_zeros(len, self.fifo_address() as *mut W, self.dreq()) }
     }
 }
 
@@ -527,7 +542,7 @@ pub struct ExecConfig {
     /// If true, side-set data is asserted to pin directions, instead of pin values.
     pub side_pindir: bool,
     /// Pin to trigger jump.
-    pub jmp_pin: u8,
+    pub jmp_pin: Option<u8>,
     /// After reaching this address, execution is wrapped to wrap_bottom.
     pub wrap_top: u8,
     /// After reaching wrap_top, execution is wrapped to this address.
@@ -602,9 +617,12 @@ impl Into<crate::pac::pio::vals::ExecctrlStatusN> for StatusN {
 
 /// PIO config.
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config<'d, PIO: Instance> {
-    /// Clock divisor register for state machines.
-    pub clock_divider: FixedU32<U8>,
+    /// Clock divider for state machines, as a fixed-point number with 16 integer bits
+    /// and 8 fractional bits (the divider multiplied by 256). For example, `256` divides
+    /// by 1, `640` divides by 2.5. Must be between `1 << 8` and `65536 << 8` inclusive.
+    pub clock_divider_x256: u32,
     /// Which data bit to use for inline OUT enable.
     pub out_en_sel: u8,
     /// Use a bit of OUT data as an auxiliary write enable When used in conjunction with OUT_STICKY.
@@ -631,13 +649,14 @@ pub struct Config<'d, PIO: Instance> {
     // PINCTRL
     pins: PinConfig,
     in_count: u8,
+    input_sync_bypass_mask: u64,
     _pio: PhantomData<&'d mut PIO>,
 }
 
 impl<'d, PIO: Instance> Default for Config<'d, PIO> {
     fn default() -> Self {
         Self {
-            clock_divider: 1u8.into(),
+            clock_divider_x256: 1 << 8,
             out_en_sel: Default::default(),
             inline_out_en: Default::default(),
             out_sticky: Default::default(),
@@ -650,6 +669,7 @@ impl<'d, PIO: Instance> Default for Config<'d, PIO> {
             shift_out: Default::default(),
             pins: Default::default(),
             in_count: Default::default(),
+            input_sync_bypass_mask: Default::default(),
             _pio: Default::default(),
         }
     }
@@ -696,7 +716,7 @@ impl<'d, PIO: Instance> Config<'d, PIO> {
 
     /// Set pin used to signal jump.
     pub fn set_jmp_pin(&mut self, pin: &Pin<'d, PIO>) {
-        self.exec.jmp_pin = pin.pin();
+        self.exec.jmp_pin = Some(pin.pin());
     }
 
     /// Sets the range of pins affected by SET instructions. The range must be consecutive.
@@ -726,43 +746,29 @@ impl<'d, PIO: Instance> Config<'d, PIO> {
         self.pins.in_base = pins.first().map_or(0, |p| p.pin());
         self.in_count = pins.len() as u8;
     }
+
+    /// Enables input synchronizer bypass for the given pins, applied by
+    /// [`StateMachine::set_config`] once `GPIOBASE` is established.
+    pub fn set_input_sync_bypass(&mut self, pins: &[&Pin<'d, PIO>]) {
+        for pin in pins {
+            self.input_sync_bypass_mask |= 1u64 << pin.pin();
+        }
+    }
 }
 
 impl<'d, PIO: Instance + 'd, const SM: usize> StateMachine<'d, PIO, SM> {
     /// Set the config for a given PIO state machine.
     pub fn set_config(&mut self, config: &Config<'d, PIO>) {
         // sm expects 0 for 65536, truncation makes that happen
-        assert!(config.clock_divider <= 65536, "clkdiv must be <= 65536");
-        assert!(config.clock_divider >= 1, "clkdiv must be >= 1");
+        assert!(config.clock_divider_x256 <= 65536 << 8, "clkdiv must be <= 65536");
+        assert!(config.clock_divider_x256 >= 1 << 8, "clkdiv must be >= 1");
         assert!(config.out_en_sel < 32, "out_en_sel must be < 32");
         //assert!(config.status_n < 32, "status_n must be < 32");
         // sm expects 0 for 32, truncation makes that happen
         assert!(config.shift_in.threshold <= 32, "shift_in.threshold must be <= 32");
         assert!(config.shift_out.threshold <= 32, "shift_out.threshold must be <= 32");
         let sm = Self::this_sm();
-        sm.clkdiv().write(|w| w.0 = config.clock_divider.to_bits() << 8);
-        sm.execctrl().write(|w| {
-            w.set_side_en(config.exec.side_en);
-            w.set_side_pindir(config.exec.side_pindir);
-            w.set_jmp_pin(config.exec.jmp_pin);
-            w.set_out_en_sel(config.out_en_sel);
-            w.set_inline_out_en(config.inline_out_en);
-            w.set_out_sticky(config.out_sticky);
-            w.set_wrap_top(config.exec.wrap_top);
-            w.set_wrap_bottom(config.exec.wrap_bottom);
-            #[cfg(feature = "_rp235x")]
-            w.set_status_sel(match config.status_sel {
-                StatusSource::TxFifoLevel => pac::pio::vals::ExecctrlStatusSel::Txlevel,
-                StatusSource::RxFifoLevel => pac::pio::vals::ExecctrlStatusSel::Rxlevel,
-                StatusSource::Irq => pac::pio::vals::ExecctrlStatusSel::Irq,
-            });
-            #[cfg(feature = "rp2040")]
-            w.set_status_sel(match config.status_sel {
-                StatusSource::TxFifoLevel => pac::pio::vals::SmExecctrlStatusSel::Txlevel,
-                StatusSource::RxFifoLevel => pac::pio::vals::SmExecctrlStatusSel::Rxlevel,
-            });
-            w.set_status_n(config.status_n.into());
-        });
+        sm.clkdiv().write(|w| w.0 = config.clock_divider_x256 << 8);
         sm.shiftctrl().write(|w| {
             w.set_fjoin_rx(config.fifo_join == FifoJoin::RxOnly);
             w.set_fjoin_tx(config.fifo_join == FifoJoin::TxOnly);
@@ -795,9 +801,17 @@ impl<'d, PIO: Instance + 'd, const SM: usize> StateMachine<'d, PIO, SM> {
             w.set_set_base(config.pins.set_base);
             w.set_out_base(config.pins.out_base);
         });
+        #[cfg(feature = "rp2040")]
+        if config.input_sync_bypass_mask != 0 {
+            PIO::PIO
+                .input_sync_bypass()
+                .write_set(|w| *w = config.input_sync_bypass_mask as u32);
+        }
 
         #[cfg(feature = "_rp235x")]
         {
+            let gpio_base_latched = PIO::PIO.gpiobase().read().gpiobase();
+
             let mut low_ok = true;
             let mut high_ok = true;
 
@@ -812,10 +826,22 @@ impl<'d, PIO: Instance + 'd, const SM: usize> StateMachine<'d, PIO, SM> {
                     high_ok &= pin >= 16;
                 }
             }
+            let mut bypass = config.input_sync_bypass_mask;
+            while bypass != 0 {
+                let pin = bypass.trailing_zeros() as u8;
+                low_ok &= pin < 32;
+                high_ok &= pin >= 16;
+                bypass &= bypass - 1;
+            }
 
-            if !low_ok && !high_ok {
+            if let Some(jmp_pin) = config.exec.jmp_pin {
+                low_ok &= jmp_pin < 32;
+                high_ok &= jmp_pin >= 16;
+            }
+
+            if (!low_ok && !high_ok) || (!high_ok && gpio_base_latched) {
                 panic!(
-                    "All pins must either be <32 or >=16, in:{:?}-{:?}, side:{:?}-{:?}, set:{:?}-{:?}, out:{:?}-{:?}",
+                    "All pins must either be <32 or >=16, in:{:?}-{:?}, side:{:?}-{:?}, set:{:?}-{:?}, out:{:?}-{:?}, bypass:{:#x}",
                     config.pins.in_base,
                     config.pins.in_base + config.in_count - 1,
                     config.pins.sideset_base,
@@ -824,22 +850,81 @@ impl<'d, PIO: Instance + 'd, const SM: usize> StateMachine<'d, PIO, SM> {
                     config.pins.set_base + config.pins.set_count - 1,
                     config.pins.out_base,
                     config.pins.out_base + config.pins.out_count - 1,
+                    config.input_sync_bypass_mask,
                 )
             }
-            let shift = if low_ok { 0 } else { 16 };
+            let shift = if low_ok && !gpio_base_latched { 0 } else { 16 };
 
+            if !gpio_base_latched && shift == 16 {
+                // GPIO_Base set for the first time, update all SMs
+                for i in 0..4 {
+                    if i != SM {
+                        PIO::PIO.sm(i).pinctrl().modify(|w| {
+                            w.set_in_base(w.in_base().saturating_sub(shift));
+                            w.set_sideset_base(w.sideset_base().saturating_sub(shift));
+                            w.set_set_base(w.set_base().saturating_sub(shift));
+                            w.set_out_base(w.out_base().saturating_sub(shift));
+                        });
+                    }
+                }
+            }
+
+            debug!(
+                "Configuring pincrtl in_base={}, out_base={}, shift={}",
+                config.pins.in_base, config.pins.out_base, shift,
+            );
             sm.pinctrl().write(|w| {
                 w.set_sideset_count(config.pins.sideset_count);
                 w.set_set_count(config.pins.set_count);
                 w.set_out_count(config.pins.out_count);
-                w.set_in_base(config.pins.in_base.checked_sub(shift).unwrap_or_default());
-                w.set_sideset_base(config.pins.sideset_base.checked_sub(shift).unwrap_or_default());
-                w.set_set_base(config.pins.set_base.checked_sub(shift).unwrap_or_default());
-                w.set_out_base(config.pins.out_base.checked_sub(shift).unwrap_or_default());
+                w.set_in_base(config.pins.in_base.saturating_sub(shift));
+                w.set_sideset_base(config.pins.sideset_base.saturating_sub(shift));
+                w.set_set_base(config.pins.set_base.saturating_sub(shift));
+                w.set_out_base(config.pins.out_base.saturating_sub(shift));
             });
 
             PIO::PIO.gpiobase().write(|w| w.set_gpiobase(shift == 16));
+
+            if config.input_sync_bypass_mask != 0 {
+                PIO::PIO
+                    .input_sync_bypass()
+                    .write_set(|w| *w = (config.input_sync_bypass_mask >> shift) as u32);
+            }
         }
+
+        sm.execctrl().write(|w| {
+            w.set_side_en(config.exec.side_en);
+            w.set_side_pindir(config.exec.side_pindir);
+
+            #[cfg(not(feature = "_rp235x"))]
+            w.set_jmp_pin(config.exec.jmp_pin.unwrap_or_default());
+            #[cfg(feature = "_rp235x")]
+            w.set_jmp_pin(
+                config
+                    .exec
+                    .jmp_pin
+                    .unwrap_or_default()
+                    .saturating_sub(PIO::PIO.gpiobase().read().0 as u8),
+            );
+            w.set_out_en_sel(config.out_en_sel);
+            w.set_inline_out_en(config.inline_out_en);
+            w.set_out_sticky(config.out_sticky);
+            w.set_wrap_top(config.exec.wrap_top);
+            w.set_wrap_bottom(config.exec.wrap_bottom);
+            #[cfg(feature = "_rp235x")]
+            w.set_status_sel(match config.status_sel {
+                StatusSource::TxFifoLevel => pac::pio::vals::ExecctrlStatusSel::Txlevel,
+                StatusSource::RxFifoLevel => pac::pio::vals::ExecctrlStatusSel::Rxlevel,
+                StatusSource::Irq => pac::pio::vals::ExecctrlStatusSel::Irq,
+            });
+            #[cfg(feature = "rp2040")]
+            w.set_status_sel(match config.status_sel {
+                StatusSource::TxFifoLevel => pac::pio::vals::SmExecctrlStatusSel::Txlevel,
+                StatusSource::RxFifoLevel => pac::pio::vals::SmExecctrlStatusSel::Rxlevel,
+            });
+            #[allow(clippy::useless_conversion)]
+            w.set_status_n(config.status_n.into());
+        });
 
         if let Some(origin) = config.origin {
             unsafe { self.exec_jmp(origin) }
@@ -858,12 +943,12 @@ impl<'d, PIO: Instance + 'd, const SM: usize> StateMachine<'d, PIO, SM> {
 
     /// Get dma Treq of rx fifo
     pub fn rx_treq(&self) -> crate::pac::dma::vals::TreqSel {
-        StateMachineRx::<PIO, SM>::dreq()
+        self.rx.dreq()
     }
 
     /// Get dma Treq of tx fifo
     pub fn tx_treq(&self) -> crate::pac::dma::vals::TreqSel {
-        StateMachineTx::<PIO, SM>::dreq()
+        self.tx.dreq()
     }
 
     /// Read current instruction address for this state machine
@@ -912,9 +997,12 @@ impl<'d, PIO: Instance + 'd, const SM: usize> StateMachine<'d, PIO, SM> {
     }
 
     /// Set the clock divider for this state machine.
-    pub fn set_clock_divider(&mut self, clock_divider: FixedU32<U8>) {
+    ///
+    /// The divider is a fixed-point number with 16 integer bits and 8 fractional bits,
+    /// see [`Config::clock_divider_x256`].
+    pub fn set_clock_divider_x256(&mut self, clock_divider: u32) {
         let sm = Self::this_sm();
-        sm.clkdiv().write(|w| w.0 = clock_divider.to_bits() << 8);
+        sm.clkdiv().write(|w| w.0 = clock_divider << 8);
     }
 
     #[inline(always)]
@@ -971,17 +1059,31 @@ impl<'d, PIO: Instance + 'd, const SM: usize> StateMachine<'d, PIO, SM> {
         if PIO::PIO.gpiobase().read().gpiobase() { 16 } else { 0 }
     }
 
+    /// Pin number relative to GPIOBASE; panics if the pin is outside the window chosen by `set_config`.
+    fn pin_offset(pin: &Pin<'d, PIO>) -> u8 {
+        match pin.pin().checked_sub(Self::pin_base()) {
+            Some(rel) if rel < 32 => rel,
+            _ => panic!(
+                "pin {} is outside the PIO's GPIOBASE window; call StateMachine::set_config first",
+                pin.pin()
+            ),
+        }
+    }
+
     /// Sets pin directions. This pauses the current state machine to run `SET` commands
     /// and temporarily unsets the `OUT_STICKY` bit.
     pub fn set_pin_dirs(&mut self, dir: Direction, pins: &[&Pin<'d, PIO>]) {
         self.with_paused(|sm| {
             for pin in pins {
                 Self::this_sm().pinctrl().write(|w| {
-                    w.set_set_base(pin.pin() - Self::pin_base());
+                    w.set_set_base(Self::pin_offset(pin));
                     w.set_set_count(1);
                 });
                 // SET PINDIRS, (dir)
-                unsafe { sm.exec_instr(0b111_00000_100_00000 | dir as u16) };
+                #[allow(clippy::unusual_byte_groupings)]
+                unsafe {
+                    sm.exec_instr(0b111_00000_100_00000 | dir as u16)
+                };
             }
         });
     }
@@ -992,11 +1094,14 @@ impl<'d, PIO: Instance + 'd, const SM: usize> StateMachine<'d, PIO, SM> {
         self.with_paused(|sm| {
             for pin in pins {
                 Self::this_sm().pinctrl().write(|w| {
-                    w.set_set_base(pin.pin() - Self::pin_base());
+                    w.set_set_base(Self::pin_offset(pin));
                     w.set_set_count(1);
                 });
                 // SET PINS, (dir)
-                unsafe { sm.exec_instr(0b11100_000_000_00000 | level as u16) };
+                #[allow(clippy::unusual_byte_groupings)]
+                unsafe {
+                    sm.exec_instr(0b11100_000_000_00000 | level as u16)
+                };
             }
         });
     }
@@ -1124,7 +1229,7 @@ impl<'d, PIO: Instance> Common<'d, PIO> {
                         Ok(r) => return Ok(r),
                         Err(addr_in_use) => {
                             if addr_in_use < origin {
-                                // wrapped around, theres no more space
+                                // wrapped around, there's no more space
                                 break;
                             }
 
@@ -1186,7 +1291,7 @@ impl<'d, PIO: Instance> Common<'d, PIO> {
     }
 
     /// Bypass flipflop synchronizer on GPIO inputs.
-    pub fn set_input_sync_bypass<'a>(&'a mut self, bypass: u32, mask: u32) {
+    pub fn set_input_sync_bypass(&mut self, bypass: u32, mask: u32) {
         // this can interfere with per-pin bypass functions. splitting the
         // modification is going to be fine since nothing that relies on
         // it can reasonably run before we finish.
@@ -1204,15 +1309,14 @@ impl<'d, PIO: Instance> Common<'d, PIO> {
     /// all [`StateMachine`]s for this block have been dropped. **Other members
     /// of [`Pio`] do not keep pin registrations alive.**
     pub fn make_pio_pin(&mut self, pin: Peri<'d, impl PioPin + 'd>) -> Pin<'d, PIO> {
+        let mut pin = Flex::new_unconfigured(pin);
         // enable the outputs
-        pin.pad_ctrl().write(|w| w.set_od(false));
+        pin.write_pad(|w| w.set_od(false));
         // especially important on the 235x, where IE defaults to 0
-        pin.pad_ctrl().write(|w| w.set_ie(true));
+        pin.write_pad(|w| w.set_ie(true));
 
-        pin.gpio().ctrl().write(|w| w.set_funcsel(PIO::FUNCSEL as _));
-        pin.pad_ctrl().write(|w| {
-            #[cfg(feature = "_rp235x")]
-            w.set_iso(false);
+        pin.set_function(PIO::FUNCSEL as _);
+        pin.write_pad(|w| {
             w.set_schmitt(true);
             w.set_slewfast(false);
             // TODO rp235x errata E9 recommends to not enable IE if we're not
@@ -1227,12 +1331,12 @@ impl<'d, PIO: Instance> Common<'d, PIO> {
             let val = PIO::state().used_pins.load(Ordering::Relaxed);
             PIO::state()
                 .used_pins
-                .store(val | 1 << pin.pin_bank(), Ordering::Relaxed);
+                .store(val | 1 << pin.pin_number().pin(), Ordering::Relaxed);
         });
 
         Pin {
-            pin: pin.into(),
-            pio: PhantomData::default(),
+            pin: ManuallyDrop::new(pin),
+            pio: PhantomData,
         }
     }
 }
@@ -1244,6 +1348,12 @@ pub struct PioBatch<'a, PIO: Instance> {
     sm_enable_mask: u8,
     sm_enable: u8,
     _pio: PhantomData<&'a PIO>,
+}
+
+impl<'a, PIO: Instance> Default for PioBatch<'a, PIO> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl<'a, PIO: Instance> PioBatch<'a, PIO> {
@@ -1415,6 +1525,12 @@ impl<'d, PIO: Instance> Pio<'d, PIO> {
             _pio: PhantomData,
         }
     }
+
+    /// Get the PIO register block.
+    #[cfg(feature = "unstable-pac")]
+    pub fn regs(&self) -> &rp_pac::pio::Pio {
+        PIO::PIO
+    }
 }
 
 struct AtomicU64 {
@@ -1453,16 +1569,26 @@ impl AtomicU64 {
     }
 }
 
-/// Representation of the PIO state keeping a record of which pins are assigned to
-/// each PIO.
-// make_pio_pin notionally takes ownership of the pin it is given, but the wrapped pin
-// cannot be treated as an owned resource since dropping it would have to deconfigure
-// the pin, breaking running state machines in the process. pins are also shared
-// between all state machines, which makes ownership even messier to track any
-// other way.
-pub struct State {
+/// Per-PIO-block state.
+pub(crate) struct State {
     users: AtomicU8,
+    // make_pio_pin notionally takes ownership of the pin it is given, but the wrapped pin
+    // cannot be treated as an owned resource since dropping it would have to deconfigure
+    // the pin, breaking running state machines in the process. pins are also shared
+    // between all state machines, which makes ownership even messier to track any
+    // other way.
     used_pins: AtomicU64,
+    wakers: Wakers,
+}
+
+impl State {
+    const fn new() -> Self {
+        Self {
+            users: AtomicU8::new(0),
+            used_pins: AtomicU64::new(0),
+            wakers: Wakers([const { AtomicWaker::new() }; 12]),
+        }
+    }
 }
 
 fn on_pio_drop<PIO: Instance>() {
@@ -1487,47 +1613,7 @@ trait SealedInstance {
     const PIO_NO: u8;
     const PIO: &'static crate::pac::pio::Pio;
     const FUNCSEL: crate::pac::io::vals::Gpio0CtrlFuncsel;
-
-    #[inline]
-    fn wakers() -> &'static Wakers {
-        static WAKERS: Wakers = Wakers([const { AtomicWaker::new() }; 12]);
-        &WAKERS
-    }
-
-    #[inline]
-    fn state() -> &'static State {
-        match Self::PIO_NO {
-            0 => {
-                static STATE_0: State = State {
-                    users: AtomicU8::new(0),
-                    used_pins: AtomicU64::new(0),
-                };
-
-                &STATE_0
-            }
-            1 => {
-                static STATE_1: State = State {
-                    users: AtomicU8::new(0),
-                    used_pins: AtomicU64::new(0),
-                };
-
-                &STATE_1
-            }
-            #[cfg(feature = "_rp235x")]
-            2 => {
-                static STATE_2: State = State {
-                    users: AtomicU8::new(0),
-                    used_pins: AtomicU64::new(0),
-                };
-
-                &STATE_2
-            }
-            #[cfg(feature = "_rp235x")]
-            _ => panic!("Invalid PIO_NO: {}, expected one of 0,1,2", Self::PIO_NO),
-            #[cfg(not(feature = "_rp235x"))]
-            _ => panic!("Invalid PIO_NO: {}, expected one of 0,1", Self::PIO_NO),
-        }
-    }
+    fn state() -> &'static State;
 }
 
 /// PIO instance.
@@ -1543,6 +1629,10 @@ macro_rules! impl_pio {
             const PIO_NO: u8 = $pio;
             const PIO: &'static pac::pio::Pio = &pac::$pac;
             const FUNCSEL: pac::io::vals::Gpio0CtrlFuncsel = pac::io::vals::Gpio0CtrlFuncsel::$funcsel;
+            fn state() -> &'static State {
+                static STATE: State = State::new();
+                &STATE
+            }
         }
         impl Instance for peripherals::$name {
             type Interrupt = crate::interrupt::typelevel::$irq;

@@ -252,7 +252,7 @@ impl Otg {
     #[doc = "Device IN endpoint transmit FIFO size register"]
     #[inline(always)]
     pub const fn dieptxf(self, n: usize) -> Reg<regs::Fsiz, RW> {
-        core::assert!(n < 7usize);
+        core::assert!(n < 15usize);
         unsafe { Reg::from_ptr(self.ptr.add(0x0104usize + n * 4usize) as _) }
     }
     #[doc = "Host configuration register"]
@@ -4985,7 +4985,8 @@ pub mod vals {
         HIGH_SPEED = 0x0,
         #[doc = "Full speed using external ULPI PHY"]
         FULL_SPEED_EXTERNAL = 0x01,
-        _RESERVED_2 = 0x02,
+        #[doc = "Low speed"]
+        LOW_SPEED = 0x02,
         #[doc = "Full speed using internal embedded PHY"]
         FULL_SPEED_INTERNAL = 0x03,
     }

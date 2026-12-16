@@ -1,7 +1,5 @@
 pub use nrf_pac as pac;
 
-/// The maximum buffer size that the EasyDMA can send/recv in one operation.
-pub const EASY_DMA_SIZE: usize = (1 << 15) - 1;
 pub const FORCE_COPY_BUFFER_SIZE: usize = 512;
 
 pub const FLASH_SIZE: usize = 256 * 1024;
@@ -25,6 +23,7 @@ embassy_hal_internal::peripherals! {
     NVMC,
 
     // RNG
+    #[cfg(any(not(feature = "embassy-crypto-rng"), feature = "_cryptocell"))]
     RNG,
 
     // UARTE
@@ -136,12 +135,102 @@ embassy_hal_internal::peripherals! {
     RADIO,
 
     // EGU
-    EGU0,
-    EGU1,
-    EGU2,
-    EGU3,
-    EGU4,
-    EGU5,
+    EGU0_CH0,
+    EGU0_CH1,
+    EGU0_CH2,
+    EGU0_CH3,
+    EGU0_CH4,
+    EGU0_CH5,
+    EGU0_CH6,
+    EGU0_CH7,
+    EGU0_CH8,
+    EGU0_CH9,
+    EGU0_CH10,
+    EGU0_CH11,
+    EGU0_CH12,
+    EGU0_CH13,
+    EGU0_CH14,
+    EGU0_CH15,
+    EGU1_CH0,
+    EGU1_CH1,
+    EGU1_CH2,
+    EGU1_CH3,
+    EGU1_CH4,
+    EGU1_CH5,
+    EGU1_CH6,
+    EGU1_CH7,
+    EGU1_CH8,
+    EGU1_CH9,
+    EGU1_CH10,
+    EGU1_CH11,
+    EGU1_CH12,
+    EGU1_CH13,
+    EGU1_CH14,
+    EGU1_CH15,
+    EGU2_CH0,
+    EGU2_CH1,
+    EGU2_CH2,
+    EGU2_CH3,
+    EGU2_CH4,
+    EGU2_CH5,
+    EGU2_CH6,
+    EGU2_CH7,
+    EGU2_CH8,
+    EGU2_CH9,
+    EGU2_CH10,
+    EGU2_CH11,
+    EGU2_CH12,
+    EGU2_CH13,
+    EGU2_CH14,
+    EGU2_CH15,
+    EGU3_CH0,
+    EGU3_CH1,
+    EGU3_CH2,
+    EGU3_CH3,
+    EGU3_CH4,
+    EGU3_CH5,
+    EGU3_CH6,
+    EGU3_CH7,
+    EGU3_CH8,
+    EGU3_CH9,
+    EGU3_CH10,
+    EGU3_CH11,
+    EGU3_CH12,
+    EGU3_CH13,
+    EGU3_CH14,
+    EGU3_CH15,
+    EGU4_CH0,
+    EGU4_CH1,
+    EGU4_CH2,
+    EGU4_CH3,
+    EGU4_CH4,
+    EGU4_CH5,
+    EGU4_CH6,
+    EGU4_CH7,
+    EGU4_CH8,
+    EGU4_CH9,
+    EGU4_CH10,
+    EGU4_CH11,
+    EGU4_CH12,
+    EGU4_CH13,
+    EGU4_CH14,
+    EGU4_CH15,
+    EGU5_CH0,
+    EGU5_CH1,
+    EGU5_CH2,
+    EGU5_CH3,
+    EGU5_CH4,
+    EGU5_CH5,
+    EGU5_CH6,
+    EGU5_CH7,
+    EGU5_CH8,
+    EGU5_CH9,
+    EGU5_CH10,
+    EGU5_CH11,
+    EGU5_CH12,
+    EGU5_CH13,
+    EGU5_CH14,
+    EGU5_CH15,
 }
 
 impl_usb!(USBD, USBD, USBD);
@@ -171,6 +260,7 @@ impl_rtc!(RTC1, RTC1, RTC1);
 
 impl_qdec!(QDEC, QDEC, QDEC);
 
+#[cfg(any(not(feature = "embassy-crypto-rng"), feature = "_cryptocell"))]
 impl_rng!(RNG, RNG, RNG);
 
 impl_pin!(P0_00, 0, 0);
@@ -249,12 +339,102 @@ impl_ppi_group!(PPI_GROUP5, PPI, 5);
 
 impl_radio!(RADIO, RADIO, RADIO);
 
-impl_egu!(EGU0, EGU0, EGU0_SWI0);
-impl_egu!(EGU1, EGU1, EGU1_SWI1);
-impl_egu!(EGU2, EGU2, EGU2_SWI2);
-impl_egu!(EGU3, EGU3, EGU3_SWI3);
-impl_egu!(EGU4, EGU4, EGU4_SWI4);
-impl_egu!(EGU5, EGU5, EGU5_SWI5);
+impl_egu_channel!(EGU0_CH0, EGU0, 0, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH1, EGU0, 1, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH2, EGU0, 2, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH3, EGU0, 3, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH4, EGU0, 4, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH5, EGU0, 5, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH6, EGU0, 6, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH7, EGU0, 7, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH8, EGU0, 8, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH9, EGU0, 9, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH10, EGU0, 10, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH11, EGU0, 11, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH12, EGU0, 12, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH13, EGU0, 13, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH14, EGU0, 14, EGU0_SWI0);
+impl_egu_channel!(EGU0_CH15, EGU0, 15, EGU0_SWI0);
+impl_egu_channel!(EGU1_CH0, EGU1, 0, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH1, EGU1, 1, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH2, EGU1, 2, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH3, EGU1, 3, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH4, EGU1, 4, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH5, EGU1, 5, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH6, EGU1, 6, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH7, EGU1, 7, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH8, EGU1, 8, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH9, EGU1, 9, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH10, EGU1, 10, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH11, EGU1, 11, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH12, EGU1, 12, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH13, EGU1, 13, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH14, EGU1, 14, EGU1_SWI1);
+impl_egu_channel!(EGU1_CH15, EGU1, 15, EGU1_SWI1);
+impl_egu_channel!(EGU2_CH0, EGU2, 0, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH1, EGU2, 1, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH2, EGU2, 2, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH3, EGU2, 3, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH4, EGU2, 4, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH5, EGU2, 5, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH6, EGU2, 6, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH7, EGU2, 7, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH8, EGU2, 8, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH9, EGU2, 9, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH10, EGU2, 10, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH11, EGU2, 11, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH12, EGU2, 12, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH13, EGU2, 13, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH14, EGU2, 14, EGU2_SWI2);
+impl_egu_channel!(EGU2_CH15, EGU2, 15, EGU2_SWI2);
+impl_egu_channel!(EGU3_CH0, EGU3, 0, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH1, EGU3, 1, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH2, EGU3, 2, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH3, EGU3, 3, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH4, EGU3, 4, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH5, EGU3, 5, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH6, EGU3, 6, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH7, EGU3, 7, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH8, EGU3, 8, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH9, EGU3, 9, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH10, EGU3, 10, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH11, EGU3, 11, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH12, EGU3, 12, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH13, EGU3, 13, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH14, EGU3, 14, EGU3_SWI3);
+impl_egu_channel!(EGU3_CH15, EGU3, 15, EGU3_SWI3);
+impl_egu_channel!(EGU4_CH0, EGU4, 0, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH1, EGU4, 1, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH2, EGU4, 2, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH3, EGU4, 3, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH4, EGU4, 4, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH5, EGU4, 5, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH6, EGU4, 6, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH7, EGU4, 7, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH8, EGU4, 8, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH9, EGU4, 9, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH10, EGU4, 10, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH11, EGU4, 11, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH12, EGU4, 12, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH13, EGU4, 13, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH14, EGU4, 14, EGU4_SWI4);
+impl_egu_channel!(EGU4_CH15, EGU4, 15, EGU4_SWI4);
+impl_egu_channel!(EGU5_CH0, EGU5, 0, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH1, EGU5, 1, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH2, EGU5, 2, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH3, EGU5, 3, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH4, EGU5, 4, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH5, EGU5, 5, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH6, EGU5, 6, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH7, EGU5, 7, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH8, EGU5, 8, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH9, EGU5, 9, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH10, EGU5, 10, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH11, EGU5, 11, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH12, EGU5, 12, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH13, EGU5, 13, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH14, EGU5, 14, EGU5_SWI5);
+impl_egu_channel!(EGU5_CH15, EGU5, 15, EGU5_SWI5);
 
 impl_wdt!(WDT, WDT, WDT, 0);
 

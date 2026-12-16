@@ -1,12 +1,12 @@
 //! Coordinate Rotation Digital Computer (CORDIC)
 
 use core::convert::Infallible;
+use core::mem::DropGuard;
 use core::{mem, slice};
 
 use aligned::{A4, Aligned};
 use dsp_fixedpoint::{Q16, Q32};
 use embassy_embedded_hal::SetConfig;
-use embassy_hal_internal::drop::OnDrop;
 use embassy_hal_internal::{Peri, PeripheralType};
 
 use crate::pac::cordic::vals;
@@ -40,7 +40,7 @@ trait SealedInstance {
 
     /// Write value to WDATA
     fn write_q32(&self, arg: Q32<31>) {
-        self.write_argument(arg.inner as u32);
+        self.write_argument(arg.into_bits() as u32);
     }
 
     /// Read value from RDATA
@@ -50,7 +50,7 @@ trait SealedInstance {
 
     /// Read value from RDATA
     fn read_q32(&self) -> Q32<31> {
-        Q32::new(self.read_result() as i32)
+        Q32::from_bits(self.read_result() as i32)
     }
 }
 
@@ -395,7 +395,7 @@ impl<'d, 'a, T: Instance> Cordic32<'d, 'a, T> {
         T::regs().csr().modify(|v| v.set_dmaren(true));
 
         // Same H563 constraint: clear DMAWEN and DMAREN in separate writes.
-        let _on_drop = OnDrop::new(|| {
+        let _on_drop = DropGuard::new((), |()| {
             T::regs().csr().modify(|v| v.set_dmawen(false));
             T::regs().csr().modify(|v| v.set_dmaren(false));
         });
@@ -429,7 +429,7 @@ impl<'d, 'a, T: Instance> Cordic32<'d, 'a, T> {
         arg1_only: bool,
         res1_only: bool,
     ) -> Result<usize, CordicError> {
-        if !arg1_only && arg_len % 2 != 0 {
+        if !arg1_only && !arg_len.is_multiple_of(2) {
             return Err(CordicError::ArgumentLengthIncorrect);
         }
 
@@ -471,7 +471,7 @@ impl<'d, 'a, T: Instance> Cordic16<'d, 'a, T> {
         let (arg, res) = unsafe {
             (
                 slice::from_raw_parts(arg as *const _ as *const u32, size_of_val(arg) / 4),
-                slice::from_raw_parts_mut(res as *mut _ as *mut u32, size_of_val(arg) / 4),
+                slice::from_raw_parts_mut(res as *mut _ as *mut u32, size_of_val(res) / 4),
             )
         };
 
@@ -533,7 +533,7 @@ impl<'d, 'a, T: Instance> Cordic16<'d, 'a, T> {
         let (arg, res) = unsafe {
             (
                 slice::from_raw_parts(arg as *const _ as *const u32, size_of_val(arg) / 4),
-                slice::from_raw_parts_mut(res as *mut _ as *mut u32, size_of_val(arg) / 4),
+                slice::from_raw_parts_mut(res as *mut _ as *mut u32, size_of_val(res) / 4),
             )
         };
 
@@ -558,7 +558,7 @@ impl<'d, 'a, T: Instance> Cordic16<'d, 'a, T> {
         T::regs().csr().modify(|v| v.set_dmaren(true));
 
         // Same H563 constraint: clear DMAWEN and DMAREN in separate writes.
-        let _on_drop = OnDrop::new(|| {
+        let _on_drop = DropGuard::new((), |()| {
             T::regs().csr().modify(|v| v.set_dmawen(false));
             T::regs().csr().modify(|v| v.set_dmaren(false));
         });

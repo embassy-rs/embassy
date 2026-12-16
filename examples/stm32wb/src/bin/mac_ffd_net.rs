@@ -4,9 +4,11 @@
 use core::net::Ipv6Addr;
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_net::udp::{PacketMetadata, UdpSocket};
-use embassy_net::{Ipv6Cidr, StackResources, StaticConfigV6};
+use embassy_net::udp::UdpSocket;
+use embassy_net::wire::{IpCidr, Ipv6Cidr, ListenSocketAddr};
+use embassy_net::{StackStorage, StaticPool};
 use embassy_stm32::bind_interrupts;
 use embassy_stm32::ipcc::{Config, ReceiveInterruptHandler, TransmitInterruptHandler};
 use embassy_stm32::peripherals::RNG;
@@ -14,13 +16,12 @@ use embassy_stm32::rcc::Config as RccConfig;
 use embassy_stm32::rng::InterruptHandler as RngInterruptHandler;
 use embassy_stm32_wpan::TlMbox;
 use embassy_stm32_wpan::net::runner::Runner;
-use embassy_stm32_wpan::net::{Device, MTU, State};
+use embassy_stm32_wpan::net::{Device, State};
 use embassy_stm32_wpan::sub::mac::ControllerAdapter;
 use embassy_stm32_wpan::sub::mm;
 use embassy_time::{Duration, Timer};
-use heapless::Vec;
-use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
+use static_cell::{ConstStaticCell, StaticCell};
 
 bind_interrupts!(struct Irqs{
     IPCC_C1_RX => ReceiveInterruptHandler;
@@ -39,7 +40,7 @@ async fn run_mac(mut runner: Runner<'static, ControllerAdapter<'static>>) -> ! {
 }
 
 #[embassy_executor::task]
-async fn run_net(mut runner: embassy_net::Runner<'static, Device<'static, MTU>>) -> ! {
+async fn run_net(mut runner: embassy_net::Runner<'static>) -> ! {
     runner.run().await
 }
 
@@ -49,20 +50,8 @@ async fn main(spawner: Spawner) {
         How to make this work:
 
         - Obtain a NUCLEO-STM32WB55 from your preferred supplier.
-        - Download and Install STM32CubeProgrammer.
-        - Download stm32wb5x_FUS_fw.bin, stm32wb5x_BLE_Mac_802_15_4_fw.bin, and Release_Notes.html from
-          gh:STMicroelectronics/STM32CubeWB@2234d97/Projects/STM32WB_Copro_Wireless_Binaries/STM32WB5x
-        - Open STM32CubeProgrammer
-        - On the right-hand pane, click "firmware upgrade" to upgrade the st-link firmware.
-        - Once complete, click connect to connect to the device.
-        - On the left hand pane, click the RSS signal icon to open "Firmware Upgrade Services".
-        - In the Release_Notes.html, find the memory address that corresponds to your device for the stm32wb5x_FUS_fw.bin file
-        - Select that file, the memory address, "verify download", and then "Firmware Upgrade".
-        - Once complete, in the Release_Notes.html, find the memory address that corresponds to your device for the
-          stm32wb5x_BLE_Mac_802_15_4_fw.bin file. It should not be the same memory address.
-        - Select that file, the memory address, "verify download", and then "Firmware Upgrade".
-        - Select "Start Wireless Stack".
-        - Disconnect from the device.
+        - Run the `fus_update` example: it installs the FUS and the wireless stack on its own,
+          no external tool needed.
         - Run this example.
 
         Note: extended stack versions are not supported at this time. Do not attempt to install a stack with "extended" in the name.
@@ -85,7 +74,7 @@ async fn main(spawner: Spawner) {
 
     static DRIVER_STATE: StaticCell<State<ControllerAdapter>> = StaticCell::new();
     static CONTROLLER: StaticCell<ControllerAdapter> = StaticCell::new();
-    static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
+    static STACK: StaticCell<StackStorage> = StaticCell::new();
 
     let driver_state = DRIVER_STATE.init(State::new());
     let controller = CONTROLLER.init(ControllerAdapter::new(mac));
@@ -100,7 +89,7 @@ async fn main(spawner: Spawner) {
     // Generate random seed.
     // let mut rng = Rng::new(p.RNG, Irqs);
     let seed = [0; 8];
-    // let _ = rng.async_fill_bytes(&mut seed).await;
+    // let _ = rng.fill_bytes(&mut seed).await;
     let seed = u64::from_le_bytes(seed);
 
     info!("seed generated");
@@ -108,13 +97,13 @@ async fn main(spawner: Spawner) {
     // Init network stack
     let ipv6_addr = Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xc00a, 0x2ff);
 
-    let config = embassy_net::Config::ipv6_static(StaticConfigV6 {
-        address: Ipv6Cidr::new(ipv6_addr, 104),
-        gateway: None,
-        dns_servers: Vec::new(),
-    });
+    static POOL: ConstStaticCell<StaticPool> = ConstStaticCell::new(StaticPool::new());
+    let (stack, eth_runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), POOL.take(), seed);
 
-    let (stack, eth_runner) = embassy_net::new(driver, config, RESOURCES.init(StackResources::new()), seed);
+    // Add the network interface to the stack.
+    static DEVICE: StaticCell<Device<'static>> = StaticCell::new();
+    let iface = unwrap!(stack.add_iface_borrowed(DEVICE.init(driver)));
+    unwrap!(iface.add_ip_addr(IpCidr::V6(Ipv6Cidr::new(ipv6_addr, 104))));
 
     // wpan runner
     spawner.spawn(unwrap!(run_mac(mac_runner)));
@@ -131,24 +120,20 @@ async fn main(spawner: Spawner) {
     );
 
     // Ensure DHCP configuration is up before trying connect
-    stack.wait_config_up().await;
+    iface.wait_config_up().await;
 
     info!("Network up");
 
     // Then we can use it!
-    let mut rx_meta = [PacketMetadata::EMPTY];
-    let mut rx_buffer = [0; 4096];
-    let mut tx_meta = [PacketMetadata::EMPTY];
-    let mut tx_buffer = [0; 4096];
 
-    let mut socket = UdpSocket::new(stack, &mut rx_meta, &mut rx_buffer, &mut tx_meta, &mut tx_buffer);
+    let mut socket = unwrap!(UdpSocket::new(stack));
 
-    let remote_endpoint = (Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xc00a, 0x2fb), 8000);
+    let remote_addr = (Ipv6Addr::new(0, 0, 0, 0, 0, 0xffff, 0xc00a, 0x2fb), 8000);
 
     let send_buf = [0u8; 20];
 
-    socket.bind((ipv6_addr, 8000)).unwrap();
-    socket.send_to(&send_buf, remote_endpoint).await.unwrap();
+    socket.bind((ipv6_addr, 8000), ListenSocketAddr::UNSPECIFIED).unwrap();
+    socket.send_slice(&send_buf, remote_addr).await.unwrap();
 
     Timer::after(Duration::from_secs(2)).await;
 

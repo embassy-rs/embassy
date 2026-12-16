@@ -174,8 +174,8 @@ pub enum Error {
 /// JPEG codec driver.
 pub struct Jpeg<'d, T: Instance, M: Mode> {
     _peripheral: Peri<'d, T>,
-    indma: Option<ChannelAndRequest<'d>>,
-    outdma: Option<ChannelAndRequest<'d>>,
+    indma: M::IfAsync<ChannelAndRequest<'d>>,
+    outdma: M::IfAsync<ChannelAndRequest<'d>>,
     _marker: PhantomData<M>,
 }
 
@@ -200,8 +200,8 @@ impl<'d, T: Instance> Jpeg<'d, T, Async> {
 
         Self {
             _peripheral: peri,
-            indma: Some(indma),
-            outdma: Some(outdma),
+            indma,
+            outdma,
             _marker: PhantomData,
         }
     }
@@ -217,8 +217,8 @@ impl<'d, T: Instance> Jpeg<'d, T, Blocking> {
         Self::init_peripheral();
         Self {
             _peripheral: peri,
-            indma: None,
-            outdma: None,
+            indma: (),
+            outdma: (),
             _marker: PhantomData,
         }
     }
@@ -315,12 +315,10 @@ impl<'d, T: Instance> Jpeg<'d, T, Async> {
             w.set_chpdf(true);
         });
 
-        // Run the codec. unwrap: Async-mode constructor always populates DMA.
+        // Run the codec.
         debug!("jpeg encode: entering run_codec");
         let dst_payload = &mut dst[header_len..header_len + payload_room];
-        let indma = self.indma.as_mut().unwrap();
-        let outdma = self.outdma.as_mut().unwrap();
-        let payload_bytes = run_codec::<T>(indma, outdma, src, dst_payload).await?;
+        let payload_bytes = run_codec::<T>(&mut self.indma, &mut self.outdma, src, dst_payload).await?;
         debug!("jpeg encode: run_codec done, {} bytes", payload_bytes);
 
         // Stop the codec and tear down DMA / IRQ enables.
@@ -754,17 +752,15 @@ async fn run_codec<'d, T: Instance>(
     let dir_ptr = regs.jpeg_dir().as_ptr() as *mut u32;
     let dor_ptr = regs.jpeg_dor().as_ptr() as *mut u32;
 
-    // The JPEG peripheral on N6 sits behind RISAF (so DMA transactions need
-    // SSEC=DSEC=1) and only asserts its DMA request line for bursts above
-    // ~2 beats. ST CubeN6 uses burst-of-8 with the secure attribute set;
-    // we mirror that. The `secure` and `burst_length` fields only exist on
-    // gpdma-stm32n6 builds; other backends use their native burst encoding.
+    // The JPEG peripheral only asserts its DMA request line for bursts above
+    // ~2 beats: ST Cube uses burst-of-8, we mirror that. On N6 it
+    // also sits behind RISAF, so DMA transactions need SSEC=DSEC=1.
+    // Other backends use their native burst encoding.
     #[cfg(gpdma)]
     let opts = TransferOptions {
         priority: crate::dma::Priority::High,
         #[cfg(stm32n6)]
         secure: true,
-        #[cfg(stm32n6)]
         burst_length: crate::dma::Burst::_8Beats,
         ..Default::default()
     };
@@ -803,9 +799,11 @@ async fn run_codec<'d, T: Instance>(
         }
     });
 
-    use futures_util::future::{Either, select};
-    let bytes = match select(out_xfer, core::pin::pin!(eoc)).await {
-        Either::Left(((), _eoc_unfinished)) => {
+    use embassy_futures::select::{Either, select};
+    let mut out_xfer = out_xfer;
+    let bytes = match select(&mut out_xfer, eoc).await {
+        Either::First(()) => {
+            drop(out_xfer);
             // Output buffer filled before EOC — caller's dst is too small.
             regs.jpeg_cfr().write(|w| w.set_ceocf(true));
             regs.jpeg_cr().modify(|w| {
@@ -816,7 +814,7 @@ async fn run_codec<'d, T: Instance>(
             drop(in_xfer);
             return Err(Error::OutputTooSmall);
         }
-        Either::Right(((), out_xfer)) => {
+        Either::Second(()) => {
             // The DMA may have stopped a few words short of fully draining
             // the output FIFO after EOC. We have access to the channel's
             // remaining count from the unfinished transfer, but the codec
@@ -971,7 +969,7 @@ fn configure_encode<T: Instance>(cfg: &EncodeConfig) {
         w.set_hdr(false);
         w.set_nf(nf);
         w.set_ns(ns);
-        w.set_colorspace(colspace);
+        w.set_colorspace(pac::jpeg::vals::Colorspace::from_bits(colspace));
         w.set_ysize(cfg.height);
     });
     regs.jpeg_confr2().write(|w| w.set_nmcu(nmcu));
@@ -983,7 +981,7 @@ fn configure_encode<T: Instance>(cfg: &EncodeConfig) {
         (ColorSpace::YCbCr, ChromaSubsampling::S422) => (2, 1, 1),
         (ColorSpace::YCbCr, ChromaSubsampling::S420) => (2, 2, 3),
     };
-    regs.jpeg_confr4().write(|w| {
+    regs.jpeg_confrx(0).write(|w| {
         w.set_hsf(hsf_y);
         w.set_vsf(vsf_y);
         w.set_nb(nb_y);
@@ -994,7 +992,7 @@ fn configure_encode<T: Instance>(cfg: &EncodeConfig) {
 
     if matches!(cfg.color_space, ColorSpace::YCbCr) {
         // CONFR5/6 = chroma components, share quant table 1, Huffman tables 1.
-        for confr_set in [|w: &mut pac::jpeg::regs::JpegConfr5| {
+        for confr_set in [|w: &mut pac::jpeg::regs::JpegConfrx| {
             w.set_hsf(1);
             w.set_vsf(1);
             w.set_nb(0);
@@ -1002,9 +1000,9 @@ fn configure_encode<T: Instance>(cfg: &EncodeConfig) {
             w.set_ha(true);
             w.set_hd(true);
         }] {
-            regs.jpeg_confr5().write(confr_set);
+            regs.jpeg_confrx(1).write(confr_set);
         }
-        regs.jpeg_confr6().write(|w| {
+        regs.jpeg_confrx(2).write(|w| {
             w.set_hsf(1);
             w.set_vsf(1);
             w.set_nb(0);
@@ -1034,7 +1032,7 @@ fn read_decode_info<T: Instance>() -> Result<DecodeInfo, Error> {
     let width = regs.jpeg_confr3().read().xsize();
 
     // Determine subsampling from CONFR4 sampling factors.
-    let confr4 = regs.jpeg_confr4().read();
+    let confr4 = regs.jpeg_confrx(0).read();
     let subsampling = match (confr4.hsf(), confr4.vsf()) {
         (1, 1) => ChromaSubsampling::S444,
         (2, 1) => ChromaSubsampling::S422,

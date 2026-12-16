@@ -8,7 +8,6 @@ use common::*;
 use embassy_executor::Spawner;
 use embassy_stm32::rng::Rng;
 use embassy_stm32::{bind_interrupts, peripherals, rng};
-use {defmt_rtt as _, panic_probe as _};
 
 #[cfg(any(
     feature = "stm32l4a6zg",
@@ -39,22 +38,18 @@ bind_interrupts!(struct Irqs {
    RNG => rng::InterruptHandler<peripherals::RNG>;
 });
 
-#[cfg_attr(
-    feature = "stop",
-    embassy_executor::main(executor = "embassy_stm32::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "stop"), embassy_executor::main)]
+#[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p: embassy_stm32::Peripherals = init();
 
     let mut rng = Rng::new(p.RNG, Irqs);
 
     let mut buf1 = [0u8; 16];
-    unwrap!(rng.async_fill_bytes(&mut buf1).await);
+    unwrap!(rng.fill_bytes(&mut buf1).await);
     info!("random bytes: {:02x}", buf1);
 
     let mut buf2 = [0u8; 16];
-    unwrap!(rng.async_fill_bytes(&mut buf2).await);
+    unwrap!(rng.fill_bytes(&mut buf2).await);
     info!("random bytes: {:02x}", buf2);
 
     defmt::assert!(buf1 != buf2);

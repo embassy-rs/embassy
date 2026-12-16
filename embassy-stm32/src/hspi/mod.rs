@@ -50,16 +50,9 @@ pub struct Config {
     /// Allows the delay of 1/2 cycle the data sampling to account for external
     /// signal delays
     pub sample_shifting: bool,
-    /// Allows hold to 1/4 cycle the data
-    pub delay_hold_quarter_cycle: bool,
     /// Enables the transaction boundary feature and defines the boundary to release
     /// the chip select
     pub chip_select_boundary: u8,
-    /// Enables the delay block bypass so the sampling is not affected by the delay block
-    pub delay_block_bypass: bool,
-    /// Enables communication regulation feature. Chip select is released when the other
-    /// HSPI requests access to the bus
-    pub max_transfer: u8,
     /// Enables the refresh feature, chip select is released every refresh + 1 clock cycles
     pub refresh: u32,
 }
@@ -76,10 +69,7 @@ impl Default for Config {
             wrap_size: WrapSize::None,
             clock_prescaler: 0,
             sample_shifting: false,
-            delay_hold_quarter_cycle: false,
             chip_select_boundary: 0, // Acceptable range 0 to 31
-            delay_block_bypass: true,
-            max_transfer: 0,
             refresh: 0,
         }
     }
@@ -186,7 +176,7 @@ pub struct Hspi<'d, T: Instance, M: PeriMode> {
     _nss: Option<Flex<'d>>,
     _dqs0: Option<Flex<'d>>,
     _dqs1: Option<Flex<'d>>,
-    dma: Option<ChannelAndRequest<'d>>,
+    dma: M::IfAsync<ChannelAndRequest<'d>>,
     _marker: PhantomData<M>,
     config: Config,
     width: HspiWidth,
@@ -270,7 +260,7 @@ impl<'d, T: Instance, M: PeriMode> Hspi<'d, T, M> {
         nss: Option<Flex<'d>>,
         dqs0: Option<Flex<'d>>,
         dqs1: Option<Flex<'d>>,
-        dma: Option<ChannelAndRequest<'d>>,
+        dma: M::IfAsync<ChannelAndRequest<'d>>,
         config: Config,
         width: HspiWidth,
         dual_memory_mode: bool,
@@ -322,7 +312,6 @@ impl<'d, T: Instance, M: PeriMode> Hspi<'d, T, M> {
             w.set_csht(config.chip_select_high_time.into());
             w.set_frck(false);
             w.set_ckmode(config.clock_mode);
-            w.set_dlybyp(config.delay_block_bypass);
         });
 
         T::REGS.dcr2().modify(|w| {
@@ -331,7 +320,6 @@ impl<'d, T: Instance, M: PeriMode> Hspi<'d, T, M> {
 
         T::REGS.dcr3().modify(|w| {
             w.set_csbound(config.chip_select_boundary);
-            w.set_maxtran(config.max_transfer);
         });
 
         T::REGS.dcr4().modify(|w| {
@@ -360,8 +348,11 @@ impl<'d, T: Instance, M: PeriMode> Hspi<'d, T, M> {
         }
 
         T::REGS.tcr().modify(|w| {
-            w.set_sshift(config.sample_shifting);
-            w.set_dhqc(config.delay_hold_quarter_cycle);
+            w.set_sshift(if config.sample_shifting {
+                crate::pac::hspi::vals::SampleShift::HalfCycle
+            } else {
+                crate::pac::hspi::vals::SampleShift::None
+            });
         });
 
         // Enable peripheral
@@ -612,7 +603,7 @@ impl<'d, T: Instance> Hspi<'d, T, Blocking> {
             ),
             None,
             None,
-            None,
+            (),
             config,
             HspiWidth::SING,
             false,
@@ -660,7 +651,7 @@ impl<'d, T: Instance> Hspi<'d, T, Blocking> {
             ),
             new_pin!(dqs0, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
             None,
-            None,
+            (),
             config,
             HspiWidth::OCTO,
             false,
@@ -705,7 +696,7 @@ impl<'d, T: Instance> Hspi<'d, T, Async> {
             ),
             None,
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             HspiWidth::SING,
             false,
@@ -755,7 +746,7 @@ impl<'d, T: Instance> Hspi<'d, T, Async> {
             ),
             new_pin!(dqs0, AfType::output(OutputType::PushPull, Speed::VeryHigh)),
             None,
-            new_dma!(dma, _irq),
+            new_dma_nonopt!(dma, _irq),
             config,
             HspiWidth::OCTO,
             false,
@@ -790,8 +781,6 @@ impl<'d, T: Instance> Hspi<'d, T, Async> {
         for chunk in buf.chunks_mut(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .read(T::REGS.dr().as_ptr() as *mut W, chunk, Default::default())
             };
 
@@ -823,8 +812,6 @@ impl<'d, T: Instance> Hspi<'d, T, Async> {
         for chunk in buf.chunks(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .write(chunk, T::REGS.dr().as_ptr() as *mut W, Default::default())
             };
 
@@ -866,8 +853,6 @@ impl<'d, T: Instance> Hspi<'d, T, Async> {
         for chunk in buf.chunks_mut(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .read(T::REGS.dr().as_ptr() as *mut W, chunk, Default::default())
             };
 
@@ -900,8 +885,6 @@ impl<'d, T: Instance> Hspi<'d, T, Async> {
         for chunk in buf.chunks(0xFFFF / W::size().bytes()) {
             let transfer = unsafe {
                 self.dma
-                    .as_mut()
-                    .unwrap()
                     .write(chunk, T::REGS.dr().as_ptr() as *mut W, Default::default())
             };
 

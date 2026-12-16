@@ -19,153 +19,83 @@
 //!     .with_bonding(true)
 //!     .with_mitm_protection(true);
 //!
-//! security.set_authentication_requirements(params)?;
+//! security.set_authentication_requirements(ble.controller(), params).await?;
 //! ```
 
-use stm32wb_hci::vendor::event::{GapPairingReason, GapPairingStatus, KeypressNotificationType, VendorEvent};
+use bt_hci::cmd::le::LeSetResolvablePrivateAddrTimeout;
+#[cfg(feature = "ble-stack-full")]
+use bt_hci::cmd::le::{LeClearFilterAcceptList, LeClearResolvingList, LeSetAddrResolutionEnable};
+// Reading the resolving list back is what the `defmt` diagnostics do; the
+// `not(defmt)` stubs of the `log_*` helpers skip it.
+#[cfg(feature = "defmt")]
+use bt_hci::cmd::le::{LeReadLocalResolvableAddr, LeReadPeerResolvableAddr};
+use bt_hci::cmd::{AsyncCmd, SyncCmd};
+#[cfg(feature = "defmt")]
+use bt_hci::param::AddrKind;
+use bt_hci::param::{BdAddr, ConnHandle, Duration};
+use stm32wb_hci::aci::AciEvent;
+use stm32wb_hci::aci::gap::{
+    GapAddDevicesToList, GapAllowRebond, GapAuthorizationResp, GapCheckBondedDevice, GapClearSecurityDb,
+    GapGetBondedDevices, GapNumericComparisonValueConfirmYesno, GapPairingRequestReply, GapPassKeyResp,
+    GapPasskeyInput, GapPeripheralSecurityReq, GapRemoveBondedDevice, GapSetAuthenticationRequirement,
+    GapSetIoCapability, ListEntry,
+};
+use stm32wb_hci::aci::general::AciWriteConfigData;
+use stm32wb_hci::aci::ranges::Passkey;
+/// The ACI value types the security manager shares with its callers.
+pub use stm32wb_hci::aci::values::AddressType as IdentityAddressType;
+use stm32wb_hci::aci::values::{
+    AddDevicesMode, AddressType, AuthorizationResponse, ConfigDataOffset, MitmMode, UseFixedPin,
+};
+pub use stm32wb_hci::aci::values::{
+    IoCapability, PairingFailureReason, PairingStatus, PasskeyInputType, ScSupport as SecureConnectionsSupport,
+};
+use stm32wb_hci::wire::OrUnknown;
 
 use crate::bluetooth::error::BleError;
-use crate::bluetooth::hci::types::Status;
+use crate::controller::ControllerAdapter;
 
-// C library exports uppercase function names
-#[allow(non_camel_case_types)]
-type tBleStatus = u8;
+/// Maximum number of bonded device entries the HCI layer returns
+/// (`GapGetBondedDevices` decodes into a `BoundedArray<_, 35>`).
+const MAX_BONDED: usize = 35;
 
-#[link(name = "stm32wba_ble_stack_basic")]
-unsafe extern "C" {
-    #[link_name = "ACI_GAP_SET_IO_CAPABILITY"]
-    fn aci_gap_set_io_capability(io_capability: u8) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_SET_AUTHENTICATION_REQUIREMENT"]
-    fn aci_gap_set_authentication_requirement(
-        bonding_mode: u8,
-        mitm_mode: u8,
-        sc_support: u8,
-        keypress_notification_support: u8,
-        min_encryption_key_size: u8,
-        max_encryption_key_size: u8,
-        use_fixed_pin: u8,
-        fixed_pin: u32,
-        identity_address_type: u8,
-    ) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_PASS_KEY_RESP"]
-    fn aci_gap_pass_key_resp(connection_handle: u16, pass_key: u32) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_AUTHORIZATION_RESP"]
-    fn aci_gap_authorization_resp(connection_handle: u16, authorize: u8) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_NUMERIC_COMPARISON_VALUE_CONFIRM_YESNO"]
-    fn aci_gap_numeric_comparison_value_confirm_yesno(connection_handle: u16, confirm_yes_no: u8) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_PERIPHERAL_SECURITY_REQ"]
-    fn aci_gap_peripheral_security_req(connection_handle: u16) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_SEND_PAIRING_REQ"]
-    fn aci_gap_send_pairing_req(connection_handle: u16, force_rebond: u8) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_PAIRING_REQUEST_REPLY"]
-    fn aci_gap_pairing_request_reply(connection_handle: u16, accept: u8) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_ALLOW_REBOND"]
-    fn aci_gap_allow_rebond(connection_handle: u16) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_CLEAR_SECURITY_DB"]
-    fn aci_gap_clear_security_db() -> tBleStatus;
-
-    #[link_name = "ACI_GAP_REMOVE_BONDED_DEVICE"]
-    fn aci_gap_remove_bonded_device(peer_identity_address_type: u8, peer_identity_address: *const u8) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_IS_DEVICE_BONDED"]
-    fn aci_gap_is_device_bonded(peer_identity_address_type: u8, peer_identity_address: *const u8) -> tBleStatus;
-
-    #[link_name = "HCI_LE_SET_ADDRESS_RESOLUTION_ENABLE"]
-    fn hci_le_set_address_resolution_enable(enable: u8) -> tBleStatus;
-
-    #[link_name = "HCI_LE_SET_RESOLVABLE_PRIVATE_ADDRESS_TIMEOUT"]
-    fn hci_le_set_resolvable_private_address_timeout(timeout: u16) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_GET_BONDED_DEVICES"]
-    fn aci_gap_get_bonded_devices(num_of_addresses: *mut u8, bonded_device_entry: *mut BondedDeviceEntry)
-    -> tBleStatus;
-
-    #[link_name = "ACI_GAP_ADD_DEVICES_TO_LIST"]
-    fn aci_gap_add_devices_to_list(num_of_list_entries: u8, list_entry: *const ListEntry, mode: u8) -> tBleStatus;
-
-    #[link_name = "ACI_GAP_CONFIGURE_FILTER_ACCEPT_LIST"]
-    fn aci_gap_configure_filter_accept_list() -> tBleStatus;
-
-    #[link_name = "HCI_LE_SET_PRIVACY_MODE"]
-    fn hci_le_set_privacy_mode(
-        peer_identity_address_type: u8,
-        peer_identity_address: *const u8,
-        privacy_mode: u8,
-    ) -> tBleStatus;
-
-    // Diagnostic-only readers, behind the defmt feature so they don't trip dead-code-lints
-    // when log_resolving_list_diagnostics is compiled out.
-    #[cfg(feature = "defmt")]
-    #[link_name = "HCI_LE_READ_RESOLVING_LIST_SIZE"]
-    fn hci_le_read_resolving_list_size(resolving_list_size: *mut u8) -> tBleStatus;
-
-    #[cfg(feature = "defmt")]
-    #[link_name = "HCI_LE_READ_PEER_RESOLVABLE_ADDRESS"]
-    fn hci_le_read_peer_resolvable_address(
-        peer_identity_address_type: u8,
-        peer_identity_address: *const u8,
-        peer_resolvable_address: *mut u8,
-    ) -> tBleStatus;
-
-    #[cfg(feature = "defmt")]
-    #[link_name = "HCI_LE_READ_LOCAL_RESOLVABLE_ADDRESS"]
-    fn hci_le_read_local_resolvable_address(
-        peer_identity_address_type: u8,
-        peer_identity_address: *const u8,
-        local_resolvable_address: *mut u8,
-    ) -> tBleStatus;
+fn address_type_from_raw(ty: u8) -> AddressType {
+    match ty {
+        0x00 => AddressType::Public,
+        _ => AddressType::Random,
+    }
 }
 
-// Matches `Bonded_Device_Entry_t` / `List_Entry_t` in the ST headers (packed: 7 bytes).
-#[repr(C, packed)]
-#[derive(Clone, Copy)]
-struct BondedDeviceEntry {
-    address_type: u8,
-    address: [u8; 6],
-}
-type ListEntry = BondedDeviceEntry;
-
-const BLE_STATUS_SUCCESS: u8 = 0x00;
-
-/// IO Capability for pairing
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum IoCapability {
-    /// Display only - can display a passkey but not receive input
-    DisplayOnly = 0x00,
-    /// Display with Yes/No buttons - can display and confirm numeric comparison
-    DisplayYesNo = 0x01,
-    /// Keyboard only - can input passkey but no display
-    KeyboardOnly = 0x02,
-    /// No input or output capability
-    #[default]
-    NoInputNoOutput = 0x03,
-    /// Keyboard and display capability
-    KeyboardDisplay = 0x04,
+/// Map a bonded-device address type onto an HCI address kind.
+///
+/// Only the `defmt` diagnostics read the resolving list back, so this exists
+/// for them alone.
+#[cfg(feature = "defmt")]
+fn addr_kind_from_raw(ty: u8) -> AddrKind {
+    match ty {
+        0x00 => AddrKind::PUBLIC,
+        _ => AddrKind::RANDOM,
+    }
 }
 
-/// Secure Connections support mode
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum SecureConnectionsSupport {
-    /// Secure Connections not supported (legacy pairing only)
-    NotSupported = 0x00,
-    /// Secure Connections supported but optional (can fall back to legacy)
-    #[default]
-    Optional = 0x01,
-    /// Secure Connections required (will fail if peer doesn't support)
-    Required = 0x02,
+/// Collect the bonded devices from the security database into `ListEntry` form.
+fn bonded_list_entries(bonded: &stm32wb_hci::aci::gap::GapBondedDevices) -> ([ListEntry; MAX_BONDED], usize) {
+    let mut entries = [ListEntry {
+        address_type: AddressType::Public,
+        address: BdAddr::new([0; 6]),
+    }; MAX_BONDED];
+    let mut count = 0;
+    for e in bonded.bonded_device_entry.iter() {
+        if count >= MAX_BONDED {
+            break;
+        }
+        entries[count] = ListEntry {
+            address_type: address_type_from_raw(e.address_type.to_raw()),
+            address: e.address,
+        };
+        count += 1;
+    }
+    (entries, count)
 }
 
 /// Bonding mode
@@ -178,18 +108,6 @@ pub enum BondingMode {
     /// Bonding enabled - keys are stored for future reconnection
     #[default]
     Bonding = 0x01,
-}
-
-/// Identity address type
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum IdentityAddressType {
-    /// Public identity address
-    #[default]
-    Public = 0x00,
-    /// Static random identity address
-    StaticRandom = 0x01,
 }
 
 /// Security parameters for authentication
@@ -327,7 +245,7 @@ impl SecurityParams {
     pub fn secure_numeric_comparison() -> Self {
         Self {
             mitm_protection: true,
-            secure_connections: SecureConnectionsSupport::Required,
+            secure_connections: SecureConnectionsSupport::Mandatory,
             min_encryption_key_size: 16,
             max_encryption_key_size: 16,
             io_capability: IoCapability::DisplayYesNo,
@@ -352,160 +270,100 @@ pub enum SecurityEvent {
     NumericComparisonRequest { conn_handle: u16, numeric_value: u32 },
     /// Bond lost event - need to allow rebond via allow_rebond()
     BondLost { conn_handle: u16 },
-    /// Pairing request received (when using SMP mode bit 3)
-    PairingRequest { conn_handle: u16, is_bonded: bool },
+    /// Pairing request received (when using SMP mode bit 3).
+    ///
+    /// `auth_req` is the raw AuthReq octet from the peer's Pairing Request or
+    /// Security Request (Core Spec Vol 3, Part H, 3.5.1): bit 0-1 bonding flags,
+    /// bit 2 MITM, bit 3 SC, bit 4 keypress.
+    PairingRequest {
+        conn_handle: u16,
+        is_bonded: bool,
+        auth_req: u8,
+    },
     /// Application authorization response is required.
     AuthorizationRequest { conn_handle: u16 },
-    /// Peripheral-side security procedure has started successfully.
-    PeripheralSecurityInitiated,
     /// Peer address could not be resolved with current privacy data.
     AddressNotResolved { conn_handle: u16 },
     /// Peer keypress-notification during passkey entry.
     KeypressNotification {
         conn_handle: u16,
-        notification_type: KeypressNotificationType,
+        /// Keypress notification type (Core Spec Vol 3, Part H, 3.5.8): 0 = entry
+        /// started, 1 = digit entered, 2 = digit erased, 3 = cleared, 4 = entry completed.
+        notification_type: u8,
     },
+}
+
+/// Flags for [`SecurityManager::set_smp_mode`] (`CONFIG_DATA_SMP_MODE`).
+pub struct SmpMode;
+
+impl SmpMode {
+    /// Deactivate the SMP; controller events that would go to it are passed
+    /// straight to the application.
+    pub const BYPASS: u8 = 0x01;
+    /// Disable the "Repeated Attempts" protection.
+    pub const NO_BLACKLIST: u8 = 0x02;
+    /// Forbid the peer from using the standard Secure Connections debug key.
+    pub const NO_PEER_DEBUG_KEY: u8 = 0x04;
+    /// Deliver [`SecurityEvent::PairingRequest`] on an incoming Pairing Request
+    /// or Security Request. Requires the application to answer with
+    /// [`SecurityManager::pairing_request_response`].
+    pub const PAIRING_REQUEST_EVENT: u8 = 0x08;
+    /// Forbid the Just Works association model.
+    pub const NO_JUST_WORKS: u8 = 0x10;
+    /// Forbid the Passkey Entry association model.
+    pub const NO_PASSKEY_ENTRY: u8 = 0x20;
+    /// Forbid the Out of Band association model.
+    pub const NO_OOB: u8 = 0x40;
+    /// Forbid the Numeric Comparison association model.
+    pub const NO_NUMERIC_COMPARISON: u8 = 0x80;
 }
 
 /// Convert an STM32 vendor-specific event into a high-level security event.
 ///
 /// Returns `None` for vendor events that do not map to [`SecurityEvent`].
-pub fn from_vendor_event(event: &VendorEvent) -> Option<SecurityEvent> {
+pub fn from_vendor_event(event: &AciEvent<'_>) -> Option<SecurityEvent> {
     match event {
-        VendorEvent::GapPairingComplete(e) => {
-            let (status, reason) = match e.status {
-                GapPairingStatus::Success => (PairingStatus::Success, 0),
-                GapPairingStatus::Timeout(r) => (PairingStatus::Timeout, pairing_reason_to_u8(r)),
-                GapPairingStatus::Failed(r) | GapPairingStatus::EncryptionFailed(r) => {
-                    (PairingStatus::Failed, pairing_reason_to_u8(r))
-                }
+        AciEvent::GapPairingComplete(e) => {
+            let status = PairingStatus::try_from(e.status.to_raw()).unwrap_or(PairingStatus::PairingFailed);
+            let reason = match status {
+                // Keep these apart: encryption failing against a stored bond is a
+                // different fault from a refused pairing negotiation, and the
+                // pairing-complete reason code is only defined for the latter.
+                PairingStatus::Success | PairingStatus::EncryptionFailed => 0,
+                PairingStatus::SmpTimeout | PairingStatus::PairingFailed => e.reason.to_raw(),
             };
             Some(SecurityEvent::PairingComplete {
-                conn_handle: e.conn_handle.0,
+                conn_handle: e.connection_handle.raw(),
                 status,
                 reason,
             })
         }
-        VendorEvent::GapPassKeyRequest(conn_handle) => Some(SecurityEvent::PasskeyRequest {
-            conn_handle: conn_handle.0,
+        AciEvent::GapPassKeyReq(e) => Some(SecurityEvent::PasskeyRequest {
+            conn_handle: e.connection_handle.raw(),
         }),
-        VendorEvent::GapNumericComparisonValue(e) => Some(SecurityEvent::NumericComparisonRequest {
-            conn_handle: e.connection_handle.0,
+        AciEvent::GapNumericComparisonValue(e) => Some(SecurityEvent::NumericComparisonRequest {
+            conn_handle: e.connection_handle.raw(),
             numeric_value: e.numeric_value,
         }),
-        VendorEvent::GapBondLost(conn_handle) => Some(SecurityEvent::BondLost {
-            conn_handle: conn_handle.0,
+        AciEvent::GapBondLost(e) => Some(SecurityEvent::BondLost {
+            conn_handle: e.connection_handle.raw(),
         }),
-        VendorEvent::GapPairingRequest(e) => Some(SecurityEvent::PairingRequest {
-            conn_handle: e.connection_handle.0,
-            is_bonded: e.bonded,
+        AciEvent::GapPairingRequest(e) => Some(SecurityEvent::PairingRequest {
+            conn_handle: e.connection_handle.raw(),
+            is_bonded: matches!(e.bonded, OrUnknown::Known(true)),
+            auth_req: e.auth_req,
         }),
-        VendorEvent::GapAuthorizationRequest(conn_handle) => Some(SecurityEvent::AuthorizationRequest {
-            conn_handle: conn_handle.0,
+        AciEvent::GapAuthorizationReq(e) => Some(SecurityEvent::AuthorizationRequest {
+            conn_handle: e.connection_handle.raw(),
         }),
-        VendorEvent::GapPeripheralSecurityInitiated => Some(SecurityEvent::PeripheralSecurityInitiated),
-        VendorEvent::GapAddressNotResolved(conn_handle) => Some(SecurityEvent::AddressNotResolved {
-            conn_handle: conn_handle.0,
+        AciEvent::GapAddrNotResolved(e) => Some(SecurityEvent::AddressNotResolved {
+            conn_handle: e.connection_handle.raw(),
         }),
-        VendorEvent::GapKeypressNotification(e) => Some(SecurityEvent::KeypressNotification {
-            conn_handle: e.connection_handle.0,
+        AciEvent::GapKeypressNotification(e) => Some(SecurityEvent::KeypressNotification {
+            conn_handle: e.connection_handle.raw(),
             notification_type: e.notification_type,
         }),
         _ => None,
-    }
-}
-
-fn pairing_reason_to_u8(reason: GapPairingReason) -> u8 {
-    reason as u8
-}
-
-/// Pairing completion status
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum PairingStatus {
-    /// Pairing completed successfully
-    Success = 0x00,
-    /// Pairing timed out
-    Timeout = 0x01,
-    /// Pairing failed
-    Failed = 0x02,
-}
-
-impl PairingStatus {
-    /// Convert from u8
-    pub fn from_u8(value: u8) -> Self {
-        match value {
-            0x00 => Self::Success,
-            0x01 => Self::Timeout,
-            _ => Self::Failed,
-        }
-    }
-}
-
-/// Pairing failure reason codes
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum PairingFailureReason {
-    PasskeyEntryFailed = 0x01,
-    OobNotAvailable = 0x02,
-    AuthenticationRequirements = 0x03,
-    ConfirmValueFailed = 0x04,
-    PairingNotSupported = 0x05,
-    EncryptionKeySize = 0x06,
-    CommandNotSupported = 0x07,
-    UnspecifiedReason = 0x08,
-    RepeatedAttempts = 0x09,
-    InvalidParameters = 0x0A,
-    DhKeyCheckFailed = 0x0B,
-    NumericComparisonFailed = 0x0C,
-    PairingInProgress = 0x0D,
-    CrossTransportKeyDerivationNotAllowed = 0x0E,
-    Unknown = 0xFF,
-}
-
-impl PairingFailureReason {
-    /// Convert from u8
-    pub fn from_u8(value: u8) -> Self {
-        match value {
-            0x01 => Self::PasskeyEntryFailed,
-            0x02 => Self::OobNotAvailable,
-            0x03 => Self::AuthenticationRequirements,
-            0x04 => Self::ConfirmValueFailed,
-            0x05 => Self::PairingNotSupported,
-            0x06 => Self::EncryptionKeySize,
-            0x07 => Self::CommandNotSupported,
-            0x08 => Self::UnspecifiedReason,
-            0x09 => Self::RepeatedAttempts,
-            0x0A => Self::InvalidParameters,
-            0x0B => Self::DhKeyCheckFailed,
-            0x0C => Self::NumericComparisonFailed,
-            0x0D => Self::PairingInProgress,
-            0x0E => Self::CrossTransportKeyDerivationNotAllowed,
-            _ => Self::Unknown,
-        }
-    }
-
-    /// Get human-readable description
-    pub fn description(&self) -> &'static str {
-        match self {
-            Self::PasskeyEntryFailed => "Passkey entry failed",
-            Self::OobNotAvailable => "OOB data not available",
-            Self::AuthenticationRequirements => "Authentication requirements not met",
-            Self::ConfirmValueFailed => "Confirm value failed",
-            Self::PairingNotSupported => "Pairing not supported",
-            Self::EncryptionKeySize => "Encryption key size too short",
-            Self::CommandNotSupported => "Command not supported",
-            Self::UnspecifiedReason => "Unspecified reason",
-            Self::RepeatedAttempts => "Repeated pairing attempts",
-            Self::InvalidParameters => "Invalid parameters",
-            Self::DhKeyCheckFailed => "DH key check failed",
-            Self::NumericComparisonFailed => "Numeric comparison failed",
-            Self::PairingInProgress => "Pairing already in progress",
-            Self::CrossTransportKeyDerivationNotAllowed => "Cross-transport key derivation not allowed",
-            Self::Unknown => "Unknown reason",
-        }
     }
 }
 
@@ -526,84 +384,125 @@ impl SecurityManager {
     ///
     /// This configures the security parameters for all future pairing operations.
     /// Must be called before connections are established.
-    pub fn set_authentication_requirements(&mut self, params: SecurityParams) -> Result<(), BleError> {
-        unsafe {
-            // IO capability determines the pairing method. Must be set before
-            // the authentication requirement so the stack uses the right method.
-            let io_status = aci_gap_set_io_capability(params.io_capability as u8);
-            if io_status != BLE_STATUS_SUCCESS {
-                return Err(BleError::CommandFailed(Status::from_u8(io_status)));
-            }
+    pub async fn set_authentication_requirements(
+        &mut self,
+        controller: &ControllerAdapter<'_>,
+        params: SecurityParams,
+    ) -> Result<(), BleError> {
+        // IO capability determines the pairing method. Must be set before
+        // the authentication requirement so the stack uses the right method.
+        GapSetIoCapability::new(params.io_capability).exec(controller).await?;
 
-            let status = aci_gap_set_authentication_requirement(
-                params.bonding_mode as u8,
-                params.mitm_protection as u8,
-                params.secure_connections as u8,
-                params.keypress_notification as u8,
-                params.min_encryption_key_size,
-                params.max_encryption_key_size,
-                params.use_fixed_pin as u8,
-                params.fixed_pin,
-                params.identity_address_type as u8,
-            );
-
-            if status == BLE_STATUS_SUCCESS {
-                self.initialized = true;
-                Ok(())
+        // `use_fixed_pin` maps directly onto ST's `UseFixedPin` (ALLOWED = 0x00,
+        // FORBIDDEN = 0x01): the default (`use_fixed_pin: false`) must disable
+        // the deprecated fixed-PIN pairing, not enable it with PIN 000000.
+        GapSetAuthenticationRequirement::new(
+            params.bonding_mode == BondingMode::Bonding,
+            if params.mitm_protection {
+                MitmMode::Required
             } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
+                MitmMode::NotRequired
+            },
+            params.secure_connections,
+            params.keypress_notification,
+            params.min_encryption_key_size,
+            params.max_encryption_key_size,
+            if params.use_fixed_pin {
+                UseFixedPin::Yes
+            } else {
+                UseFixedPin::No
+            },
+            Passkey::new(params.fixed_pin).unwrap_or_else(|| Passkey::new(0).unwrap()),
+            params.identity_address_type,
+        )
+        .exec(controller)
+        .await?;
+
+        self.initialized = true;
+        Ok(())
     }
 
     /// Respond to a passkey request
     ///
     /// Call this when you receive a `SecurityEvent::PasskeyRequest`.
     /// The passkey must be a 6-digit decimal number (0-999999).
-    pub fn pass_key_response(&self, conn_handle: u16, passkey: u32) -> Result<(), BleError> {
+    pub async fn pass_key_response(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        conn_handle: u16,
+        passkey: u32,
+    ) -> Result<(), BleError> {
         if passkey > 999_999 {
             return Err(BleError::InvalidParameter);
         }
 
-        unsafe {
-            let status = aci_gap_pass_key_resp(conn_handle, passkey);
+        GapPassKeyResp::new(
+            ConnHandle::new(conn_handle),
+            // Just validated to be at most 999999.
+            Passkey::new(passkey).unwrap(),
+        )
+        .exec(controller)
+        .await?;
 
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
+        Ok(())
+    }
+
+    /// Signal a passkey-entry keypress to the stack.
+    ///
+    /// During passkey entry the stack can forward keypress notifications to the
+    /// peer (requires `keypress_notification` in [`SecurityParams`]). Call this
+    /// as the user interacts with the local keypad; the 6-digit value itself is
+    /// sent with [`pass_key_response`](Self::pass_key_response) in response to
+    /// [`SecurityEvent::PasskeyRequest`].
+    pub async fn passkey_input(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        conn_handle: u16,
+        input: PasskeyInputType,
+    ) -> Result<(), BleError> {
+        GapPasskeyInput::new(ConnHandle::new(conn_handle), input)
+            .exec(controller)
+            .await?;
+
+        Ok(())
     }
 
     /// Respond to an authorization request event.
     ///
     /// Call this when you receive a `SecurityEvent::AuthorizationRequest`.
-    pub fn authorization_response(&self, conn_handle: u16, authorize: bool) -> Result<(), BleError> {
-        unsafe {
-            let status = aci_gap_authorization_resp(conn_handle, if authorize { 0x01 } else { 0x02 });
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
+    pub async fn authorization_response(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        conn_handle: u16,
+        authorize: bool,
+    ) -> Result<(), BleError> {
+        let authorize = if authorize {
+            AuthorizationResponse::Authorize
+        } else {
+            AuthorizationResponse::Reject
+        };
+        GapAuthorizationResp::new(ConnHandle::new(conn_handle), authorize)
+            .exec(controller)
+            .await?;
+
+        Ok(())
     }
 
     /// Respond to a numeric comparison request
     ///
     /// Call this when you receive a `SecurityEvent::NumericComparisonRequest`.
     /// Pass `true` if the numeric values match, `false` otherwise.
-    pub fn numeric_comparison_response(&self, conn_handle: u16, confirm: bool) -> Result<(), BleError> {
-        unsafe {
-            let status = aci_gap_numeric_comparison_value_confirm_yesno(conn_handle, confirm as u8);
+    pub async fn numeric_comparison_response(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        conn_handle: u16,
+        confirm: bool,
+    ) -> Result<(), BleError> {
+        GapNumericComparisonValueConfirmYesno::new(ConnHandle::new(conn_handle), confirm)
+            .exec(controller)
+            .await?;
 
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
+        Ok(())
     }
 
     /// Request pairing/encryption from the peripheral side.
@@ -613,114 +512,161 @@ impl SecurityManager {
     /// waiting for the central to trigger pairing via an insufficient-security
     /// GATT error. Matches ST's recommended pattern (aci_gap_slave_security_req
     /// in BLE_HeartRate).
-    pub fn request_pairing(&self, conn_handle: u16) -> Result<(), BleError> {
-        unsafe {
-            let status = aci_gap_peripheral_security_req(conn_handle);
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
-    }
+    pub async fn request_pairing(&self, controller: &ControllerAdapter<'_>, conn_handle: u16) -> Result<(), BleError> {
+        GapPeripheralSecurityReq::new(ConnHandle::new(conn_handle))
+            .exec(controller)
+            .await?;
 
-    /// Request pairing/encryption from the central side.
-    ///
-    /// Sends a pairing request to the peer peripheral. Set `force_rebond` to
-    /// restart pairing even when a bond entry exists.
-    pub fn request_pairing_central(&self, conn_handle: u16, force_rebond: bool) -> Result<(), BleError> {
-        unsafe {
-            let status = aci_gap_send_pairing_req(conn_handle, force_rebond as u8);
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
+        Ok(())
     }
 
     /// Reply to a pairing request signaled via `SecurityEvent::PairingRequest`.
     ///
     /// Set `accept` to `true` to continue pairing, or `false` to reject it.
-    pub fn pairing_request_response(&self, conn_handle: u16, accept: bool) -> Result<(), BleError> {
-        unsafe {
-            let status = aci_gap_pairing_request_reply(conn_handle, accept as u8);
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
+    pub async fn pairing_request_response(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        conn_handle: u16,
+        accept: bool,
+    ) -> Result<(), BleError> {
+        GapPairingRequestReply::new(ConnHandle::new(conn_handle), accept)
+            .exec(controller)
+            .await?;
+
+        Ok(())
     }
 
     /// Allow rebonding after receiving BondLost event
     ///
     /// Call this when you receive a `SecurityEvent::BondLost` to allow
     /// the pairing process to continue.
-    pub fn allow_rebond(&self, conn_handle: u16) -> Result<(), BleError> {
-        unsafe {
-            let status = aci_gap_allow_rebond(conn_handle);
+    pub async fn allow_rebond(&self, controller: &ControllerAdapter<'_>, conn_handle: u16) -> Result<(), BleError> {
+        GapAllowRebond::new(ConnHandle::new(conn_handle))
+            .exec(controller)
+            .await?;
 
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
+        Ok(())
     }
 
     /// Clear all bonding information from the security database
     ///
     /// This removes all stored bonds. Use with caution.
-    pub fn clear_security_database(&self) -> Result<(), BleError> {
-        unsafe {
-            let status = aci_gap_clear_security_db();
+    pub async fn clear_security_database(&self, controller: &ControllerAdapter<'_>) -> Result<(), BleError> {
+        GapClearSecurityDb::new().exec(controller).await?;
 
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
+        Ok(())
     }
 
     /// Remove a specific bonded device
-    pub fn remove_bonded_device(&self, address_type: IdentityAddressType, address: &[u8; 6]) -> Result<(), BleError> {
-        unsafe {
-            let status = aci_gap_remove_bonded_device(address_type as u8, address.as_ptr());
+    pub async fn remove_bonded_device(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        address_type: IdentityAddressType,
+        address: &[u8; 6],
+    ) -> Result<(), BleError> {
+        GapRemoveBondedDevice::new(address_type, BdAddr::new(*address))
+            .exec(controller)
+            .await?;
 
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
+        Ok(())
+    }
+
+    /// Set the host's SMP mode bitmap (`CONFIG_DATA_SMP_MODE`).
+    ///
+    /// Must be called before pairing starts. See [`SmpMode`] for the flags.
+    /// Note that setting [`SmpMode::PAIRING_REQUEST_EVENT`] makes the stack wait
+    /// for [`pairing_request_response`](Self::pairing_request_response) on every
+    /// incoming Pairing Request, so the application must handle
+    /// [`SecurityEvent::PairingRequest`] or pairing will stall.
+    pub async fn set_smp_mode(&self, controller: &ControllerAdapter<'_>, mode: u8) -> Result<(), BleError> {
+        AciWriteConfigData::try_new(ConfigDataOffset::SmpMode, &[mode])
+            .unwrap()
+            .exec(controller)
+            .await?;
+
+        Ok(())
+    }
+
+    /// Look a peer up in the bonding table, resolving the address first when it
+    /// is a Resolvable Private Address.
+    ///
+    /// Unlike [`is_device_bonded`](Self::is_device_bonded), which needs the peer's
+    /// *identity* address and therefore fails for a peer that reconnects behind a
+    /// rotating RPA, this resolves the supplied address against every IRK in the
+    /// host's security database. It works even with privacy disabled.
+    ///
+    /// Returns the identity address the peer distributed during bonding, or `None`
+    /// if no IRK in the database matches.
+    ///
+    /// New in CubeWBA 1.10 (`ACI_GAP_CHECK_BONDED_DEVICE`); it is also what the
+    /// deprecated `ACI_GAP_RESOLVE_PRIVATE_ADDR` now forwards to.
+    pub async fn check_bonded_device(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        address_type: u8,
+        address: &[u8; 6],
+    ) -> Option<(u8, [u8; 6])> {
+        let identity = GapCheckBondedDevice::new(address_type_from_raw(address_type), BdAddr::new(*address))
+            .exec(controller)
+            .await
+            .ok()?;
+
+        let id_address: [u8; 6] = identity.id_address.raw().try_into().ok()?;
+        Some((identity.id_address_type, id_address))
+    }
+
+    /// Run [`check_bonded_device`](Self::check_bonded_device) against every bonded
+    /// peer's own identity address (debug).
+    ///
+    /// This is the positive control for the RPA lookups: an identity address that
+    /// `GapGetBondedDevices` just returned needs neither an IRK nor any
+    /// crypto to match, so success is the only sane outcome. A failure here means
+    /// the command is unusable and its verdict on RPAs carries no information.
+    #[cfg(feature = "defmt")]
+    pub async fn log_check_bonded_identities(&self, controller: &ControllerAdapter<'_>) {
+        let bonded = match GapGetBondedDevices::new().exec(controller).await {
+            Ok(bonded) => bonded,
+            Err(e) => {
+                warn!("aci_gap_get_bonded_devices failed: {:?}", BleError::from(e));
+                return;
+            }
+        };
+
+        for (i, e) in bonded.bonded_device_entry.iter().enumerate() {
+            let address: [u8; 6] = e.address.raw().try_into().unwrap_or([0; 6]);
+            match self
+                .check_bonded_device(controller, e.address_type.to_raw(), &address)
+                .await
+            {
+                Some((id_type, id)) => info!(
+                    "  check_bonded_device(identity[{}]) OK -> type={} {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                    i, id_type, id[5], id[4], id[3], id[2], id[1], id[0]
+                ),
+                None => warn!("  check_bonded_device(identity[{}]) FAILED -- probe is unreliable", i),
             }
         }
     }
+
+    #[cfg(not(feature = "defmt"))]
+    pub async fn log_check_bonded_identities(&self, _controller: &ControllerAdapter<'_>) {}
 
     /// Check if a device is bonded
-    pub fn is_device_bonded(&self, address_type: IdentityAddressType, address: &[u8; 6]) -> Result<bool, BleError> {
-        unsafe {
-            let status = aci_gap_is_device_bonded(address_type as u8, address.as_ptr());
-
-            // BLE_STATUS_SUCCESS means bonded, error code 0x42 means not bonded
-            Ok(status == BLE_STATUS_SUCCESS)
-        }
-    }
-
-    /// Enable or disable address resolution
     ///
-    /// When enabled, the controller will automatically resolve resolvable
-    /// private addresses (RPA) using stored IRKs.
-    pub fn set_address_resolution_enable(&self, enable: bool) -> Result<(), BleError> {
-        unsafe {
-            let status = hci_le_set_address_resolution_enable(enable as u8);
+    /// Success means bonded; any non-zero status from the stack (e.g. 0x42,
+    /// "device not bonded") means it is not, so a failed command maps to
+    /// `Ok(false)` rather than an error.
+    pub async fn is_device_bonded(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        address_type: IdentityAddressType,
+        address: &[u8; 6],
+    ) -> Result<bool, BleError> {
+        let bonded = GapCheckBondedDevice::new(address_type, BdAddr::new(*address))
+            .exec(controller)
+            .await
+            .is_ok();
 
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
+        Ok(bonded)
     }
 
     /// Set RPA (Resolvable Private Address) timeout
@@ -728,20 +674,301 @@ impl SecurityManager {
     /// Sets the time interval after which a new RPA is generated.
     /// Valid range: 1 to 41400 seconds (approximately 11.5 hours).
     /// Default is usually 900 seconds (15 minutes).
-    pub fn set_rpa_timeout(&self, timeout_seconds: u16) -> Result<(), BleError> {
+    pub async fn set_rpa_timeout(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        timeout_seconds: u16,
+    ) -> Result<(), BleError> {
         let timeout = timeout_seconds.clamp(1, 41400);
 
-        unsafe {
-            let status = hci_le_set_resolvable_private_address_timeout(timeout);
+        LeSetResolvablePrivateAddrTimeout::new(Duration::<1_000_000>::from_secs(timeout as u32))
+            .exec(controller)
+            .await?;
 
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
+        Ok(())
+    }
+
+    /// Populate the controller's Filter Accept List with all bonded devices'
+    /// identity addresses. This is the maintained ST pattern
+    /// from `BLE_p2pServer` for restoring bond-based filtering on boot.
+    ///
+    /// For LE Legacy bonded reconnect, the controller looks up the LTK by the
+    /// EDIV/RAND values in `LL_ENC_REQ`, so populating the Filter Accept List
+    /// here lets the controller recognise the bonded peer at the LL layer
+    /// without needing RPA resolution at the host level.
+    ///
+    /// Must NOT be called while advertising/scanning/initiating is active.
+    pub async fn configure_filter_accept_list(&self, controller: &ControllerAdapter<'_>) -> Result<(), BleError> {
+        // CubeWBA 1.10 removed `ACI_GAP_CONFIGURE_FILTER_ACCEPT_LIST`. Its
+        // replacement is `ACI_GAP_ADD_DEVICES_TO_LIST` mode 0x0A ("append the
+        // bonded devices plus the devices provided as parameters to the Filter
+        // Accept List only"). stm32wb-hci's `AddDevicesMode` has no variant for
+        // the 1.10 SDB modes, so pass the bonded devices read back from
+        // `GapGetBondedDevices` explicitly with the equivalent plain
+        // `AppendFilterAcceptList` (0x02) mode instead.
+        let bonded = GapGetBondedDevices::new().exec(controller).await?;
+        let (entries, count) = bonded_list_entries(&bonded);
+        let cmd = GapAddDevicesToList::try_new(&entries[..count], AddDevicesMode::AppendFilterAcceptList)
+            .map_err(|_| BleError::InvalidParameter)?;
+        cmd.exec(controller).await?;
+
+        Ok(())
+    }
+
+    /// Compatibility alias for ST guide naming (`configure_whitelist`).
+    pub async fn configure_whitelist(&self, controller: &ControllerAdapter<'_>) -> Result<(), BleError> {
+        self.configure_filter_accept_list(controller).await
+    }
+
+    /// Log bonded peer identity addresses from the stack database (debug).
+    #[cfg(feature = "defmt")]
+    pub async fn log_bonded_devices(&self, controller: &ControllerAdapter<'_>) {
+        let bonded = match GapGetBondedDevices::new().exec(controller).await {
+            Ok(bonded) => bonded,
+            Err(e) => {
+                warn!("aci_gap_get_bonded_devices failed: {:?}", BleError::from(e));
+                return;
+            }
+        };
+
+        for (i, e) in bonded.bonded_device_entry.iter().enumerate() {
+            let address = e.address.raw();
+            info!(
+                "bond[{}]: type={} addr={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                i,
+                e.address_type.to_raw(),
+                address[5],
+                address[4],
+                address[3],
+                address[2],
+                address[1],
+                address[0]
+            );
+        }
+    }
+
+    #[cfg(not(feature = "defmt"))]
+    pub async fn log_bonded_devices(&self, _controller: &ControllerAdapter<'_>) {}
+
+    /// Log the controller's resolving-list size and the bonded identity list (debug).
+    ///
+    /// The peer/local RPA readout is printed **only for the peer that is currently
+    /// connected**, if any, because that is the only time those values mean anything:
+    /// `HCI_LE_READ_PEER_RESOLVABLE_ADDRESS` reports "the *current* peer Resolvable
+    /// Private Address **being used**" for a peer (ST `ble_hci_le.h`, Core Spec
+    /// Vol 4 Part E 7.8.42), and with no connection to that peer there is no address
+    /// in use — the spec says the controller answers 0x02 (Unknown Connection
+    /// Identifier). This controller instead answers SUCCESS with a stale address, the
+    /// same one for every entry, which is why every `resolving_list[i]` used to print
+    /// an identical `peer_rpa`.
+    ///
+    /// Pass the peer of the live connection as `(identity_address_type,
+    /// identity_address)` in the same byte order `GapGetBondedDevices` returns,
+    /// or `None` when disconnected.
+    #[cfg(feature = "defmt")]
+    pub async fn log_resolving_list_diagnostics(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        connected_peer: Option<(u8, [u8; 6])>,
+    ) {
+        // Only the full BLE stack has HCI_LE_Read_Resolving_List_Size.
+        #[cfg(feature = "ble-stack-full")]
+        match bt_hci::cmd::le::LeReadResolvingListSize::new().exec(controller).await {
+            Ok(list_size) => info!("Resolving list capacity: {} entries", list_size),
+            Err(e) => warn!("hci_le_read_resolving_list_size failed: {:?}", BleError::from(e)),
+        }
+
+        let bonded = match GapGetBondedDevices::new().exec(controller).await {
+            Ok(bonded) => bonded,
+            Err(e) => {
+                warn!("aci_gap_get_bonded_devices failed: {:?}", BleError::from(e));
+                return;
+            }
+        };
+
+        if connected_peer.is_none() {
+            info!("  (peer/local RPA omitted: only in use while that peer is connected)");
+        }
+
+        for (i, e) in bonded.bonded_device_entry.iter().enumerate() {
+            let entry_type = e.address_type.to_raw();
+            let entry_address: [u8; 6] = e.address.raw().try_into().unwrap_or([0; 6]);
+
+            let id = [
+                entry_address[5],
+                entry_address[4],
+                entry_address[3],
+                entry_address[2],
+                entry_address[1],
+                entry_address[0],
+            ];
+
+            info!(
+                "resolving_list[{}]: identity type={} addr={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                i, entry_type, id[0], id[1], id[2], id[3], id[4], id[5]
+            );
+
+            // Only the connected peer has an address in use; for any other entry
+            // the query returns a stale value (see the doc comment above), so do
+            // not print one.
+            if !matches!(connected_peer, Some((t, a)) if t == entry_type && a == entry_address) {
+                continue;
+            }
+
+            let addr_kind = addr_kind_from_raw(entry_type);
+            let peer = LeReadPeerResolvableAddr::new(addr_kind, BdAddr::new(entry_address))
+                .exec(controller)
+                .await;
+            let local = LeReadLocalResolvableAddr::new(addr_kind, BdAddr::new(entry_address))
+                .exec(controller)
+                .await;
+
+            match peer {
+                Ok(peer_rpa) => {
+                    let a = peer_rpa.raw();
+                    info!(
+                        "  peer_rpa  = {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                        a[5], a[4], a[3], a[2], a[1], a[0]
+                    );
+                }
+                Err(bt_hci::cmd::Error::Hci(status)) => warn!(
+                    "  peer_rpa: read failed status=0x{:02X} (0x02 = Unknown Conn Id => IRK missing)",
+                    status.to_status().into_inner()
+                ),
+                Err(e) => warn!("  peer_rpa: read failed: {:?}", BleError::from(e)),
+            }
+
+            match local {
+                Ok(local_rpa) => {
+                    let a = local_rpa.raw();
+                    info!(
+                        "  local_rpa = {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
+                        a[5], a[4], a[3], a[2], a[1], a[0]
+                    );
+                }
+                Err(bt_hci::cmd::Error::Hci(status)) => {
+                    warn!(
+                        "  local_rpa: read failed status=0x{:02X}",
+                        status.to_status().into_inner()
+                    )
+                }
+                Err(e) => warn!("  local_rpa: read failed: {:?}", BleError::from(e)),
             }
         }
     }
 
+    #[cfg(not(feature = "defmt"))]
+    pub async fn log_resolving_list_diagnostics(
+        &self,
+        _controller: &ControllerAdapter<'_>,
+        _connected_peer: Option<(u8, [u8; 6])>,
+    ) {
+    }
+
+    /// Number of bonded peers in the stack database.
+    pub async fn bonded_device_count(&self, controller: &ControllerAdapter<'_>) -> Result<u8, BleError> {
+        let bonded = GapGetBondedDevices::new().exec(controller).await?;
+
+        Ok(bonded.bonded_device_entry.len() as u8)
+    }
+
+    /// Whether `address` belongs to a peer already in the bond database.
+    ///
+    /// Pass the address reported by the connection-complete event. Once address
+    /// resolution is working the controller reports a bonded peer's *identity*
+    /// address there, so it can be compared against the bond database directly.
+    ///
+    /// Useful for deciding whether to send a peripheral security request: a peer
+    /// that is already bonded will start encryption from its own side, and asking
+    /// it to authenticate again is what ST's reference deliberately avoids.
+    pub async fn is_bonded_address(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        address_type: u8,
+        address: &[u8; 6],
+    ) -> bool {
+        let bonded = match GapGetBondedDevices::new().exec(controller).await {
+            Ok(bonded) => bonded,
+            Err(_) => return false,
+        };
+
+        bonded
+            .bonded_device_entry
+            .iter()
+            .any(|e| e.address_type.to_raw() == address_type && e.address.raw() == address)
+    }
+
+    /// Append bonded peers to resolving list + FAL (ST mode `0x04`).
+    ///
+    /// Used after disconnect in `BLE_Privacy_Peripheral` before RPA advertising.
+    pub async fn append_bond_lists_for_reconnect(&self, controller: &ControllerAdapter<'_>) -> Result<usize, BleError> {
+        let bonded = GapGetBondedDevices::new().exec(controller).await?;
+
+        if bonded.bonded_device_entry.is_empty() {
+            return Ok(0);
+        }
+
+        let (entries, count) = bonded_list_entries(&bonded);
+
+        // No LeSetAddrResolutionEnable here on purpose; GAP owns the
+        // resolution state once `GapInit` runs with privacy 0x02. See
+        // `configure_filter_and_resolving_list` for what forcing it breaks.
+        let cmd = GapAddDevicesToList::try_new(&entries[..count], AddDevicesMode::AppendBoth)
+            .map_err(|_| BleError::InvalidParameter)?;
+        cmd.exec(controller).await?;
+
+        Ok(count)
+    }
+
+    /// ST HAL firmware warning: SMP unexpected LTK request (bond lookup failed).
+    pub const FW_ERROR_SMP_UNEXPECTED_LTK: u8 = 0x06;
+
+    /// Check if security has been initialized
+    pub fn is_initialized(&self) -> bool {
+        self.initialized
+    }
+}
+
+// Address resolution and list clearing: these need HCI commands only the
+// full BLE stack provides.
+#[cfg(feature = "ble-stack-full")]
+impl SecurityManager {
+    /// Drop the controller-side copies of every bond: address resolution, the
+    /// resolving list and the Filter Accept List.
+    ///
+    /// [`clear_security_database`](Self::clear_security_database) only empties
+    /// the host bond database. The controller keeps its own IRK table, accept
+    /// list and per-peer privacy modes, and
+    /// [`configure_filter_and_resolving_list`](Self::configure_filter_and_resolving_list)
+    /// returns early once the database is empty, so nothing ever tells the
+    /// controller to forget them. Call this alongside `clear_security_database`
+    /// to leave the stack in the same state a reset would.
+    ///
+    /// Address resolution is disabled first because the Core Spec forbids
+    /// clearing the resolving list while translation is enabled and the radio is
+    /// active (Vol 4, Part E, 7.8.40).
+    ///
+    /// Must NOT be called while advertising, scanning, or initiating is active.
+    pub async fn clear_bond_lists(&self, controller: &ControllerAdapter<'_>) -> Result<(), BleError> {
+        LeSetAddrResolutionEnable::new(false).exec(controller).await?;
+        LeClearResolvingList::new().exec(controller).await?;
+        LeClearFilterAcceptList::new().exec(controller).await?;
+
+        Ok(())
+    }
+    /// Enable or disable address resolution
+    ///
+    /// When enabled, the controller will automatically resolve resolvable
+    /// private addresses (RPA) using stored IRKs.
+    pub async fn set_address_resolution_enable(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        enable: bool,
+    ) -> Result<(), BleError> {
+        LeSetAddrResolutionEnable::new(enable).exec(controller).await?;
+
+        Ok(())
+    }
     /// Populate the controller's resolving list with bonded peer identities so
     /// that reconnections from RPA-using peers (e.g. iOS) can be recognised as
     /// the bonded peer.
@@ -751,347 +978,126 @@ impl SecurityManager {
     /// `LL_ENC_REQ` from a bonded peer will fail with "SMP unexpected LTK request"
     /// because the host cannot match an LTK to the unresolved peer identity.
     ///
-    /// Uses mode 0x01 (clear and set the **resolving list only**, leaving the
-    /// Filter Accept List untouched), so it is idempotent and won't interfere
-    /// with `aci_gap_set_discoverable` advertising. Safe to call repeatedly,
-    /// e.g. after every disconnect before re-advertising.
+    /// Uses `AddDevicesMode::SetResolvingList` (clear and set the **resolving list
+    /// only**), leaving the Filter Accept List untouched, so it is idempotent and
+    /// won't interfere with `GapSetDiscoverable` advertising. Safe to call
+    /// repeatedly, e.g. after every disconnect before re-advertising.
     ///
     /// Must NOT be called while advertising, scanning, or connecting are active
     /// when address resolution is enabled (Core Spec restriction). Returns the
     /// number of bonded devices restored to the resolving list.
-    pub fn populate_resolving_list_from_bonds(&self) -> Result<usize, BleError> {
-        const MAX_BONDED: usize = 16;
-        let mut entries = [BondedDeviceEntry {
-            address_type: 0,
-            address: [0; 6],
-        }; MAX_BONDED];
-        let mut num: u8 = 0;
+    pub async fn populate_resolving_list_from_bonds(
+        &self,
+        controller: &ControllerAdapter<'_>,
+    ) -> Result<usize, BleError> {
+        let bonded = GapGetBondedDevices::new().exec(controller).await?;
 
-        unsafe {
-            let status = aci_gap_get_bonded_devices(&mut num, entries.as_mut_ptr());
-            if status != BLE_STATUS_SUCCESS {
-                return Err(BleError::CommandFailed(Status::from_u8(status)));
-            }
-
-            if num == 0 {
-                return Ok(0);
-            }
-
-            let count = (num as usize).min(MAX_BONDED) as u8;
-            // mode 0x01 = clear and set the resolving list only
-            let status = aci_gap_add_devices_to_list(count, entries.as_ptr() as *const ListEntry, 0x01);
-            if status != BLE_STATUS_SUCCESS {
-                return Err(BleError::CommandFailed(Status::from_u8(status)));
-            }
-
-            Ok(count as usize)
+        if bonded.bonded_device_entry.is_empty() {
+            // Clear rather than return: leaving the previous entries in place
+            // would keep the controller resolving against IRKs whose bonds are
+            // gone. Translation must be off to mutate the list, and with no
+            // bonds there is nothing to resolve against anyway.
+            LeSetAddrResolutionEnable::new(false).exec(controller).await?;
+            LeClearResolvingList::new().exec(controller).await?;
+            return Ok(0);
         }
-    }
 
-    /// Populate the controller's Filter Accept List with all bonded devices'
-    /// identity addresses (clears it first). This is the maintained ST pattern
-    /// from `BLE_p2pServer` for restoring bond-based filtering on boot.
-    ///
-    /// For LE Legacy bonded reconnect, the controller looks up the LTK by the
-    /// EDIV/RAND values in `LL_ENC_REQ`, so populating the Filter Accept List
-    /// here lets the controller recognise the bonded peer at the LL layer
-    /// without needing RPA resolution at the host level.
-    ///
-    /// Must NOT be called while advertising/scanning/initiating is active.
-    pub fn configure_filter_accept_list(&self) -> Result<(), BleError> {
-        unsafe {
-            let status = aci_gap_configure_filter_accept_list();
-            if status == BLE_STATUS_SUCCESS {
-                Ok(())
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
-    }
+        let (entries, count) = bonded_list_entries(&bonded);
+        let cmd = GapAddDevicesToList::try_new(&entries[..count], AddDevicesMode::SetResolvingList)
+            .map_err(|_| BleError::InvalidParameter)?;
+        cmd.exec(controller).await?;
 
-    /// Compatibility alias for ST guide naming (`configure_whitelist`).
-    ///
-    /// On current stacks this is implemented by `ACI_GAP_CONFIGURE_FILTER_ACCEPT_LIST`.
-    pub fn configure_whitelist(&self) -> Result<(), BleError> {
-        self.configure_filter_accept_list()
+        Ok(count)
     }
-
-    /// Clear and repopulate both the Filter Accept List and resolving list from
-    /// bonded devices (`aci_gap_add_devices_to_list` mode `0x04` = append both).
+    /// Rebuild the controller's resolving list from the bonds currently in the
+    /// security database, and clear the Filter Accept List.
     ///
-    /// Matches ST `BLE_Privacy_Peripheral` `configure_filter_and_resolving_list()`.
-    /// The stack looks up peer IRKs from the bond database for each identity
-    /// address in `List_Entry`.
+    /// CubeWBA 1.10 mode 0x0D ("clear and add the bonded devices plus the devices
+    /// provided as parameters to both lists") atomically clears both lists and
+    /// repopulates them from the security database. GAP therefore owns the full
+    /// operation and keeps its internal privacy state synchronized with the
+    /// controller. stm32wb-hci's `AddDevicesMode` has no variant for the 1.10 SDB
+    /// modes, so this passes the bonded devices read back from
+    /// `GapGetBondedDevices` explicitly with the equivalent `SetBoth` (0x05)
+    /// mode, which clears both lists and adds the given entries to both.
+    ///
+    /// Address resolution is then enabled iff at least one bond was programmed,
+    /// so the controller's translation state always matches the list contents.
     ///
     /// Must NOT be called while advertising, scanning, or initiating is active.
-    pub fn configure_filter_and_resolving_list(&self) -> Result<usize, BleError> {
-        // ST reference BLE_Privacy_Peripheral uses mode 0x04 (append). Mode 0x05 (clear+set)
-        // appears to leave peer_irk=0 on the basic stack.
-        const GAP_ADD_DEV_MODE_CLEAR_BOTH_LISTS: u8 = 0x04;
+    /// Returns the number of bonds programmed.
+    pub async fn configure_filter_and_resolving_list(
+        &self,
+        controller: &ControllerAdapter<'_>,
+    ) -> Result<usize, BleError> {
+        let bonded = GapGetBondedDevices::new().exec(controller).await?;
+        let count = bonded.bonded_device_entry.len();
 
-        const MAX_BONDED: usize = 16;
-        let mut entries = [BondedDeviceEntry {
-            address_type: 0,
-            address: [0; 6],
-        }; MAX_BONDED];
-        let mut num: u8 = 0;
+        let (entries, n) = bonded_list_entries(&bonded);
+        let cmd = GapAddDevicesToList::try_new(&entries[..n], AddDevicesMode::SetBoth)
+            .map_err(|_| BleError::InvalidParameter)?;
+        cmd.exec(controller).await?;
 
-        unsafe {
-            let status = aci_gap_get_bonded_devices(&mut num, entries.as_mut_ptr());
-            if status != BLE_STATUS_SUCCESS {
-                return Err(BleError::CommandFailed(Status::from_u8(status)));
-            }
+        // Mode 0x05/0x0D only loads the list; it does not touch the translation
+        // enable. `clear_bond_lists` has to disable resolution to mutate the
+        // list at all, so without this the controller keeps a correctly
+        // populated resolving list that it is not permitted to use, and every
+        // bonded reconnect arrives as an unresolved RPA.
+        LeSetAddrResolutionEnable::new(count > 0).exec(controller).await?;
 
-            if num == 0 {
-                return Ok(0);
-            }
-
-            let count = (num as usize).min(MAX_BONDED) as u8;
-
-            // Enable resolution before programming the list (ST privacy peripheral order).
-            let status = hci_le_set_address_resolution_enable(1);
-            if status != BLE_STATUS_SUCCESS {
-                return Err(BleError::CommandFailed(Status::from_u8(status)));
-            }
-
-            let status = aci_gap_add_devices_to_list(
-                count,
-                entries.as_ptr() as *const ListEntry,
-                GAP_ADD_DEV_MODE_CLEAR_BOTH_LISTS,
-            );
-            if status != BLE_STATUS_SUCCESS {
-                return Err(BleError::CommandFailed(Status::from_u8(status)));
-            }
-
-            // Set Device Privacy mode for each bonded peer (BT Core Vol 6 Part B 4.7).
-            // Default Network Privacy mode silently drops connect requests when the peer
-            // address can't be resolved via the stored IRK — which happens whenever iOS
-            // rotates its RPA past the timeout. Device Privacy mode also accepts the peer
-            // using its identity address as a fallback, so reconnect works either way.
-            const PRIVACY_MODE_DEVICE: u8 = 0x01;
-            for i in 0..(count as usize) {
-                let e = &entries[i];
-                let status = hci_le_set_privacy_mode(e.address_type, e.address.as_ptr(), PRIVACY_MODE_DEVICE);
-                if status != BLE_STATUS_SUCCESS {
-                    return Err(BleError::CommandFailed(Status::from_u8(status)));
-                }
-            }
-
-            Ok(count as usize)
-        }
+        Ok(count)
     }
-
-    /// Log bonded peer identity addresses from the stack database (debug).
-    #[cfg(feature = "defmt")]
-    pub fn log_bonded_devices(&self) {
-        const MAX_BONDED: usize = 16;
-        let mut entries = [BondedDeviceEntry {
-            address_type: 0,
-            address: [0; 6],
-        }; MAX_BONDED];
-        let mut num: u8 = 0;
-
-        unsafe {
-            let status = aci_gap_get_bonded_devices(&mut num, entries.as_mut_ptr());
-            if status != BLE_STATUS_SUCCESS {
-                warn!("aci_gap_get_bonded_devices failed: 0x{:02X}", status);
-                return;
-            }
-
-            for i in 0..(num as usize).min(MAX_BONDED) {
-                let e = &entries[i];
-                info!(
-                    "bond[{}]: type={} addr={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-                    i,
-                    e.address_type,
-                    e.address[5],
-                    e.address[4],
-                    e.address[3],
-                    e.address[2],
-                    e.address[1],
-                    e.address[0]
-                );
-            }
-        }
-    }
-
-    #[cfg(not(feature = "defmt"))]
-    pub fn log_bonded_devices(&self) {}
-
-    /// Log the controller's resolving-list size and the current peer/local RPAs for each bond
-    /// (debug). Use this to verify that the bonded peer's IRK is actually loaded into the
-    /// controller resolving list — if HCI_LE_READ_PEER_RESOLVABLE_ADDRESS returns 0x02
-    /// (Unknown Connection Identifier), the IRK is missing or invalid and the LL will reject
-    /// incoming connect requests from that peer's RPAs.
-    #[cfg(feature = "defmt")]
-    pub fn log_resolving_list_diagnostics(&self) {
-        const MAX_BONDED: usize = 16;
-        let mut entries = [BondedDeviceEntry {
-            address_type: 0,
-            address: [0; 6],
-        }; MAX_BONDED];
-        let mut num: u8 = 0;
-
-        unsafe {
-            let mut list_size: u8 = 0;
-            let status = hci_le_read_resolving_list_size(&mut list_size);
-            if status != BLE_STATUS_SUCCESS {
-                warn!("hci_le_read_resolving_list_size failed: 0x{:02X}", status);
-            } else {
-                info!("Resolving list capacity: {} entries", list_size);
-            }
-
-            let status = aci_gap_get_bonded_devices(&mut num, entries.as_mut_ptr());
-            if status != BLE_STATUS_SUCCESS {
-                warn!("aci_gap_get_bonded_devices failed: 0x{:02X}", status);
-                return;
-            }
-
-            for i in 0..(num as usize).min(MAX_BONDED) {
-                let e = &entries[i];
-                let mut peer_rpa = [0u8; 6];
-                let peer_status =
-                    hci_le_read_peer_resolvable_address(e.address_type, e.address.as_ptr(), peer_rpa.as_mut_ptr());
-
-                let mut local_rpa = [0u8; 6];
-                let local_status =
-                    hci_le_read_local_resolvable_address(e.address_type, e.address.as_ptr(), local_rpa.as_mut_ptr());
-
-                let id = [
-                    e.address[5],
-                    e.address[4],
-                    e.address[3],
-                    e.address[2],
-                    e.address[1],
-                    e.address[0],
-                ];
-
-                info!(
-                    "resolving_list[{}]: identity type={} addr={:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-                    i, e.address_type, id[0], id[1], id[2], id[3], id[4], id[5]
-                );
-
-                if peer_status == BLE_STATUS_SUCCESS {
-                    info!(
-                        "  peer_rpa  = {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-                        peer_rpa[5], peer_rpa[4], peer_rpa[3], peer_rpa[2], peer_rpa[1], peer_rpa[0]
-                    );
-                } else {
-                    warn!(
-                        "  peer_rpa: read failed status=0x{:02X} (0x02 = Unknown Conn Id => IRK missing)",
-                        peer_status
-                    );
-                }
-
-                if local_status == BLE_STATUS_SUCCESS {
-                    info!(
-                        "  local_rpa = {:02X}:{:02X}:{:02X}:{:02X}:{:02X}:{:02X}",
-                        local_rpa[5], local_rpa[4], local_rpa[3], local_rpa[2], local_rpa[1], local_rpa[0]
-                    );
-                } else {
-                    warn!("  local_rpa: read failed status=0x{:02X}", local_status);
-                }
-            }
-        }
-    }
-
-    #[cfg(not(feature = "defmt"))]
-    pub fn log_resolving_list_diagnostics(&self) {}
-
-    /// Number of bonded peers in the stack database.
-    pub fn bonded_device_count(&self) -> Result<u8, BleError> {
-        const MAX_BONDED: usize = 16;
-        let mut entries = [BondedDeviceEntry {
-            address_type: 0,
-            address: [0; 6],
-        }; MAX_BONDED];
-        let mut num: u8 = 0;
-
-        unsafe {
-            let status = aci_gap_get_bonded_devices(&mut num, entries.as_mut_ptr());
-            if status == BLE_STATUS_SUCCESS {
-                Ok(num)
-            } else {
-                Err(BleError::CommandFailed(Status::from_u8(status)))
-            }
-        }
-    }
-
-    /// Append bonded peers to resolving list + FAL (ST mode `0x04`).
-    ///
-    /// Used after disconnect in `BLE_Privacy_Peripheral` before RPA advertising.
-    pub fn append_bond_lists_for_reconnect(&self) -> Result<usize, BleError> {
-        const GAP_ADD_DEV_MODE_APPEND_BOTH: u8 = 0x04;
-
-        const MAX_BONDED: usize = 16;
-        let mut entries = [BondedDeviceEntry {
-            address_type: 0,
-            address: [0; 6],
-        }; MAX_BONDED];
-        let mut num: u8 = 0;
-
-        unsafe {
-            let status = aci_gap_get_bonded_devices(&mut num, entries.as_mut_ptr());
-            if status != BLE_STATUS_SUCCESS {
-                return Err(BleError::CommandFailed(Status::from_u8(status)));
-            }
-
-            if num == 0 {
-                return Ok(0);
-            }
-
-            let count = (num as usize).min(MAX_BONDED) as u8;
-
-            let status = hci_le_set_address_resolution_enable(1);
-            if status != BLE_STATUS_SUCCESS {
-                return Err(BleError::CommandFailed(Status::from_u8(status)));
-            }
-
-            let status = aci_gap_add_devices_to_list(
-                count,
-                entries.as_ptr() as *const ListEntry,
-                GAP_ADD_DEV_MODE_APPEND_BOTH,
-            );
-            if status != BLE_STATUS_SUCCESS {
-                return Err(BleError::CommandFailed(Status::from_u8(status)));
-            }
-
-            Ok(count as usize)
-        }
-    }
-
     /// Restore resolving-list IRKs for bonded RPAs without touching the filter accept list.
     ///
     /// Use before advertising with `AdvFilterPolicy::All` so centrals can still discover
     /// the peripheral name in a scan while iOS reconnects can resolve the peer's RPA.
-    pub fn restore_resolving_list_for_privacy(&self) -> Result<usize, BleError> {
-        let count = self.populate_resolving_list_from_bonds()?;
+    pub async fn restore_resolving_list_for_privacy(
+        &self,
+        controller: &ControllerAdapter<'_>,
+    ) -> Result<usize, BleError> {
+        let count = self.populate_resolving_list_from_bonds(controller).await?;
         if count > 0 {
-            self.set_address_resolution_enable(true)?;
+            self.set_address_resolution_enable(controller, true).await?;
         }
         Ok(count)
     }
-
     /// Compatibility alias for ST guide naming (`add_devices_to_resolving_list`-style flow).
     ///
     /// Restores bonded peer IRKs into the resolving list.
-    pub fn add_devices_to_resolving_list_from_bonds(&self) -> Result<usize, BleError> {
-        self.populate_resolving_list_from_bonds()
+    pub async fn add_devices_to_resolving_list_from_bonds(
+        &self,
+        controller: &ControllerAdapter<'_>,
+    ) -> Result<usize, BleError> {
+        self.populate_resolving_list_from_bonds(controller).await
     }
-
     /// Restore bond-based connection filtering for RPA centrals (e.g. iOS).
     ///
     /// Alias for [`configure_filter_and_resolving_list`](Self::configure_filter_and_resolving_list).
-    pub fn restore_bond_lists(&self) -> Result<usize, BleError> {
-        self.configure_filter_and_resolving_list()
+    pub async fn restore_bond_lists(&self, controller: &ControllerAdapter<'_>) -> Result<usize, BleError> {
+        self.configure_filter_and_resolving_list(controller).await
     }
+}
 
-    /// ST HAL firmware warning: SMP unexpected LTK request (bond lookup failed).
-    pub const FW_ERROR_SMP_UNEXPECTED_LTK: u8 = 0x06;
+// Central-side pairing: not available in the peripheral-only stack.
+#[cfg(not(feature = "ble-stack-po"))]
+impl SecurityManager {
+    /// Request pairing/encryption from the central side.
+    ///
+    /// Sends a pairing request to the peer peripheral. Set `force_rebond` to
+    /// restart pairing even when a bond entry exists.
+    pub async fn request_pairing_central(
+        &self,
+        controller: &ControllerAdapter<'_>,
+        conn_handle: u16,
+        force_rebond: bool,
+    ) -> Result<(), BleError> {
+        use stm32wb_hci::aci::gap::GapSendPairingReq;
 
-    /// Check if security has been initialized
-    pub fn is_initialized(&self) -> bool {
-        self.initialized
+        GapSendPairingReq::new(ConnHandle::new(conn_handle), force_rebond)
+            .exec(controller)
+            .await?;
+
+        Ok(())
     }
 }
 

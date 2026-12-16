@@ -2,10 +2,11 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::pac::DESIG;
 use embassy_stm32::{Config, uid};
-use stm32_metapac::DESIG;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -26,7 +27,7 @@ async fn main(_spawner: Spawner) {
 
     // Package type
     let pkgr = DESIG.pkgr().read();
-    info!("Package:     0x{:02x}", pkgr.pkg().to_bits());
+    info!("Package:     0x{:02x}", pkgr.pkg());
 
     // IEEE 64-bit unique ID
     let uid64r1 = DESIG.uid64r1().read();

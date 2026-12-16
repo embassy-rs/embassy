@@ -6,55 +6,115 @@
 mod fmt;
 
 use core::cell::RefCell;
-use core::mem::MaybeUninit;
-use core::ops::{Deref, DerefMut};
-use core::task::{Context, Poll};
+use core::task::{Context, Poll, Waker};
 
-pub use embassy_net_driver as driver;
-use embassy_net_driver::{Capabilities, LinkState};
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::NoopRawMutex;
+use embassy_sync::channel::{Channel, DynamicReceiver, DynamicSender, TrySendError};
 use embassy_sync::waitqueue::WakerRegistration;
-use embassy_sync::zerocopy_channel;
+pub use xarxa_driver as driver;
+use xarxa_driver::{Capabilities, DriverBuf, HardwareAddress, LinkState, NotSupported, RxWanted};
+
+/// Max multicast hardware addresses the multicast filter list holds.
+pub const MULTICAST_FILTER_SIZE: usize = 10;
+
+/// A snapshot of the multicast filter list, returned by [`StateRunner::multicast_filter`].
+///
+/// The list holds the multicast hardware addresses the stack listens on. The
+/// device end of the channel applies it to the hardware filter, if it has one.
+#[derive(Clone, Copy, Debug)]
+pub struct MulticastFilter {
+    addrs: [[u8; 6]; MULTICAST_FILTER_SIZE],
+    len: usize,
+    /// More addresses were asked for than the list holds.
+    ///
+    /// The device should stop filtering and receive all multicast instead, so
+    /// the addresses that did not fit get through too.
+    pub overflow: bool,
+    /// Bumped on every change of the list. Pass it to
+    /// [`StateRunner::multicast_filter_changed`] to wait for the next change.
+    pub generation: u32,
+}
+
+impl MulticastFilter {
+    /// The addresses in the filter list.
+    pub fn addrs(&self) -> &[[u8; 6]] {
+        &self.addrs[..self.len]
+    }
+}
 
 /// Channel state.
 ///
-/// Holds a buffer of packets with size MTU, for both TX and RX.
-pub struct State<const MTU: usize, const N_RX: usize, const N_TX: usize> {
-    rx: [PacketBuf<MTU>; N_RX],
-    tx: [PacketBuf<MTU>; N_TX],
-    inner: MaybeUninit<StateInner<'static, MTU>>,
+/// Holds the inbound and outbound packet queues, `N_RX` and `N_TX` packets long.
+///
+/// The queues hold [`DriverBuf`]s, which come from the stack's packet pool, so their
+/// size here is a handful of bytes per slot, not a whole packet each.
+///
+/// The stack hands the runner empty buffers to receive into, up to `N_RX` of them,
+/// counting both empty buffers and received packets waiting for the stack.
+pub struct State<const N_RX: usize, const N_TX: usize> {
+    rx_empty: Channel<NoopRawMutex, DriverBuf, N_RX>,
+    rx: Channel<NoopRawMutex, DriverBuf, N_RX>,
+    tx: Channel<NoopRawMutex, DriverBuf, N_TX>,
+    shared: Mutex<NoopRawMutex, RefCell<Shared>>,
 }
 
-impl<const MTU: usize, const N_RX: usize, const N_TX: usize> State<MTU, N_RX, N_TX> {
+impl<const N_RX: usize, const N_TX: usize> State<N_RX, N_TX> {
     /// Create a new channel state.
     pub const fn new() -> Self {
         Self {
-            rx: [const { PacketBuf::new() }; N_RX],
-            tx: [const { PacketBuf::new() }; N_TX],
-            inner: MaybeUninit::uninit(),
+            rx_empty: Channel::new(),
+            rx: Channel::new(),
+            tx: Channel::new(),
+            shared: Mutex::new(RefCell::new(Shared {
+                rx_queued: 0,
+                rx_empty: 0,
+                rx_capacity: N_RX,
+                link_state: LinkState::Down,
+                waker: WakerRegistration::new(),
+                hardware_address: HardwareAddress::Ip,
+                mcast: MulticastFilter {
+                    addrs: [[0; 6]; MULTICAST_FILTER_SIZE],
+                    len: 0,
+                    overflow: false,
+                    generation: 0,
+                },
+                mcast_waker: WakerRegistration::new(),
+            })),
         }
     }
 }
 
-struct StateInner<'d, const MTU: usize> {
-    rx: zerocopy_channel::Channel<'d, NoopRawMutex, PacketBuf<MTU>>,
-    tx: zerocopy_channel::Channel<'d, NoopRawMutex, PacketBuf<MTU>>,
-    shared: Mutex<NoopRawMutex, RefCell<Shared>>,
+impl<const N_RX: usize, const N_TX: usize> Default for State<N_RX, N_TX> {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 struct Shared {
+    /// Buffers in the `rx_empty` and `rx` queues.
+    rx_queued: usize,
+    /// Buffers in the `rx_empty` queue.
+    rx_empty: usize,
+    /// Max value of `rx_queued`, `N_RX`.
+    rx_capacity: usize,
     link_state: LinkState,
     waker: WakerRegistration,
-    hardware_address: driver::HardwareAddress,
+    hardware_address: HardwareAddress,
+    // The list the stack set through `Driver::set_multicast_filter`, cut to
+    // what fits. `overflow` says it was cut.
+    mcast: MulticastFilter,
+    // Wakes the device end of the channel on a filter list change.
+    mcast_waker: WakerRegistration,
 }
 
 /// Channel runner.
 ///
 /// Holds the shared state and the lower end of channels for inbound and outbound packets.
-pub struct Runner<'d, const MTU: usize> {
-    tx_chan: zerocopy_channel::Receiver<'d, NoopRawMutex, PacketBuf<MTU>>,
-    rx_chan: zerocopy_channel::Sender<'d, NoopRawMutex, PacketBuf<MTU>>,
+pub struct Runner<'d> {
+    tx_chan: DynamicReceiver<'d, DriverBuf>,
+    rx_chan: DynamicSender<'d, DriverBuf>,
+    rx_empty: DynamicReceiver<'d, DriverBuf>,
     shared: &'d Mutex<NoopRawMutex, RefCell<Shared>>,
 }
 
@@ -69,100 +129,43 @@ pub struct StateRunner<'d> {
 /// RX runner.
 ///
 /// Holds the lower end of the channel for passing inbound packets up the stack.
-pub struct RxRunner<'d, const MTU: usize> {
-    rx_chan: zerocopy_channel::Sender<'d, NoopRawMutex, PacketBuf<MTU>>,
+pub struct RxRunner<'d> {
+    rx_chan: DynamicSender<'d, DriverBuf>,
+    rx_empty: DynamicReceiver<'d, DriverBuf>,
+    shared: &'d Mutex<NoopRawMutex, RefCell<Shared>>,
 }
 
 /// TX runner.
 ///
 /// Holds the lower end of the channel for passing outbound packets down the stack.
-pub struct TxRunner<'d, const MTU: usize> {
-    tx_chan: zerocopy_channel::Receiver<'d, NoopRawMutex, PacketBuf<MTU>>,
+pub struct TxRunner<'d> {
+    tx_chan: DynamicReceiver<'d, DriverBuf>,
 }
 
-/// A slot for an inbound packet.
-pub struct RxSlot<'a, const MTU: usize>(zerocopy_channel::SendSlot<'a, NoopRawMutex, PacketBuf<MTU>>);
-
-impl<'a, const MTU: usize> From<zerocopy_channel::SendSlot<'a, NoopRawMutex, PacketBuf<MTU>>> for RxSlot<'a, MTU> {
-    fn from(value: zerocopy_channel::SendSlot<'a, NoopRawMutex, PacketBuf<MTU>>) -> Self {
-        Self(value)
-    }
-}
-
-impl<const MTU: usize> Deref for RxSlot<'_, MTU> {
-    type Target = [u8];
-
-    fn deref(&self) -> &Self::Target {
-        &self.0.buf
-    }
-}
-
-impl<const MTU: usize> DerefMut for RxSlot<'_, MTU> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.0.buf
-    }
-}
-
-impl<const MTU: usize> RxSlot<'_, MTU> {
-    /// Mark packet of `len` bytes as pushed to the inbound channel.
-    pub fn rx_done(mut self, len: usize) {
-        self.0.len = len;
-        self.0.send_done();
-    }
-}
-
-/// A slot for an outbound packet.
-pub struct TxSlot<'a, const MTU: usize>(zerocopy_channel::ReceiveSlot<'a, NoopRawMutex, PacketBuf<MTU>>);
-
-impl<const MTU: usize> Deref for TxSlot<'_, MTU> {
-    type Target = [u8];
-
-    fn deref(&self) -> &Self::Target {
-        let len = self.0.len;
-        &self.0.buf[..len]
-    }
-}
-
-impl<const MTU: usize> DerefMut for TxSlot<'_, MTU> {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        let len = self.0.len;
-        &mut self.0.buf[..len]
-    }
-}
-
-impl<const MTU: usize> TxSlot<'_, MTU> {
-    /// Mark outbound packet as processed.
-    pub fn tx_done(self) {
-        self.0.receive_done();
-    }
-}
-
-impl<'a, const MTU: usize> From<zerocopy_channel::ReceiveSlot<'a, NoopRawMutex, PacketBuf<MTU>>> for TxSlot<'a, MTU> {
-    fn from(value: zerocopy_channel::ReceiveSlot<'a, NoopRawMutex, PacketBuf<MTU>>) -> Self {
-        Self(value)
-    }
-}
-
-impl<'d, const MTU: usize> Runner<'d, MTU> {
+impl<'d> Runner<'d> {
     /// Split the runner into separate runners for controlling state, rx and tx.
-    pub fn split(self) -> (StateRunner<'d>, RxRunner<'d, MTU>, TxRunner<'d, MTU>) {
+    pub fn split(self) -> (StateRunner<'d>, RxRunner<'d>, TxRunner<'d>) {
         (
             StateRunner { shared: self.shared },
-            RxRunner { rx_chan: self.rx_chan },
+            RxRunner {
+                rx_chan: self.rx_chan,
+                rx_empty: self.rx_empty,
+                shared: self.shared,
+            },
             TxRunner { tx_chan: self.tx_chan },
         )
     }
 
     /// Split the runner into separate runners for controlling state, rx and tx borrowing the underlying state.
-    pub fn borrow_split(&mut self) -> (StateRunner<'_>, RxRunner<'_, MTU>, TxRunner<'_, MTU>) {
+    pub fn borrow_split(&mut self) -> (StateRunner<'_>, RxRunner<'_>, TxRunner<'_>) {
         (
             StateRunner { shared: self.shared },
             RxRunner {
-                rx_chan: self.rx_chan.borrow(),
+                rx_chan: self.rx_chan,
+                rx_empty: self.rx_empty,
+                shared: self.shared,
             },
-            TxRunner {
-                tx_chan: self.tx_chan.borrow(),
-            },
+            TxRunner { tx_chan: self.tx_chan },
         )
     }
 
@@ -173,126 +176,252 @@ impl<'d, const MTU: usize> Runner<'d, MTU> {
 
     /// Set the link state.
     pub fn set_link_state(&mut self, state: LinkState) {
-        self.shared.lock(|s| {
-            let s = &mut *s.borrow_mut();
-            s.link_state = state;
-            s.waker.wake();
-        });
+        set_link_state(self.shared, state)
     }
 
     /// Set the hardware address.
-    pub fn set_hardware_address(&mut self, address: driver::HardwareAddress) {
-        self.shared.lock(|s| {
-            let s = &mut *s.borrow_mut();
-            s.hardware_address = address;
-            s.waker.wake();
-        });
+    pub fn set_hardware_address(&mut self, address: HardwareAddress) {
+        set_hardware_address(self.shared, address)
     }
 
-    /// Wait until there is space for more inbound packets and return a slot.
-    pub async fn rx_buf(&mut self) -> RxSlot<'_, MTU> {
-        self.rx_chan.send().await.into()
+    /// Wait until there is space in the inbound queue.
+    pub async fn rx_ready(&mut self) {
+        core::future::poll_fn(|cx| self.rx_chan.poll_ready_to_send(cx)).await
     }
 
-    /// Check if there is space for more inbound packets right now.
-    pub fn try_rx_buf(&mut self) -> Option<RxSlot<'_, MTU>> {
-        self.rx_chan.try_send().map(Into::into)
+    /// Poll whether there is space in the inbound queue.
+    pub fn poll_rx_ready(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.rx_chan.poll_ready_to_send(cx)
     }
 
-    /// Polling the inbound channel if there is space for packets.
-    pub fn poll_rx_buf(&'_ mut self, cx: &mut Context) -> Poll<RxSlot<'_, MTU>> {
-        match self.rx_chan.poll_send(cx) {
-            Poll::Ready(slot) => Poll::Ready(slot.into()),
-            Poll::Pending => Poll::Pending,
-        }
+    /// Wait for an empty buffer from the stack, to receive a packet into.
+    ///
+    /// The buffer has zero length. Its [`capacity`](DriverBuf::capacity) is the
+    /// stack's packet buffer size, which may be smaller than the MTU.
+    ///
+    /// Push it back filled with [`rx`](Self::rx), or drop it to give it back to
+    /// the stack's pool.
+    pub async fn rx_buf(&mut self) -> DriverBuf {
+        core::future::poll_fn(|cx| self.poll_rx_buf(cx)).await
     }
 
-    /// Wait until there is space for more outbound packets and return a slot.
-    pub async fn tx_buf(&mut self) -> TxSlot<'_, MTU> {
-        self.tx_chan.receive().await.into()
+    /// Get an empty buffer from the stack, if there is one right now.
+    ///
+    /// See [`rx_buf`](Self::rx_buf).
+    pub fn try_rx_buf(&mut self) -> Option<DriverBuf> {
+        let buf = self.rx_empty.try_receive().ok()?;
+        rx_taken(self.shared);
+        Some(buf)
     }
 
-    /// Check if there is space for more outbound packets right now.
-    pub fn try_tx_buf(&mut self) -> Option<TxSlot<'_, MTU>> {
-        self.tx_chan.try_receive().map(Into::into)
+    /// Poll for an empty buffer from the stack.
+    ///
+    /// See [`rx_buf`](Self::rx_buf).
+    pub fn poll_rx_buf(&mut self, cx: &mut Context<'_>) -> Poll<DriverBuf> {
+        let buf = core::task::ready!(self.rx_empty.poll_receive(cx));
+        rx_taken(self.shared);
+        Poll::Ready(buf)
     }
 
-    /// Polling the outbound channel if there is space for packets.
-    pub fn poll_tx_buf(&mut self, cx: &mut Context) -> Poll<TxSlot<'_, MTU>> {
-        match self.tx_chan.poll_receive(cx) {
-            Poll::Ready(slot) => Poll::Ready(slot.into()),
-            Poll::Pending => Poll::Pending,
-        }
+    /// Push a received packet to the stack, waiting for space in the inbound queue.
+    pub async fn rx(&mut self, buf: DriverBuf) {
+        self.rx_chan.send(buf).await;
+        rx_pushed(self.shared);
+    }
+
+    /// Push a received packet to the stack, if the inbound queue has space right now.
+    ///
+    /// If it doesn't, the buffer is handed back in the `Err` variant.
+    pub fn try_rx(&mut self, buf: DriverBuf) -> Result<(), DriverBuf> {
+        self.rx_chan.try_send(buf).map_err(|TrySendError::Full(buf)| buf)?;
+        rx_pushed(self.shared);
+        Ok(())
+    }
+
+    /// Wait for a packet the stack wants to transmit.
+    pub async fn tx(&mut self) -> DriverBuf {
+        self.tx_chan.receive().await
+    }
+
+    /// Get a packet the stack wants to transmit, if there is one right now.
+    pub fn try_tx(&mut self) -> Option<DriverBuf> {
+        self.tx_chan.try_receive().ok()
+    }
+
+    /// Poll for a packet the stack wants to transmit.
+    pub fn poll_tx(&mut self, cx: &mut Context<'_>) -> Poll<DriverBuf> {
+        self.tx_chan.poll_receive(cx)
     }
 }
 
-impl<'d> StateRunner<'d> {
+impl StateRunner<'_> {
     /// Set link state.
     pub fn set_link_state(&self, state: LinkState) {
-        self.shared.lock(|s| {
-            let s = &mut *s.borrow_mut();
-            s.link_state = state;
-            s.waker.wake();
-        });
+        set_link_state(self.shared, state)
     }
 
     /// Set the hardware address.
-    pub fn set_hardware_address(&self, address: driver::HardwareAddress) {
-        self.shared.lock(|s| {
-            let s = &mut *s.borrow_mut();
-            s.hardware_address = address;
-            s.waker.wake();
-        });
+    pub fn set_hardware_address(&self, address: HardwareAddress) {
+        set_hardware_address(self.shared, address)
     }
 
     /// Get the hardware address.
-    pub fn get_hardware_address(&self) -> driver::HardwareAddress {
+    pub fn get_hardware_address(&self) -> HardwareAddress {
+        self.shared.lock(|s| s.borrow().hardware_address)
+    }
+
+    /// Get the current multicast filter list.
+    pub fn multicast_filter(&self) -> MulticastFilter {
+        self.shared.lock(|s| s.borrow().mcast)
+    }
+
+    /// Poll for a change of the multicast filter list.
+    ///
+    /// Returns the new list once its generation differs from `generation`.
+    /// While it does not, registers `cx`'s waker to be woken at the next change.
+    /// Start with generation 0 and pass the returned snapshot's
+    /// [`generation`](MulticastFilter::generation) on later calls.
+    pub fn poll_multicast_filter_changed(&self, generation: u32, cx: &mut Context<'_>) -> Poll<MulticastFilter> {
         self.shared.lock(|s| {
             let s = &mut *s.borrow_mut();
-
-            s.hardware_address
+            s.mcast_waker.register(cx.waker());
+            if s.mcast.generation == generation {
+                return Poll::Pending;
+            }
+            Poll::Ready(s.mcast)
         })
     }
-}
 
-impl<'d, const MTU: usize> RxRunner<'d, MTU> {
-    /// Wait until there is space for more inbound packets and return a slot.
-    pub async fn rx_buf(&mut self) -> RxSlot<'_, MTU> {
-        self.rx_chan.send().await.into()
+    /// Wait for a change of the multicast filter list, returning the new list.
+    ///
+    /// See [`poll_multicast_filter_changed`](Self::poll_multicast_filter_changed).
+    pub async fn multicast_filter_changed(&self, generation: u32) -> MulticastFilter {
+        core::future::poll_fn(|cx| self.poll_multicast_filter_changed(generation, cx)).await
     }
 
-    /// Check if there is space for more inbound packets right now.
-    pub fn try_rx_buf(&mut self) -> Option<RxSlot<'_, MTU>> {
-        self.rx_chan.try_send().map(Into::into)
-    }
-
-    /// Polling the inbound channel if there is space for packets.
-    pub fn poll_rx_buf(&mut self, cx: &mut Context) -> Poll<RxSlot<'_, MTU>> {
-        match self.rx_chan.poll_send(cx) {
-            Poll::Ready(slot) => Poll::Ready(slot.into()),
-            Poll::Pending => Poll::Pending,
-        }
+    /// Mark the multicast filter list changed without changing it.
+    ///
+    /// The poll/wait methods report a change, with the same list. Use this to
+    /// re-apply the filter after the device lost it, for example on a reset.
+    pub fn mark_multicast_filter_changed(&self) {
+        self.shared.lock(|s| s.borrow_mut().multicast_filter_changed())
     }
 }
 
-impl<'d, const MTU: usize> TxRunner<'d, MTU> {
-    /// Wait until there is space for more outbound packets and return a slot.
-    pub async fn tx_buf(&mut self) -> TxSlot<'_, MTU> {
-        self.tx_chan.receive().await.into()
+impl Shared {
+    fn multicast_filter_changed(&mut self) {
+        self.mcast.generation = self.mcast.generation.wrapping_add(1);
+        self.mcast_waker.wake();
+    }
+}
+
+impl RxRunner<'_> {
+    /// Wait until there is space in the inbound queue.
+    pub async fn rx_ready(&mut self) {
+        core::future::poll_fn(|cx| self.rx_chan.poll_ready_to_send(cx)).await
     }
 
-    /// Check if there is space for more outbound packets right now.
-    pub fn try_tx_buf(&mut self) -> Option<TxSlot<'_, MTU>> {
-        self.tx_chan.try_receive().map(Into::into)
+    /// Poll whether there is space in the inbound queue.
+    pub fn poll_rx_ready(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        self.rx_chan.poll_ready_to_send(cx)
     }
 
-    /// Polling the outbound channel if there is space for packets.
-    pub fn poll_tx_buf(&mut self, cx: &mut Context) -> Poll<TxSlot<'_, MTU>> {
-        match self.tx_chan.poll_receive(cx) {
-            Poll::Ready(slot) => Poll::Ready(slot.into()),
-            Poll::Pending => Poll::Pending,
+    /// Wait for an empty buffer from the stack, to receive a packet into.
+    ///
+    /// The buffer has zero length. Its [`capacity`](DriverBuf::capacity) is the
+    /// stack's packet buffer size, which may be smaller than the MTU.
+    ///
+    /// Push it back filled with [`rx`](Self::rx), or drop it to give it back to
+    /// the stack's pool.
+    pub async fn rx_buf(&mut self) -> DriverBuf {
+        core::future::poll_fn(|cx| self.poll_rx_buf(cx)).await
+    }
+
+    /// Get an empty buffer from the stack, if there is one right now.
+    ///
+    /// See [`rx_buf`](Self::rx_buf).
+    pub fn try_rx_buf(&mut self) -> Option<DriverBuf> {
+        let buf = self.rx_empty.try_receive().ok()?;
+        rx_taken(self.shared);
+        Some(buf)
+    }
+
+    /// Poll for an empty buffer from the stack.
+    ///
+    /// See [`rx_buf`](Self::rx_buf).
+    pub fn poll_rx_buf(&mut self, cx: &mut Context<'_>) -> Poll<DriverBuf> {
+        let buf = core::task::ready!(self.rx_empty.poll_receive(cx));
+        rx_taken(self.shared);
+        Poll::Ready(buf)
+    }
+
+    /// Push a received packet to the stack, waiting for space in the inbound queue.
+    pub async fn rx(&mut self, buf: DriverBuf) {
+        self.rx_chan.send(buf).await;
+        rx_pushed(self.shared);
+    }
+
+    /// Push a received packet to the stack, if the inbound queue has space right now.
+    ///
+    /// If it doesn't, the buffer is handed back in the `Err` variant.
+    pub fn try_rx(&mut self, buf: DriverBuf) -> Result<(), DriverBuf> {
+        self.rx_chan.try_send(buf).map_err(|TrySendError::Full(buf)| buf)?;
+        rx_pushed(self.shared);
+        Ok(())
+    }
+}
+
+impl TxRunner<'_> {
+    /// Wait for a packet the stack wants to transmit.
+    pub async fn tx(&mut self) -> DriverBuf {
+        self.tx_chan.receive().await
+    }
+
+    /// Get a packet the stack wants to transmit, if there is one right now.
+    pub fn try_tx(&mut self) -> Option<DriverBuf> {
+        self.tx_chan.try_receive().ok()
+    }
+
+    /// Poll for a packet the stack wants to transmit.
+    pub fn poll_tx(&mut self, cx: &mut Context<'_>) -> Poll<DriverBuf> {
+        self.tx_chan.poll_receive(cx)
+    }
+}
+
+/// The runner took an empty buffer out of the `rx_empty` queue.
+fn rx_taken(shared: &Mutex<NoopRawMutex, RefCell<Shared>>) {
+    shared.lock(|s| {
+        let s = &mut *s.borrow_mut();
+        // The stack stops giving buffers when the queues are full. Wake it to
+        // give more, and to learn the runner is starved when this was the last
+        // empty buffer.
+        if s.rx_queued == s.rx_capacity || s.rx_empty == 1 {
+            s.waker.wake();
         }
-    }
+        s.rx_queued -= 1;
+        s.rx_empty -= 1;
+    })
+}
+
+/// The runner pushed a received packet to the `rx` queue.
+fn rx_pushed(shared: &Mutex<NoopRawMutex, RefCell<Shared>>) {
+    shared.lock(|s| s.borrow_mut().rx_queued += 1)
+}
+
+fn set_link_state(shared: &Mutex<NoopRawMutex, RefCell<Shared>>, state: LinkState) {
+    shared.lock(|s| {
+        let s = &mut *s.borrow_mut();
+        s.link_state = state;
+        s.waker.wake();
+    })
+}
+
+fn set_hardware_address(shared: &Mutex<NoopRawMutex, RefCell<Shared>>, address: HardwareAddress) {
+    shared.lock(|s| {
+        let s = &mut *s.borrow_mut();
+        s.hardware_address = address;
+        s.waker.wake();
+    })
 }
 
 /// Create a channel.
@@ -301,152 +430,141 @@ impl<'d, const MTU: usize> TxRunner<'d, MTU> {
 ///
 /// The runner is interfacing with the peripheral at the lower part of the stack.
 /// The device is interfacing with the networking stack on the layer above.
-pub fn new<'d, const MTU: usize, const N_RX: usize, const N_TX: usize>(
-    state: &'d mut State<MTU, N_RX, N_TX>,
-    hardware_address: driver::HardwareAddress,
-) -> (Runner<'d, MTU>, Device<'d, MTU>) {
+pub fn new<'d, const N_RX: usize, const N_TX: usize>(
+    state: &'d mut State<N_RX, N_TX>,
+    hardware_address: HardwareAddress,
+    mtu: usize,
+) -> (Runner<'d>, Device<'d>) {
+    let state = &*state;
+    state
+        .shared
+        .lock(|s| s.borrow_mut().hardware_address = hardware_address);
+
     let mut caps = Capabilities::default();
-    caps.max_transmission_unit = MTU;
-
-    // safety: this is a self-referential struct, however:
-    // - it can't move while the `'d` borrow is active.
-    // - when the borrow ends, the dangling references inside the MaybeUninit will never be used again.
-    let state_uninit: *mut MaybeUninit<StateInner<'d, MTU>> =
-        (&mut state.inner as *mut MaybeUninit<StateInner<'static, MTU>>).cast();
-    let state = unsafe { &mut *state_uninit }.write(StateInner {
-        rx: zerocopy_channel::Channel::new(&mut state.rx[..]),
-        tx: zerocopy_channel::Channel::new(&mut state.tx[..]),
-        shared: Mutex::new(RefCell::new(Shared {
-            link_state: LinkState::Down,
-            hardware_address,
-            waker: WakerRegistration::new(),
-        })),
-    });
-
-    let (rx_sender, rx_receiver) = state.rx.split();
-    let (tx_sender, tx_receiver) = state.tx.split();
+    caps.medium = hardware_address.medium();
+    caps.max_transmission_unit = mtu;
 
     (
         Runner {
-            tx_chan: tx_receiver,
-            rx_chan: rx_sender,
+            tx_chan: state.tx.dyn_receiver(),
+            rx_chan: state.rx.dyn_sender(),
+            rx_empty: state.rx_empty.dyn_receiver(),
             shared: &state.shared,
         },
         Device {
             caps,
             shared: &state.shared,
-            rx: rx_receiver,
-            tx: tx_sender,
+            rx_empty: state.rx_empty.dyn_sender(),
+            rx: state.rx.dyn_receiver(),
+            tx: state.tx.dyn_sender(),
+            waker: None,
         },
     )
-}
-
-/// Represents a packet of size MTU.
-pub struct PacketBuf<const MTU: usize> {
-    len: usize,
-    buf: [u8; MTU],
-}
-
-impl<const MTU: usize> PacketBuf<MTU> {
-    /// Create a new packet buffer.
-    pub const fn new() -> Self {
-        Self { len: 0, buf: [0; MTU] }
-    }
 }
 
 /// Channel device.
 ///
 /// Holds the shared state and upper end of channels for inbound and outbound packets.
-pub struct Device<'d, const MTU: usize> {
-    rx: zerocopy_channel::Receiver<'d, NoopRawMutex, PacketBuf<MTU>>,
-    tx: zerocopy_channel::Sender<'d, NoopRawMutex, PacketBuf<MTU>>,
+pub struct Device<'d> {
+    rx_empty: DynamicSender<'d, DriverBuf>,
+    rx: DynamicReceiver<'d, DriverBuf>,
+    tx: DynamicSender<'d, DriverBuf>,
     shared: &'d Mutex<NoopRawMutex, RefCell<Shared>>,
     caps: Capabilities,
+    /// The last waker passed to `register_waker`. `can_transmit` arms the TX queue's
+    /// wake with it when the queue is full.
+    waker: Option<Waker>,
 }
 
-impl<'d, const MTU: usize> embassy_net_driver::Driver for Device<'d, MTU> {
-    type RxToken<'a>
-        = RxToken<'a, MTU>
-    where
-        Self: 'a;
-    type TxToken<'a>
-        = TxToken<'a, MTU>
-    where
-        Self: 'a;
-
-    fn receive(&mut self, cx: &mut Context) -> Option<(Self::RxToken<'_>, Self::TxToken<'_>)> {
-        if self.rx.poll_receive(cx).is_ready() && self.tx.poll_send(cx).is_ready() {
-            Some((RxToken { rx: self.rx.borrow() }, TxToken { tx: self.tx.borrow() }))
-        } else {
-            None
-        }
-    }
-
-    /// Construct a transmit token.
-    fn transmit(&mut self, cx: &mut Context) -> Option<Self::TxToken<'_>> {
-        if self.tx.poll_send(cx).is_ready() {
-            Some(TxToken { tx: self.tx.borrow() })
-        } else {
-            None
-        }
-    }
-
-    /// Get a description of device capabilities.
+impl driver::Driver for Device<'_> {
     fn capabilities(&self) -> Capabilities {
-        self.caps.clone()
+        let mut caps = self.caps.clone();
+        caps.medium = self.hardware_address().medium();
+        caps
     }
 
-    fn hardware_address(&self) -> driver::HardwareAddress {
+    fn hardware_address(&self) -> HardwareAddress {
         self.shared.lock(|s| s.borrow().hardware_address)
     }
 
-    fn link_state(&mut self, cx: &mut Context) -> LinkState {
+    fn link_state(&mut self) -> LinkState {
+        self.shared.lock(|s| s.borrow().link_state)
+    }
+
+    fn register_waker(&mut self, waker: &Waker) -> Result<(), NotSupported> {
+        let mut cx = Context::from_waker(waker);
+        // These register `waker` on the queues unless they're already ready, in which
+        // case the stack will see that on its next poll anyway.
+        let _ = self.rx.poll_ready_to_receive(&mut cx);
+        let _ = self.tx.poll_ready_to_send(&mut cx);
+        self.shared.lock(|s| s.borrow_mut().waker.register(waker));
+        if !self.waker.as_ref().is_some_and(|w| w.will_wake(waker)) {
+            self.waker = Some(waker.clone());
+        }
+        Ok(())
+    }
+
+    fn rx_wanted(&mut self) -> RxWanted {
         self.shared.lock(|s| {
-            let s = &mut *s.borrow_mut();
-            s.waker.register(cx.waker());
-            s.link_state
+            let s = s.borrow();
+            RxWanted {
+                // `rx_queued` counts buffers in both the `rx_empty` and `rx` queues, so it
+                // can reach `2 * N_RX`. Saturate so a full `rx` queue can't wrap this.
+                count: s.rx_capacity.saturating_sub(s.rx_queued),
+                // With no empty buffer queued, the runner can't receive a frame once it
+                // is done with the one it may hold.
+                starved: s.rx_empty == 0,
+            }
         })
     }
-}
 
-/// A rx token.
-///
-/// Holds inbound receive channel and interfaces with embassy-net-driver.
-pub struct RxToken<'a, const MTU: usize> {
-    rx: zerocopy_channel::Receiver<'a, NoopRawMutex, PacketBuf<MTU>>,
-}
-
-impl<'a, const MTU: usize> embassy_net_driver::RxToken for RxToken<'a, MTU> {
-    fn consume<R, F>(mut self, f: F) -> R
-    where
-        F: FnOnce(&mut [u8]) -> R,
-    {
-        // NOTE(unwrap): we checked the queue wasn't full when creating the token.
-        let mut pkt = unwrap!(self.rx.try_receive());
-        let len = pkt.len;
-        let r = f(&mut pkt.buf[..len]);
-        pkt.receive_done();
-        r
+    fn rx_give(&mut self, buf: DriverBuf) {
+        if self.rx_wanted().count == 0 {
+            // Not asked for: dropping it gives it back to the pool.
+            return;
+        }
+        // Can't fail: `rx_empty` holds `N_RX` and at most `N_RX` are queued.
+        if self.rx_empty.try_send(buf).is_ok() {
+            self.shared.lock(|s| {
+                let s = &mut *s.borrow_mut();
+                s.rx_queued += 1;
+                s.rx_empty += 1;
+            });
+        }
     }
-}
 
-/// A tx token.
-///
-/// Holds outbound transmit channel and interfaces with embassy-net-driver.
-pub struct TxToken<'a, const MTU: usize> {
-    tx: zerocopy_channel::Sender<'a, NoopRawMutex, PacketBuf<MTU>>,
-}
+    fn receive(&mut self) -> Option<DriverBuf> {
+        let buf = self.rx.try_receive().ok()?;
+        self.shared.lock(|s| s.borrow_mut().rx_queued -= 1);
+        Some(buf)
+    }
 
-impl<'a, const MTU: usize> embassy_net_driver::TxToken for TxToken<'a, MTU> {
-    fn consume<R, F>(mut self, len: usize, f: F) -> R
-    where
-        F: FnOnce(&mut [u8]) -> R,
-    {
-        // NOTE(unwrap): we checked the queue wasn't full when creating the token.
-        let mut pkt = unwrap!(self.tx.try_send());
-        let r = f(&mut pkt.buf[..len]);
-        pkt.len = len;
-        pkt.send_done();
-        r
+    fn can_transmit(&mut self) -> bool {
+        match &self.waker {
+            // The queue may have filled up since `register_waker`, and the stack must
+            // be woken when it has room again. This checks for room and, if there is
+            // none, arms that wake.
+            Some(waker) => self.tx.poll_ready_to_send(&mut Context::from_waker(waker)).is_ready(),
+            None => !self.tx.is_full(),
+        }
+    }
+
+    fn transmit(&mut self, buf: DriverBuf) -> Result<(), DriverBuf> {
+        self.tx.try_send(buf).map_err(|TrySendError::Full(buf)| buf)
+    }
+
+    fn set_multicast_filter(&mut self, addrs: &[[u8; 6]]) {
+        self.shared.lock(|s| {
+            let s = &mut *s.borrow_mut();
+            let n = addrs.len().min(MULTICAST_FILTER_SIZE);
+            let overflow = addrs.len() > MULTICAST_FILTER_SIZE;
+            if s.mcast.addrs() == &addrs[..n] && s.mcast.overflow == overflow {
+                return;
+            }
+            s.mcast.addrs[..n].copy_from_slice(&addrs[..n]);
+            s.mcast.len = n;
+            s.mcast.overflow = overflow;
+            s.multicast_filter_changed();
+        })
     }
 }

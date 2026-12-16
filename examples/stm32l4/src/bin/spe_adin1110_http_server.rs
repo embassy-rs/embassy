@@ -20,10 +20,10 @@ use defmt::{Format, error, info, println, unwrap};
 use defmt_rtt as _; // global logger
 use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
-use embassy_futures::yield_now;
-use embassy_net::tcp::TcpSocket;
-use embassy_net::{Ipv4Address, Ipv4Cidr, Stack, StackResources, StaticConfigV4};
-use embassy_net_adin1110::{ADIN1110, Device, Runner};
+use embassy_net::tcp::{TcpListener, TcpSocket};
+use embassy_net::wire::{IpCidr, Ipv4Addr, Ipv4Cidr};
+use embassy_net::{StackStorage, StaticPool};
+use embassy_net_adin1110::{ADIN1110, Device, GenericSpi, Runner};
 use embassy_stm32::exti::ExtiInput;
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
 use embassy_stm32::i2c::{self, Config as I2C_Config, I2c};
@@ -32,21 +32,20 @@ use embassy_stm32::rng::{self, Rng};
 use embassy_stm32::spi::mode::Master;
 use embassy_stm32::spi::{Config as SPI_Config, Spi};
 use embassy_stm32::time::Hertz;
-use embassy_stm32::{bind_interrupts, dma, exti, interrupt, pac, peripherals};
+use embassy_stm32::{bind_interrupts, dma, exti, pac, peripherals};
 use embassy_time::{Delay, Duration, Ticker, Timer};
 use embedded_hal_async::i2c::I2c as I2cBus;
 use embedded_hal_bus::spi::ExclusiveDevice;
 use embedded_io::Write as bWrite;
 use embedded_io_async::Write;
-use heapless::Vec;
 use panic_probe as _;
-use static_cell::StaticCell;
+use static_cell::{ConstStaticCell, StaticCell};
 
 bind_interrupts!(struct Irqs {
     I2C3_EV => i2c::EventInterruptHandler<peripherals::I2C3>;
     I2C3_ER => i2c::ErrorInterruptHandler<peripherals::I2C3>;
     RNG => rng::InterruptHandler<peripherals::RNG>;
-    EXTI15_10 => exti::InterruptHandler<interrupt::typelevel::EXTI15_10>;
+    EXTI15_10 => exti::InterruptHandler<peripherals::EXTI11>;
     DMA1_CHANNEL1 => dma::InterruptHandler<peripherals::DMA1_CH1>;
     DMA1_CHANNEL2 => dma::InterruptHandler<peripherals::DMA1_CH2>;
     DMA1_CHANNEL6 => dma::InterruptHandler<peripherals::DMA1_CH6>;
@@ -57,12 +56,12 @@ bind_interrupts!(struct Irqs {
 // MAC-address used by the adin1110
 const MAC: [u8; 6] = [0xaa, 0xbb, 0xcc, 0xdd, 0xee, 0xff];
 // Static IP settings
-const IP_ADDRESS: Ipv4Cidr = Ipv4Cidr::new(Ipv4Address::new(192, 168, 1, 5), 24);
+const IP_ADDRESS: Ipv4Cidr = Ipv4Cidr::new(Ipv4Addr::new(192, 168, 1, 5), 24);
 // Listen port for the webserver
 const HTTP_LISTEN_PORT: u16 = 80;
 
 pub type SpeSpi = Spi<'static, Async, Master>;
-pub type SpeSpiCs = ExclusiveDevice<SpeSpi, Output<'static>, Delay>;
+pub type SpeSpiCs = GenericSpi<ExclusiveDevice<SpeSpi, Output<'static>, Delay>>;
 pub type SpeInt = exti::ExtiInput<'static, Async>;
 pub type SpeRst = Output<'static>;
 pub type Adin1110T = ADIN1110<SpeSpiCs>;
@@ -131,7 +130,7 @@ async fn main(spawner: Spawner) {
     let spe_cfg1 = Input::new(dp.PC9, Pull::None);
     let _spe_ts_capt = Output::new(dp.PC6, Level::Low, Speed::Low);
 
-    let spe_int = ExtiInput::new(dp.PB11, dp.EXTI11, Pull::None, Irqs);
+    let spe_int = ExtiInput::new_async(dp.PB11, dp.EXTI11, Pull::None, Irqs);
 
     let spe_spi_cs_n = Output::new(dp.PB12, Level::High, Speed::High);
     let spe_spi_sclk = dp.PB13;
@@ -152,7 +151,7 @@ async fn main(spawner: Spawner) {
         Irqs,
         spi_config,
     );
-    let spe_spi = SpeSpiCs::new(spe_spi, spe_spi_cs_n, Delay);
+    let spe_spi = ExclusiveDevice::new(spe_spi, spe_spi_cs_n, Delay).unwrap();
 
     let cfg0_without_crc = spe_cfg0.is_high();
     let cfg1_spi_mode = spe_cfg1.is_high();
@@ -199,40 +198,48 @@ async fn main(spawner: Spawner) {
 
     let mut rng = Rng::new(dp.RNG, Irqs);
     // Generate random seed
-    let seed = rng.next_u64();
-
-    let ip_cfg = if uc_cfg0.is_low() {
-        println!("Waiting for DHCP...");
-        let dhcp4_config = embassy_net::DhcpConfig::default();
-        embassy_net::Config::dhcpv4(dhcp4_config)
-    } else {
-        embassy_net::Config::ipv4_static(StaticConfigV4 {
-            address: IP_ADDRESS,
-            gateway: None,
-            dns_servers: Vec::new(),
-        })
-    };
+    let seed = rng.blocking_next_u64();
 
     // Init network stack
-    static RESOURCES: StaticCell<StackResources<3>> = StaticCell::new();
-    let (stack, runner) = embassy_net::new(device, ip_cfg, RESOURCES.init(StackResources::new()), seed);
+    static STACK: StaticCell<StackStorage> = StaticCell::new();
+    static POOL: ConstStaticCell<StaticPool> = ConstStaticCell::new(StaticPool::new());
+    let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), POOL.take(), seed);
+
+    // Add the network interface to the stack.
+    static DEVICE: StaticCell<Device<'static>> = StaticCell::new();
+    let iface = unwrap!(stack.add_iface_borrowed(DEVICE.init(device)));
+    if uc_cfg0.is_low() {
+        println!("Waiting for DHCP...");
+        unwrap!(iface.set_dhcpv4(Some(Default::default())));
+    } else {
+        unwrap!(iface.add_ip_addr(IpCidr::V4(IP_ADDRESS)));
+    }
 
     // Launch network task
     spawner.spawn(unwrap!(net_task(runner)));
 
-    let cfg = wait_for_config(stack).await;
-    let local_addr = cfg.address.address();
+    iface.wait_config_up().await;
+    let local_addr = unwrap!(iface.ip_addrs().first()).cidr.address();
 
     // Then we can use it!
     let mut rx_buffer = [0; 4096];
     let mut tx_buffer = [0; 4096];
     let mut mb_buf = [0; 4096];
-    loop {
-        let mut socket = TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer);
-        socket.set_timeout(Some(Duration::from_secs(1)));
+    let mut listener = unwrap!(TcpListener::new(stack));
+    unwrap!(listener.listen(HTTP_LISTEN_PORT));
 
+    loop {
         info!("Listening on http://{}:{}...", local_addr, HTTP_LISTEN_PORT);
-        if let Err(e) = socket.accept(HTTP_LISTEN_PORT).await {
+        let token = match listener.accept().await {
+            Ok(token) => token,
+            Err(e) => {
+                defmt::error!("accept error: {:?}", e);
+                continue;
+            }
+        };
+        let mut socket = unwrap!(TcpSocket::new(stack, &mut rx_buffer, &mut tx_buffer));
+        socket.set_timeout(Some(Duration::from_secs(1)));
+        if let Err(e) = socket.accept(token).await {
             defmt::error!("accept error: {:?}", e);
             continue;
         }
@@ -281,15 +288,6 @@ async fn main(spawner: Spawner) {
     }
 }
 
-async fn wait_for_config(stack: Stack<'static>) -> embassy_net::StaticConfigV4 {
-    loop {
-        if let Some(config) = stack.config_v4() {
-            return config;
-        }
-        yield_now().await;
-    }
-}
-
 #[embassy_executor::task]
 async fn heartbeat_led(mut led: Output<'static>) {
     let mut tmr = Ticker::every(Duration::from_hz(3));
@@ -330,7 +328,7 @@ async fn ethernet_task(runner: Runner<'static, SpeSpiCs, SpeInt, SpeRst>) -> ! {
 }
 
 #[embassy_executor::task]
-async fn net_task(mut runner: embassy_net::Runner<'static, Device<'static>>) -> ! {
+async fn net_task(mut runner: embassy_net::Runner<'static>) -> ! {
     runner.run().await
 }
 

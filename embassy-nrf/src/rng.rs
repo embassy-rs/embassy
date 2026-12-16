@@ -5,11 +5,11 @@
 use core::cell::{RefCell, RefMut};
 use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::ptr;
 use core::task::Poll;
 
 use critical_section::{CriticalSection, Mutex};
-use embassy_hal_internal::drop::OnDrop;
 use embassy_hal_internal::{Peri, PeripheralType};
 use embassy_sync::waitqueue::WakerRegistration;
 
@@ -70,9 +70,15 @@ impl<'d> Rng<'d, Blocking> {
     ///
     /// The synchronous API is safe.
     pub fn new_blocking<T: Instance>(_rng: Peri<'d, T>) -> Self {
+        Self::new_inner(T::regs(), T::state())
+    }
+}
+
+impl<'d, M: Mode> Rng<'d, M> {
+    fn new_inner(r: pac::rng::Rng, state: &'static State) -> Self {
         let this = Self {
-            r: T::regs(),
-            state: T::state(),
+            r,
+            state,
             _phantom: PhantomData,
         };
 
@@ -135,7 +141,7 @@ impl<'d> Rng<'d, Async> {
         self.enable_irq();
         self.start();
 
-        let on_drop = OnDrop::new(|| {
+        let on_drop = DropGuard::new((), |()| {
             self.stop();
             self.disable_irq();
 
@@ -225,38 +231,6 @@ impl<'d, M: Mode> Drop for Rng<'d, M> {
     }
 }
 
-impl<'d, M: Mode> rand_core_06::RngCore for Rng<'d, M> {
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        self.blocking_fill_bytes(dest);
-    }
-    fn next_u32(&mut self) -> u32 {
-        self.blocking_next_u32()
-    }
-    fn next_u64(&mut self) -> u64 {
-        self.blocking_next_u64()
-    }
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), rand_core_06::Error> {
-        self.blocking_fill_bytes(dest);
-        Ok(())
-    }
-}
-
-impl<'d, M: Mode> rand_core_06::CryptoRng for Rng<'d, M> {}
-
-impl<'d, M: Mode> rand_core_09::RngCore for Rng<'d, M> {
-    fn fill_bytes(&mut self, dest: &mut [u8]) {
-        self.blocking_fill_bytes(dest);
-    }
-    fn next_u32(&mut self) -> u32 {
-        self.blocking_next_u32()
-    }
-    fn next_u64(&mut self) -> u64 {
-        self.blocking_next_u64()
-    }
-}
-
-impl<'d, M: Mode> rand_core_09::CryptoRng for Rng<'d, M> {}
-
 impl<'d, M: Mode> rand_core_10::TryRng for Rng<'d, M> {
     type Error = core::convert::Infallible;
 
@@ -323,6 +297,7 @@ pub trait Instance: SealedInstance + PeripheralType + 'static + Send {
     type Interrupt: interrupt::typelevel::Interrupt;
 }
 
+#[allow(unused_macros)]
 macro_rules! impl_rng {
     ($type:ident, $pac_type:ident, $irq:ident) => {
         impl crate::rng::SealedInstance for peripherals::$type {
@@ -338,4 +313,35 @@ macro_rules! impl_rng {
             type Interrupt = crate::interrupt::typelevel::$irq;
         }
     };
+}
+
+/// `embassy-crypto` random number driver served by the RNG, behind the
+/// `embassy-crypto-rng` feature. Chips with a CryptoCell register its TRNG instead.
+///
+/// The feature removes the `RNG` peripheral, so the generator has one owner: this driver,
+/// which locks it for the duration of every call and panics if a call finds it locked.
+#[cfg(all(feature = "embassy-crypto-rng", not(feature = "_cryptocell")))]
+mod driver {
+    use embassy_sync::blocking_mutex::Mutex;
+    use embassy_sync::blocking_mutex::raw::PanicRawMutex;
+
+    use super::{Rng, State};
+    use crate::mode::Blocking;
+    use crate::pac;
+
+    static LOCK: Mutex<PanicRawMutex, ()> = Mutex::new(());
+    static STATE: State = State::new();
+
+    struct Driver;
+
+    impl embassy_crypto::driver::Rng for Driver {
+        fn fill_bytes(buf: &mut [u8]) {
+            LOCK.lock(|_| {
+                let mut rng = Rng::<'static, Blocking>::new_inner(pac::RNG, &STATE);
+                rng.blocking_fill_bytes(buf);
+            })
+        }
+    }
+
+    embassy_crypto::rng_impl!(Driver);
 }

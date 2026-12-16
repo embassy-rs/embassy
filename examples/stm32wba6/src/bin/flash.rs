@@ -9,12 +9,13 @@
 #![no_main]
 
 use defmt::{info, unwrap};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::Config;
 use embassy_stm32::flash::Flash;
 use embassy_stm32::rcc::mux;
 use embassy_time::Timer;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -31,7 +32,9 @@ async fn main(_spawner: Spawner) {
 
     Timer::after_millis(100).await;
 
-    let mut f = Flash::new_blocking(p.FLASH).into_blocking_regions().bank1_region;
+    let mut f = Flash::new_blocking(p.FLASH, Default::default())
+        .into_blocking_regions()
+        .bank1_region;
 
     info!("Reading before erase...");
     let mut buf = [0u8; 32];

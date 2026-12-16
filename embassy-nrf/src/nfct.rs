@@ -93,15 +93,42 @@ pub enum Error {
     BufferNotInRAM,
 }
 
+impl core::fmt::Display for Error {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        match self {
+            Self::RxError => f.write_str("rx error received while waiting for frame"),
+            Self::RxOverrun => f.write_str("rx buffer was overrun"),
+            Self::Deactivated => f.write_str("lost field: deactivated"),
+            Self::Collision => f.write_str("collision"),
+            Self::BufferNotInRAM => {
+                f.write_str("buffer not in RAM: buffer is likely in flash which nRF DMA cannot access")
+            }
+        }
+    }
+}
+
+impl core::error::Error for Error {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum State {
+    Off,
+    Selected { from_halt: bool },
+    Halted,
+}
+
 /// NFC tag emulator driver.
 pub struct NfcT<'d> {
     _p: Peri<'d, NFCT>,
     rx_buf: [u8; 256],
     tx_buf: [u8; 256],
+    state: State,
 }
 
 impl<'d> NfcT<'d> {
     /// Create an Nfc Tag driver
+    ///
+    /// With the `nfc-pins-as-gpio` feature the NFC pins are GPIOs, and the
+    /// NFCT receives nothing on them.
     pub fn new(
         _p: Peri<'d, NFCT>,
         _irq: impl interrupt::typelevel::Binding<interrupt::typelevel::NFCT, InterruptHandler> + 'd,
@@ -109,6 +136,10 @@ impl<'d> NfcT<'d> {
     ) -> Self {
         let r = pac::NFCT;
 
+        // Power-cycle the peripheral through its undocumented POWER register
+        // at 0xFFC (the workaround of nRF52 erratum 141). On the nRF54L the
+        // address reads 0 and writing it has no effect.
+        #[cfg(not(feature = "_nrf54l"))]
         unsafe {
             let reset = (r.as_ptr() as *mut u32).add(0xFFC / 4);
             reset.write_volatile(0);
@@ -116,34 +147,41 @@ impl<'d> NfcT<'d> {
             reset.write_volatile(1);
         }
 
+        // On the nRF54L the NFC pads are switched in the peripheral rather
+        // than in UICR. They are on after reset, but a bootloader may have
+        // turned them off; with `nfc-pins-as-gpio` they stay GPIOs, as
+        // `embassy_nrf::init` set them.
+        #[cfg(all(feature = "_nrf54l", not(feature = "nfc-pins-as-gpio")))]
+        r.padconfig().write(|w| w.set_enable(true));
+
         let nfcid_size = match &config.nfcid1 {
             NfcId::SingleSize(bytes) => {
-                r.nfcid1_last().write(|w| w.0 = u32::from_be_bytes(*bytes));
+                r.nfcid1().last().write(|w| w.0 = u32::from_be_bytes(*bytes));
 
                 vals::Nfcidsize::Nfcid1single
             }
             NfcId::DoubleSize(bytes) => {
                 let (bytes, chunk) = bytes.split_last_chunk::<4>().unwrap();
-                r.nfcid1_last().write(|w| w.0 = u32::from_be_bytes(*chunk));
+                r.nfcid1().last().write(|w| w.0 = u32::from_be_bytes(*chunk));
 
                 let mut chunk = [0u8; 4];
                 chunk[1..].copy_from_slice(bytes);
-                r.nfcid1_2nd_last().write(|w| w.0 = u32::from_be_bytes(chunk));
+                r.nfcid1().secondlast().write(|w| w.0 = u32::from_be_bytes(chunk));
 
                 vals::Nfcidsize::Nfcid1double
             }
             NfcId::TripleSize(bytes) => {
                 let (bytes, chunk) = bytes.split_last_chunk::<4>().unwrap();
-                r.nfcid1_last().write(|w| w.0 = u32::from_be_bytes(*chunk));
+                r.nfcid1().last().write(|w| w.0 = u32::from_be_bytes(*chunk));
 
                 let (bytes, chunk2) = bytes.split_last_chunk::<3>().unwrap();
                 let mut chunk = [0u8; 4];
                 chunk[1..].copy_from_slice(chunk2);
-                r.nfcid1_2nd_last().write(|w| w.0 = u32::from_be_bytes(chunk));
+                r.nfcid1().secondlast().write(|w| w.0 = u32::from_be_bytes(chunk));
 
                 let mut chunk = [0u8; 4];
                 chunk[1..].copy_from_slice(bytes);
-                r.nfcid1_3rd_last().write(|w| w.0 = u32::from_be_bytes(chunk));
+                r.nfcid1().thirdlast().write(|w| w.0 = u32::from_be_bytes(chunk));
 
                 vals::Nfcidsize::Nfcid1triple
             }
@@ -184,6 +222,7 @@ impl<'d> NfcT<'d> {
             _p,
             tx_buf: [0u8; 256],
             rx_buf: [0u8; 256],
+            state: State::Off,
         };
 
         assert!(slice_in_ram(&res.tx_buf), "TX Buf not in ram");
@@ -192,53 +231,74 @@ impl<'d> NfcT<'d> {
         res
     }
 
-    /// Wait for field on and select.
+    fn anticollision_config() {
+        let r = pac::NFCT;
+
+        // enable autocoll
+        r.autocolresconfig().modify(|w| w.set_mode(vals::Mode::Enabled));
+
+        // framedelaymax=4096 is needed to make it work with phones from
+        // a certain company named after some fruit.
+        r.framedelaymin().write(|w| w.set_framedelaymin(1152));
+        r.framedelaymax().write(|w| w.set_framedelaymax(4096));
+        r.framedelaymode().write(|w| {
+            w.set_framedelaymode(vals::Framedelaymode::WindowGrid);
+        });
+    }
+
+    /// Wait for a reader to select us.
     ///
-    /// This waits for the field to become on, and then for a reader to select us. The ISO14443-3
-    /// sense, anticollision and select procedure is handled entirely in hardware.
+    /// The ISO14443-3 sense, anticollision and select procedure is handled in hardware.
     ///
-    /// When this returns, we have successfully been selected as a card. You must then
-    /// loop calling [`receive`](Self::receive) and responding with [`transmit`](Self::transmit).
+    /// While waiting, the card is in the state ISO14443-3 requires after the previous session:
+    /// - First activation, or the field was lost since → IDLE (answers REQA and WUPA)
+    /// - Else, if [`halt`](Self::halt) was called → HALT (answers only WUPA)
+    /// - Else, if the previous session started with a WUPA from HALT → HALT
+    /// - Else → IDLE
+    ///
+    /// When this returns, loop calling [`receive`](Self::receive) and responding with
+    /// [`transmit`](Self::transmit).
     pub async fn activate(&mut self) {
         let r = pac::NFCT;
         loop {
-            r.events_fieldlost().write_value(0);
-            r.events_fielddetected().write_value(0);
-            r.tasks_sense().write_value(1);
+            if self.state == State::Off || r.events_fieldlost().read() != 0 {
+                r.events_fieldlost().write_value(0);
+                r.events_fielddetected().write_value(0);
+                r.tasks_sense().write_value(1);
 
-            // enable autocoll
-            #[cfg(not(feature = "nrf52832"))]
-            r.autocolresconfig().write(|w| w.0 = 0b10);
+                Self::anticollision_config();
 
-            // framedelaymax=4096 is needed to make it work with phones from
-            // a certain company named after some fruit.
-            r.framedelaymin().write(|w| w.set_framedelaymin(1152));
-            r.framedelaymax().write(|w| w.set_framedelaymax(4096));
-            r.framedelaymode().write(|w| {
-                w.set_framedelaymode(vals::Framedelaymode::WindowGrid);
-            });
+                info!("waiting for field");
+                poll_fn(|cx| {
+                    WAKER.register(cx.waker());
 
-            info!("waiting for field");
-            poll_fn(|cx| {
-                WAKER.register(cx.waker());
+                    if r.events_fielddetected().read() != 0 {
+                        r.events_fielddetected().write_value(0);
+                        return Poll::Ready(());
+                    }
 
-                if r.events_fielddetected().read() != 0 {
-                    r.events_fielddetected().write_value(0);
-                    return Poll::Ready(());
+                    r.inten().write(|w| {
+                        w.set_fielddetected(true);
+                    });
+                    Poll::Pending
+                })
+                .await;
+
+                #[cfg(feature = "time")]
+                embassy_time::Timer::after_millis(1).await; // workaround errata 190
+
+                r.events_selected().write_value(0);
+                r.tasks_activate().write_value(1);
+            } else if let State::Selected { from_halt } = self.state {
+                Self::anticollision_config();
+
+                r.events_selected().write_value(0);
+                if from_halt {
+                    r.tasks_gosleep().write_value(1);
+                } else {
+                    r.tasks_goidle().write_value(1);
                 }
-
-                r.inten().write(|w| {
-                    w.set_fielddetected(true);
-                });
-                Poll::Pending
-            })
-            .await;
-
-            #[cfg(feature = "time")]
-            embassy_time::Timer::after_millis(1).await; // workaround errata 190
-
-            r.events_selected().write_value(0);
-            r.tasks_activate().write_value(1);
+            }
 
             trace!("Waiting to be selected");
             poll_fn(|cx| {
@@ -261,9 +321,10 @@ impl<'d> NfcT<'d> {
                 continue;
             }
 
+            let from_halt = r.sleepstate().read().sleepstate() == vals::Sleepstate::SleepA;
+
             // disable autocoll
-            #[cfg(not(feature = "nrf52832"))]
-            r.autocolresconfig().write(|w| w.0 = 0b11u32);
+            r.autocolresconfig().modify(|w| w.set_mode(vals::Mode::Disabled));
 
             // once anticoll is done, set framedelaymax to the maximum possible.
             // this gives the firmware as much time as possible to reply.
@@ -276,8 +337,28 @@ impl<'d> NfcT<'d> {
             #[cfg(feature = "nrf52832")]
             r.framedelaymax().write(|w| w.set_framedelaymax(0xFFFF));
 
+            self.state = State::Selected { from_halt };
             return;
         }
+    }
+
+    /// End the session and put the card in HALT: it answers only WUPA until the field
+    /// is reset.
+    ///
+    /// Call this after a HLTA received before ISO14443-4 activation (RATS), or after
+    /// transmitting the S(DESELECT) response. After this, `receive` and `transmit`
+    /// return [`Error::Deactivated`]; call [`activate`](Self::activate) again.
+    pub fn halt(&mut self) {
+        let r = pac::NFCT;
+        if !matches!(self.state, State::Selected { .. }) || r.events_fieldlost().read() != 0 {
+            return;
+        }
+
+        Self::anticollision_config();
+
+        r.events_selected().write_value(0);
+        r.tasks_gosleep().write_value(1);
+        self.state = State::Halted;
     }
 
     /// Transmit an ISO14443-3 frame to the reader.
@@ -292,6 +373,10 @@ impl<'d> NfcT<'d> {
     /// all protocol state, and go back to calling [`activate`](Self::activate).
     pub async fn transmit(&mut self, buf: &[u8]) -> Result<(), Error> {
         let r = pac::NFCT;
+
+        if !matches!(self.state, State::Selected { .. }) {
+            return Err(Error::Deactivated);
+        }
 
         //Setup DMA
         self.tx_buf[..buf.len()].copy_from_slice(buf);
@@ -329,7 +414,7 @@ impl<'d> NfcT<'d> {
             }
 
             if r.events_txframeend().read() != 0 {
-                trace!("Txframend hit, should be finished trasmitting");
+                trace!("Txframend hit, should be finished transmitting");
                 return Poll::Ready(Ok(()));
             }
 
@@ -360,6 +445,10 @@ impl<'d> NfcT<'d> {
     /// too late can cause things to fail.
     pub async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
         let r = pac::NFCT;
+
+        if !matches!(self.state, State::Selected { .. }) {
+            return Err(Error::Deactivated);
+        }
 
         r.rxd().frameconfig().write(|w| {
             w.set_crcmoderx(true);

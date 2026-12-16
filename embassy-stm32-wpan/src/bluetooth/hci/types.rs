@@ -1,16 +1,32 @@
 //! HCI types, constants, and opcodes
 
-/// HCI Packet types
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PacketType {
-    Command = 0x01,
-    AclData = 0x02,
-    SyncData = 0x03,
-    Event = 0x04,
+use bt_hci::param::{AllPhys, PhyMask};
+/// Advertising filter policy: the ACI `Advertising_Filter_Policy`,
+/// declared by `stm32wb-hci`.
+pub use stm32wb_hci::aci::values::AdvFilterPolicy;
+
+/// Translate the `HCI_LE_Set_PHY` `All_PHYs` bit field (bit 0: no TX PHY
+/// preference, bit 1: no RX PHY preference) into bt-hci's [`AllPhys`].
+pub fn all_phys_from_raw(raw: u8) -> AllPhys {
+    AllPhys::new()
+        .set_has_no_tx_phy_preference(raw & 0x01 != 0)
+        .set_has_no_rx_phy_preference(raw & 0x02 != 0)
 }
 
-/// HCI Status Codes
+/// Translate an `HCI_LE_Set_PHY` TX or RX PHY preference bit field (bit 0:
+/// LE 1M, bit 1: LE 2M, bit 2: LE Coded) into bt-hci's [`PhyMask`].
+pub fn phy_mask_from_raw(raw: u8) -> PhyMask {
+    PhyMask::new()
+        .set_le_1m_phy(raw & 0x01 != 0)
+        .set_le_2m_phy(raw & 0x02 != 0)
+        .set_le_coded_phy(raw & 0x04 != 0)
+}
+
+/// HCI status codes, named for the failure each one stands for.
+///
+/// bt-hci carries a status as the raw byte (`bt_hci::param::Status`) and
+/// `stm32wb-hci` names only the codes the BLE stack adds to the Core's, so
+/// the decoded set this crate matches on is defined here.
 #[repr(u8)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Status {
@@ -70,37 +86,6 @@ impl Status {
             _ => Status::UnspecifiedError,
         }
     }
-}
-
-/// Advertising Type
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum AdvType {
-    /// Connectable and scannable undirected advertising
-    ConnectableUndirected = 0x00,
-    /// Connectable high duty cycle directed advertising
-    ConnectableDirectedHighDutyCycle = 0x01,
-    /// Scannable undirected advertising
-    ScannableUndirected = 0x02,
-    /// Non-connectable undirected advertising
-    NonConnectableUndirected = 0x03,
-    /// Connectable low duty cycle directed advertising
-    ConnectableDirectedLowDutyCycle = 0x04,
-}
-
-/// Advertising Filter Policy
-#[repr(u8)]
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum AdvFilterPolicy {
-    /// Process scan and connection requests from all devices
-    All = 0x00,
-    /// Process connection requests from all devices and scan requests only from white list
-    ConnAllScanWhiteList = 0x01,
-    /// Process scan requests from all devices and connection requests only from white list
-    ScanAllConnWhiteList = 0x02,
-    /// Process scan and connection requests only from white list
-    WhiteListOnly = 0x03,
 }
 
 /// DTM packet payload pattern.                                                                                    

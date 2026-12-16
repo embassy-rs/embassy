@@ -5,19 +5,20 @@ mod dfu;
 mod flash_ops;
 
 use defmt::info;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
 use embassy_stm32::mode::Async;
-use embassy_stm32::rcc::XspiClkSrc;
-use embassy_stm32::{bind_interrupts, interrupt, usart};
+use embassy_stm32::rcc::{SupplyConfig, XspiClkSrc};
+use embassy_stm32::{bind_interrupts, peripherals, usart};
 use embassy_time::{Duration, Timer, with_timeout};
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(
     pub struct Irqs {
-        EXTI0 => exti::InterruptHandler<interrupt::typelevel::EXTI0>;
-        EXTI13 => exti::InterruptHandler<interrupt::typelevel::EXTI13>;
+        EXTI0 => exti::InterruptHandler<peripherals::EXTI0>;
+        EXTI13 => exti::InterruptHandler<peripherals::EXTI13>;
     }
 );
 
@@ -67,6 +68,8 @@ async fn main(spawner: Spawner) {
     info!("App starting");
 
     let mut config = embassy_stm32::Config::default();
+    // DK uses external SMPS (UM3300 Tab.6); embassy default = internal SMPS hangs init() at VOSRDY.
+    config.rcc.supply_config = SupplyConfig::External;
     config.rcc.mux.xspi2sel = XspiClkSrc::Per;
     config.rcc.vddio3_1v8 = true;
     let p = embassy_stm32::init(config);
@@ -90,7 +93,7 @@ async fn main(spawner: Spawner) {
 
         let mut uart_config = usart::Config::default();
         uart_config.parity = usart::Parity::ParityEven;
-        let uart = usart::Uart::new_blocking(p.USART1, p.PE6, p.PE5, uart_config).unwrap();
+        let uart = usart::Uart::new_blocking(p.USART1, p.PE5, p.PE6, uart_config).unwrap();
         let (tx, rx) = uart.split();
 
         match dfu::receive_firmware(rx, tx) {
@@ -123,7 +126,7 @@ async fn main(spawner: Spawner) {
     #[cfg(feature = "nucleo")]
     let green_led = Output::new(p.PG0, Level::High, Speed::Low);
 
-    let user_button = ExtiInput::new(p.PC13, p.EXTI13, Pull::Down, Irqs);
+    let user_button = ExtiInput::new_async(p.PC13, p.EXTI13, Pull::Down, Irqs);
     spawner.spawn(user_button_task(user_button, green_led).unwrap());
 
     let pe0_exti = unsafe { ExtiInput::from_input(pe0, p.EXTI0, Irqs) };

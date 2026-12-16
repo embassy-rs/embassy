@@ -1,20 +1,21 @@
 #![no_std]
 #![no_main]
 
-use cyw43::{Cyw43439, aligned_bytes};
+use cyw43::{Cyw43439, aligned_bytes, nvram_bytes};
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::exti::ExtiInput;
 use embassy_stm32::gpio::{Input, Level, Output, Pull, Speed};
 use embassy_stm32::sdmmc::Sdmmc;
-use embassy_stm32::{Config, bind_interrupts, exti, interrupt, peripherals, sdmmc};
+use embassy_stm32::{Config, bind_interrupts, exti, peripherals, sdmmc};
 use embassy_time::Timer;
+use panic_probe as _;
 use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
 
 bind_interrupts!(struct Irqs {
     SDMMC1 => sdmmc::InterruptHandler<peripherals::SDMMC1>;
-    EXTI1 => exti::InterruptHandler<interrupt::typelevel::EXTI1>;
+    EXTI1 => exti::InterruptHandler<peripherals::EXTI1>;
 });
 
 #[embassy_executor::task]
@@ -34,6 +35,7 @@ async fn main(spawner: Spawner) {
             source: PllSource::Hsi,
             prediv: PllPreDiv::Div4,
             mul: PllMul::Mul25,
+            fracn: None,
             divp: Some(PllDiv::Div2),
             divq: Some(PllDiv::Div4), // SPI1 cksel defaults to pll1_q
             divr: None,
@@ -42,6 +44,7 @@ async fn main(spawner: Spawner) {
             source: PllSource::Hsi,
             prediv: PllPreDiv::Div4,
             mul: PllMul::Mul25,
+            fracn: None,
             divp: None,
             divq: None,
             divr: Some(PllDiv::Div4), // 100mhz
@@ -62,7 +65,7 @@ async fn main(spawner: Spawner) {
     let mut _bt_reg = Output::new(p.PG3, Level::Low, Speed::High);
     let mut _sdio_reset = Output::new(p.PD11, Level::Low, Speed::High);
 
-    let _wl_wake_host = ExtiInput::new(p.PD1, p.EXTI1, Pull::Down, Irqs);
+    let _wl_wake_host = ExtiInput::new_async(p.PD1, p.EXTI1, Pull::Down, Irqs);
 
     let sdio_clk = Input::new(unsafe { p.PC12.clone_unchecked() }, Pull::None);
     let sdio_cmd = Input::new(unsafe { p.PD2.clone_unchecked() }, Pull::None);
@@ -73,17 +76,17 @@ async fn main(spawner: Spawner) {
 
     let fw = aligned_bytes!("../../../../cyw43-firmware/43439A0.bin");
     let clm = aligned_bytes!("../../../../cyw43-firmware/43439A0_clm.bin");
-    let nvram = aligned_bytes!("../../../../cyw43-firmware/nvram_sterling_lwb+.bin");
+    let nvram = nvram_bytes!("../../../../cyw43-firmware/nvram_sterling_lwb+.txt");
 
     let sdmmc = Sdmmc::new_4bit(
         p.SDMMC1,
-        Irqs,
         p.PC12,
         p.PD2,
         p.PC8,
         p.PC9,
         p.PC10,
         p.PC11,
+        Irqs,
         Default::default(),
     );
 
@@ -139,7 +142,9 @@ async fn main(spawner: Spawner) {
 
     info!("new sdio");
 
-    let (_net_device, mut control, runner) = cyw43::new_43439_sdio(state, sdmmc, fw, nvram).await.unwrap();
+    let (_net_device, mut control, runner) = cyw43::new_43439_sdio(state, sdmmc, fw, nvram, 12_500_000)
+        .await
+        .unwrap();
 
     info!("spawn task");
 
@@ -147,7 +152,7 @@ async fn main(spawner: Spawner) {
 
     info!("init control");
 
-    control.init(clm).await;
+    control.init(clm, cyw43::Config::default()).await;
 
     control
         .set_power_management(cyw43::PowerManagementMode::PowerSave)

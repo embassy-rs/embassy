@@ -8,24 +8,43 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
-- Add `write_all` as a method to `pipe::Writer`, trait import not strictly necessary anymore.
-- `AtomicWaker` is now lockless: `register()` and `wake()` no longer enter a critical section,
-  using a small atomic state machine (ported from `futures::task::AtomicWaker`).
-- `AtomicWaker`: document that callers must re-register the waker on every `poll()`.  The new
-  implementation may consume the stored waker as part of resolving a `register`/`wake` race
-  (the consumed waker is always woken, never dropped), so a caller that relied on a one-shot
-  registration surviving multiple polls without re-registering will need to re-register. This
-  matches the `Future::poll` contract ("on multiple calls to poll, only the `Waker` from the
-  most recent `Context` should be scheduled to receive a wakeup") and the pattern used by every
-  in-tree waker site, so no in-tree caller is affected; out-of-tree callers that worked by
-  accident on the previous lock-based implementation may need to adjust.
-- Added `CriticalSectionWaker`, a non-generic convenience wrapper around
-  `GenericAtomicWaker<CriticalSectionRawMutex>` for callers that want the previous
-  critical-section-based semantics without spelling out the mutex parameter.
-- Added `Pipe::try_write_all` method which repeatedly calls `Pipe::try_write` until all
-  bytes were written.
-- Implement `core::error::Error` for `channel::TryReceiveError` and `channel::TrySendError`.
-- Made `Signal::poll_wait` public.
+- Breaking: `zerocopy_channel::Channel`, `Sender` and `Receiver` are `Send` and `Sync` only if `T: Send`, instead of `T: Sync`. `Send` but not `Sync` payloads such as `Cell<u32>` now work.
+- Fix `RpcService` handing a call's result slot to the next call when a waker panics while the call completes and the panic is caught.
+- Breaking: `pubsub::SendDynSubscriber`, `SendDynPublisher` and `SendDynImmediatePublisher` deref to a `Sub`, `Pub` or `ImmediatePub` over `dyn PubSubBehavior<T> + Send + Sync`, so they can no longer be swapped with the non-`Send` `Dyn*` handles, and creating them requires `T: Send`.
+- `RwLock` panics if its reader count overflows, which needs `usize::MAX` leaked read guards, instead of letting a writer in while a reader is alive.
+- Breaking: `MutexGuard<M, T>` is `Sync` only if `T: Sync`.
+- Breaking: `RwLock<M, T>` is `Sync` only if `T: Send + Sync`.
+- Breaking: `LazyLock<T, F>` is `Sync` only if `T: Send + Sync` and `F: Send`, and `OnceLock<T>` only if `T: Send + Sync`.
+- `OnceLock::get_or_init()` panics if the initialization function initializes the same `OnceLock`, instead of overwriting the value it set.
+- Fix `LazyLock` running its initialization function again when that function accesses the same `LazyLock`, and dropping it twice when it panics. Accessing the `LazyLock` from its initialization function, or after it panicked, now panics.
+
+## 0.9.0 - 2026-12-07
+
+New mutex trait, `AtomicWaker` is lock-free, and there is a new `RpcService` primitive.
+
+- Breaking: the raw mutexes implement `ScopedRawMutex` and `ConstInit` from `mutex-traits` 1.x, re-exported in `blocking_mutex::raw`. `RawMutex` is now a marker trait implemented for every type that implements both, so `M: RawMutex` bounds keep working; implement `ScopedRawMutex` and `ConstInit` for your own raw mutexes instead of `RawMutex`. ([#7634](https://github.com/embassy-rs/embassy/pull/7634))
+- Breaking: the blocking `Mutex` is not reentrant. `Mutex::lock()` gives `&mut T`, and locking the mutex again from inside `lock()` panics with the raw mutexes of this crate, as does calling a method of a `Watch` from the predicate of its `*_and` methods (`Receiver::changed_and()`, `Watch::try_get_and()`, ...). `Mutex::lock_mut()` and the `borrow()` methods are removed: use `lock()`, or `critical_section::Mutex` inside a critical section. ([#7634](https://github.com/embassy-rs/embassy/pull/7634))
+- Breaking: remove `ThreadModeMutex`, `ThreadModeRawMutex` and the `std` feature; the crate is always `no_std`. Use `ThreadModeRawMutex` from the [`mutex`](https://docs.rs/mutex/1.0.2/mutex/raw_impls/single_core_thread_mode/struct.ThreadModeRawMutex.html) crate, or another raw mutex. ([#7634](https://github.com/embassy-rs/embassy/pull/7634))
+- Breaking: `zerocopy_channel` `send()`/`try_send()`/`poll_send()` return a `SendSlot` and `receive()`/`try_receive()`/`poll_receive()` return a `ReceiveSlot`. Call `send_done()` or `receive_done()` on the slot instead of on the `Sender` or `Receiver`. ([#5777](https://github.com/embassy-rs/embassy/pull/5777))
+- Breaking: remove `zerocopy_channel::Sender::clear()`, which allowed two mutable references to the same slot. ([#6004](https://github.com/embassy-rs/embassy/pull/6004))
+- Breaking: remove `GenericAtomicWaker`. Use `AtomicWaker` or `CriticalSectionWaker`. ([#7635](https://github.com/embassy-rs/embassy/pull/7635))
+- Change `AtomicWaker` to not take a critical section in `register()` and `wake()`, which lowers interrupt latency. A task must register its waker again on every poll, as the `Future::poll` contract requires. The old behavior is available as `CriticalSectionWaker`. ([#6111](https://github.com/embassy-rs/embassy/pull/6111), [#6319](https://github.com/embassy-rs/embassy/pull/6319), [#7123](https://github.com/embassy-rs/embassy/pull/7123), [#7635](https://github.com/embassy-rs/embassy/pull/7635))
+- Add `rpc_service::RpcService`, which sends closures from async tasks to a runner task that owns the state they operate on, for example to run a blocking driver in a lower-priority task. ([#5719](https://github.com/embassy-rs/embassy/pull/5719))
+- Add `blocking_mutex::raw::PanicRawMutex` and `blocking_mutex::PanicMutex`, a mutex that panics instead of waiting when it is already locked. ([#6973](https://github.com/embassy-rs/embassy/pull/6973))
+- Add `blocking_mutex::Mutex::try_lock()` and `blocking_mutex::Mutex::is_locked()`. ([#7634](https://github.com/embassy-rs/embassy/pull/7634))
+- Add the `portable-atomic` feature, which uses `portable-atomic` for targets without native atomics. ([#7054](https://github.com/embassy-rs/embassy/pull/7054))
+- Add `SendDynPublisher`, `SendDynImmediatePublisher` and `SendDynSubscriber` to `pubsub`, which are `Send` and `Sync` when the mutex is. ([#5938](https://github.com/embassy-rs/embassy/pull/5938))
+- Add `channel::DynamicSender::is_full()`. ([#6860](https://github.com/embassy-rs/embassy/pull/6860))
+- Add `Pipe::try_write_all()`, which calls `try_write()` until all bytes are written, and `Pipe::wait_full()`. ([#5806](https://github.com/embassy-rs/embassy/pull/5806), [#6076](https://github.com/embassy-rs/embassy/pull/6076))
+- Add `pipe::Writer::write_all()` as an inherent method, so it works without importing the `embedded-io-async` trait. ([#6139](https://github.com/embassy-rs/embassy/pull/6139))
+- Add `Signal::poll_wait()`, `pubsub::Subscriber::poll_next_message()` and `watch::Receiver::poll_changed()`. ([#6363](https://github.com/embassy-rs/embassy/pull/6363), [#6390](https://github.com/embassy-rs/embassy/pull/6390))
+- Implement `futures_core::Stream` and `futures_sink::Sink` for `Signal` and `&Signal`. ([#5491](https://github.com/embassy-rs/embassy/pull/5491))
+- Implement `core::error::Error` for `channel::TryReceiveError` and `channel::TrySendError`. ([#5968](https://github.com/embassy-rs/embassy/pull/5968))
+- Implement `Debug` and `defmt::Format` for the `priority_channel`, `watch`, `zerocopy_channel` and `waitqueue` types. ([#7597](https://github.com/embassy-rs/embassy/pull/7597))
+- Make `Channel::sender()`, `Channel::receiver()`, `PriorityChannel::sender()`, `PriorityChannel::receiver()`, `Pipe::capacity()`, `Mutex::get_mut()`, `RwLock::get_mut()` and `zerocopy_channel::Channel::new()` `const`. ([#5957](https://github.com/embassy-rs/embassy/pull/5957), [#6669](https://github.com/embassy-rs/embassy/pull/6669))
+- Fix `OnceLock::try_get()` possibly returning a value that another core had not finished writing. ([#6000](https://github.com/embassy-rs/embassy/pull/6000))
+- Fix `PriorityChannel::poll_ready_to_send()` always returning `Pending`. ([#5996](https://github.com/embassy-rs/embassy/pull/5996))
+- Fix `FairSemaphore` not waking the next waiter when a queued `acquire()` or `acquire_all()` future is dropped. The tasks behind it stayed pending until an unrelated `release()`, even with enough permits available. ([#6964](https://github.com/embassy-rs/embassy/pull/6964))
 
 ## 0.8.0 - 2026-03-10
 - Fix wakers getting dropped by `Signal::reset`

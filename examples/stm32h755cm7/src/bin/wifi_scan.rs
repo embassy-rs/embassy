@@ -6,13 +6,14 @@ use core::str;
 
 use cyw43::{Cyw4373, aligned_bytes};
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_stm32::sdmmc::Sdmmc;
 use embassy_stm32::{Config, SharedData, bind_interrupts, peripherals, sdmmc};
 use embassy_time::Timer;
+use panic_probe as _;
 use static_cell::StaticCell;
-use {defmt_rtt as _, panic_probe as _};
 
 #[unsafe(link_section = ".ram_d3.shared_data")]
 static SHARED_DATA: MaybeUninit<SharedData> = MaybeUninit::uninit();
@@ -40,6 +41,7 @@ async fn main(spawner: Spawner) {
             source: PllSource::Hsi,
             prediv: PllPreDiv::Div4,
             mul: PllMul::Mul50,
+            fracn: None,
             divp: Some(PllDiv::Div2),
             divq: Some(PllDiv::Div8),
             divr: None,
@@ -73,7 +75,7 @@ async fn main(spawner: Spawner) {
 
     let fw = aligned_bytes!("../../../../cyw43-firmware/4373A0.bin");
     let clm = aligned_bytes!("../../../../cyw43-firmware/4373A0_clm.bin");
-    let nvram = aligned_bytes!("../../../../cyw43-firmware/nvram_murata_2bc.bin");
+    let nvram = cyw43::nvram_bytes!("../../../../cyw43-firmware/nvram_murata_2bc.txt");
     info!(
         "CYW43 debug pair: module=MURATA-2BC chip=CYW4373 fw=4373A0.bin({} B) clm=4373A0_clm.bin({} B) nvram=nvram_murata_2bc.bin({} B)",
         fw.len(),
@@ -107,13 +109,13 @@ async fn main(spawner: Spawner) {
     // Create the SDMMC peripheral (configures PC8-PC11 as SDMMC AF).
     let sdmmc = Sdmmc::new_4bit(
         p.SDMMC1,
-        Irqs,
         p.PC12,
         p.PD2,
         p.PC8,
         p.PC9,
         p.PC10,
         p.PC11,
+        Irqs,
         Default::default(),
     );
 
@@ -127,13 +129,13 @@ async fn main(spawner: Spawner) {
     wl_reg.set_high();
     Timer::after_millis(500).await;
 
-    let (_net_device, mut control, runner) = cyw43::new_4373_sdio(state, sdmmc, fw, nvram).await.unwrap();
+    let (_net_device, mut control, runner) = cyw43::new_4373_sdio(state, sdmmc, fw, nvram, 12_500_000).await.unwrap();
 
     info!("spawn task");
     spawner.spawn(unwrap!(cyw43_task(runner)));
 
     info!("init control");
-    control.init(clm).await;
+    control.init(clm, cyw43::Config::default()).await;
 
     control
         .set_power_management(cyw43::PowerManagementMode::PowerSave)

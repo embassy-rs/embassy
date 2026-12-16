@@ -1,10 +1,10 @@
 //! Pio Stepper Driver for 5-wire steppers
 
-use core::mem::{self, MaybeUninit};
+use core::mem::DropGuard;
 
 use crate::Peri;
 use crate::pio::{Common, Config, Direction, Instance, Irq, LoadedProgram, PioPin, StateMachine};
-use crate::pio_programs::clock_divider::calculate_pio_clock_divider;
+use crate::pio_programs::clock_divider::calculate_pio_clock_divider_x256;
 
 /// This struct represents a Stepper driver program loaded into pio instruction memory.
 pub struct PioStepperProgram<'a, PIO: Instance> {
@@ -44,40 +44,40 @@ pub struct PioStepper<'d, T: Instance, const SM: usize> {
 
 impl<'d, T: Instance, const SM: usize> PioStepper<'d, T, SM> {
     /// Configure a state machine to drive a stepper
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         pio: &mut Common<'d, T>,
         mut sm: StateMachine<'d, T, SM>,
-        irq: Irq<'d, T, SM>,
         pin0: Peri<'d, impl PioPin>,
         pin1: Peri<'d, impl PioPin>,
         pin2: Peri<'d, impl PioPin>,
         pin3: Peri<'d, impl PioPin>,
+        irq: Irq<'d, T, SM>,
         program: &PioStepperProgram<'d, T>,
     ) -> Self {
         let pin0 = pio.make_pio_pin(pin0);
         let pin1 = pio.make_pio_pin(pin1);
         let pin2 = pio.make_pio_pin(pin2);
         let pin3 = pio.make_pio_pin(pin3);
-        sm.set_pin_dirs(Direction::Out, &[&pin0, &pin1, &pin2, &pin3]);
         let mut cfg = Config::default();
         cfg.set_out_pins(&[&pin0, &pin1, &pin2, &pin3]);
 
-        cfg.clock_divider = calculate_pio_clock_divider(100 * 136);
+        cfg.clock_divider_x256 = calculate_pio_clock_divider_x256(100 * 136);
 
         cfg.use_program(&program.prg, &[]);
         sm.set_config(&cfg);
+        sm.set_pin_dirs(Direction::Out, &[&pin0, &pin1, &pin2, &pin3]);
         sm.set_enable(true);
         Self { irq, sm }
     }
 
     /// Set pulse frequency
     pub fn set_frequency(&mut self, freq: u32) {
-        let clock_divider = calculate_pio_clock_divider(freq * 136);
-        let divider_f32 = clock_divider.to_num::<f32>();
-        assert!(divider_f32 <= 65536.0, "clkdiv must be <= 65536");
-        assert!(divider_f32 >= 1.0, "clkdiv must be >= 1");
+        let clock_divider = calculate_pio_clock_divider_x256(freq * 136);
+        assert!(clock_divider <= 65536 << 8, "clkdiv must be <= 65536");
+        assert!(clock_divider >= 1 << 8, "clkdiv must be >= 1");
 
-        self.sm.set_clock_divider(clock_divider);
+        self.sm.set_clock_divider_x256(clock_divider);
         self.sm.clkdiv_restart();
     }
 
@@ -111,7 +111,7 @@ impl<'d, T: Instance, const SM: usize> PioStepper<'d, T, SM> {
     async fn run(&mut self, steps: i32, pattern: u32) {
         self.sm.tx().wait_push(steps as u32).await;
         self.sm.tx().wait_push(pattern).await;
-        let drop = OnDrop::new(|| {
+        let drop = DropGuard::new((), |()| {
             self.sm.clear_fifos();
             unsafe {
                 self.sm.exec_instr(
@@ -124,26 +124,6 @@ impl<'d, T: Instance, const SM: usize> PioStepper<'d, T, SM> {
             }
         });
         self.irq.wait().await;
-        drop.defuse();
-    }
-}
-
-struct OnDrop<F: FnOnce()> {
-    f: MaybeUninit<F>,
-}
-
-impl<F: FnOnce()> OnDrop<F> {
-    pub fn new(f: F) -> Self {
-        Self { f: MaybeUninit::new(f) }
-    }
-
-    pub fn defuse(self) {
-        mem::forget(self)
-    }
-}
-
-impl<F: FnOnce()> Drop for OnDrop<F> {
-    fn drop(&mut self) {
-        unsafe { self.f.as_ptr().read()() }
+        DropGuard::dismiss(drop);
     }
 }

@@ -10,9 +10,9 @@ use embassy_sync::channel::Channel;
 use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::can::fd::peripheral::Registers;
-use crate::gpio::{AfType, OutputType, Pull, SealedPin as _, Speed};
+use crate::gpio::{AfType, OutputType, PinNumber, Pull, Speed};
 use crate::interrupt::typelevel::Interrupt;
-use crate::rcc::{self, RccInfo, RccPeripheral, SealedRccPeripheral, WakeGuard};
+use crate::rcc::{self, PowerMode, RccInfo, RccPeripheral, SealedRccPeripheral, WakeGuard};
 use crate::{Peri, interrupt, peripherals};
 
 pub(crate) mod fd;
@@ -59,21 +59,15 @@ impl<T: Instance> interrupt::typelevel::Handler<T::IT0Interrupt> for IT0Interrup
                 TxMode::NonBuffered(waker) => waker.wake(),
                 TxMode::ClassicBuffered(buf) => {
                     if !T::registers().tx_queue_is_full() {
-                        match buf.tx_receiver.try_receive() {
-                            Ok(frame) => {
-                                _ = T::registers().write(&frame);
-                            }
-                            Err(_) => {}
+                        if let Ok(frame) = buf.tx_receiver.try_receive() {
+                            _ = T::registers().write(&frame, None);
                         }
                     }
                 }
                 TxMode::FdBuffered(buf) => {
                     if !T::registers().tx_queue_is_full() {
-                        match buf.tx_receiver.try_receive() {
-                            Ok(frame) => {
-                                _ = T::registers().write(&frame);
-                            }
-                            Err(_) => {}
+                        if let Ok(frame) = buf.tx_receiver.try_receive() {
+                            _ = T::registers().write(&frame, None);
                         }
                     }
                 }
@@ -153,13 +147,17 @@ fn calc_ns_per_timer_tick(
     info: &'static Info,
     freq: crate::time::Hertz,
     mode: crate::can::fd::config::FrameTransmissionConfig,
+    timestamp_source: TimestampSource,
 ) -> u64 {
-    match mode {
+    match (timestamp_source, mode) {
+        // No counter, or TIM3 running at the embassy tick rate rather than the kernel clock:
+        // `calc_timestamp` either has nothing to scale or handles TIM3 itself.
+        (TimestampSource::None, _) | (TimestampSource::FromTIM3, _) => 0,
         // Use timestamp from Rx FIFO to adjust timestamp reported to user
-        crate::can::fd::config::FrameTransmissionConfig::ClassicCanOnly => {
-            let prescale: u64 = ({ info.regs.regs.nbtp().read().nbrp() } + 1) as u64
-                * ({ info.regs.regs.tscc().read().tcp() } + 1) as u64;
-            1_000_000_000 as u64 / (freq.0 as u64 * prescale)
+        (_, crate::can::fd::config::FrameTransmissionConfig::ClassicCanOnly) => {
+            let prescale: u32 = ({ info.regs.regs.nbtp().read().nbrp() } as u32 + 1)
+                * ({ info.regs.regs.tscc().read().tcp() } as u32 + 1);
+            (1_000_000_000u32 / freq.0 / prescale) as u64
         }
         // For VBR this is too hard because the FDCAN timer switches clock rate you need to configure to use
         // timer3 instead which is too hard to do from this module.
@@ -188,16 +186,19 @@ impl<'d> CanConfigurator<'d> {
         + interrupt::typelevel::Binding<T::IT1Interrupt, IT1InterruptHandler<T>>
         + 'd,
     ) -> CanConfigurator<'d> {
-        set_as_af!(rx, AfType::input(Pull::None));
-        set_as_af!(tx, AfType::output(OutputType::PushPull, Speed::VeryHigh));
+        let rx = set_as_af!(rx, AfType::input(Pull::None));
+        let tx = set_as_af!(tx, AfType::output(OutputType::PushPull, Speed::VeryHigh));
 
         rcc::enable_and_reset::<T>();
 
         let info = T::info();
         T::info().state.lock(|s| {
-            s.borrow_mut().tx_pin_port = Some(tx.pin_port());
-            s.borrow_mut().rx_pin_port = Some(rx.pin_port());
+            s.borrow_mut().tx_pin = Some(tx.pin);
+            s.borrow_mut().rx_pin = Some(rx.pin);
         });
+        // Deconfigured in `adjust_reference_counter` when the last sender/receiver is dropped.
+        rx.persist();
+        tx.persist();
 
         let mut config = crate::can::fd::config::FdCanConfig::default();
         config.timestamp_source = TimestampSource::Prescaler(TimestampPrescaler::_1);
@@ -225,7 +226,7 @@ impl<'d> CanConfigurator<'d> {
 
     /// Get configuration
     pub fn config(&self) -> crate::can::fd::config::FdCanConfig {
-        return self.config;
+        self.config
     }
 
     /// Set configuration
@@ -235,7 +236,12 @@ impl<'d> CanConfigurator<'d> {
 
     /// Configures the bit timings calculated from supplied bitrate.
     pub fn set_bitrate(&mut self, bitrate: u32) {
-        let bit_timing = unwrap!(util::calc_can_timings(self.properties.kernel_input_clock(), bitrate));
+        // NBRP holds prescalers 1 to 512
+        let bit_timing = unwrap!(util::calc_can_timings_with_max_prescaler(
+            self.properties.kernel_input_clock(),
+            bitrate,
+            512
+        ));
 
         let nbtr = crate::can::fd::config::NominalBitTiming {
             sync_jump_width: bit_timing.sync_jump_width,
@@ -248,11 +254,22 @@ impl<'d> CanConfigurator<'d> {
 
     /// Configures the bit timings for VBR data calculated from supplied bitrate. This also sets config to allow can FD and VBR
     pub fn set_fd_data_bitrate(&mut self, bitrate: u32, transceiver_delay_compensation: bool) {
-        let bit_timing = unwrap!(util::calc_can_timings(self.properties.kernel_input_clock(), bitrate));
+        // DBRP holds prescalers 1 to 32
+        let bit_timing = unwrap!(util::calc_can_timings_with_max_prescaler(
+            self.properties.kernel_input_clock(),
+            bitrate,
+            32
+        ));
         // Note, used existing calculation for normal(non-VBR) bitrate, appears to work for 250k/1M
         let tdc_offset = if transceiver_delay_compensation {
-            // sets at the end of tseg1
-            (1 + u8::from(bit_timing.seg1)) * u16::from(bit_timing.prescaler) as u8
+            // The secondary sample point sits at the end of tseg1, and TDCO
+            // carries seven bits of minimum time quanta.
+            let offset = (1 + u32::from(u8::from(bit_timing.seg1))) * u32::from(u16::from(bit_timing.prescaler));
+            assert!(
+                offset <= 0x7F,
+                "transceiver delay compensation needs a data bitrate whose sample point fits TDCO"
+            );
+            offset as u8
         } else {
             0
         };
@@ -275,6 +292,7 @@ impl<'d> CanConfigurator<'d> {
             &self.info,
             self.properties.kernel_input_clock(),
             self.config.frame_transmit,
+            self.config.timestamp_source,
         );
         self.info.state.lock(|s| {
             let mut state = s.borrow_mut();
@@ -286,7 +304,7 @@ impl<'d> CanConfigurator<'d> {
             _marker: PhantomData,
             config: self.config,
             _mode: mode,
-            _wake_guard: self.info.rcc_info.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             properties: Properties::new(&self.info),
             info: InfoRef::new(&self.info),
         }
@@ -331,10 +349,9 @@ impl<'d> Can<'d> {
                 s.borrow_mut().tx_mode.register(cx.waker());
             });
 
-            if idx > 3 {
+            if idx >= crate::can::fd::message_ram::TX_FIFO_MAX as usize {
                 panic!("Bad mailbox");
             }
-            let idx = 1 << idx;
             if !self.info.regs.regs.txbrp().read().trp(idx) {
                 return Poll::Ready(());
             }
@@ -349,7 +366,20 @@ impl<'d> Can<'d> {
     /// can be replaced, this call asynchronously waits for a frame to be successfully
     /// transmitted, then tries again.
     pub async fn write(&mut self, frame: &Frame) -> Option<Frame> {
-        TxMode::write(&self.info, frame).await
+        TxMode::write(&self.info, frame, None).await
+    }
+
+    /// Blocking write frame.
+    ///
+    /// If the TX queue is full, this will wait until there is space.
+    pub fn blocking_write(&mut self, frame: &Frame) -> Option<Frame> {
+        loop {
+            match self.info.regs.write(frame, None) {
+                Ok(dropped) => return dropped,
+                Err(nb::Error::WouldBlock) => continue,
+                Err(nb::Error::Other(_)) => unreachable!(), // Infallible
+            }
+        }
     }
 
     /// Returns the next received message frame
@@ -357,17 +387,92 @@ impl<'d> Can<'d> {
         RxMode::read_classic(&self.info).await
     }
 
+    /// Blocking read frame.
+    ///
+    /// If no CAN frame is in the RX buffer, this will wait until there is one.
+    pub fn blocking_read(&mut self) -> Result<Envelope, BusError> {
+        let ns_per_timer_tick = self.info.state.lock(|s| s.borrow().ns_per_timer_tick);
+
+        loop {
+            if let Some(result) = self.info.regs.read::<Frame>(0) {
+                let ts = self.info.regs.calc_timestamp(ns_per_timer_tick, result.1);
+                return Ok(Envelope { ts, frame: result.0 });
+            }
+            if let Some(result) = self.info.regs.read::<Frame>(1) {
+                let ts = self.info.regs.calc_timestamp(ns_per_timer_tick, result.1);
+                return Ok(Envelope { ts, frame: result.0 });
+            }
+            if let Some(err) = self.info.regs.curr_error() {
+                return Err(err);
+            }
+        }
+    }
+
     /// Queues the message to be sent but exerts backpressure.  If a lower-priority
     /// frame is dropped from the mailbox, it is returned.  If no lower-priority frames
     /// can be replaced, this call asynchronously waits for a frame to be successfully
     /// transmitted, then tries again.
     pub async fn write_fd(&mut self, frame: &FdFrame) -> Option<FdFrame> {
-        TxMode::write_fd(&self.info, frame).await
+        TxMode::write_fd(&self.info, frame, None).await
+    }
+
+    /// Blocking write FD frame.
+    ///
+    /// If the TX queue is full, this will wait until there is space.
+    pub fn blocking_write_fd(&mut self, frame: &FdFrame) -> Option<FdFrame> {
+        loop {
+            match self.info.regs.write(frame, None) {
+                Ok(dropped) => return dropped,
+                Err(nb::Error::WouldBlock) => continue,
+                Err(nb::Error::Other(_)) => unreachable!(), // Infallible
+            }
+        }
+    }
+
+    /// Like [`Self::write`], but stores a TX event carrying `marker` once the frame
+    /// has been sent. Read it back with [`Self::dequeue_tx_event`].
+    pub async fn write_marked(&mut self, frame: &Frame, marker: u8) -> Option<Frame> {
+        TxMode::write(&self.info, frame, Some(marker)).await
+    }
+
+    /// Like [`Self::write_fd`], but stores a TX event carrying `marker` once the
+    /// frame has been sent. Read it back with [`Self::dequeue_tx_event`].
+    pub async fn write_fd_marked(&mut self, frame: &FdFrame, marker: u8) -> Option<FdFrame> {
+        TxMode::write_fd(&self.info, frame, Some(marker)).await
+    }
+
+    /// Pops the oldest TX event: the frame id, its marker and the start-of-frame
+    /// timestamp.
+    pub fn dequeue_tx_event(&mut self) -> Option<(embedded_can::Id, u8, Timestamp)> {
+        let (id, marker, ts_raw) = self.info.regs.tx_event()?;
+        let ns_per_timer_tick = self.info.state.lock(|s| s.borrow().ns_per_timer_tick);
+        Some((id, marker, self.info.regs.calc_timestamp(ns_per_timer_tick, ts_raw)))
     }
 
     /// Returns the next received message frame
     pub async fn read_fd(&mut self) -> Result<FdEnvelope, BusError> {
         RxMode::read_fd(&self.info).await
+    }
+
+    /// Blocking read FD frame.
+    ///
+    /// If no CAN FD frame is in the RX buffer, this will wait until there is one.
+    pub fn blocking_read_fd(&mut self) -> Result<FdEnvelope, BusError> {
+        let ns_per_timer_tick = self.info.state.lock(|s| s.borrow().ns_per_timer_tick);
+
+        loop {
+            if let Some(result) = self.info.regs.read::<FdFrame>(0) {
+                let ts = self.info.regs.calc_timestamp(ns_per_timer_tick, result.1);
+                return Ok(FdEnvelope { ts, frame: result.0 });
+            }
+            if let Some(result) = self.info.regs.read::<FdFrame>(1) {
+                let ts = self.info.regs.calc_timestamp(ns_per_timer_tick, result.1);
+                return Ok(FdEnvelope { ts, frame: result.0 });
+            }
+            if let Some(err) = self.info.regs.curr_error() {
+                return Err(err);
+            }
+        }
     }
 
     /// Split instance into separate portions: Tx(write), Rx(read), common properties
@@ -377,13 +482,13 @@ impl<'d> Can<'d> {
                 _marker: PhantomData,
                 config: self.config,
                 _mode: self._mode,
-                _wake_guard: self.info.rcc_info.wake_guard(),
+                _wake_guard: WakeGuard::new(PowerMode::Sleep),
                 info: TxInfoRef::new(&self.info),
             },
             CanRx {
                 _marker: PhantomData,
                 _mode: self._mode,
-                _wake_guard: self.info.rcc_info.wake_guard(),
+                _wake_guard: WakeGuard::new(PowerMode::Sleep),
                 info: RxInfoRef::new(&self.info),
             },
             Properties {
@@ -397,7 +502,7 @@ impl<'d> Can<'d> {
             _marker: PhantomData,
             config: tx.config,
             _mode: rx._mode,
-            _wake_guard: tx.info.rcc_info.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             properties: Properties::new(&tx.info),
             info: InfoRef::new(&tx.info),
         }
@@ -460,7 +565,7 @@ impl<'c, 'd, const TX_BUF_SIZE: usize, const RX_BUF_SIZE: usize> BufferedCan<'d,
         BufferedCan {
             _marker: PhantomData,
             _mode,
-            _wake_guard: info.rcc_info.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             tx_buf,
             rx_buf,
             properties: Properties::new(info),
@@ -499,6 +604,29 @@ impl<'c, 'd, const TX_BUF_SIZE: usize, const RX_BUF_SIZE: usize> BufferedCan<'d,
     /// Async read frame from RX buffer.
     pub async fn read(&mut self) -> Result<Envelope, BusError> {
         self.rx_buf.receive().await
+    }
+
+    /// Blocking write frame to TX buffer.
+    pub fn blocking_write(&mut self, frame: Frame) {
+        loop {
+            match self.tx_buf.try_send(frame) {
+                Ok(()) => {
+                    self.info.interrupt0.pend(); // Wake for Tx
+                    return;
+                }
+                Err(_) => continue,
+            }
+        }
+    }
+
+    /// Blocking read frame from RX buffer.
+    pub fn blocking_read(&mut self) -> Result<Envelope, BusError> {
+        loop {
+            match self.rx_buf.try_receive() {
+                Ok(result) => return result,
+                Err(_) => continue,
+            }
+        }
     }
 
     /// Returns a sender that can be used for sending CAN frames.
@@ -551,7 +679,7 @@ impl<'c, 'd, const TX_BUF_SIZE: usize, const RX_BUF_SIZE: usize> BufferedCanFd<'
         BufferedCanFd {
             _marker: PhantomData,
             _mode,
-            _wake_guard: info.rcc_info.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             tx_buf,
             rx_buf,
             properties: Properties::new(info),
@@ -592,6 +720,29 @@ impl<'c, 'd, const TX_BUF_SIZE: usize, const RX_BUF_SIZE: usize> BufferedCanFd<'
         self.rx_buf.receive().await
     }
 
+    /// Blocking write frame to TX buffer.
+    pub fn blocking_write(&mut self, frame: FdFrame) {
+        loop {
+            match self.tx_buf.try_send(frame) {
+                Ok(()) => {
+                    self.info.interrupt0.pend(); // Wake for Tx
+                    return;
+                }
+                Err(_) => continue,
+            }
+        }
+    }
+
+    /// Blocking read frame from RX buffer.
+    pub fn blocking_read(&mut self) -> Result<FdEnvelope, BusError> {
+        loop {
+            match self.rx_buf.try_receive() {
+                Ok(result) => return result,
+                Err(_) => continue,
+            }
+        }
+    }
+
     /// Returns a sender that can be used for sending CAN frames.
     pub fn writer(&self) -> BufferedFdCanSender {
         BufferedFdCanSender {
@@ -623,9 +774,51 @@ impl<'d> CanRx<'d> {
         RxMode::read_classic(&self.info).await
     }
 
+    /// Blocking read frame.
+    ///
+    /// If no CAN frame is in the RX buffer, this will wait until there is one.
+    pub fn blocking_read(&mut self) -> Result<Envelope, BusError> {
+        let ns_per_timer_tick = self.info.state.lock(|s| s.borrow().ns_per_timer_tick);
+
+        loop {
+            if let Some(result) = self.info.regs.read::<Frame>(0) {
+                let ts = self.info.regs.calc_timestamp(ns_per_timer_tick, result.1);
+                return Ok(Envelope { ts, frame: result.0 });
+            }
+            if let Some(result) = self.info.regs.read::<Frame>(1) {
+                let ts = self.info.regs.calc_timestamp(ns_per_timer_tick, result.1);
+                return Ok(Envelope { ts, frame: result.0 });
+            }
+            if let Some(err) = self.info.regs.curr_error() {
+                return Err(err);
+            }
+        }
+    }
+
     /// Returns the next received message frame
     pub async fn read_fd(&mut self) -> Result<FdEnvelope, BusError> {
         RxMode::read_fd(&self.info).await
+    }
+
+    /// Blocking read FD frame.
+    ///
+    /// If no CAN FD frame is in the RX buffer, this will wait until there is one.
+    pub fn blocking_read_fd(&mut self) -> Result<FdEnvelope, BusError> {
+        let ns_per_timer_tick = self.info.state.lock(|s| s.borrow().ns_per_timer_tick);
+
+        loop {
+            if let Some(result) = self.info.regs.read::<FdFrame>(0) {
+                let ts = self.info.regs.calc_timestamp(ns_per_timer_tick, result.1);
+                return Ok(FdEnvelope { ts, frame: result.0 });
+            }
+            if let Some(result) = self.info.regs.read::<FdFrame>(1) {
+                let ts = self.info.regs.calc_timestamp(ns_per_timer_tick, result.1);
+                return Ok(FdEnvelope { ts, frame: result.0 });
+            }
+            if let Some(err) = self.info.regs.curr_error() {
+                return Err(err);
+            }
+        }
     }
 }
 
@@ -644,7 +837,20 @@ impl<'c, 'd> CanTx<'d> {
     /// can be replaced, this call asynchronously waits for a frame to be successfully
     /// transmitted, then tries again.
     pub async fn write(&mut self, frame: &Frame) -> Option<Frame> {
-        TxMode::write(&self.info, frame).await
+        TxMode::write(&self.info, frame, None).await
+    }
+
+    /// Blocking write frame.
+    ///
+    /// If the TX queue is full, this will wait until there is space.
+    pub fn blocking_write(&mut self, frame: &Frame) -> Option<Frame> {
+        loop {
+            match self.info.regs.write(frame, None) {
+                Ok(dropped) => return dropped,
+                Err(nb::Error::WouldBlock) => continue,
+                Err(nb::Error::Other(_)) => unreachable!(), // Infallible
+            }
+        }
     }
 
     /// Queues the message to be sent but exerts backpressure.  If a lower-priority
@@ -652,7 +858,40 @@ impl<'c, 'd> CanTx<'d> {
     /// can be replaced, this call asynchronously waits for a frame to be successfully
     /// transmitted, then tries again.
     pub async fn write_fd(&mut self, frame: &FdFrame) -> Option<FdFrame> {
-        TxMode::write_fd(&self.info, frame).await
+        TxMode::write_fd(&self.info, frame, None).await
+    }
+
+    /// Blocking write FD frame.
+    ///
+    /// If the TX queue is full, this will wait until there is space.
+    pub fn blocking_write_fd(&mut self, frame: &FdFrame) -> Option<FdFrame> {
+        loop {
+            match self.info.regs.write(frame, None) {
+                Ok(dropped) => return dropped,
+                Err(nb::Error::WouldBlock) => continue,
+                Err(nb::Error::Other(_)) => unreachable!(), // Infallible
+            }
+        }
+    }
+
+    /// Like [`Self::write`], but stores a TX event carrying `marker` once the frame
+    /// has been sent. Read it back with [`Self::dequeue_tx_event`].
+    pub async fn write_marked(&mut self, frame: &Frame, marker: u8) -> Option<Frame> {
+        TxMode::write(&self.info, frame, Some(marker)).await
+    }
+
+    /// Like [`Self::write_fd`], but stores a TX event carrying `marker` once the
+    /// frame has been sent. Read it back with [`Self::dequeue_tx_event`].
+    pub async fn write_fd_marked(&mut self, frame: &FdFrame, marker: u8) -> Option<FdFrame> {
+        TxMode::write_fd(&self.info, frame, Some(marker)).await
+    }
+
+    /// Pops the oldest TX event: the frame id, its marker and the start-of-frame
+    /// timestamp.
+    pub fn dequeue_tx_event(&mut self) -> Option<(embedded_can::Id, u8, Timestamp)> {
+        let (id, marker, ts_raw) = self.info.regs.tx_event()?;
+        let ns_per_timer_tick = self.info.state.lock(|s| s.borrow().ns_per_timer_tick);
+        Some((id, marker, self.info.regs.calc_timestamp(ns_per_timer_tick, ts_raw)))
     }
 }
 
@@ -696,20 +935,23 @@ impl RxMode {
                 }
             }
             RxMode::FdBuffered(buf) => {
-                T::registers().regs.ir().write(|w| w.set_rfn(fifonr, true));
+                let regs = T::registers();
+                regs.regs.ir().write(|w| w.set_rfn(fifonr, true));
                 loop {
-                    match self.try_read_fd::<T>(ns_per_timer_tick) {
-                        Some(Ok(envelope)) => {
-                            let _ = buf.rx_sender.try_send(Ok(envelope));
-                        }
-                        Some(Err(err)) => {
+                    let mut frame = FdFrame::empty();
+                    let Some(ts) = regs
+                        .read_fd_into(0, &mut frame)
+                        .or_else(|| regs.read_fd_into(1, &mut frame))
+                    else {
+                        if let Some(err) = regs.curr_error() {
                             // bus error states can persist; emit once and return to avoid
                             // spinning forever in interrupt context when no frames are available
                             let _ = buf.rx_sender.try_send(Err(err));
-                            break;
                         }
-                        None => break,
-                    }
+                        break;
+                    };
+                    let ts = regs.calc_timestamp(ns_per_timer_tick, ts);
+                    let _ = buf.rx_sender.try_send(Ok(FdEnvelope { ts, frame }));
                 }
             }
         }
@@ -723,26 +965,8 @@ impl RxMode {
         } else if let Some((frame, ts)) = T::registers().read(1) {
             let ts = T::registers().calc_timestamp(ns_per_timer_tick, ts);
             Some(Ok(Envelope { ts, frame }))
-        } else if let Some(err) = T::registers().curr_error() {
-            // TODO: this is probably wrong
-            Some(Err(err))
         } else {
-            None
-        }
-    }
-
-    fn try_read_fd<T: Instance>(&self, ns_per_timer_tick: u64) -> Option<Result<FdEnvelope, BusError>> {
-        if let Some((frame, ts)) = T::registers().read(0) {
-            let ts = T::registers().calc_timestamp(ns_per_timer_tick, ts);
-            Some(Ok(FdEnvelope { ts, frame }))
-        } else if let Some((frame, ts)) = T::registers().read(1) {
-            let ts = T::registers().calc_timestamp(ns_per_timer_tick, ts);
-            Some(Ok(FdEnvelope { ts, frame }))
-        } else if let Some(err) = T::registers().curr_error() {
-            // TODO: this is probably wrong
-            Some(Err(err))
-        } else {
-            None
+            T::registers().curr_error().map(Err)
         }
     }
 
@@ -753,11 +977,8 @@ impl RxMode {
         } else if let Some((msg, ts)) = info.regs.read(1) {
             let ts = info.regs.calc_timestamp(ns_per_timer_tick, ts);
             Some(Ok((msg, ts)))
-        } else if let Some(err) = info.regs.curr_error() {
-            // TODO: this is probably wrong
-            Some(Err(err))
         } else {
-            None
+            info.regs.curr_error().map(Err)
         }
     }
 
@@ -814,13 +1035,17 @@ impl TxMode {
     /// frame is dropped from the mailbox, it is returned.  If no lower-priority frames
     /// can be replaced, this call asynchronously waits for a frame to be successfully
     /// transmitted, then tries again.
-    async fn write_generic<F: embedded_can::Frame + CanHeader>(info: &'static Info, frame: &F) -> Option<F> {
+    async fn write_generic<F: embedded_can::Frame + CanHeader>(
+        info: &'static Info,
+        frame: &F,
+        marker: Option<u8>,
+    ) -> Option<F> {
         poll_fn(|cx| {
             info.state.lock(|s| {
                 s.borrow_mut().tx_mode.register(cx.waker());
             });
 
-            if let Ok(dropped) = info.regs.write(frame) {
+            if let Ok(dropped) = info.regs.write(frame, marker) {
                 return Poll::Ready(dropped);
             }
 
@@ -835,16 +1060,16 @@ impl TxMode {
     /// frame is dropped from the mailbox, it is returned.  If no lower-priority frames
     /// can be replaced, this call asynchronously waits for a frame to be successfully
     /// transmitted, then tries again.
-    async fn write(info: &'static Info, frame: &Frame) -> Option<Frame> {
-        TxMode::write_generic::<_>(info, frame).await
+    async fn write(info: &'static Info, frame: &Frame, marker: Option<u8>) -> Option<Frame> {
+        TxMode::write_generic::<_>(info, frame, marker).await
     }
 
     /// Queues the message to be sent but exerts backpressure.  If a lower-priority
     /// frame is dropped from the mailbox, it is returned.  If no lower-priority frames
     /// can be replaced, this call asynchronously waits for a frame to be successfully
     /// transmitted, then tries again.
-    async fn write_fd(info: &'static Info, frame: &FdFrame) -> Option<FdFrame> {
-        TxMode::write_generic::<_>(info, frame).await
+    async fn write_fd(info: &'static Info, frame: &FdFrame, marker: Option<u8>) -> Option<FdFrame> {
+        TxMode::write_generic::<_>(info, frame, marker).await
     }
 }
 
@@ -926,8 +1151,8 @@ struct State {
     pub ns_per_timer_tick: u64,
     receiver_instance_count: usize,
     sender_instance_count: usize,
-    tx_pin_port: Option<u8>,
-    rx_pin_port: Option<u8>,
+    tx_pin: Option<PinNumber>,
+    rx_pin: Option<PinNumber>,
     automatic_bus_off_recovery: Option<bool>, // controlled by CanConfigurator::start()
     pub err_waker: AtomicWaker,
 }
@@ -941,8 +1166,8 @@ impl State {
             err_waker: AtomicWaker::new(),
             receiver_instance_count: 0,
             sender_instance_count: 0,
-            tx_pin_port: None,
-            rx_pin_port: None,
+            tx_pin: None,
+            rx_pin: None,
             automatic_bus_off_recovery: None,
         }
     }
@@ -970,7 +1195,7 @@ impl Info {
                 RefCountOp::NotifySenderDestroyed => {
                     mut_state.sender_instance_count -= 1;
                     if 0 == mut_state.sender_instance_count {
-                        (*mut_state).tx_mode = TxMode::NonBuffered(embassy_sync::waitqueue::AtomicWaker::new());
+                        mut_state.tx_mode = TxMode::NonBuffered(embassy_sync::waitqueue::AtomicWaker::new());
                     }
                 }
                 RefCountOp::NotifyReceiverCreated => {
@@ -979,19 +1204,15 @@ impl Info {
                 RefCountOp::NotifyReceiverDestroyed => {
                     mut_state.receiver_instance_count -= 1;
                     if 0 == mut_state.receiver_instance_count {
-                        (*mut_state).rx_mode = RxMode::NonBuffered(embassy_sync::waitqueue::AtomicWaker::new());
+                        mut_state.rx_mode = RxMode::NonBuffered(embassy_sync::waitqueue::AtomicWaker::new());
                     }
                 }
             }
             if mut_state.sender_instance_count == 0 && mut_state.receiver_instance_count == 0 {
-                unsafe {
-                    let tx_pin = crate::gpio::AnyPin::steal(mut_state.tx_pin_port.unwrap());
-                    tx_pin.set_as_disconnected();
-                    let rx_pin = crate::gpio::AnyPin::steal(mut_state.rx_pin_port.unwrap());
-                    rx_pin.set_as_disconnected();
-                    self.interrupt0.disable();
-                    self.rcc_info.disable();
-                }
+                mut_state.tx_pin.unwrap().set_as_disconnected();
+                mut_state.rx_pin.unwrap().set_as_disconnected();
+                self.interrupt0.disable();
+                self.rcc_info.disable();
             }
         });
     }

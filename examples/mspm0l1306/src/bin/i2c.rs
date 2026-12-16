@@ -7,16 +7,17 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::i2c::{Config, I2c};
+use embassy_msp::i2c::{Config, I2c};
 use embassy_time::Timer;
-use {defmt_rtt as _, panic_halt as _};
+use panic_probe as _;
 
 const ADDRESS: u8 = 0x2c;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) -> ! {
-    let p = embassy_mspm0::init(Default::default());
+    let p = embassy_msp::init(Default::default());
 
     let instance = p.I2C0;
     let scl = p.PA1;

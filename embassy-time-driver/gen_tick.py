@@ -25,6 +25,10 @@ for i in range(15, 50):
 ticks.append(375 * 1000)
 ticks.append(62500 * 1000)
 ticks.append(133 * 1_000_000)
+ticks.append(27 * 1_000_000)
+ticks.append(24576 * 1000)
+ticks.append(25600 * 1000)
+ticks.append(38400 * 1000)
 
 seen = set()
 ticks = sorted([x for x in ticks if not (x in seen or seen.add(x))])

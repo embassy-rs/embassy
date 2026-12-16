@@ -3,8 +3,6 @@
 use core::convert::Infallible;
 use core::slice;
 
-use cfg_if::cfg_if;
-
 use crate::can::enums::*;
 use crate::can::fd::config::*;
 use crate::can::fd::message_ram::enums::*;
@@ -44,6 +42,22 @@ impl Registers {
         &mut self.msg_ram_mut().receive[fifonr].fxsa[bufnum]
     }
 
+    pub fn read_fd_into(&self, fifonr: usize, out: &mut FdFrame) -> Option<u16> {
+        let status = self.regs.rxfs(fifonr).read();
+        if status.ffl() < 1 {
+            return None;
+        }
+
+        let read_idx = status.fgi();
+        let mailbox = self.rx_fifo_element(fifonr, read_idx as usize);
+        let (header, timestamp) = extract_header(mailbox);
+        let words = (header.len() as usize).min(64).div_ceil(4);
+        out.set_from_words(header, mailbox.data[..words].iter().map(|reg| reg.get()));
+
+        self.regs.rxfa(fifonr).modify(|w| w.set_fai(read_idx));
+        Some(timestamp)
+    }
+
     pub fn read<F: CanHeader>(&self, fifonr: usize) -> Option<(F, u16)> {
         // Fill level - do we have a msg?
         if self.regs.rxfs(fifonr).read().ffl() < 1 {
@@ -74,13 +88,26 @@ impl Registers {
     #[cfg(feature = "time")]
     pub fn calc_timestamp(&self, ns_per_timer_tick: u64, ts_val: u16) -> Timestamp {
         let now_embassy = embassy_time::Instant::now();
+        // With TIM3 driving both embassy-time and the FDCAN timestamp counter
+        // (`TimestampSource::FromTIM3`), `ts_val` is the low 16 bits of the tick
+        // count at start of frame, whatever the tick rate. The delta is unambiguous
+        // as long as fewer than 2^16 ticks pass between the frame and this call.
+        #[cfg(time_driver_tim3)]
+        if self.timestamp_source_is_tim3() {
+            let delta = (now_embassy.as_ticks() as u16).wrapping_sub(ts_val);
+            return now_embassy.saturating_sub(embassy_time::Duration::from_ticks(u64::from(delta)));
+        }
         if ns_per_timer_tick == 0 {
             return now_embassy;
         }
         let cantime = { self.regs.tscv().read().tsc() };
         let delta = cantime.overflowing_sub(ts_val).0 as u64;
         let ns = ns_per_timer_tick * delta as u64;
-        now_embassy - embassy_time::Duration::from_nanos(ns)
+        // Saturate instead of panicking: shortly after boot `now_embassy` can be
+        // smaller than the peripheral-timer-derived `ns` delta (the FDCAN
+        // timestamp counter and the embassy clock aren't reset in lockstep), which
+        // would otherwise underflow this subtraction on the very first RX frame.
+        now_embassy.saturating_sub(embassy_time::Duration::from_nanos(ns))
     }
 
     #[cfg(not(feature = "time"))]
@@ -88,14 +115,34 @@ impl Registers {
         ts_val
     }
 
-    pub fn put_tx_frame(&self, bufidx: usize, header: &Header, buffer: &[u8]) {
+    #[cfg(time_driver_tim3)]
+    fn timestamp_source_is_tim3(&self) -> bool {
+        self.regs.tscc().read().tss() == stm32_metapac::can::vals::Tss::External
+    }
+
+    pub fn put_tx_frame(&self, bufidx: usize, header: &Header, buffer: &[u8], marker: Option<u8>) {
         let mailbox = self.tx_buffer_element(bufidx);
         mailbox.reset();
-        put_tx_header(mailbox, header);
+        put_tx_header(mailbox, header, marker);
         put_tx_data(mailbox, buffer);
 
         // Set <idx as Mailbox> as ready to transmit
         self.regs.txbar().modify(|w| w.set_ar(bufidx, true));
+    }
+
+    /// Pops the oldest TX event: frame id, message marker and raw start-of-frame timestamp.
+    pub fn tx_event(&self) -> Option<(embedded_can::Id, u8, u16)> {
+        let status = self.regs.txefs().read();
+        if status.effl() == 0 {
+            return None;
+        }
+        let index = status.efgi();
+        let event = self.msg_ram_mut().transmit.efsa[index as usize].read();
+        let id = make_id(event.id().bits(), event.xtd().bits());
+        let marker = event.mm().bits();
+        let ts = event.txts().bits();
+        self.regs.txefa().write(|w| w.set_efai(index));
+        Some((id, marker, ts))
     }
 
     fn reg_to_error(value: u8) -> Option<BusError> {
@@ -114,13 +161,7 @@ impl Registers {
 
     pub fn curr_error(&self) -> Option<BusError> {
         let err = { self.regs.psr().read() };
-        cfg_if! {
-            if #[cfg(can_fdcan_v2)] {
-                let lec = err.lec();
-            } else {
-                let lec = err.lec().to_bits();
-            }
-        }
+        let lec = err.lec().to_bits();
         if let Some(err) = Self::reg_to_error(lec) {
             return Some(err);
         }
@@ -153,7 +194,8 @@ impl Registers {
             let header_reg = mailbox.header.read();
             let old_id = make_id(header_reg.id().bits(), header_reg.xtd().bits());
 
-            *id > old_id
+            // If the new frame has a lower ID (higher priority) than the existing one, it can be sent
+            *id < old_id
         } else {
             true
         }
@@ -178,8 +220,8 @@ impl Registers {
             // Wait for the abort request to be finished.
             loop {
                 if can.txbcf().read().cf(bufidx) {
-                    // Return false when a transmission has occured
-                    break can.txbto().read().to(bufidx) == false;
+                    // Return false when a transmission has occurred
+                    break !can.txbto().read().to(bufidx);
                 }
             }
         } else {
@@ -220,7 +262,11 @@ impl Registers {
         }
     }
 
-    pub fn write<F: embedded_can::Frame + CanHeader>(&self, frame: &F) -> nb::Result<Option<F>, Infallible> {
+    pub fn write<F: embedded_can::Frame + CanHeader>(
+        &self,
+        frame: &F,
+        marker: Option<u8>,
+    ) -> nb::Result<Option<F>, Infallible> {
         let (idx, pending_frame) = if self.tx_queue_is_full() {
             if self.tx_queue_mode() == TxBufferMode::Fifo {
                 // Does not make sense to cancel a pending frame when using FIFO
@@ -247,7 +293,7 @@ impl Registers {
             (idx, None)
         };
 
-        self.put_tx_frame(idx as usize, frame.header(), frame.data());
+        self.put_tx_frame(idx as usize, frame.header(), frame.data(), marker);
 
         Ok(pending_frame)
     }
@@ -260,7 +306,7 @@ impl Registers {
     #[inline]
     fn enter_init_mode(&self) {
         self.regs.cccr().modify(|w| w.set_init(true));
-        while false == self.regs.cccr().read().init() {}
+        while !self.regs.cccr().read().init() {}
         self.regs.cccr().modify(|w| w.set_cce(true));
     }
 
@@ -314,7 +360,7 @@ impl Registers {
         self.enter_init_mode();
         self.reset_msg_ram();
 
-        // check the FDCAN core matches our expections
+        // check the FDCAN core matches our expectations
         assert!(
             self.regs.crel().read().rel() == 3,
             "Expected FDCAN core major release 3"
@@ -362,13 +408,7 @@ impl Registers {
 
         self.configure_msg_ram();
 
-        // Enable timestamping
-        #[cfg(not(can_fdcan_v2))]
-        self.regs
-            .tscc()
-            .write(|w| w.set_tss(stm32_metapac::can::vals::Tss::Increment));
-        #[cfg(can_fdcan_v2)]
-        self.regs.tscc().write(|w| w.set_tss(0x01));
+        self.set_timestamp_counter_source(config.timestamp_source);
 
         // this isn't really documented in the reference manual
         // but corresponding txbtie bit has to be set for the TC (TxComplete) interrupt to fire
@@ -403,7 +443,7 @@ impl Registers {
 
         self.regs.cccr().modify(|w| w.set_cce(false));
         self.regs.cccr().modify(|w| w.set_init(false));
-        while self.regs.cccr().read().init() == true {}
+        while self.regs.cccr().read().init() {}
     }
 
     /// Moves out of ConfigMode and into specified mode
@@ -434,10 +474,10 @@ impl Registers {
     #[inline]
     pub fn set_nominal_bit_timing(&self, btr: NominalBitTiming) {
         self.regs.nbtp().write(|w| {
-            w.set_nbrp(btr.nbrp() - 1);
-            w.set_ntseg1(btr.ntseg1() - 1);
-            w.set_ntseg2(btr.ntseg2() - 1);
-            w.set_nsjw(btr.nsjw() - 1);
+            w.set_nbrp(btr.nbrp());
+            w.set_ntseg1(btr.ntseg1());
+            w.set_ntseg2(btr.ntseg2());
+            w.set_nsjw(btr.nsjw());
         });
     }
 
@@ -446,10 +486,10 @@ impl Registers {
     #[inline]
     pub fn set_data_bit_timing(&self, btr: DataBitTiming) {
         self.regs.dbtp().write(|w| {
-            w.set_dbrp(btr.dbrp() - 1);
-            w.set_dtseg1(btr.dtseg1() - 1);
-            w.set_dtseg2(btr.dtseg2() - 1);
-            w.set_dsjw(btr.dsjw() - 1);
+            w.set_dbrp(btr.dbrp());
+            w.set_dtseg1(btr.dtseg1());
+            w.set_dtseg2(btr.dtseg2());
+            w.set_dsjw(btr.dsjw());
             w.set_tdc(btr.transceiver_delay_compensation);
         });
     }
@@ -510,9 +550,6 @@ impl Registers {
 
         self.regs.cccr().modify(|w| {
             w.set_fdoe(fdoe);
-            #[cfg(can_fdcan_v2)]
-            w.set_bse(brse);
-            #[cfg(not(can_fdcan_v2))]
             w.set_brse(brse);
         });
     }
@@ -525,19 +562,10 @@ impl Registers {
 
     /// Configures and resets the timestamp counter
     #[inline]
-    #[allow(unused)]
     pub fn set_timestamp_counter_source(&self, select: TimestampSource) {
-        #[cfg(can_fdcan_v2)]
-        let (tcp, tss) = match select {
-            TimestampSource::None => (0, 0),
-            TimestampSource::Prescaler(p) => (p as u8, 1),
-            TimestampSource::FromTIM3 => (0, 2),
-        };
-
-        #[cfg(not(can_fdcan_v2))]
         let (tcp, tss) = match select {
             TimestampSource::None => (0, stm32_metapac::can::vals::Tss::Zero),
-            TimestampSource::Prescaler(p) => (p as u8, stm32_metapac::can::vals::Tss::Increment),
+            TimestampSource::Prescaler(p) => (p as u8 - 1, stm32_metapac::can::vals::Tss::Increment),
             TimestampSource::FromTIM3 => (0, stm32_metapac::can::vals::Tss::External),
         };
 
@@ -547,7 +575,6 @@ impl Registers {
         });
     }
 
-    #[cfg(not(can_fdcan_v2))]
     /// Configures the global filter settings
     #[inline]
     pub fn set_global_filter(&self, filter: GlobalFilter) {
@@ -562,31 +589,11 @@ impl Registers {
             crate::can::fd::config::NonMatchingFilter::Reject => stm32_metapac::can::vals::Anfe::Reject,
         };
 
-        self.regs.rxgfc().modify(|w| {
-            w.set_anfs(anfs);
-            w.set_anfe(anfe);
-            w.set_rrfs(filter.reject_remote_standard_frames);
-            w.set_rrfe(filter.reject_remote_extended_frames);
-        });
-    }
-
-    #[cfg(can_fdcan_v2)]
-    /// Configures the global filter settings
-    #[inline]
-    pub fn set_global_filter(&self, filter: GlobalFilter) {
-        let anfs = match filter.handle_standard_frames {
-            crate::can::fd::config::NonMatchingFilter::IntoRxFifo0 => 0,
-            crate::can::fd::config::NonMatchingFilter::IntoRxFifo1 => 1,
-            crate::can::fd::config::NonMatchingFilter::Reject => 2,
-        };
-
-        let anfe = match filter.handle_extended_frames {
-            crate::can::fd::config::NonMatchingFilter::IntoRxFifo0 => 0,
-            crate::can::fd::config::NonMatchingFilter::IntoRxFifo1 => 1,
-            crate::can::fd::config::NonMatchingFilter::Reject => 2,
-        };
-
-        self.regs.gfc().modify(|w| {
+        #[cfg(not(can_fdcan_v2))]
+        let gfc = self.regs.rxgfc();
+        #[cfg(can_fdcan_v2)]
+        let gfc = self.regs.gfc();
+        gfc.modify(|w| {
             w.set_anfs(anfs);
             w.set_anfe(anfe);
             w.set_rrfs(filter.reject_remote_standard_frames);
@@ -649,13 +656,13 @@ impl Registers {
 
         // Set the element sizes to 16 bytes
         r.rxesc().modify(|w| {
-            w.set_rbds(0b111);
+            w.set_rbds(stm32_metapac::can::vals::Dfs::Bytes64);
             for i in 0..=1 {
-                w.set_fds(i, 0b111);
+                w.set_fds(i, stm32_metapac::can::vals::Dfs::Bytes64);
             }
         });
         r.txesc().modify(|w| {
-            w.set_tbds(0b111);
+            w.set_tbds(stm32_metapac::can::vals::Dfs::Bytes64);
         })
     }
 }
@@ -669,11 +676,11 @@ fn make_id(id: u32, extended: bool) -> embedded_can::Id {
     }
 }
 
-fn put_tx_header(mailbox: &mut TxBufferElement, header: &Header) {
+fn put_tx_header(mailbox: &mut TxBufferElement, header: &Header, marker: Option<u8>) {
     let (id, id_type) = match header.id() {
         // A standard identifier has to be written to ID[28:18].
         embedded_can::Id::Standard(id) => ((id.as_raw() as u32) << 18, IdType::StandardId),
-        embedded_can::Id::Extended(id) => (id.as_raw() as u32, IdType::ExtendedId),
+        embedded_can::Id::Extended(id) => (id.as_raw(), IdType::ExtendedId),
     };
 
     // Use FDCAN only for DLC > 8. FDCAN users can revise this if required.
@@ -691,7 +698,7 @@ fn put_tx_header(mailbox: &mut TxBufferElement, header: &Header) {
             .xtd()
             .set_id_type(id_type)
             .set_len(DataLength::new(header.len(), frame_format))
-            .set_event(Event::NoEvent)
+            .set_event(marker.into())
             .fdf()
             .set_format(frame_format)
             .brs()
@@ -705,15 +712,15 @@ fn put_tx_data(mailbox: &mut TxBufferElement, buffer: &[u8]) {
     let len = buffer.len();
     let data = unsafe { slice::from_raw_parts_mut(lbuffer.as_mut_ptr() as *mut u8, len) };
     data[..len].copy_from_slice(&buffer[..len]);
-    let data_len = ((len) + 3) / 4;
+    let data_len = (len).div_ceil(4);
     for (register, byte) in mailbox.data.iter_mut().zip(lbuffer[..data_len].iter()) {
-        unsafe { register.write(*byte) };
+        register.set(*byte);
     }
 }
 
 fn data_from_fifo(buffer: &mut [u8], mailbox: &RxFifoElement, len: usize) {
     for (i, register) in mailbox.data.iter().enumerate() {
-        let register_value = register.read();
+        let register_value = register.get();
         let register_bytes = unsafe { slice::from_raw_parts(&register_value as *const u32 as *const u8, 4) };
         let num_bytes = (len) - i * 4;
         if num_bytes <= 4 {
@@ -726,7 +733,7 @@ fn data_from_fifo(buffer: &mut [u8], mailbox: &RxFifoElement, len: usize) {
 
 fn data_from_tx_buffer(buffer: &mut [u8], mailbox: &TxBufferElement, len: usize) {
     for (i, register) in mailbox.data.iter().enumerate() {
-        let register_value = register.read();
+        let register_value = register.get();
         let register_bytes = unsafe { slice::from_raw_parts(&register_value as *const u32 as *const u8, 4) };
         let num_bytes = (len) - i * 4;
         if num_bytes <= 4 {
@@ -738,20 +745,25 @@ fn data_from_tx_buffer(buffer: &mut [u8], mailbox: &TxBufferElement, len: usize)
 }
 
 fn extract_frame(mailbox: &RxFifoElement, buffer: &mut [u8]) -> Option<(Header, u16)> {
-    let header_reg = mailbox.header.read();
-
-    let id = make_id(header_reg.id().bits(), header_reg.xtd().bits());
-    let dlc = header_reg.to_data_length().len();
-    let len = dlc as usize;
-    let timestamp = header_reg.txts().bits;
+    let (header, timestamp) = extract_header(mailbox);
+    let len = header.len() as usize;
     if len > buffer.len() {
         return None;
     }
     data_from_fifo(buffer, mailbox, len);
+    Some((header, timestamp))
+}
+
+fn extract_header(mailbox: &RxFifoElement) -> (Header, u16) {
+    let header_reg = mailbox.header.read();
+
+    let id = make_id(header_reg.id().bits(), header_reg.xtd().bits());
+    let dlc = header_reg.to_data_length().len();
+    let timestamp = header_reg.txts().bits;
     let header = if header_reg.fdf().bits {
         Header::new_fd(id, dlc, header_reg.rtr().bits(), header_reg.brs().bits())
     } else {
         Header::new(id, dlc, header_reg.rtr().bits())
     };
-    Some((header, timestamp))
+    (header, timestamp)
 }

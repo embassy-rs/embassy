@@ -2,10 +2,11 @@
 #![no_main]
 
 use defmt::{info, unwrap};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::flash::Flash;
 use embassy_time::Timer;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -17,7 +18,9 @@ async fn main(_spawner: Spawner) {
     // wait a bit before accessing the flash
     Timer::after_millis(300).await;
 
-    let mut f = Flash::new_blocking(p.FLASH).into_blocking_regions().bank1_region3;
+    let mut f = Flash::new_blocking(p.FLASH, Default::default())
+        .into_blocking_regions()
+        .bank1_region3;
 
     info!("Reading...");
     let mut buf = [0u8; 32];

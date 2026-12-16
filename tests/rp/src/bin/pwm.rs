@@ -6,13 +6,14 @@ teleprobe_meta::target!(b"rpi-pico");
 teleprobe_meta::target!(b"pimoroni-pico-plus-2");
 
 use defmt::{assert, assert_eq, assert_ne, *};
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_rp::gpio::{Input, Pull};
 #[cfg(feature = "rp2040")]
 use embassy_rp::gpio::{Level, Output};
 use embassy_rp::pwm::{Config, InputMode, Pwm};
 use embassy_time::Timer;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -24,7 +25,7 @@ async fn main(_spawner: Spawner) {
 
     let cfg = {
         let mut c = Config::default();
-        c.divider = 125.into();
+        c.divider_x16 = 125 << 4;
         c.top = 10000;
         c.compare_a = 5000;
         c.compare_b = 5000;
@@ -167,7 +168,7 @@ async fn main(_spawner: Spawner) {
     // pull-down
     {
         let pin2 = Input::new(p11.reborrow(), Pull::None);
-        Pwm::new_input(
+        let _pwm = Pwm::new_input(
             p.PWM_SLICE3.reborrow(),
             p7.reborrow(),
             Pull::Down,
@@ -181,7 +182,7 @@ async fn main(_spawner: Spawner) {
     // pull-up
     {
         let pin2 = Input::new(p11.reborrow(), Pull::None);
-        Pwm::new_input(
+        let _pwm = Pwm::new_input(
             p.PWM_SLICE3.reborrow(),
             p7.reborrow(),
             Pull::Up,

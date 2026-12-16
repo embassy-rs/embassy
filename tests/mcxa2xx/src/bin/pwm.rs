@@ -3,7 +3,9 @@
 
 teleprobe_meta::target!(b"frdm-mcx-a266");
 
+use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_mcxa as hal;
 use hal::bind_interrupts;
 use hal::clocks::config::Div8;
 use hal::clocks::periph_helpers::CTimerClockSel;
@@ -12,7 +14,7 @@ use hal::ctimer::CTimer;
 use hal::ctimer::capture::{self, Capture, Edge, InterruptHandler};
 use hal::ctimer::pwm::{SetDutyCycle, SinglePwm};
 use hal::peripherals::CTIMER2;
-use {defmt_rtt as _, embassy_mcxa as hal, panic_probe as _};
+use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
     CTIMER2 => InterruptHandler<CTIMER2>;
@@ -50,6 +52,11 @@ async fn main(_spawner: Spawner) {
     assert!(within(freq, 20_000.0, 0.1));
 
     pin_pwm.set_duty_cycle_percent(75).unwrap();
+
+    // The period the duty change lands in has one rising edge at the old position and the
+    // next at the new one, so it measures longer. Skip an edge so we only measure a full
+    // period at the new duty cycle.
+    capture.capture().await.unwrap();
 
     let one = capture.capture().await.unwrap();
     let two = capture.capture().await.unwrap();

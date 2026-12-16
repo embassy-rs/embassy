@@ -3,6 +3,7 @@
 
 use core::cell::RefCell;
 
+use defmt_rtt as _;
 use embassy_boot_rp::{AlignedBuffer, BlockingFirmwareUpdater, FirmwareUpdaterConfig, State};
 use embassy_executor::Spawner;
 use embassy_rp::flash::{self, Flash};
@@ -11,7 +12,6 @@ use embassy_rp::watchdog::Watchdog;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_time::Timer;
 use gpio::{Level, Output};
-use {defmt_rtt as _, panic_reset as _};
 
 const FLASH_SIZE: usize = 2 * 1024 * 1024;
 
@@ -22,7 +22,7 @@ async fn main(_s: Spawner) {
     let mut watchdog = Watchdog::new(p.WATCHDOG);
     watchdog.stop();
 
-    let flash = Flash::<_, _, FLASH_SIZE>::new_blocking(p.FLASH);
+    let flash = Flash::<_, FLASH_SIZE>::new_blocking(p.FLASH);
     let flash = Mutex::new(RefCell::new(flash));
 
     let config = FirmwareUpdaterConfig::from_linkerfile_blocking(&flash, &flash);
@@ -46,4 +46,9 @@ async fn main(_s: Spawner) {
         led.set_low();
         Timer::after_millis(100).await;
     }
+}
+
+#[panic_handler]
+fn panic(_info: &core::panic::PanicInfo) -> ! {
+    cortex_m::peripheral::SCB::sys_reset();
 }

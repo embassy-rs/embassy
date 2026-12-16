@@ -16,6 +16,10 @@ defmt = "1.0.1"
 defmt-rtt = "1.0.0"
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
 
+[profile.release]
+debug = 2
+opt-level = "s"
+
 [package.metadata.embassy]
 build = [
   { target = "thumbv7em-none-eabi" }

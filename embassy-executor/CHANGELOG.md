@@ -8,7 +8,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Added the `unsafe-assume-single-core` feature, which removes memory barriers from polling and waking tasks on Cortex-M when the program runs on a single core.
+- `executor-interrupt` and the RISC-V thread executor now require `unsafe-assume-single-core`.
+- Fix `InterruptExecutor::spawner()` returning a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
+- Fix a task's future being polled again after its destructor panicked, when the panic is caught and the executor is polled again.
+- Fix a race where an executor could poll a task that another executor or interrupt had just spawned again in the same task storage.
+- Expose `raw::try_task_from_waker` to identify the task in a trace callback that accepts arbitrary wakers.
+- With the `metadata-name` feature, `#[task]` names the task after its function, or after the
+  new `name = "..."` argument. A name set on the token afterwards overrides it. The default is set
+  when the task is initialized and does not trigger the `task_name_set` trace callback. The main
+  task's name no longer has a trailing NUL.
+- The pender is now defined as a trait using the `unitrait` crate: implement
+  `embassy_executor::pender::Pender` and register it with `embassy_executor::pender_impl!`.
+  The `__pender` extern symbol and signature are unchanged, so existing manual
+  `#[unsafe(export_name = "__pender")]` implementations keep working.
+- The `trace` feature callbacks are now defined as a trait: implement
+  `embassy_executor::raw::trace::Trace` and register it with
+  `embassy_executor::trace_impl!`.
 - Added `platform-riscv64` for RISC-V 64-bit targets (thread executor only, uses `WFI`; shares implementation with `platform-riscv32`).
+- Relaxed memory ordering of work flag in RISC-V thread executor.
+- Skip the run queue's `take_all` write when the queue is empty.
+- Renamed `platform-cortex-ar` to `platform-aarch32`.
+- Added `executor-interrupt` support to `platform-aarch32`, using GICv1/GICv2 software-generated
+  interrupts. `InterruptExecutor::start()` takes the GIC distributor base address and the SGI ID.
+- Changed trace callback signatures & added traces for when the task metadata changes
+- Create proper types for task id & executor id
+- Changed trace callback signatures to take `ExecutorId` and `TaskRef` instead of `u32` ids, and
+  renamed the extern symbols from `_embassy_trace_*` to `_embassy_trace_v2_*`.
+- Added trace callbacks for when the task metadata (name, priority, deadline) changes.
+- Added `TaskId` and `ExecutorId` types.
+- Removed the `rtos-trace` feature.
+- Added `idle` trace callback (`_embassy_trace_v2_idle`), called by thread-mode executors right before sleeping.
+- Added `embassy_executor::trace_idle()` for custom thread-mode executors to emit the `idle` trace callback.
+- Added a `portable-atomic` feature for more targets without atomics.
+- Removed the `avr-device` dependency from `platform-avr`.
 
 ## 0.10.0 - 2026-03-10
 
@@ -73,7 +106,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## 0.6.1 - 2024-10-21
 
 - Soundness fix: Deny using `impl Trait` in task arguments. This was previously accidentally allowed when not using the `nightly` feature,
-  and could cause out of bounds memory accesses if spawning the same task mulitple times with different underlying types
+  and could cause out of bounds memory accesses if spawning the same task multiple times with different underlying types
   for the `impl Trait`. Affected versions are 0.4.x, 0.5.0 and 0.6.0, which have been yanked.
 - Add an architecture-agnostic executor that spins waiting for tasks to run, enabled with the `arch-spin` feature.
 - Update for breaking change in the nightly waker_getters API. The `nightly` feature now requires `nightly-2024-09-06` or newer.
@@ -88,7 +121,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## 0.5.1 - 2024-10-21
 
 - Soundness fix: Deny using `impl Trait` in task arguments. This was previously accidentally allowed when not using the `nightly` feature,
-  and could cause out of bounds memory accesses if spawning the same task mulitple times with different underlying types
+  and could cause out of bounds memory accesses if spawning the same task multiple times with different underlying types
   for the `impl Trait`. Affected versions are 0.4.x, 0.5.0 and 0.6.0, which have been yanked.
 
 ## 0.5.0 - 2024-01-11

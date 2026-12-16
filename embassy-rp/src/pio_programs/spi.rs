@@ -5,14 +5,13 @@ use core::marker::PhantomData;
 use embassy_futures::join::join;
 use embassy_hal_internal::Peri;
 use embedded_hal_02::spi::{Phase, Polarity};
-use fixed::traits::ToFixed;
-use fixed::types::extra::U8;
 
 use crate::clocks::clk_sys_freq;
 use crate::gpio::Level;
+use crate::mode::{Async, Blocking, Mode};
 use crate::pio::{Common, Direction, Instance, LoadedProgram, Pin, PioPin, ShiftDirection, StateMachine};
-use crate::spi::{Async, Blocking, Config, Mode};
-use crate::{dma, interrupt};
+use crate::spi::Config;
+use crate::{dma, interrupt, mode};
 
 /// This struct represents an SPI program loaded into pio instruction memory.
 struct PioSpiProgram<'d, PIO: Instance> {
@@ -92,8 +91,8 @@ pub struct Spi<'d, PIO: Instance, const SM: usize, M: Mode> {
     cfg: crate::pio::Config<'d, PIO>,
     program: Option<PioSpiProgram<'d, PIO>>,
     clk_pin: Pin<'d, PIO>,
-    tx_dma: Option<dma::Channel<'d>>,
-    rx_dma: Option<dma::Channel<'d>>,
+    tx_dma: M::IfAsync<dma::Channel<'d, mode::Async>>,
+    rx_dma: M::IfAsync<dma::Channel<'d, mode::Async>>,
     phantom: PhantomData<M>,
 }
 
@@ -105,8 +104,8 @@ impl<'d, PIO: Instance, const SM: usize, M: Mode> Spi<'d, PIO, SM, M> {
         clk_pin: Peri<'d, impl PioPin>,
         mosi_pin: Peri<'d, impl PioPin>,
         miso_pin: Peri<'d, impl PioPin>,
-        tx_dma: Option<dma::Channel<'d>>,
-        rx_dma: Option<dma::Channel<'d>>,
+        tx_dma: M::IfAsync<dma::Channel<'d, mode::Async>>,
+        rx_dma: M::IfAsync<dma::Channel<'d, mode::Async>>,
         config: Config,
     ) -> Self {
         let program = PioSpiProgram::new(pio, config.phase);
@@ -126,6 +125,8 @@ impl<'d, PIO: Instance, const SM: usize, M: Mode> Spi<'d, PIO, SM, M> {
         cfg.use_program(&program.prg, &[&clk_pin]);
         cfg.set_out_pins(&[&mosi_pin]);
         cfg.set_in_pins(&[&miso_pin]);
+        // SPI is synchronous, so bypass the input synchroniser to reduce input delay.
+        cfg.set_input_sync_bypass(&[&miso_pin]);
 
         cfg.shift_in.auto_fill = true;
         cfg.shift_in.direction = ShiftDirection::Left;
@@ -135,7 +136,7 @@ impl<'d, PIO: Instance, const SM: usize, M: Mode> Spi<'d, PIO, SM, M> {
         cfg.shift_out.direction = ShiftDirection::Left;
         cfg.shift_out.threshold = 8;
 
-        cfg.clock_divider = calculate_clock_divider(config.frequency);
+        cfg.clock_divider_x256 = calculate_clock_divider(config.frequency.0);
 
         sm.set_config(&cfg);
 
@@ -240,8 +241,8 @@ impl<'d, PIO: Instance, const SM: usize, M: Mode> Spi<'d, PIO, SM, M> {
         // save into the config for later but dont use sm.set_config() since
         // that operation is relatively more expensive than just setting the
         // clock divider
-        self.cfg.clock_divider = divider;
-        self.sm.set_clock_divider(divider);
+        self.cfg.clock_divider_x256 = divider;
+        self.sm.set_clock_divider_x256(divider);
 
         self.sm.set_enable(true);
     }
@@ -254,7 +255,7 @@ impl<'d, PIO: Instance, const SM: usize, M: Mode> Spi<'d, PIO, SM, M> {
     pub fn set_config(&mut self, pio: &mut Common<'d, PIO>, config: &Config) {
         self.sm.set_enable(false);
 
-        self.cfg.clock_divider = calculate_clock_divider(config.frequency);
+        self.cfg.clock_divider_x256 = calculate_clock_divider(config.frequency.0);
 
         if let Polarity::IdleHigh = config.polarity {
             self.clk_pin.set_output_inversion(true);
@@ -281,12 +282,11 @@ impl<'d, PIO: Instance, const SM: usize, M: Mode> Spi<'d, PIO, SM, M> {
     }
 }
 
-fn calculate_clock_divider(frequency_hz: u32) -> fixed::FixedU32<U8> {
+/// Returns the PIO clock divider in 16.8 fixed point.
+fn calculate_clock_divider(frequency_hz: u32) -> u32 {
     // we multiply by 4 since each clock period is equal to 4 instructions
-
-    let sys_freq = clk_sys_freq().to_fixed::<fixed::FixedU64<U8>>();
-    let target_freq = (frequency_hz * 4).to_fixed::<fixed::FixedU64<U8>>();
-    (sys_freq / target_freq).to_fixed()
+    let divider = ((clk_sys_freq() as u64) << 8) / (frequency_hz as u64 * 4);
+    divider.try_into().unwrap()
 }
 
 impl<'d, PIO: Instance, const SM: usize> Spi<'d, PIO, SM, Blocking> {
@@ -299,7 +299,7 @@ impl<'d, PIO: Instance, const SM: usize> Spi<'d, PIO, SM, Blocking> {
         miso: Peri<'d, impl PioPin>,
         config: Config,
     ) -> Self {
-        Self::new_inner(pio, sm, clk, mosi, miso, None, None, config)
+        Self::new_inner(pio, sm, clk, mosi, miso, (), (), config)
     }
 }
 
@@ -321,7 +321,7 @@ impl<'d, PIO: Instance, const SM: usize> Spi<'d, PIO, SM, Async> {
     ) -> Self {
         let tx_dma_ch = dma::Channel::new(tx_dma, irq);
         let rx_dma_ch = dma::Channel::new(rx_dma, irq);
-        Self::new_inner(pio, sm, clk, mosi, miso, Some(tx_dma_ch), Some(rx_dma_ch), config)
+        Self::new_inner(pio, sm, clk, mosi, miso, tx_dma_ch, rx_dma_ch, config)
     }
 
     /// Read data from SPI using DMA.
@@ -330,10 +330,10 @@ impl<'d, PIO: Instance, const SM: usize> Spi<'d, PIO, SM, Async> {
 
         let len = buffer.len();
 
-        let mut rx_ch = self.rx_dma.as_mut().unwrap().reborrow();
+        let mut rx_ch = self.rx_dma.reborrow();
         let rx_transfer = rx.dma_pull(&mut rx_ch, buffer, false);
 
-        let mut tx_ch = self.tx_dma.as_mut().unwrap().reborrow();
+        let mut tx_ch = self.tx_dma.reborrow();
         let tx_transfer = tx.dma_push_zeros::<u8>(&mut tx_ch, len);
 
         join(tx_transfer, rx_transfer).await;
@@ -345,10 +345,10 @@ impl<'d, PIO: Instance, const SM: usize> Spi<'d, PIO, SM, Async> {
     pub async fn write(&mut self, buffer: &[u8]) -> Result<(), Error> {
         let (rx, tx) = self.sm.rx_tx();
 
-        let mut rx_ch = self.rx_dma.as_mut().unwrap().reborrow();
+        let mut rx_ch = self.rx_dma.reborrow();
         let rx_transfer = rx.dma_pull_discard::<u8>(&mut rx_ch, buffer.len());
 
-        let mut tx_ch = self.tx_dma.as_mut().unwrap().reborrow();
+        let mut tx_ch = self.tx_dma.reborrow();
         let tx_transfer = tx.dma_push(&mut tx_ch, buffer, false);
 
         join(tx_transfer, rx_transfer).await;
@@ -369,7 +369,7 @@ impl<'d, PIO: Instance, const SM: usize> Spi<'d, PIO, SM, Async> {
     async fn transfer_inner(&mut self, rx_buffer: *mut [u8], tx_buffer: *const [u8]) -> Result<(), Error> {
         let (rx, tx) = self.sm.rx_tx();
 
-        let mut rx_ch = self.rx_dma.as_mut().unwrap().reborrow();
+        let mut rx_ch = self.rx_dma.reborrow();
         let rx_transfer = async {
             rx.dma_pull(&mut rx_ch, unsafe { &mut *rx_buffer }, false).await;
 
@@ -380,7 +380,7 @@ impl<'d, PIO: Instance, const SM: usize> Spi<'d, PIO, SM, Async> {
             }
         };
 
-        let mut tx_ch = self.tx_dma.as_mut().unwrap().reborrow();
+        let mut tx_ch = self.tx_dma.reborrow();
         let tx_transfer = async {
             tx.dma_push(&mut tx_ch, unsafe { &*tx_buffer }, false).await;
 

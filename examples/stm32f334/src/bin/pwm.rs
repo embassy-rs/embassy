@@ -2,11 +2,12 @@
 #![no_main]
 
 use defmt::*;
+use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::Config;
 use embassy_stm32::time::mhz;
 use embassy_time::Timer;
-use {defmt_rtt as _, panic_probe as _};
+use panic_probe as _;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
@@ -27,7 +28,7 @@ async fn main(_spawner: Spawner) {
         config.rcc.apb1_pre = APBPrescaler::Div2;
         config.rcc.apb2_pre = APBPrescaler::Div1;
 
-        config.rcc.mux.hrtim1sw = embassy_stm32::rcc::mux::Timsw::Pll1P;
+        config.rcc.mux.hrtim1sw = embassy_stm32::rcc::mux::Timsw::Pll1PMul2;
     }
     let _p = embassy_stm32::init(config);
 
