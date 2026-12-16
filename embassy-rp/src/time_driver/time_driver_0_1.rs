@@ -1,36 +1,48 @@
 //! Timer driver.
+
+// TODO: TIMER1 should be implemented in this file as well
+// TODO: initialization for Timer0 or Timer1
+
 use core::cell::{Cell, RefCell};
 
 use critical_section::{CriticalSection, Mutex};
 use embassy_time_driver::Driver;
 use embassy_time_queue_utils::Queue;
-#[cfg(feature = "rp2040")]
-use pac::TIMER;
-#[cfg(feature = "_rp235x")]
-use pac::TIMER0 as TIMER;
 
+use crate::interrupt;
 use crate::interrupt::InterruptExt;
-use crate::{interrupt, pac};
-
-struct AlarmState {
-    timestamp: Cell<u64>,
-}
-unsafe impl Send for AlarmState {}
+#[cfg(feature = "rp2040")]
+use crate::pac::TIMER;
+#[cfg(all(feature = "_rp235x", not(feature = "_timer1-time-driver",)))]
+use crate::pac::TIMER0 as TIMER;
+#[cfg(all(feature = "_rp235x", feature = "_timer1-time-driver"))]
+use crate::pac::TIMER1 as TIMER;
+use crate::time_driver::AlarmState;
 
 struct TimerDriver {
     alarms: Mutex<AlarmState>,
     queue: Mutex<RefCell<Queue>>,
 }
 
-embassy_time_driver::time_driver_impl!(static DRIVER: TimerDriver = TimerDriver{
-    alarms:  Mutex::new(AlarmState {
+embassy_time_driver::time_driver_impl!(static DRIVER: TimerDriver = TimerDriver {
+    alarms: Mutex::new(AlarmState {
         timestamp: Cell::new(0),
     }),
-    queue: Mutex::new(RefCell::new(Queue::new()))
+    queue: Mutex::new(RefCell::new(Queue::new())),
 });
 
 impl Driver for TimerDriver {
     fn now(&self) -> u64 {
+        TimerDriver::now(self)
+    }
+
+    fn schedule_wake(&self, at: u64, waker: &core::task::Waker) {
+        TimerDriver::schedule_wake(self, at, waker);
+    }
+}
+
+impl TimerDriver {
+    pub(super) fn now(&self) -> u64 {
         loop {
             let hi = TIMER.timerawh().read();
             let lo = TIMER.timerawl().read();
@@ -41,7 +53,7 @@ impl Driver for TimerDriver {
         }
     }
 
-    fn schedule_wake(&self, at: u64, waker: &core::task::Waker) {
+    pub(super) fn schedule_wake(&self, at: u64, waker: &core::task::Waker) {
         critical_section::with(|cs| {
             let mut queue = self.queue.borrow(cs).borrow_mut();
 
@@ -108,7 +120,7 @@ impl TimerDriver {
 }
 
 /// safety: must be called exactly once at bootup
-pub unsafe fn init() {
+pub(crate) unsafe fn init() {
     // init alarms
     critical_section::with(|cs| {
         let alarm = DRIVER.alarms.borrow(cs);
@@ -123,10 +135,20 @@ pub unsafe fn init() {
     {
         interrupt::TIMER_IRQ_0.enable();
     }
-    #[cfg(feature = "_rp235x")]
+    #[cfg(all(feature = "_rp235x", not(feature = "_timer1-time-driver")))]
     {
         interrupt::TIMER0_IRQ_0.enable();
     }
+    #[cfg(all(feature = "_rp235x", feature = "_timer1-time-driver"))]
+    {
+        interrupt::TIMER1_IRQ_0.enable();
+    }
+}
+
+#[cfg(all(feature = "rt", feature = "_rp235x", feature = "_timer1-time-driver"))]
+#[interrupt]
+fn TIMER1_IRQ_0() {
+    DRIVER.check_alarm()
 }
 
 #[cfg(all(feature = "rt", feature = "rp2040"))]
@@ -135,7 +157,7 @@ fn TIMER_IRQ_0() {
     DRIVER.check_alarm()
 }
 
-#[cfg(all(feature = "rt", feature = "_rp235x"))]
+#[cfg(all(feature = "rt", feature = "_rp235x", not(feature = "_timer1-time-driver")))]
 #[interrupt]
 fn TIMER0_IRQ_0() {
     DRIVER.check_alarm()
