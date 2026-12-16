@@ -29,6 +29,8 @@ pub(crate) struct WiznetDevice<C, SPI> {
 pub enum InitError<SE> {
     /// Error occurred when sending or receiving SPI data
     SpiError(SE),
+    /// The MAC address read back from the chip differs from the one written
+    MacAddressMismatch,
     /// The chip returned a version that isn't expected or supported
     InvalidChipVersion {
         /// The version that is supported
@@ -51,6 +53,7 @@ where
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         match self {
             InitError::SpiError(e) => write!(f, "SpiError({:?})", e),
+            InitError::MacAddressMismatch => write!(f, "MacAddressMismatch"),
             InitError::InvalidChipVersion { expected, actual } => {
                 write!(f, "InvalidChipVersion {{ expected: {}, actual: {} }}", expected, actual)
             }
@@ -66,6 +69,7 @@ where
     fn format(&self, f: defmt::Formatter) {
         match self {
             InitError::SpiError(e) => defmt::write!(f, "SpiError({})", e),
+            InitError::MacAddressMismatch => defmt::write!(f, "MacAddressMismatch"),
             InitError::InvalidChipVersion { expected, actual } => {
                 defmt::write!(f, "InvalidChipVersion {{ expected: {}, actual: {} }}", expected, actual)
             }
@@ -102,6 +106,11 @@ impl<C: Chip, SPI: SpiDevice> WiznetDevice<C, SPI> {
 
         // Set MAC address
         this.bus_write(C::COMMON_MAC, &mac_addr).await?;
+        let mut readback = [0u8; 6];
+        this.bus_read(C::COMMON_MAC, &mut readback).await?;
+        if readback != mac_addr {
+            return Err(InitError::MacAddressMismatch);
+        }
 
         // Set the raw socket RX/TX buffer sizes.
         let buf_kbs = (C::BUF_SIZE / 1024) as u8;

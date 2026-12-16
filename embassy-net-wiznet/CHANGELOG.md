@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Add MacAddressMismatch error type, check MAC address after writing it.
 - Fixed a corrupted frame size header desynchronising RX: the received data is now discarded instead of skipped by the bogus size
 - Fixed the runner starving other tasks while waiting for TX buffer space, or while INTn is asserted but no frame can be read (e.g. controller held in reset or SPI failing)
 
