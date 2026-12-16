@@ -57,6 +57,7 @@ pub mod spi;
 mod spinlock;
 pub mod spinlock_mutex;
 pub mod time;
+/// Timer driver support for `embassy-time`.
 #[cfg(feature = "time-driver")]
 pub mod time_driver;
 #[cfg(feature = "_rp235x")]
