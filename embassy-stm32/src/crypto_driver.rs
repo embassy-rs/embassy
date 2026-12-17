@@ -247,6 +247,14 @@ impl embassy_crypto::driver::Aes128Ecb for AesDriver {
         *key
     }
 
+    fn encrypt_block(ctx: &Self::Context, block: &mut [u8; 16]) {
+        Self::encrypt_blocks(ctx, block.as_mut_slice().into());
+    }
+
+    fn decrypt_block(ctx: &Self::Context, block: &mut [u8; 16]) {
+        Self::decrypt_blocks(ctx, block.as_mut_slice().into());
+    }
+
     fn encrypt_blocks(ctx: &Self::Context, blocks: embassy_crypto::driver::InOutBuf<'_, '_, u8>) {
         if blocks.is_empty() {
             return;
@@ -275,6 +283,14 @@ impl embassy_crypto::driver::Aes256Ecb for AesDriver {
 
     fn init(key: &[u8; 32]) -> Self::Context {
         *key
+    }
+
+    fn encrypt_block(ctx: &Self::Context, block: &mut [u8; 16]) {
+        Self::encrypt_blocks(ctx, block.as_mut_slice().into());
+    }
+
+    fn decrypt_block(ctx: &Self::Context, block: &mut [u8; 16]) {
+        Self::decrypt_blocks(ctx, block.as_mut_slice().into());
     }
 
     fn encrypt_blocks(ctx: &Self::Context, blocks: embassy_crypto::driver::InOutBuf<'_, '_, u8>) {

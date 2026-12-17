@@ -262,6 +262,14 @@ macro_rules! impl_ecb {
                     AesEcb::new(key).unwrap()
                 }
 
+                fn encrypt_block(ctx: &Self::Context, block: &mut [u8; 16]) {
+                    Self::encrypt_blocks(ctx, block.as_mut_slice().into());
+                }
+
+                fn decrypt_block(ctx: &Self::Context, block: &mut [u8; 16]) {
+                    Self::decrypt_blocks(ctx, block.as_mut_slice().into());
+                }
+
                 fn encrypt_blocks(ctx: &Self::Context, blocks: InOutBuf<'_, '_, u8>) {
                     with_engine(|e| {
                         let mut op = e.aes_start(*ctx, Direction::Encrypt);

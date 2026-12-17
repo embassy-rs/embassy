@@ -899,6 +899,12 @@ unitrait::unitrait! {
         /// Initialize with a 128-bit key.
         fn init(key: &[u8; 16]) -> Self::Context;
 
+        /// Encrypt one block in place.
+        fn encrypt_block(ctx: &Self::Context, block: &mut [u8; 16]);
+
+        /// Decrypt one block in place.
+        fn decrypt_block(ctx: &Self::Context, block: &mut [u8; 16]);
+
         /// Encrypt `blocks`, a whole number of 16-byte blocks.
         fn encrypt_blocks(ctx: &Self::Context, blocks: InOutBuf<'_, '_, u8>);
 
@@ -1108,6 +1114,12 @@ unitrait::unitrait! {
 
         /// Initialize with a 256-bit key.
         fn init(key: &[u8; 32]) -> Self::Context;
+
+        /// Encrypt one block in place.
+        fn encrypt_block(ctx: &Self::Context, block: &mut [u8; 16]);
+
+        /// Decrypt one block in place.
+        fn decrypt_block(ctx: &Self::Context, block: &mut [u8; 16]);
 
         /// Encrypt `blocks`, a whole number of 16-byte blocks.
         fn encrypt_blocks(ctx: &Self::Context, blocks: InOutBuf<'_, '_, u8>);
