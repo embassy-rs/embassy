@@ -41,6 +41,14 @@ macro_rules! aes_drivers {
                     *key
                 }
 
+                fn encrypt_block(ctx: &Self::Context, block: &mut [u8; 16]) {
+                    <$enc>::new(ctx.into()).encrypt_block(block.into());
+                }
+
+                fn decrypt_block(ctx: &Self::Context, block: &mut [u8; 16]) {
+                    <$dec>::new(ctx.into()).decrypt_block(block.into());
+                }
+
                 fn encrypt_blocks(ctx: &Self::Context, blocks: InOutBuf<'_, '_, u8>) {
                     <$enc>::new(ctx.into()).encrypt_blocks_inout(super::blocks(blocks));
                 }

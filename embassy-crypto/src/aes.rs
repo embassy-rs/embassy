@@ -51,13 +51,13 @@ macro_rules! impl_ecb {
             /// Encrypt one block in place.
             #[inline]
             pub fn encrypt_block(&self, block: &mut [u8; 16]) {
-                driver::$drv::encrypt_blocks(&self.ctx, block.as_mut_slice().into());
+                driver::$drv::encrypt_block(&self.ctx, block);
             }
 
             /// Decrypt one block in place.
             #[inline]
             pub fn decrypt_block(&self, block: &mut [u8; 16]) {
-                driver::$drv::decrypt_blocks(&self.ctx, block.as_mut_slice().into());
+                driver::$drv::decrypt_block(&self.ctx, block);
             }
 
             /// Encrypt a whole number of blocks in place.
