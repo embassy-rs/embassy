@@ -109,18 +109,20 @@ fn test_interrupt(hw_hasher: &mut Hash<'_, peripherals::HASH, Blocking>) {
     info!("Software HMAC: {:?}", sw_hmac[..]);
     defmt::assert!(hw_hmac == sw_hmac[..]);
 
-    let long_hmac_key = [0x37; 100];
-    let mut sha256hmac_context = hw_hasher.start::<Sha256, Hmac>(DataType::Width8, Some(&long_hmac_key));
-    hw_hasher.update_blocking(&mut sha256hmac_context, test_1);
-    hw_hasher.update_blocking(&mut sha256hmac_context, test_2);
-    let mut hw_hmac: [u8; 32] = [0; 32];
-    hw_hasher.finish_blocking(sha256hmac_context, &mut hw_hmac);
+    // With a 175-byte key, normalization has to poll DINIS a third time.
+    // Feeding 17 words twice used to leave two staged words and stall here.
+    let long_key = [0x37; 175];
+    for key in [&long_key[..100], &long_key[..]] {
+        let mut ctx = hw_hasher.start::<Sha256, Hmac>(DataType::Width8, Some(key));
+        hw_hasher.update_blocking(&mut ctx, test_1);
+        hw_hasher.update_blocking(&mut ctx, test_2);
+        hw_hasher.finish_blocking(ctx, &mut hw_hmac);
 
-    let mut sw_mac = HmacSha256::new_from_slice(&long_hmac_key).unwrap();
-    sw_mac.update(test_1);
-    sw_mac.update(test_2);
-    let sw_hmac = sw_mac.finalize().into_bytes();
-    defmt::assert!(hw_hmac == sw_hmac[..]);
+        let mut sw_mac = HmacSha256::new_from_slice(key).unwrap();
+        sw_mac.update(test_1);
+        sw_mac.update(test_2);
+        defmt::assert!(hw_hmac == sw_mac.finalize().into_bytes()[..]);
+    }
 }
 
 /// Regression test for the DINIS stall seen in the embedded-tls handshake on

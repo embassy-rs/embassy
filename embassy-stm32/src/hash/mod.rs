@@ -506,6 +506,8 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
                 cr.set_init(true);
                 T::regs().cr().write_value(cr);
                 self.accumulate_blocking::<A>(key);
+                // A long key may still have a full block in flight.
+                while T::regs().sr().read().busy() {}
                 T::regs().str().write(|w| w.set_dcal(true));
                 while !T::regs().sr().read().dcis() {}
 
@@ -824,6 +826,7 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
         }
         T::regs().cr().write_value(cr);
         self.accumulate_blocking::<A>(&buf[..bs + digest_len_bytes]);
+        while T::regs().sr().read().busy() {}
         T::regs().str().write(|w| w.set_dcal(true));
         while !T::regs().sr().read().dcis() {}
 
@@ -835,13 +838,9 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
 
     /// Push data into the hash core.
     ///
-    /// Per the RM software-feeding procedure, software may write a new
-    /// quantum only once DINIS = 1 ("16 IN-buffer locations are free"). One
-    /// quantum is NBWE words (the block plus the word that triggers the
-    /// block's digest); after each quantum the buffer holds at most the one
-    /// staged word in DIN, which is the only state in which the context may
-    /// be saved. A partial final quantum is legal only when the caller ends
-    /// the message with DCAL (finish and HMAC key paths).
+    /// The first block from empty needs one extra trigger word. That word
+    /// remains staged in DIN, so each subsequent DINIS permits only one
+    /// block.
     fn accumulate_blocking<A: AlgorithmSpec>(&mut self, input: &[u8]) {
         if input.is_empty() {
             return;
@@ -850,13 +849,14 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
         let num_valid_bits: u8 = (8 * (input.len() % 4)) as u8;
         T::regs().str().modify(|w| w.set_nblw(num_valid_bits));
 
-        let quantum = A::BLOCK_SIZE / 4 + 1;
+        let block_words = A::BLOCK_SIZE / 4;
+        let mut next_poll = 0;
         let total_words = input.len() / 4 + usize::from(!input.len().is_multiple_of(4));
         let mut word = 0;
         while word < total_words {
-            if word % quantum == 0 {
-                // DINIS = 1: one full quantum can be accepted.
+            if word == next_poll {
                 while !T::regs().sr().read().dinis() {}
+                next_poll += block_words + usize::from(word == 0);
             }
             let byte = word * 4;
             let n = min(4, input.len() - byte);
