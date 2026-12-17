@@ -169,6 +169,11 @@ impl<'d, W: UsartWord> RingBufferedUartRx<'d, W> {
         self.ring_buf.start();
 
         let r = self.info.regs;
+        // discard bytes received while DMA requests were disabled.
+        #[cfg(any(usart_v3, usart_v4))]
+        if !r.cr3().read().dmar() {
+            r.rqr().write(|w| w.set_rxfrq(true));
+        }
         // clear all interrupts and DMA Rx Request
         r.cr1().modify(|w| {
             // use RXNE only when returning reads early
