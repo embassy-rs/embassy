@@ -1,7 +1,7 @@
 use core::fmt;
 use core::ops::{Add, AddAssign, Sub, SubAssign};
 
-use super::{Duration, GCD_1G, GCD_1K, GCD_1M, TICK_HZ};
+use super::{Duration, GCD_1G, GCD_1K, GCD_1M, TICK_HZ, checked_mul_div_floor, mul_div_floor};
 
 #[derive(Debug, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -32,21 +32,21 @@ impl Instant {
     /// Create an Instant from a nanosecond count since system boot.
     pub const fn from_nanos(nanos: u64) -> Self {
         Self {
-            ticks: nanos * (TICK_HZ / GCD_1G) / (1_000_000_000 / GCD_1G),
+            ticks: mul_div_floor(nanos, TICK_HZ / GCD_1G, 1_000_000_000 / GCD_1G),
         }
     }
 
     /// Create an Instant from a microsecond count since system boot.
     pub const fn from_micros(micros: u64) -> Self {
         Self {
-            ticks: micros * (TICK_HZ / GCD_1M) / (1_000_000 / GCD_1M),
+            ticks: mul_div_floor(micros, TICK_HZ / GCD_1M, 1_000_000 / GCD_1M),
         }
     }
 
     /// Create an Instant from a millisecond count since system boot.
     pub const fn from_millis(millis: u64) -> Self {
         Self {
-            ticks: millis * (TICK_HZ / GCD_1K) / (1000 / GCD_1K),
+            ticks: mul_div_floor(millis, TICK_HZ / GCD_1K, 1000 / GCD_1K),
         }
     }
 
@@ -60,34 +60,28 @@ impl Instant {
     /// Try to create an Instant from a nanosecond count since system boot.
     /// Fails if the number of nanoseconds is too large.
     pub const fn try_from_nanos(nanos: u64) -> Option<Self> {
-        let Some(value) = nanos.checked_mul(TICK_HZ / GCD_1G) else {
+        let Some(ticks) = checked_mul_div_floor(nanos, TICK_HZ / GCD_1G, 1_000_000_000 / GCD_1G) else {
             return None;
         };
-        Some(Self {
-            ticks: value / (1_000_000_000 / GCD_1G),
-        })
+        Some(Self { ticks })
     }
 
     /// Try to create an Instant from a microsecond count since system boot.
     /// Fails if the number of microseconds is too large.
     pub const fn try_from_micros(micros: u64) -> Option<Self> {
-        let Some(value) = micros.checked_mul(TICK_HZ / GCD_1M) else {
+        let Some(ticks) = checked_mul_div_floor(micros, TICK_HZ / GCD_1M, 1_000_000 / GCD_1M) else {
             return None;
         };
-        Some(Self {
-            ticks: value / (1_000_000 / GCD_1M),
-        })
+        Some(Self { ticks })
     }
 
     /// Try to create an Instant from a millisecond count since system boot.
     /// Fails if the number of milliseconds is too large.
     pub const fn try_from_millis(millis: u64) -> Option<Self> {
-        let Some(value) = millis.checked_mul(TICK_HZ / GCD_1K) else {
+        let Some(ticks) = checked_mul_div_floor(millis, TICK_HZ / GCD_1K, 1000 / GCD_1K) else {
             return None;
         };
-        Some(Self {
-            ticks: value / (1000 / GCD_1K),
-        })
+        Some(Self { ticks })
     }
 
     /// Try to create an Instant from a second count since system boot.
@@ -111,17 +105,17 @@ impl Instant {
 
     /// Milliseconds since system boot.
     pub const fn as_millis(&self) -> u64 {
-        self.ticks * (1000 / GCD_1K) / (TICK_HZ / GCD_1K)
+        mul_div_floor(self.ticks, 1000 / GCD_1K, TICK_HZ / GCD_1K)
     }
 
     /// Microseconds since system boot.
     pub const fn as_micros(&self) -> u64 {
-        self.ticks * (1_000_000 / GCD_1M) / (TICK_HZ / GCD_1M)
+        mul_div_floor(self.ticks, 1_000_000 / GCD_1M, TICK_HZ / GCD_1M)
     }
 
     /// Nanoseconds since system boot.
     pub const fn as_nanos(&self) -> u64 {
-        self.ticks * (1_000_000_000 / GCD_1G) / (TICK_HZ / GCD_1G)
+        mul_div_floor(self.ticks, 1_000_000_000 / GCD_1G, TICK_HZ / GCD_1G)
     }
 
     /// Duration between this Instant and another Instant

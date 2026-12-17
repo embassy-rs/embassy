@@ -1,8 +1,9 @@
 use core::fmt;
 use core::ops::{Add, AddAssign, Div, DivAssign, Mul, MulAssign, Sub, SubAssign};
 
-use super::{GCD_1K, GCD_1M, TICK_HZ};
-use crate::GCD_1G;
+use super::{
+    GCD_1G, GCD_1K, GCD_1M, TICK_HZ, checked_mul_div_ceil, checked_mul_div_floor, mul_div_ceil, mul_div_floor,
+};
 
 #[derive(Debug, Default, Copy, Clone, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -29,17 +30,17 @@ impl Duration {
 
     /// Convert the `Duration` to milliseconds, rounding down.
     pub const fn as_millis(&self) -> u64 {
-        self.ticks * (1000 / GCD_1K) / (TICK_HZ / GCD_1K)
+        mul_div_floor(self.ticks, 1000 / GCD_1K, TICK_HZ / GCD_1K)
     }
 
     /// Convert the `Duration` to microseconds, rounding down.
     pub const fn as_micros(&self) -> u64 {
-        self.ticks * (1_000_000 / GCD_1M) / (TICK_HZ / GCD_1M)
+        mul_div_floor(self.ticks, 1_000_000 / GCD_1M, TICK_HZ / GCD_1M)
     }
 
     /// Convert the `Duration` to nanoseconds, rounding down.
     pub const fn as_nanos(&self) -> u64 {
-        self.ticks * (1_000_000_000 / GCD_1G) / (TICK_HZ / GCD_1G)
+        mul_div_floor(self.ticks, 1_000_000_000 / GCD_1G, TICK_HZ / GCD_1G)
     }
 
     /// Creates a duration from the specified number of clock ticks
@@ -55,7 +56,7 @@ impl Duration {
     /// Creates a duration from the specified number of milliseconds, rounding up.
     pub const fn from_millis(millis: u64) -> Duration {
         Duration {
-            ticks: u64::div_ceil(millis * (TICK_HZ / GCD_1K), 1000 / GCD_1K),
+            ticks: mul_div_ceil(millis, TICK_HZ / GCD_1K, 1000 / GCD_1K),
         }
     }
 
@@ -63,7 +64,7 @@ impl Duration {
     /// NOTE: Delays this small may be inaccurate.
     pub const fn from_micros(micros: u64) -> Duration {
         Duration {
-            ticks: u64::div_ceil(micros * (TICK_HZ / GCD_1M), 1_000_000 / GCD_1M),
+            ticks: mul_div_ceil(micros, TICK_HZ / GCD_1M, 1_000_000 / GCD_1M),
         }
     }
 
@@ -71,7 +72,7 @@ impl Duration {
     /// NOTE: Delays this small may be inaccurate.
     pub const fn from_nanos(nanoseconds: u64) -> Duration {
         Duration {
-            ticks: u64::div_ceil(nanoseconds * (TICK_HZ / GCD_1G), 1_000_000_000 / GCD_1G),
+            ticks: mul_div_ceil(nanoseconds, TICK_HZ / GCD_1G, 1_000_000_000 / GCD_1G),
         }
     }
 
@@ -83,7 +84,7 @@ impl Duration {
     /// Creates a duration from the specified number of milliseconds, rounding down.
     pub const fn from_millis_floor(millis: u64) -> Duration {
         Duration {
-            ticks: millis * (TICK_HZ / GCD_1K) / (1000 / GCD_1K),
+            ticks: mul_div_floor(millis, TICK_HZ / GCD_1K, 1000 / GCD_1K),
         }
     }
 
@@ -91,7 +92,7 @@ impl Duration {
     /// NOTE: Delays this small may be inaccurate.
     pub const fn from_micros_floor(micros: u64) -> Duration {
         Duration {
-            ticks: micros * (TICK_HZ / GCD_1M) / (1_000_000 / GCD_1M),
+            ticks: mul_div_floor(micros, TICK_HZ / GCD_1M, 1_000_000 / GCD_1M),
         }
     }
 
@@ -107,36 +108,30 @@ impl Duration {
     /// Try to create a duration from the specified number of milliseconds, rounding up.
     /// Fails if the number of milliseconds is too large.
     pub const fn try_from_millis(millis: u64) -> Option<Duration> {
-        let Some(value) = millis.checked_mul(TICK_HZ / GCD_1K) else {
+        let Some(ticks) = checked_mul_div_ceil(millis, TICK_HZ / GCD_1K, 1000 / GCD_1K) else {
             return None;
         };
-        Some(Duration {
-            ticks: u64::div_ceil(value, 1000 / GCD_1K),
-        })
+        Some(Duration { ticks })
     }
 
     /// Try to create a duration from the specified number of microseconds, rounding up.
     /// Fails if the number of microseconds is too large.
     /// NOTE: Delays this small may be inaccurate.
     pub const fn try_from_micros(micros: u64) -> Option<Duration> {
-        let Some(value) = micros.checked_mul(TICK_HZ / GCD_1M) else {
+        let Some(ticks) = checked_mul_div_ceil(micros, TICK_HZ / GCD_1M, 1_000_000 / GCD_1M) else {
             return None;
         };
-        Some(Duration {
-            ticks: u64::div_ceil(value, 1_000_000 / GCD_1M),
-        })
+        Some(Duration { ticks })
     }
 
     /// Try to create a duration from the specified number of nanoseconds, rounding up.
     /// Fails if the number of nanoseconds is too large.
     /// NOTE: Delays this small may be inaccurate.
     pub const fn try_from_nanos(nanoseconds: u64) -> Option<Duration> {
-        let Some(value) = nanoseconds.checked_mul(TICK_HZ / GCD_1G) else {
+        let Some(ticks) = checked_mul_div_ceil(nanoseconds, TICK_HZ / GCD_1G, 1_000_000_000 / GCD_1G) else {
             return None;
         };
-        Some(Duration {
-            ticks: u64::div_ceil(value, 1_000_000_000 / GCD_1G),
-        })
+        Some(Duration { ticks })
     }
 
     /// Try to create a duration from the specified number of seconds, rounding down.
@@ -151,24 +146,20 @@ impl Duration {
     /// Try to create a duration from the specified number of milliseconds, rounding down.
     /// Fails if the number of milliseconds is too large.
     pub const fn try_from_millis_floor(millis: u64) -> Option<Duration> {
-        let Some(value) = millis.checked_mul(TICK_HZ / GCD_1K) else {
+        let Some(ticks) = checked_mul_div_floor(millis, TICK_HZ / GCD_1K, 1000 / GCD_1K) else {
             return None;
         };
-        Some(Duration {
-            ticks: value / (1000 / GCD_1K),
-        })
+        Some(Duration { ticks })
     }
 
     /// Try to create a duration from the specified number of microseconds, rounding down.
     /// Fails if the number of microseconds is too large.
     /// NOTE: Delays this small may be inaccurate.
     pub const fn try_from_micros_floor(micros: u64) -> Option<Duration> {
-        let Some(value) = micros.checked_mul(TICK_HZ / GCD_1M) else {
+        let Some(ticks) = checked_mul_div_floor(micros, TICK_HZ / GCD_1M, 1_000_000 / GCD_1M) else {
             return None;
         };
-        Some(Duration {
-            ticks: value / (1_000_000 / GCD_1M),
-        })
+        Some(Duration { ticks })
     }
 
     /// Creates a duration corresponding to the specified Hz.
@@ -343,5 +334,101 @@ impl core::iter::Sum for Duration {
         I: Iterator<Item = Duration>,
     {
         Duration::from_ticks(iter.map(|d| d.as_ticks()).sum())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::Instant;
+
+    #[test]
+    fn no_intermediate_overflow_in_conversions() {
+        // 3 years in various units: exercises intermediate u64 overflow on tick-hz-16_777_216
+        // and other frequencies where numerator/divisor are both > 1.
+        let secs = 3 * 365 * 24 * 60 * 60_u64;
+        let millis = secs * 1_000;
+        let micros = secs * 1_000_000;
+        let expected_ticks = secs * TICK_HZ;
+
+        assert_eq!(Duration::from_millis(millis).as_ticks(), expected_ticks);
+        assert_eq!(Duration::from_micros(micros).as_ticks(), expected_ticks);
+        assert_eq!(Duration::from_millis_floor(millis).as_ticks(), expected_ticks);
+        assert_eq!(Duration::from_micros_floor(micros).as_ticks(), expected_ticks);
+
+        assert_eq!(
+            Duration::try_from_millis(millis),
+            Some(Duration::from_ticks(expected_ticks))
+        );
+        assert_eq!(
+            Duration::try_from_micros(micros),
+            Some(Duration::from_ticks(expected_ticks))
+        );
+        assert_eq!(
+            Duration::try_from_millis_floor(millis),
+            Some(Duration::from_ticks(expected_ticks))
+        );
+        assert_eq!(
+            Duration::try_from_micros_floor(micros),
+            Some(Duration::from_ticks(expected_ticks))
+        );
+
+        let d = Duration::from_ticks(expected_ticks);
+        assert_eq!(d.as_millis(), millis);
+        assert_eq!(d.as_micros(), micros);
+
+        // Nanoseconds: 100 days fits in u64 nanos (~8.64e15) and overflows intermediate product on many TICK_HZ.
+        let nanos = 100 * 24 * 60 * 60 * 1_000_000_000_u64;
+        let expected_ns_ticks = 100 * 24 * 60 * 60 * TICK_HZ;
+        assert_eq!(Duration::from_nanos(nanos).as_ticks(), expected_ns_ticks);
+        assert_eq!(
+            Duration::try_from_nanos(nanos),
+            Some(Duration::from_ticks(expected_ns_ticks))
+        );
+        assert_eq!(Duration::from_ticks(expected_ns_ticks).as_nanos(), nanos);
+
+        // Instant conversions
+        assert_eq!(Instant::from_millis(millis).as_ticks(), expected_ticks);
+        assert_eq!(Instant::from_micros(micros).as_ticks(), expected_ticks);
+        assert_eq!(Instant::from_nanos(nanos).as_ticks(), expected_ns_ticks);
+        assert_eq!(
+            Instant::try_from_millis(millis),
+            Some(Instant::from_ticks(expected_ticks))
+        );
+        assert_eq!(
+            Instant::try_from_micros(micros),
+            Some(Instant::from_ticks(expected_ticks))
+        );
+        assert_eq!(
+            Instant::try_from_nanos(nanos),
+            Some(Instant::from_ticks(expected_ns_ticks))
+        );
+        assert_eq!(Instant::from_ticks(expected_ticks).as_millis(), millis);
+        assert_eq!(Instant::from_ticks(expected_ticks).as_micros(), micros);
+        assert_eq!(Instant::from_ticks(expected_ns_ticks).as_nanos(), nanos);
+    }
+
+    #[test]
+    fn try_from_reports_real_overflow() {
+        // When TICK_HZ > 1000, u64::MAX millis genuinely overflows u64 ticks.
+        if TICK_HZ > 1_000 {
+            assert_eq!(Duration::try_from_millis(u64::MAX), None);
+            assert_eq!(Duration::try_from_millis_floor(u64::MAX), None);
+            assert_eq!(Instant::try_from_millis(u64::MAX), None);
+        }
+        if TICK_HZ > 1_000_000 {
+            assert_eq!(Duration::try_from_micros(u64::MAX), None);
+            assert_eq!(Duration::try_from_micros_floor(u64::MAX), None);
+            assert_eq!(Instant::try_from_micros(u64::MAX), None);
+        }
+        if TICK_HZ > 1_000_000_000 {
+            assert_eq!(Duration::try_from_nanos(u64::MAX), None);
+            assert_eq!(Instant::try_from_nanos(u64::MAX), None);
+        }
+        // When TICK_HZ <= 1_000_000_000, u64::MAX nanos always fits in u64 ticks.
+        if TICK_HZ <= 1_000_000_000 {
+            let expected = u128::div_ceil(u64::MAX as u128 * TICK_HZ as u128, 1_000_000_000) as u64;
+            assert_eq!(Duration::try_from_nanos(u64::MAX), Some(Duration::from_ticks(expected)));
+        }
     }
 }

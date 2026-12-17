@@ -44,6 +44,60 @@ pub(crate) const GCD_1K: u64 = gcd(TICK_HZ, 1_000);
 pub(crate) const GCD_1M: u64 = gcd(TICK_HZ, 1_000_000);
 pub(crate) const GCD_1G: u64 = gcd(TICK_HZ, 1_000_000_000);
 
+/// Compute `floor(x * num / den)` without intermediate `u64` overflow.
+pub(crate) const fn mul_div_floor(x: u64, num: u64, den: u64) -> u64 {
+    let q = x / den;
+    let r = x % den;
+    let lo = if (den - 1) as u128 * (num as u128) <= u64::MAX as u128 {
+        (r * num) / den
+    } else {
+        ((r as u128 * num as u128) / den as u128) as u64
+    };
+    q * num + lo
+}
+
+/// Compute `ceil(x * num / den)` without intermediate `u64` overflow.
+pub(crate) const fn mul_div_ceil(x: u64, num: u64, den: u64) -> u64 {
+    let q = x / den;
+    let r = x % den;
+    let lo = if (den - 1) as u128 * (num as u128) <= u64::MAX as u128 {
+        u64::div_ceil(r * num, den)
+    } else {
+        u128::div_ceil(r as u128 * num as u128, den as u128) as u64
+    };
+    q * num + lo
+}
+
+/// Compute `floor(x * num / den)`, returning `None` if the result overflows `u64`.
+pub(crate) const fn checked_mul_div_floor(x: u64, num: u64, den: u64) -> Option<u64> {
+    let q = x / den;
+    let r = x % den;
+    let Some(hi) = q.checked_mul(num) else {
+        return None;
+    };
+    let lo = if (den - 1) as u128 * (num as u128) <= u64::MAX as u128 {
+        (r * num) / den
+    } else {
+        ((r as u128 * num as u128) / den as u128) as u64
+    };
+    hi.checked_add(lo)
+}
+
+/// Compute `ceil(x * num / den)`, returning `None` if the result overflows `u64`.
+pub(crate) const fn checked_mul_div_ceil(x: u64, num: u64, den: u64) -> Option<u64> {
+    let q = x / den;
+    let r = x % den;
+    let Some(hi) = q.checked_mul(num) else {
+        return None;
+    };
+    let lo = if (den - 1) as u128 * (num as u128) <= u64::MAX as u128 {
+        u64::div_ceil(r * num, den)
+    } else {
+        u128::div_ceil(r as u128 * num as u128, den as u128) as u64
+    };
+    hi.checked_add(lo)
+}
+
 #[cfg(feature = "defmt-timestamp-uptime-s")]
 defmt::timestamp! {"{=u64}", Instant::now().as_secs() }
 
