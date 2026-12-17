@@ -756,6 +756,7 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
             if reader.pos >= reader.block_len {
                 self.load_context(&reader.ctx);
                 while T::regs().sr().read().busy() {}
+                T::regs().sr().write(|w| w.set_dinis(true)); // Reset DCIS
                 T::regs().str().write(|w| w.set_dcal(true));
                 while !T::regs().sr().read().dcis() {}
                 for i in 0..A::BLOCK_SIZE / 4 {

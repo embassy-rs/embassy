@@ -298,6 +298,41 @@ async fn test_pauses(hw_hasher: &mut Hash<'_, peripherals::HASH, Blocking>) {
     defmt::assert!(mac_digest == sw_mac.finalize().into_bytes()[..]);
 }
 
+/// Read into the third output block so two successive permutations must complete.
+#[cfg(feature = "hash-shake")]
+fn test_shake<A: AlgorithmSpec>(
+    hw: &mut Hash<'_, peripherals::HASH, Blocking>,
+    sw: impl sha3::digest::ExtendableOutput,
+) {
+    const LEN: usize = 2 * Shake128::BLOCK_SIZE + 1;
+    let mut expected = [0; LEN];
+    sw.finalize_xof_into(&mut expected);
+
+    let ctx = hw.start::<A, NonHmac>(DataType::Width8, None);
+    let mut reader = hw.finalize_xof_blocking(ctx);
+    let mut output = [0; LEN];
+    hw.squeeze_blocking(&mut reader, &mut output);
+    defmt::assert!(output == expected);
+
+    // Switch algorithms just before crossing a block boundary, then resume
+    // once more with the reader exactly at the end of the second block.
+    let ctx = hw.start::<A, NonHmac>(DataType::Width8, None);
+    let mut reader = hw.finalize_xof_blocking(ctx);
+    let rate = A::BLOCK_SIZE;
+    output.fill(0);
+    hw.squeeze_blocking(&mut reader, &mut output[..rate - 1]);
+
+    let ctx = hw.start::<Sha256, NonHmac>(DataType::Width8, None);
+    let mut digest = [0; 32];
+    hw.finish_blocking(ctx, &mut digest);
+    defmt::assert!(digest == SoftwareSha256::digest([])[..]);
+
+    hw.squeeze_blocking(&mut reader, &mut output[rate - 1..rate + 1]);
+    hw.squeeze_blocking(&mut reader, &mut output[rate + 1..2 * rate]);
+    hw.squeeze_blocking(&mut reader, &mut output[2 * rate..]);
+    defmt::assert!(output == expected);
+}
+
 #[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p: embassy_stm32::Peripherals = init();
@@ -314,6 +349,12 @@ async fn main(_spawner: Spawner) {
     // The HASH of the STM32H503 has no SHA-384/512.
     #[cfg(all(feature = "hash-v34", not(feature = "stm32h503rb")))]
     test_sizes(&mut hw_hasher);
+
+    #[cfg(feature = "hash-shake")]
+    {
+        test_shake::<Shake128>(&mut hw_hasher, sha3::Shake128::default());
+        test_shake::<Shake256>(&mut hw_hasher, sha3::Shake256::default());
+    }
 
     info!("Test OK");
     cortex_m::asm::bkpt();
