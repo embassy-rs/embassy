@@ -310,6 +310,11 @@ path = "src/bin/uart_halves.rs"
 required-features = [ "two-uarts",]
 
 [[bin]]
+name = "uart_read_until_idle"
+path = "src/bin/uart_read_until_idle.rs"
+required-features = [ "nrf54l15",]
+
+[[bin]]
 name = "uart_split"
 path = "src/bin/uart_split.rs"
 required-features = [ "easydma",]
