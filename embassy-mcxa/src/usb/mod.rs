@@ -28,7 +28,10 @@
 //! each one is met:
 //! - **Bus events before SETUP**: [`Bus::poll`] drains reset/suspend/resume
 //!   before it reports a SETUP packet, and is cancel-safe (an event is only
-//!   consumed in the same poll that returns it).
+//!   consumed in the same poll that returns it). Suspend and resume always
+//!   alternate and end in the real bus state.
+//! - **Suspend**: aborts the control transfer in progress only. Other endpoints
+//!   stay enabled and their pending transfers continue after the resume.
 //! - **Aborting a control transfer**: `control_data_out`, `control_data_in`,
 //!   `control_accept`, `control_reject` and `control_accept_set_address` return
 //!   early on a bus reset, a suspend or a new SETUP packet (`control_aborted`),
@@ -131,6 +134,7 @@ const ALL_USBSTS: u32 = 0xFFFF_FFFF;
 const ALL_ENDPOINT_BITS: u32 = 0xFFFF_FFFF;
 const DEFAULT_BURST_SIZE: u32 = (0x10 << 8) | 0x10;
 const ENDPOINT_WAIT_ITERS: usize = 100_000;
+const ENDPOINT_FLUSH_RETRIES: usize = 8;
 
 // The PAC exposes generated field accessors for these registers. These raw
 // masks stay local to the register wrapper because ENDPTCTRL0 and ENDPTCTRL1..7
@@ -145,6 +149,7 @@ const USBSTS_URI: u32 = 1 << 6;
 const USBSTS_SLI: u32 = 1 << 8;
 const USBMODE_CM_DEVICE: u32 = 0b10;
 const USBMODE_SLOM: u32 = 1 << 3;
+const PORTSC1_SUSP: u32 = 1 << 7;
 const PORTSC1_PFSC: u32 = 1 << 24;
 const DEVICEADDR_USBADRA: u32 = 1 << 24;
 const DEVICEADDR_USBADR_SHIFT: u32 = 25;
@@ -218,10 +223,22 @@ static BUS_WAKER: AtomicWaker = AtomicWaker::new();
 
 /// Bus event flags set by the interrupt handler and consumed by [`Bus::poll`].
 static FLAG_RESET: AtomicBool = AtomicBool::new(false);
+/// A suspend that [`Bus::poll`] has not reported yet. Sticky: it stays set if
+/// the bus resumes before the stack polls, so the pair is reported in order.
 static FLAG_SUSPEND: AtomicBool = AtomicBool::new(false);
-static FLAG_RESUME: AtomicBool = AtomicBool::new(false);
+/// Bus suspend level, maintained by the interrupt handler.
 static SUSPENDED: AtomicBool = AtomicBool::new(false);
-static TRANSFER_ABORT_EPOCH: AtomicU32 = AtomicU32::new(0);
+/// Suspend state last reported to the stack. Written by [`Bus::poll`] only.
+static REPORTED_SUSPENDED: AtomicBool = AtomicBool::new(false);
+/// Per-endpoint-direction abort generation (index = `2*ep + dir`). A transfer
+/// that is still in flight when its generation changes fails with
+/// `EndpointError::Disabled`. Bumped by a bus reset (all) and by disabling an
+/// endpoint (that one).
+static EP_ABORT_GEN: [AtomicU32; EP_COUNT * 2] = [const { AtomicU32::new(0) }; EP_COUNT * 2];
+/// Bumped by every `Driver::new`. A transfer future that outlived its driver
+/// instance fails without touching the descriptors or the controller, which
+/// belong to the new instance by then.
+static DRIVER_GENERATION: AtomicU32 = AtomicU32::new(0);
 
 static ERROR_COUNT: AtomicU32 = AtomicU32::new(0);
 static RESET_COUNT: AtomicU32 = AtomicU32::new(0);
@@ -265,16 +282,18 @@ fn wake_all_endpoint_wakers() {
 }
 
 fn abort_endpoint_transfers() {
-    TRANSFER_ABORT_EPOCH.fetch_add(1, Ordering::Relaxed);
+    for generation in &EP_ABORT_GEN {
+        generation.fetch_add(1, Ordering::Relaxed);
+    }
     wake_all_endpoint_wakers();
 }
 
 fn reset_static_state() {
     FLAG_RESET.store(false, Ordering::Relaxed);
     FLAG_SUSPEND.store(false, Ordering::Relaxed);
-    FLAG_RESUME.store(false, Ordering::Relaxed);
     SUSPENDED.store(false, Ordering::Relaxed);
-    TRANSFER_ABORT_EPOCH.fetch_add(1, Ordering::Relaxed);
+    REPORTED_SUSPENDED.store(false, Ordering::Relaxed);
+    DRIVER_GENERATION.fetch_add(1, Ordering::Relaxed);
     ERROR_COUNT.store(0, Ordering::Relaxed);
     RESET_COUNT.store(0, Ordering::Relaxed);
     SUSPEND_COUNT.store(0, Ordering::Relaxed);
@@ -543,6 +562,11 @@ impl UsbRegs {
     }
 
     #[inline]
+    fn endptstat(self) -> u32 {
+        self.0.endptstat().read().0
+    }
+
+    #[inline]
     fn endptcomplete(self) -> u32 {
         self.0.endptcomplete().read().0
     }
@@ -569,9 +593,14 @@ impl UsbRegs {
         }
     }
 
+    /// Read-modify-write of `ENDPTCTRLn`.
+    ///
+    /// One register holds both directions of an endpoint, and the `Bus` and the
+    /// two endpoint handles can live in tasks of different priority, so the
+    /// update runs in a critical section.
     #[inline]
     fn modify_endptctrl(self, index: usize, f: impl FnOnce(u32) -> u32) {
-        self.set_endptctrl(index, f(self.endptctrl(index)));
+        critical_section::with(|_| self.set_endptctrl(index, f(self.endptctrl(index))));
     }
 }
 
@@ -590,7 +619,8 @@ fn control_setup_pending() -> bool {
 /// True while a bus reset, a suspend, or a new SETUP packet is waiting to be
 /// reported by [`Bus::poll`]. The control-pipe methods use this to return early
 /// *without consuming the event*: the flags and `ENDPTSETUPSTAT` are only
-/// cleared by `poll`, so the stack still sees the event on its next call.
+/// cleared by `poll` (or, for an event made stale by a bus reset, by the
+/// interrupt handler), so the stack still sees the event on its next call.
 #[inline]
 fn control_aborted() -> bool {
     FLAG_RESET.load(Ordering::Relaxed) || FLAG_SUSPEND.load(Ordering::Relaxed) || control_setup_pending()
@@ -699,14 +729,27 @@ impl interrupt::typelevel::Handler<UsbInterrupt> for InterruptHandler {
         // Acknowledge all handled sources (write-1-to-clear).
         r.clear_usbsts(status);
 
+        // Suspend is handled before reset: when both are latched in one pass,
+        // the reset branch then drops the suspend, and the port state decides
+        // below whether the bus really is suspended.
+        if status & USBSTS_SLI != 0 {
+            SUSPEND_COUNT.fetch_add(1, Ordering::Relaxed);
+            SUSPENDED.store(true, Ordering::Relaxed);
+            FLAG_SUSPEND.store(true, Ordering::Relaxed);
+            // A suspend aborts the control transfer in progress (it re-checks
+            // `control_aborted`). It does not disable the other endpoints, so
+            // their transfers stay queued and continue after the resume.
+            EndpointSlot::new(0, Direction::Out).waker().wake();
+            EndpointSlot::new(0, Direction::In).waker().wake();
+            BUS_WAKER.wake();
+        }
         if status & USBSTS_URI != 0 {
             RESET_COUNT.fetch_add(1, Ordering::Relaxed);
+            // A reset means the bus is live again: discard an older suspend so it
+            // cannot be delivered after the Reset and leave the stack suspended
+            // while the bus is active.
             SUSPENDED.store(false, Ordering::Relaxed);
-            // A reset means the bus is live again: discard any pending suspend/resume
-            // so a stale Suspend cannot be delivered after the Reset and leave the
-            // stack suspended while the bus is active.
             FLAG_SUSPEND.store(false, Ordering::Relaxed);
-            FLAG_RESUME.store(false, Ordering::Relaxed);
             FLAG_RESET.store(true, Ordering::Relaxed);
             // Drop setup/complete state from before the reset here, not in
             // `Bus::poll`: a SETUP the host sends after the reset but before the
@@ -717,20 +760,21 @@ impl interrupt::typelevel::Handler<UsbInterrupt> for InterruptHandler {
             r.clear_endptcomplete(complete);
             abort_endpoint_transfers();
             BUS_WAKER.wake();
-        }
-        if status & USBSTS_SLI != 0 {
-            SUSPEND_COUNT.fetch_add(1, Ordering::Relaxed);
-            SUSPENDED.store(true, Ordering::Relaxed);
-            FLAG_SUSPEND.store(true, Ordering::Relaxed);
-            abort_endpoint_transfers();
-            BUS_WAKER.wake();
+            // Both latched in one pass and the port is suspended now: the suspend
+            // came after the reset, so it stands.
+            if status & USBSTS_SLI != 0 && r.portsc1() & PORTSC1_SUSP != 0 {
+                SUSPENDED.store(true, Ordering::Relaxed);
+                FLAG_SUSPEND.store(true, Ordering::Relaxed);
+            }
         }
         if status & USBSTS_PCI != 0 {
             // Port-change also covers connect, enable, and speed changes. Only
-            // report Resume when it is an edge out of a known suspended state.
-            if SUSPENDED.swap(false, Ordering::Relaxed) {
+            // an edge out of a known suspended state, with the port no longer
+            // suspended, is a resume; `Bus::poll` reports it from the level. The
+            // port check keeps a suspend that was latched together with an older
+            // port change (the end of a reset, or a resume before it).
+            if r.portsc1() & PORTSC1_SUSP == 0 && SUSPENDED.swap(false, Ordering::Relaxed) {
                 RESUME_COUNT.fetch_add(1, Ordering::Relaxed);
-                FLAG_RESUME.store(true, Ordering::Relaxed);
                 BUS_WAKER.wake();
             }
         }
@@ -739,7 +783,7 @@ impl interrupt::typelevel::Handler<UsbInterrupt> for InterruptHandler {
             // A transaction error retires only the offending dTD (its error bits are
             // set and ACTIVE is cleared); it does not invalidate other endpoints.
             // Wake all transfer waiters so the affected endpoint re-checks its
-            // descriptor and fails itself, but do NOT bump the global abort epoch:
+            // descriptor and fails itself, but do NOT bump the abort generations:
             // that would also unwind healthy in-flight transfers on other endpoints.
             wake_all_endpoint_wakers();
         }
@@ -1068,18 +1112,26 @@ fn configure_endpoint(addr: EndpointAddress, ep_type: EndpointType, mps: u16) {
     let index = addr.index();
     let slot = EndpointSlot::from_addr(addr);
     let qhi = slot.array_index();
+    let r = regs();
 
-    // SAFETY: queue-head list is owned by the driver; exclusive access here.
-    unsafe {
-        let qh = qh_ptr();
-        // Disable automatic ZLP termination. The USB stack explicitly requests
-        // short/ZLP packets when the class transfer needs one.
-        (*qh)[qhi].capabilities = ((mps as u32) << QH_CAP_MAXLEN_SHIFT) | QH_CAP_ZLT;
-        (*qh)[qhi].next_dtd = DTD_NEXT_TERMINATE;
-        (*qh)[qhi].token = 0;
+    // The stack enables every endpoint of the active setting again when the host
+    // repeats SET_CONFIGURATION or SET_INTERFACE. An endpoint that is already
+    // enabled may have a transfer primed, and the controller owns its queue head
+    // then, so only a disabled endpoint gets its queue head rewritten.
+    if !slot.is_enabled(r) {
+        // SAFETY: disabling the endpoint flushed it (`endpoint_set_enabled`) and a
+        // bus reset flushes every endpoint, so nothing is primed on this queue
+        // head and the controller does not use it.
+        unsafe {
+            let qh = qh_ptr();
+            // Disable automatic ZLP termination. The USB stack explicitly requests
+            // short/ZLP packets when the class transfer needs one.
+            (*qh)[qhi].capabilities = ((mps as u32) << QH_CAP_MAXLEN_SHIFT) | QH_CAP_ZLT;
+            (*qh)[qhi].next_dtd = DTD_NEXT_TERMINATE;
+            (*qh)[qhi].token = 0;
+        }
     }
 
-    let r = regs();
     let (type_mask, enable_bits) = endpoint_ctrl_enable_bits(slot, ep_type);
     #[cfg(feature = "defmt")]
     defmt::trace!(
@@ -1217,13 +1269,19 @@ fn flush_endpoint_bit(bit: u32) -> Result<(), EndpointError> {
         return Ok(());
     }
 
+    // A flush issued while a packet is in progress does not take: ENDPTFLUSH
+    // clears but the endpoint stays primed (ENDPTSTAT). Repeat until it is not.
     let r = regs();
-    r.set_endptflush(bit);
-    if wait_register_clear(|| r.endptflush(), bit) {
-        Ok(())
-    } else {
-        Err(EndpointError::Disabled)
+    for _ in 0..ENDPOINT_FLUSH_RETRIES {
+        r.set_endptflush(bit);
+        if !wait_register_clear(|| r.endptflush(), bit) {
+            break;
+        }
+        if r.endptstat() & bit == 0 {
+            return Ok(());
+        }
     }
+    Err(EndpointError::Disabled)
 }
 
 fn flush_endpoint(slot: EndpointSlot) -> Result<(), EndpointError> {
@@ -1263,7 +1321,8 @@ impl Drop for TransferGuard {
 async fn ep_transfer(slot: EndpointSlot, buf_ptr: *mut u8, len: usize, control: bool) -> Result<usize, EndpointError> {
     let dtd_i = slot.array_index();
     let qhi = dtd_i;
-    let abort_epoch = TRANSFER_ABORT_EPOCH.load(Ordering::Relaxed);
+    let driver_generation = DRIVER_GENERATION.load(Ordering::Relaxed);
+    let abort_generation = EP_ABORT_GEN[dtd_i].load(Ordering::Relaxed);
 
     // A control transfer whose abort condition is already pending must not be
     // primed at all: the host is no longer going to move this stage's packet.
@@ -1321,12 +1380,9 @@ async fn ep_transfer(slot: EndpointSlot, buf_ptr: *mut u8, len: usize, control: 
     let mut guard = TransferGuard::new(slot);
     let res = poll_fn(|cx| {
         slot.waker().register(cx.waker());
-        if TRANSFER_ABORT_EPOCH.load(Ordering::Relaxed) != abort_epoch {
-            let _ = flush_endpoint(slot);
-            return Poll::Ready(Err(EndpointError::Disabled));
-        }
-        if !slot.is_enabled(r) {
-            let _ = flush_endpoint(slot);
+        if DRIVER_GENERATION.load(Ordering::Relaxed) != driver_generation {
+            // The driver was created again under this transfer. Its descriptor
+            // was wiped, so it cannot tell whether the packet moved.
             return Poll::Ready(Err(EndpointError::Disabled));
         }
         dma_invalidate(buf_ptr, len);
@@ -1344,11 +1400,15 @@ async fn ep_transfer(slot: EndpointSlot, buf_ptr: *mut u8, len: usize, control: 
             core::ptr::read_volatile(core::ptr::addr_of!((*dtd)[dtd_i].token))
         };
         if token & DTD_TOKEN_ACTIVE != 0 {
-            // Only a transfer that is still in flight can be aborted. This is
-            // checked after the descriptor on purpose: the host may send its next
-            // SETUP right after the status stage, before this task runs, and a
-            // transfer that already completed must not be reported as aborted.
-            if control && control_aborted() {
+            // Only a transfer that is still in flight can be aborted. The abort
+            // conditions are checked after the descriptor on purpose: a packet
+            // the host already got an ACK for must not be reported as failed
+            // because a reset, a disable or the next SETUP arrived before this
+            // task ran.
+            let aborted = EP_ABORT_GEN[dtd_i].load(Ordering::Relaxed) != abort_generation
+                || !slot.is_enabled(r)
+                || (control && control_aborted());
+            if aborted {
                 let _ = flush_endpoint(slot);
                 return Poll::Ready(Err(EndpointError::Disabled));
             }
@@ -1488,17 +1548,14 @@ impl embassy_usb_driver::Bus for Bus {
                 return Poll::Ready(Event::PowerDetected);
             }
 
-            // Bus events are drained in fixed priority: reset, then suspend, then
-            // resume. Resume is only ever flagged on an edge out of an observed
-            // suspended state (see the interrupt handler), so a suspend->resume pair
-            // is emitted in order. Reset clears any pending suspend/resume below, so
-            // the bus is never left suspended after a reset.
+            // Reset first: it makes an older suspend or SETUP stale (the interrupt
+            // handler already dropped those). A suspend still flagged here came
+            // after the reset and is reported by the next poll.
             if FLAG_RESET.swap(false, Ordering::Relaxed) {
                 #[cfg(feature = "defmt")]
                 defmt::trace!("usb: bus reset");
-                // A reset supersedes any suspend/resume that raced ahead of this poll.
-                FLAG_SUSPEND.store(false, Ordering::Relaxed);
-                FLAG_RESUME.store(false, Ordering::Relaxed);
+                // The stack treats a reset as leaving the suspended state.
+                REPORTED_SUSPENDED.store(false, Ordering::Relaxed);
                 // Re-initialize endpoint 0. Setup/complete state from before the
                 // reset was already dropped by the interrupt handler.
                 let r = regs();
@@ -1517,18 +1574,34 @@ impl embassy_usb_driver::Bus for Bus {
                 // The port is forced to full speed, so that is the only outcome.
                 return Poll::Ready(Event::Reset(Speed::Full));
             }
-            if FLAG_SUSPEND.swap(false, Ordering::Relaxed) {
+            // Suspend and resume are reported from the bus level, compared with
+            // what the stack was last told, so they always alternate and end in
+            // the real bus state whatever order the interrupts were polled in.
+            // The sticky flag makes a suspend that already ended still show up,
+            // followed by its resume: a control transfer was aborted for it.
+            let suspend_pending = FLAG_SUSPEND.swap(false, Ordering::Relaxed);
+            let suspended = SUSPENDED.load(Ordering::Relaxed);
+            let reported = REPORTED_SUSPENDED.load(Ordering::Relaxed);
+            if !reported && (suspend_pending || suspended) {
                 #[cfg(feature = "defmt")]
                 defmt::trace!("usb: suspend");
+                REPORTED_SUSPENDED.store(true, Ordering::Relaxed);
                 return Poll::Ready(Event::Suspend);
             }
-            if FLAG_RESUME.swap(false, Ordering::Relaxed) {
+            if reported && !suspended {
                 #[cfg(feature = "defmt")]
                 defmt::trace!("usb: resume");
+                REPORTED_SUSPENDED.store(false, Ordering::Relaxed);
                 return Poll::Ready(Event::Resume);
             }
             // Bus events first: a reset or suspend makes an older SETUP stale.
             if let Some(setup) = take_setup() {
+                if FLAG_RESET.load(Ordering::Relaxed) || FLAG_SUSPEND.load(Ordering::Relaxed) {
+                    // A reset or suspend arrived while the packet was being read.
+                    // Drop it and report the bus event instead.
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
                 return Poll::Ready(Event::Setup(setup));
             }
             Poll::Pending
@@ -1588,6 +1661,11 @@ impl embassy_usb_driver::Bus for Bus {
         let _ = flush_endpoint(EndpointSlot::new(0, Direction::Out));
         let _ = flush_endpoint(EndpointSlot::new(0, Direction::In));
         r.modify_endptctrl(0, |v| v | EPCTRL_TXS | EPCTRL_RXS);
+        // A SETUP that arrived during the flushes belongs to a new request, which
+        // must not see the stall meant for the old one.
+        if control_setup_pending() {
+            r.modify_endptctrl(0, |v| v & !(EPCTRL_TXS | EPCTRL_RXS));
+        }
     }
 
     async fn control_accept_set_address(&mut self, addr: u8) {
@@ -1616,6 +1694,12 @@ impl embassy_usb_driver::Bus for Bus {
             #[cfg(feature = "defmt")]
             defmt::trace!("usb: disable ep{=usize} dir={=u8}", slot.index, slot.dir_num());
             r.modify_endptctrl(slot.index, |v| v & !endpoint_enable_bit(slot));
+            // Fail the pending transfer even if the endpoint is enabled again
+            // before its task runs, and take the endpoint back from the
+            // controller. The descriptor is left alone: it still reads as in
+            // flight, which is what makes the transfer report `Disabled`.
+            EP_ABORT_GEN[slot.array_index()].fetch_add(1, Ordering::Relaxed);
+            let _ = flush_endpoint_bit(slot.endpoint_bit());
         }
         // Unblocks `wait_enabled`, and makes a pending transfer on a disabled
         // endpoint re-check and fail with `EndpointError::Disabled`.
