@@ -294,7 +294,12 @@ impl RccInfo {
                 #[cfg(stm32wl5x)]
                 let _lock = crate::hsem::get_hsem(3).blocking_lock(0);
 
-                if (self.enable_ptr().read_volatile() & (1u32 << self.enable_bit)) == 0 {
+                let enabled = (self.enable_ptr().read_volatile() & (1u32 << self.enable_bit)) != 0;
+                #[cfg(stm32wl5x)]
+                let enabled =
+                    enabled || (self.other_core_enable_ptr().read_volatile() & (1u32 << self.enable_bit)) != 0;
+
+                if !enabled {
                     let val = reset_ptr.read_volatile();
                     reset_ptr.write_volatile(val | 1u32 << self.reset_bit);
 
@@ -437,6 +442,19 @@ impl RccInfo {
         #[cfg(not(all(stm32wl5x, feature = "_core-cm0p")))]
         unsafe {
             (RCC.as_ptr() as *mut u32).add(self.enable_offset as _)
+        }
+    }
+
+    #[cfg(stm32wl5x)]
+    const fn other_core_enable_ptr(&self) -> *mut u32 {
+        #[cfg(feature = "_core-cm0p")]
+        unsafe {
+            (RCC.as_ptr() as *mut u32).add(self.enable_offset as _)
+        }
+
+        #[cfg(not(feature = "_core-cm0p"))]
+        unsafe {
+            (RCC.as_ptr() as *mut u32).add(self.enable_offset as _).add(0x100 / 4)
         }
     }
 }
