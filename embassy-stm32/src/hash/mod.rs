@@ -707,6 +707,43 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
         digest_len_bytes
     }
 
+    // Flush the tail, apply padding and run the first SHAKE permutation.
+    #[cfg(stm32h5ef)]
+    fn start_squeezing<A: AlgorithmSpec>(&mut self, ctx: &mut Context<A, Blocking, NonHmac>)
+    where
+        A: ContextBufferType<Blocking>,
+    {
+        self.load_context(ctx);
+        self.accumulate_blocking::<A>(&ctx.buffer()[..ctx.buflen]);
+        ctx.buflen = 0;
+        while T::regs().sr().read().busy() {}
+        T::regs().str().write(|w| w.set_dcal(true));
+        while !T::regs().sr().read().dcis() {}
+    }
+
+    #[cfg(stm32h5ef)]
+    fn read_xof_block(out: &mut [u8]) {
+        for (i, chunk) in out.chunks_mut(4).enumerate() {
+            let word = T::regs().hr(i).read().to_be_bytes();
+            chunk.copy_from_slice(&word[..chunk.len()]);
+        }
+    }
+
+    /// Finish SHAKE128 or SHAKE256 and squeeze exactly `out.len()` bytes.
+    #[cfg(stm32h5ef)]
+    pub fn finish_xof_into_blocking<A: AlgorithmSpec>(&mut self, mut ctx: Context<A, Blocking, NonHmac>, out: &mut [u8])
+    where
+        A: ContextBufferType<Blocking>,
+    {
+        if out.len() > A::BLOCK_SIZE {
+            let mut reader = self.finalize_xof_blocking(ctx);
+            self.squeeze_blocking(&mut reader, out);
+        } else {
+            self.start_squeezing(&mut ctx);
+            Self::read_xof_block(out);
+        }
+    }
+
     /// Finish the absorbing phase of a SHAKE computation: flush the tail,
     /// apply the padding and run the first output permutation, then read the
     /// first output block and save the sponge state for further squeezes.
@@ -715,28 +752,14 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
     where
         A: ContextBufferType<Blocking>,
     {
-        // Mirror finish_blocking up to the first output block.
-        self.load_context(&ctx);
-
-        // Hash the leftover bytes, if any.
-        self.accumulate_blocking::<A>(&ctx.buffer()[0..ctx.buflen]);
-        ctx.buflen = 0;
-
-        // Apply the padding and run the first output permutation.
-        while T::regs().sr().read().busy() {}
-        T::regs().str().write(|w| w.set_dcal(true));
-        while !T::regs().sr().read().dcis() {}
-
+        self.start_squeezing(&mut ctx);
         let mut reader = XofReader {
             ctx,
             block: [0u8; 168],
             block_len: A::BLOCK_SIZE,
             pos: 0,
         };
-        for i in 0..A::BLOCK_SIZE / 4 {
-            let word = T::regs().hr(i).read();
-            reader.block[i * 4..i * 4 + 4].copy_from_slice(word.to_be_bytes().as_slice());
-        }
+        Self::read_xof_block(&mut reader.block[..A::BLOCK_SIZE]);
 
         // Keep the sponge resumable: the peripheral may serve another
         // computation between two squeezes, so the state goes through the
@@ -761,10 +784,7 @@ impl<'d, T: Instance, M: Mode> Hash<'d, T, M> {
                 T::regs().sr().write(|w| w.set_dinis(true)); // Reset DCIS
                 T::regs().str().write(|w| w.set_dcal(true));
                 while !T::regs().sr().read().dcis() {}
-                for i in 0..A::BLOCK_SIZE / 4 {
-                    let word = T::regs().hr(i).read();
-                    reader.block[i * 4..i * 4 + 4].copy_from_slice(word.to_be_bytes().as_slice());
-                }
+                Self::read_xof_block(&mut reader.block[..A::BLOCK_SIZE]);
                 reader.pos = 0;
                 self.store_context(&mut reader.ctx);
             }
