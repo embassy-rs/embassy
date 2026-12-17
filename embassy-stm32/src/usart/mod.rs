@@ -1552,9 +1552,6 @@ impl<'d, M: PeriMode> UartRx<'d, M> {
             slave,
         )?;
 
-        info.interrupt.unpend();
-        unsafe { info.interrupt.enable() };
-
         Ok(())
     }
 
@@ -2501,9 +2498,6 @@ impl<'d, M: PeriMode> Uart<'d, M> {
             slave,
         )?;
 
-        info.interrupt.unpend();
-        unsafe { info.interrupt.enable() };
-
         Ok(())
     }
 
@@ -2926,6 +2920,9 @@ fn configure(
     }
 
     r.cr1().write_value(w);
+
+    info.interrupt.unpend();
+    unsafe { info.interrupt.enable() };
 
     Ok(())
 }
