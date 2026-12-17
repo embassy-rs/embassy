@@ -439,6 +439,9 @@ bitflags::bitflags! {
         /// Timing unit F
         #[cfg(not(hrtim_v1))]
         const TIMF = 1 << 5;
+
+        /// Master timer
+        const MASTER = 1 << 7;
     }
 
 }
@@ -460,7 +463,7 @@ impl Faults {
 
 impl TimerIds {
     /// 0: TIMA
-    fn from_idx(idx: usize) -> Self {
+    pub(crate) fn from_idx(idx: usize) -> Self {
         assert!(idx < TIMER_COUNT);
         TimerIds::from_bits_retain(1 << idx)
     }
@@ -551,6 +554,9 @@ impl<'d, H: Instance> Common<'d, H> {
                     w.set_tudis(n, true);
                 }
             }
+            if timers.contains(TimerIds::MASTER) {
+                w.set_mudis(true);
+            }
         });
     }
 
@@ -564,6 +570,9 @@ impl<'d, H: Instance> Common<'d, H> {
                     w.set_tudis(n, false);
                 }
             }
+            if timers.contains(TimerIds::MASTER) {
+                w.set_mudis(false);
+            }
         });
     }
 
@@ -574,6 +583,9 @@ impl<'d, H: Instance> Common<'d, H> {
                 if timers.contains(TimerIds::from_idx(n)) {
                     w.set_tswu(n, true)
                 }
+            }
+            if timers.contains(TimerIds::MASTER) {
+                w.set_mswu(true);
             }
         });
     }
@@ -588,6 +600,9 @@ impl<'d, H: Instance> Common<'d, H> {
                     w.set_tcen(n, true);
                 }
             }
+            if timers.contains(TimerIds::MASTER) {
+                w.set_mcen(true);
+            }
         });
     }
 
@@ -598,6 +613,9 @@ impl<'d, H: Instance> Common<'d, H> {
                 if timers.contains(TimerIds::from_idx(n)) {
                     w.set_tcen(n, false);
                 }
+            }
+            if timers.contains(TimerIds::MASTER) {
+                w.set_mcen(false);
             }
         });
     }
