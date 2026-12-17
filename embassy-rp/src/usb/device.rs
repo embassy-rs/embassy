@@ -803,7 +803,13 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
                 let mut out_xfers = EP_OUT_XFERS.borrow(cs).borrow_mut();
 
                 let stalled = EP_STALLED.borrow(cs).get();
-                for i in 0..EP_COUNT {
+                let mut pending = s.0;
+                while pending != 0 {
+                    let i = pending.trailing_zeros() as usize / 2;
+                    if i >= EP_COUNT {
+                        break;
+                    }
+                    pending &= !(3 << (2 * i));
                     if s.ep_in(i) && stalled & stalled_mask(i, Direction::In) != 0 {
                         T::dpram().ep_in_buffer_control(i).write(|w| w.set_stall(true));
                     } else if s.ep_in(i) {
