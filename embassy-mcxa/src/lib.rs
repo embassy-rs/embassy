@@ -95,6 +95,9 @@ pub mod sgi;
 pub mod spi;
 #[cfg(mcxa_trng)]
 pub mod trng;
+/// USB 2.0 full-speed device driver (MCXA5xx USBHS controller).
+#[cfg(mcxa_usbhs)]
+pub mod usb;
 #[cfg(mcxa_wwdt)]
 pub mod wwdt;
 
