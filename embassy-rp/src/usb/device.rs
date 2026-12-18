@@ -63,6 +63,7 @@ fn mark_stalled(ep_addr: EndpointAddress, stalled: bool) {
 // Offset of buffer 1 from buffer 0: 64 bytes, or 128 to 1024 for isochronous.
 const DOUBLE_BUFFER_STRIDE: u16 = 64;
 const ISO_MIN_STRIDE: u16 = 128;
+const DOUBLE_BUFFERING: bool = !cfg!(feature = "usb-device-single-buffer");
 
 /// Offset of buffer 1 from buffer 0 of a double-buffered isochronous endpoint: 128, 256, 512 or 1024.
 fn iso_stride(max_packet_size: u16) -> u16 {
@@ -81,7 +82,7 @@ fn ep_control<T: Instance>(
 }
 
 fn is_double_buffered<T: Instance>(ep_addr: EndpointAddress) -> bool {
-    ep_addr.index() != 0 && ep_control::<T>(ep_addr).read().double_buffered()
+    DOUBLE_BUFFERING && ep_addr.index() != 0 && ep_control::<T>(ep_addr).read().double_buffered()
 }
 
 /// Stop the endpoint before changing its buffers. Call inside a critical section.
@@ -277,25 +278,24 @@ impl OutXfer {
     }
 
     fn service<T: Instance>(&mut self, cs: CriticalSection, index: usize) -> bool {
-        while self.result.is_none() {
+        if self.result.is_some() {
+            return false;
+        }
+        // Stay parked while stalled, otherwise re-arming either buffer would clear the stall.
+        if !DOUBLE_BUFFERING || !self.double {
             let val = T::dpram().ep_out_buffer_control(index).read();
-            let buffer = if self.double {
-                next_buf(cs, &EP_OUT_NEXT_BUF, index)
-            } else {
-                0
-            };
-            // stay parked while stalled, otherwise the re-arm would clear the stall.
-            if val.stall() || val.available(buffer) || (self.double && !val.full(buffer)) {
+            return !val.stall() && !val.available(0) && self.on_packet::<T>(cs, index, val, 0);
+        }
+        loop {
+            let val = T::dpram().ep_out_buffer_control(index).read();
+            let buffer = next_buf(cs, &EP_OUT_NEXT_BUF, index);
+            if val.stall() || val.available(buffer) || !val.full(buffer) {
                 return false;
             }
             if self.on_packet::<T>(cs, index, val, buffer) {
                 return true;
             }
-            if !self.double {
-                return false;
-            }
         }
-        false
     }
 
     fn on_packet<T: Instance>(
@@ -319,7 +319,7 @@ impl OutXfer {
         self.total += rx_len;
 
         let ended = self.one_packet || rx_len < self.max_packet_size as usize || self.total == self.buf_len;
-        if self.double {
+        if DOUBLE_BUFFERING && self.double {
             arm_buffer_half::<T>(Direction::Out, index, buffer, self.max_packet_size, None);
             toggle_next_buf(cs, &EP_OUT_NEXT_BUF, index);
         } else if self.rearm_always || !ended {
@@ -372,11 +372,15 @@ impl InXfer {
         if self.done || self.error.is_some() {
             return false;
         }
-        if !self.double {
+        if !DOUBLE_BUFFERING || !self.double {
             let val = T::dpram().ep_in_buffer_control(index).read();
             // stay parked while stalled, otherwise the re-arm would clear the stall.
             return !val.available(0) && !val.stall() && self.on_packet::<T>(index, val);
         }
+        self.queue_double::<T>(cs, index)
+    }
+
+    fn queue_double<T: Instance>(&mut self, cs: CriticalSection, index: usize) -> bool {
         // Done once the last packet is queued.
         while self.has_more() {
             let val = T::dpram().ep_in_buffer_control(index).read();
@@ -655,7 +659,8 @@ impl<'d, T: Instance> Driver<'d, T> {
         }
 
         // `buffers` is a hint: only FS-size bulk and isochronous IN get a second buffer.
-        let double_buffered = buffers >= 2
+        let double_buffered = DOUBLE_BUFFERING
+            && buffers >= 2
             && match ep_type {
                 EndpointType::Bulk => matches!(max_packet_size, 8 | 16 | 32 | 64),
                 EndpointType::Isochronous => D::dir() == Direction::In,

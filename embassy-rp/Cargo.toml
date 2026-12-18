@@ -16,6 +16,7 @@ build = [
     {target = "thumbv6m-none-eabi", features = ["intrinsics", "rp2040", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["qspi-as-gpio", "rp2040", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "time-driver"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["rp235xb", "usb-device-single-buffer"]},
     {target = "thumbv8m.main-none-eabihf", features = ["log", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["binary-info", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["dcp-intrinsics", "rp235xa", "time-driver"]},
@@ -79,6 +80,7 @@ executor-interrupt = ["dep:embassy-executor"]
 
 ## Enable ROM function cache. This will store the address of a ROM function when first used, improving performance of subsequent calls.
 rom-func-cache = []
+usb-device-single-buffer = []
 ## Enable implementations of some compiler intrinsics using functions in the rp2040 Mask ROM.
 ## These should be as fast or faster than the implementations in compiler-builtins. They also save code space and reduce memory contention.
 ## Compiler intrinsics are used automatically, you do not need to change your code to get performance improvements from this feature.
