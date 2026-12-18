@@ -1,0 +1,43 @@
+[package]
+name = "embassy-footprint"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+publish = false
+
+[package.metadata.embassy]
+skip = true
+
+[features]
+network = ["dep:embassy-net", "dep:embedded-io-async", "dep:static_cell"]
+ncm = ["network", "dep:embassy-usb"]
+acm = ["ncm"]
+w5500 = ["network", "dep:embassy-net-wiznet", "dep:embedded-hal-bus"]
+
+[[bin]]
+name = "executor"
+path = "executor.rs"
+
+[[bin]]
+name = "usb"
+path = "usb.rs"
+required-features = ["ncm"]
+
+[[bin]]
+name = "tcp"
+path = "tcp.rs"
+required-features = ["w5500"]
+
+[dependencies]
+embassy-executor = { path = "../../../embassy-executor", features = ["defmt"] }
+embassy-rp = { path = "../../../embassy-rp", features = ["rp235xa", "defmt", "time-driver", "critical-section-impl", "executor-thread"] }
+embassy-time = { path = "../../../embassy-time", features = ["defmt", "defmt-timestamp-uptime"] }
+embassy-net = { path = "../../../embassy-net", features = ["defmt", "ipv4", "medium-ethernet", "tcp-listener"], optional = true }
+embassy-net-wiznet = { path = "../../../embassy-net-wiznet", features = ["defmt"], optional = true }
+embassy-usb = { path = "../../../embassy-usb", features = ["defmt"], optional = true }
+cortex-m-rt = "0.7"
+defmt-rtt = "1"
+embedded-hal-bus = { version = "0.3", features = ["async"], optional = true }
+embedded-io-async = { version = "0.7", optional = true }
+panic-probe = { version = "1", features = ["print-defmt"] }
+static_cell = { version = "2", optional = true }
