@@ -22,7 +22,9 @@ use embassy_sync::signal::Signal;
 use embassy_time::{Duration, Instant, Timer, with_timeout};
 use embassy_usb::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use embassy_usb::descriptor::{SynchronizationType, UsageType};
-use embassy_usb::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointOut, Speed};
+use embassy_usb::driver::{
+    Direction, Driver, Endpoint, EndpointAddress, EndpointError, EndpointIn, EndpointOut, Speed,
+};
 use embassy_usb::{Builder, EndpointOptions, Handler, UsbDevice};
 use proto::*;
 
@@ -55,6 +57,14 @@ pub struct Caps {
     /// Max packet size of the isochronous endpoints, or `None` to skip the isochronous tests.
     /// At most 512.
     pub iso_max_packet_size: Option<u16>,
+    #[cfg(feature = "buffered")]
+    pub last_endpoint: usize,
+    #[cfg(feature = "buffered")]
+    pub check_buffers: fn(embassy_usb::driver::EndpointInfo, u8) -> u8,
+    #[cfg(feature = "buffered")]
+    pub iso_in_armed: fn(EndpointAddress) -> bool,
+    #[cfg(feature = "buffered")]
+    pub reset_waker: fn(usize) -> (core::task::Waker, &'static core::sync::atomic::AtomicBool),
 }
 
 /// Size of the control buffer, and the largest control transfer tested.
@@ -83,6 +93,8 @@ pub async fn run<F: DriverFactory>(factory: &mut F, caps: &Caps) {
             test_halt(s).await;
             test_alt_setting(s).await;
             test_reset(s).await;
+            #[cfg(feature = "buffered")]
+            test_buffered(s, caps).await;
         })
         .await;
     }
@@ -172,6 +184,10 @@ struct Session<'a, D: Driver<'a>> {
     int_out: D::EndpointOut,
     alt_in: D::EndpointIn,
     alt_out: D::EndpointOut,
+    #[cfg(feature = "buffered")]
+    bulk_buffers: u8,
+    #[cfg(feature = "buffered")]
+    iso_in_armed: Option<fn(EndpointAddress) -> bool>,
 }
 
 fn build<'a, D: Driver<'a>>(
@@ -207,8 +223,13 @@ fn build<'a, D: Driver<'a>>(
     let mut func = builder.function(0xff, 0, 0);
     let mut iface = func.interface();
     let mut alt = iface.alt_setting(0xff, 0, 0, None);
-    let bulk_in = alt.endpoint_bulk_in(None, bulk_options);
-    let bulk_out = alt.endpoint_bulk_out(None, bulk_options);
+    #[cfg(feature = "buffered")]
+    let index = Some(caps.last_endpoint);
+    #[cfg(not(feature = "buffered"))]
+    let index = None;
+    let addr = |dir| index.map(|n| EndpointAddress::from_parts(n, dir));
+    let bulk_in = alt.endpoint_bulk_in(addr(Direction::In), bulk_options);
+    let bulk_out = alt.endpoint_bulk_out(addr(Direction::Out), bulk_options);
     let int_in = alt.endpoint_interrupt_in(None, caps.interrupt_max_packet_size, 1);
     let int_out = alt.endpoint_interrupt_out(None, caps.interrupt_max_packet_size, 1);
     drop(func);
@@ -245,6 +266,18 @@ fn build<'a, D: Driver<'a>>(
     };
     drop(func);
 
+    #[cfg(feature = "buffered")]
+    let (bulk_buffers, iso_in_armed) = {
+        assert_eq!(bulk_in.info().addr.index(), caps.last_endpoint);
+        assert_eq!(bulk_out.info().addr.index(), caps.last_endpoint);
+        let depth = (caps.check_buffers)(bulk_in.info(), buffers);
+        assert_eq!((caps.check_buffers)(bulk_out.info(), buffers), depth);
+        (caps.check_buffers)(int_in.info(), 1);
+        (caps.check_buffers)(int_out.info(), 1);
+        let alt_depth = (caps.check_buffers)(alt_in.info(), buffers);
+        (caps.check_buffers)(alt_out.info(), buffers);
+        (depth, (alt_depth == 1).then_some(caps.iso_in_armed))
+    };
     let device = builder.build();
     let session = Session {
         host: state,
@@ -254,6 +287,10 @@ fn build<'a, D: Driver<'a>>(
         int_out,
         alt_in,
         alt_out,
+        #[cfg(feature = "buffered")]
+        bulk_buffers,
+        #[cfg(feature = "buffered")]
+        iso_in_armed,
     };
     (device, session)
 }
@@ -273,6 +310,8 @@ async fn session<F: DriverFactory>(
     );
     let mut storage = Storage::new();
     let driver = factory.create();
+    #[cfg(feature = "buffered")]
+    Timer::after_millis(25).await;
     let driver_speed = driver.max_speed();
     let (mut device, mut s) = build(driver, &mut storage, caps, mps0, buffers, layout);
     let tests = async {
@@ -1100,6 +1139,80 @@ async fn test_reset<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
     transfer_out(host, "OUT after reset", &mut s.bulk_out, mps, mps, mps, false).await;
 }
 
+#[cfg(feature = "buffered")]
+async fn test_buffered<'a, D: Driver<'a>>(s: &mut Session<'a, D>, caps: &Caps) {
+    use core::pin::Pin;
+    use core::sync::atomic::{AtomicBool, Ordering};
+    use core::task::{Context, Poll};
+
+    use embassy_futures::poll_once;
+
+    let host = s.host;
+    let mps = s.bulk_in.info().max_packet_size as usize;
+    let queued = mps * usize::from(s.bulk_buffers);
+    let chunk = 4 * mps;
+    info!(
+        "bulk cancellation: {}, {} buffers",
+        s.bulk_in.info().addr,
+        s.bulk_buffers
+    );
+
+    let mut buf = [0xa5; DEV_BUF_LEN];
+    assert!(poll_once(s.bulk_out.read_transfer(&mut buf)).is_pending());
+    host.op_ok("OUT after cancellation", out_op(&s.bulk_out, mps, mps, 0x8100, false))
+        .await;
+    unwrap!(unwrap!(
+        with_timeout(DEV_TIMEOUT, dev_recv(&mut s.bulk_out, 0x8100, mps, mps, false)).await
+    ));
+    assert!(buf[..mps].iter().all(|&b| b == 0xa5));
+
+    pattern(0x8200, 0, &mut buf[..chunk]);
+    assert!(poll_once(s.bulk_in.write_transfer(&buf[..chunk], false)).is_pending());
+    host.op_ok("drain queued IN", in_op(&s.bulk_in, queued, queued, 0x8200, false))
+        .await;
+    transfer_in(host, "IN reuse", &mut s.bulk_in, chunk - 1, chunk, chunk, false).await;
+
+    fn arm(caps: &Caps, slot: usize, transfer: Pin<&mut impl Future>) -> &'static AtomicBool {
+        let (waker, flag) = (caps.reset_waker)(slot);
+        assert!(transfer.poll(&mut Context::from_waker(&waker)).is_pending());
+        flag
+    }
+
+    fn assert_disabled<T>(transfer: impl Future<Output = Result<T, EndpointError>>) {
+        assert!(matches!(poll_once(transfer), Poll::Ready(Err(EndpointError::Disabled))));
+    }
+
+    info!("reset with concurrent bulk and interrupt IN/OUT");
+    {
+        let mut bulk_rx = [0; 64];
+        let mut int_rx = [0; 64];
+        let mut bulk_in = pin!(s.bulk_in.write_transfer(&buf, false));
+        let mut bulk_out = pin!(s.bulk_out.read_transfer(&mut bulk_rx));
+        let mut int_in = pin!(s.int_in.write_transfer(&buf, false));
+        let mut int_out = pin!(s.int_out.read_transfer(&mut int_rx));
+        let flags = [
+            arm(caps, 0, bulk_in.as_mut()),
+            arm(caps, 1, bulk_out.as_mut()),
+            arm(caps, 2, int_in.as_mut()),
+            arm(caps, 3, int_out.as_mut()),
+        ];
+        host.op_ok("concurrent reset", Op::new(OpKind::Reset)).await;
+        for (slot, flag) in flags.iter().enumerate() {
+            assert!(flag.load(Ordering::Acquire), "missing reset IRQ wake for slot {}", slot);
+        }
+        assert_disabled(bulk_in);
+        assert_disabled(bulk_out);
+        assert_disabled(int_in);
+        assert_disabled(int_out);
+    }
+    host.wait_configured().await;
+    transfer_out(host, "OUT after reset", &mut s.bulk_out, chunk, chunk, chunk, false).await;
+    transfer_in(host, "IN after reset", &mut s.bulk_in, chunk, chunk, chunk, false).await;
+    let mps = s.int_in.info().max_packet_size as usize;
+    transfer_out(host, "interrupt OUT reuse", &mut s.int_out, mps + 1, mps, mps, false).await;
+    transfer_in(host, "interrupt IN reuse", &mut s.int_in, mps + 1, mps, mps, false).await;
+}
+
 /// What the device got from an isochronous OUT endpoint.
 #[derive(Clone, Copy, Default, Format)]
 struct IsoStats {
@@ -1166,7 +1279,7 @@ async fn iso_recv(ep: &mut impl EndpointOut, seed: u32, count: u32, pauses: Opti
 /// With pauses, after every [`BURST`] packets, waits for 1 to 4 service intervals, so the
 /// device misses the service intervals in between.
 async fn pause(done: u32, interval_ms: u8) {
-    if done % BURST == 0 {
+    if done.is_multiple_of(BURST) {
         let intervals = 1 + (done / BURST) % 4;
         Timer::after_millis(u64::from(intervals) * u64::from(interval_ms)).await;
     }
@@ -1230,7 +1343,20 @@ async fn test_iso<'a, D: Driver<'a>>(s: &mut Session<'a, D>) {
     let stats = Cell::new(IsoStats::default());
     let r_out = {
         let mut host_op = pin!(host.op(op));
-        let mut dev = pin!(iso_recv(&mut s.alt_out, seed, packets, None, &stats));
+        let mut dev = pin!(async {
+            #[cfg(feature = "buffered")]
+            if let Some(armed) = s.iso_in_armed {
+                s.alt_in.wait_enabled().await;
+                let addr = s.alt_in.info().addr;
+                {
+                    let mut write = pin!(s.alt_in.write_transfer(&[0xa5], false));
+                    assert!(embassy_futures::poll_once(write.as_mut()).is_pending());
+                    assert!(armed(addr), "ISO IN not armed");
+                }
+                assert!(!armed(addr), "cancelled ISO IN still armed");
+            }
+            iso_recv(&mut s.alt_out, seed, packets, None, &stats).await;
+        });
         match select(host_op.as_mut(), dev.as_mut()).await {
             Either::First(r) => {
                 // The last packets may still be on their way.

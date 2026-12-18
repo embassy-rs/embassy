@@ -5,6 +5,9 @@ edition = "2024"
 license = "MIT OR Apache-2.0"
 publish = false
 
+[features]
+buffered = []
+
 [dependencies]
 embassy-usb = { version = "0.7.0", path = "../../embassy-usb", default-features = false, features = ["device", "defmt", "high-speed"] }
 embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt"] }
