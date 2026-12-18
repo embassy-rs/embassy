@@ -12,6 +12,7 @@ documentation = "https://docs.embassy.dev/embassy-rp"
 [package.metadata.embassy]
 build = [
     {target = "thumbv6m-none-eabi", features = ["defmt", "rp2040", "time-driver"]},
+    {target = "thumbv6m-none-eabi", features = ["rp2040", "usb-device-ep-count-1"]},
     {target = "thumbv6m-none-eabi", features = ["log", "rp2040", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["intrinsics", "rp2040", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["qspi-as-gpio", "rp2040", "time-driver"]},
@@ -76,6 +77,23 @@ executor-thread = ["dep:embassy-executor"]
 
 ## Enable the interrupt-mode executor.
 executor-interrupt = ["dep:embassy-executor"]
+
+usb-device-ep-count-1 = []
+usb-device-ep-count-2 = []
+usb-device-ep-count-3 = []
+usb-device-ep-count-4 = []
+usb-device-ep-count-5 = []
+usb-device-ep-count-6 = []
+usb-device-ep-count-7 = []
+usb-device-ep-count-8 = []
+usb-device-ep-count-9 = []
+usb-device-ep-count-10 = []
+usb-device-ep-count-11 = []
+usb-device-ep-count-12 = []
+usb-device-ep-count-13 = []
+usb-device-ep-count-14 = []
+usb-device-ep-count-15 = []
+usb-device-ep-count-16 = []
 
 ## Enable ROM function cache. This will store the address of a ROM function when first used, improving performance of subsequent calls.
 rom-func-cache = []

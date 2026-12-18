@@ -5,9 +5,14 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 
 fn main() {
+    let mut counts = (1..=16).filter(|n| env::var_os(format!("CARGO_FEATURE_USB_DEVICE_EP_COUNT_{n}")).is_some());
+    let count = counts.next().unwrap_or(16);
+    assert!(counts.next().is_none(), "select only one usb-device-ep-count-N feature");
+    let out = PathBuf::from(env::var_os("OUT_DIR").unwrap());
+    std::fs::write(out.join("usb_device_ep_count.rs"), count.to_string()).unwrap();
+
     if env::var("CARGO_FEATURE_RP2040").is_ok() {
         // Put the linker script somewhere the linker can find it
-        let out = &PathBuf::from(env::var_os("OUT_DIR").unwrap());
         let link_x = include_bytes!("link-rp.x.in");
         let mut f = File::create(out.join("link-rp.x")).unwrap();
         f.write_all(link_x).unwrap();

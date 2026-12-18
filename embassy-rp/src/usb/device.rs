@@ -17,7 +17,7 @@ use super::{Dir, In, Instance, Out};
 use crate::interrupt::typelevel::{Binding, Interrupt};
 use crate::{Peri, RegExt, interrupt, pac};
 
-const EP_COUNT: usize = 16;
+const EP_COUNT: usize = include!(concat!(env!("OUT_DIR"), "/usb_device_ep_count.rs"));
 const EP_MEMORY_SIZE: usize = 4096;
 const EP_MEMORY: *mut u8 = pac::USB_DPRAM.as_ptr() as *mut u8;
 
@@ -553,6 +553,40 @@ pub struct Driver<'d, T: Instance> {
     ep_mem_free: u16, // first free address in EP mem, in bytes.
     // Free space between isochronous buffers: address, length.
     ep_mem_gap: (u16, u16),
+}
+
+#[cfg(all(test, feature = "usb-device-ep-count-1"))]
+#[test]
+fn control_only_reserves_ep0_and_refuses_data_endpoints() {
+    use driver::{Bus as _, Driver as _};
+
+    let mut driver = Driver::<crate::peripherals::USB> {
+        phantom: PhantomData,
+        ep_in: [EndpointData::new(); EP_COUNT],
+        ep_out: [EndpointData::new(); EP_COUNT],
+        ep_mem_free: 0x180,
+        ep_mem_gap: (0, 0),
+    };
+    let mut config = EndpointConfig::new(None, EndpointType::Bulk, 64, EndpointInterval::NONE);
+    assert!(driver.alloc_endpoint_in(&config).is_err());
+    assert!(driver.alloc_endpoint_out(&config).is_err());
+
+    let mut bus = Bus::<crate::peripherals::USB> {
+        phantom: PhantomData,
+        ep_out: driver.ep_out,
+        inited: true,
+        control_max_packet_size: 64,
+    };
+    for n in 0..16 {
+        let input = EndpointAddress::from_parts(n, Direction::In);
+        let output = EndpointAddress::from_parts(n, Direction::Out);
+        config.addr = Some(input);
+        assert!(driver.alloc_endpoint_in(&config).is_err());
+        config.addr = Some(output);
+        assert!(driver.alloc_endpoint_out(&config).is_err());
+        assert_eq!(bus.endpoint_is_enabled(input), n == 0);
+        assert_eq!(bus.endpoint_is_enabled(output), n == 0);
+    }
 }
 
 impl<'d, T: Instance> Driver<'d, T> {
@@ -1107,16 +1141,18 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
     }
 
     async fn endpoint_set_stalled(&mut self, ep_addr: EndpointAddress, stalled: bool) {
-        set_endpoint_stalled::<T>(ep_addr, self.ep_out[ep_addr.index()].max_packet_size, stalled);
+        if let Some(ep) = self.ep_out.get(ep_addr.index()) {
+            set_endpoint_stalled::<T>(ep_addr, ep.max_packet_size, stalled);
+        }
     }
 
     fn endpoint_is_stalled(&mut self, ep_addr: EndpointAddress) -> bool {
-        is_endpoint_stalled::<T>(ep_addr)
+        ep_addr.index() < EP_COUNT && is_endpoint_stalled::<T>(ep_addr)
     }
 
     async fn endpoint_set_enabled(&mut self, ep_addr: EndpointAddress, enabled: bool) {
         trace!("set_enabled {:?} {}", ep_addr, enabled);
-        if ep_addr.index() == 0 {
+        if ep_addr.index() == 0 || ep_addr.index() >= EP_COUNT {
             return;
         }
 
@@ -1159,6 +1195,9 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
 
     fn endpoint_is_enabled(&mut self, ep_addr: EndpointAddress) -> bool {
         let n = ep_addr.index();
+        if n >= EP_COUNT {
+            return false;
+        }
         if n == 0 {
             return true;
         }
