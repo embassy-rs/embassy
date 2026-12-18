@@ -76,19 +76,23 @@ impl RpSpinlockCs {
     unsafe fn release(token: u8) {
         // Did we already own the lock at the start of the `critical_section`?
         if token != LOCK_ALREADY_OWNED {
-            // No, it wasn't owned at the start of this `critical_section`, so this core no longer owns it.
-            // Set `LOCK_OWNER` back to `LOCK_UNOWNED` to ensure the next critical section tries to obtain the spinlock instead
-            LOCK_OWNER.store(LOCK_UNOWNED, Ordering::Relaxed);
-            // Ensure the compiler doesn't re-order accesses and violate safety here
-            core::sync::atomic::compiler_fence(Ordering::SeqCst);
-            // Release the spinlock to allow others to enter critical_section again
-            Spinlock31::release();
-            // Re-enable interrupts if they were enabled when we first called acquire()
-            // We only do this on the outermost `critical_section` to ensure interrupts stay disabled
-            // for the whole time that we have the lock
-            if token != 0 {
-                cortex_m::interrupt::enable();
-            }
+            // No, so this core must release the lock.
+            Self::release_outer(token);
+        }
+    }
+
+    #[inline(never)]
+    unsafe fn release_outer(token: u8) {
+        // Set `LOCK_OWNER` back to `LOCK_UNOWNED` so the next critical section tries to obtain the spinlock.
+        LOCK_OWNER.store(LOCK_UNOWNED, Ordering::Relaxed);
+        // Ensure the compiler doesn't re-order accesses across the release.
+        core::sync::atomic::compiler_fence(Ordering::SeqCst);
+        // Release the spinlock to allow others to enter the critical section.
+        Spinlock31::release();
+        // Only the outermost release restores interrupts, and only if they were enabled
+        // when we acquired the lock. Interrupts must stay disabled while we hold it.
+        if token != 0 {
+            cortex_m::interrupt::enable();
         }
     }
 }
