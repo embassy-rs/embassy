@@ -21,25 +21,16 @@ const EP_COUNT: usize = 16;
 const EP_MEMORY_SIZE: usize = 4096;
 const EP_MEMORY: *mut u8 = pac::USB_DPRAM.as_ptr() as *mut u8;
 
-// Transfer state, indexed by endpoint number.
-//
-// TODO(size): these two tables land in `.data`, not `.bss`, so they are stored in
-// flash and copied to RAM at startup even though they are only ever written before
-// being read. Measured on rp2040: `EP_IN_XFERS` 388 B, `EP_OUT_XFERS` 452 B,
-// i.e. 840 B of flash (and the same amount of RAM).
-//
-// The initializers are not all-zero: `Option<InXfer>`/`Option<OutXfer>` are not an
-// all-zero value when empty. Giving each slot an explicit `bool` tag plus a zeroed
-// `MaybeUninit<T>` payload would let both tables live in `.bss` and recover the
-// full 840 B.
-//
-// This touches the ISR transfer state, so it needs a real-device run (enumeration,
-// a bulk echo and an isochronous stream) rather than just a build check.
 static BUS_WAKER: AtomicWaker = AtomicWaker::new();
 static EP_IN_WAKERS: [AtomicWaker; EP_COUNT] = [const { AtomicWaker::new() }; EP_COUNT];
 static EP_OUT_WAKERS: [AtomicWaker; EP_COUNT] = [const { AtomicWaker::new() }; EP_COUNT];
-static EP_IN_XFERS: Mutex<RefCell<[Option<InXfer>; EP_COUNT]>> = Mutex::new(RefCell::new([const { None }; EP_COUNT]));
-static EP_OUT_XFERS: Mutex<RefCell<[Option<OutXfer>; EP_COUNT]>> = Mutex::new(RefCell::new([const { None }; EP_COUNT]));
+
+// Transfer state, indexed by endpoint number. A null buffer pointer marks a free
+// slot. Even an empty slice has a non-null pointer, so a zero-length packet is
+// distinct from a free slot. The empty tables are all zero and live in `.bss`.
+static EP_IN_XFERS: Mutex<RefCell<[InXfer; EP_COUNT]>> = Mutex::new(RefCell::new([const { InXfer::EMPTY }; EP_COUNT]));
+static EP_OUT_XFERS: Mutex<RefCell<[OutXfer; EP_COUNT]>> =
+    Mutex::new(RefCell::new([const { OutXfer::EMPTY }; EP_COUNT]));
 
 // One bit per endpoint. Buffer 0 uses DATA0; buffer 1 uses DATA1.
 static EP_IN_NEXT_BUF: Mutex<Cell<u16>> = Mutex::new(Cell::new(0));
@@ -129,7 +120,7 @@ fn abort_active_transfer(cs: CriticalSection, ep_addr: EndpointAddress) {
     let index = ep_addr.index();
     match ep_addr.direction() {
         Direction::In => {
-            if let Some(xfer) = EP_IN_XFERS.borrow(cs).borrow_mut()[index].as_mut()
+            if let Some(xfer) = EP_IN_XFERS.borrow(cs).borrow_mut()[index].active()
                 && !xfer.done
                 && xfer.error.is_none()
             {
@@ -137,7 +128,7 @@ fn abort_active_transfer(cs: CriticalSection, ep_addr: EndpointAddress) {
             }
         }
         Direction::Out => {
-            if let Some(xfer) = EP_OUT_XFERS.borrow(cs).borrow_mut()[index].as_mut()
+            if let Some(xfer) = EP_OUT_XFERS.borrow(cs).borrow_mut()[index].active()
                 && xfer.result.is_none()
             {
                 xfer.result = Some(Err(EndpointError::Disabled));
@@ -253,6 +244,27 @@ struct OutXfer {
 unsafe impl Send for OutXfer {}
 
 impl OutXfer {
+    const EMPTY: Self = Self {
+        buf_ptr: core::ptr::null_mut(),
+        buf_len: 0,
+        total: 0,
+        max_packet_size: 0,
+        dpram_addr: 0,
+        dpram_len: 0,
+        rearm_always: false,
+        double: false,
+        one_packet: false,
+        result: Some(Ok(0)),
+    };
+
+    fn active(&mut self) -> Option<&mut Self> {
+        (!self.buf_ptr.is_null()).then_some(self)
+    }
+
+    fn clear(&mut self) {
+        self.buf_ptr = core::ptr::null_mut();
+    }
+
     fn new(
         buf: &mut [u8],
         max_packet_size: u16,
@@ -340,7 +352,7 @@ struct OutXferGuard(usize);
 impl Drop for OutXferGuard {
     fn drop(&mut self) {
         critical_section::with(|cs| {
-            EP_OUT_XFERS.borrow(cs).borrow_mut()[self.0] = None;
+            EP_OUT_XFERS.borrow(cs).borrow_mut()[self.0].clear();
         });
     }
 }
@@ -364,6 +376,28 @@ struct InXfer {
 unsafe impl Send for InXfer {}
 
 impl InXfer {
+    const EMPTY: Self = Self {
+        buf_ptr: core::ptr::null(),
+        buf_len: 0,
+        offset: 0,
+        send_zlp: false,
+        max_packet_size: 0,
+        dpram_addr: 0,
+        dpram_len: 0,
+        wait_last_complete: false,
+        double: false,
+        done: false,
+        error: None,
+    };
+
+    fn active(&mut self) -> Option<&mut Self> {
+        (!self.buf_ptr.is_null()).then_some(self)
+    }
+
+    fn clear(&mut self) {
+        self.buf_ptr = core::ptr::null();
+    }
+
     fn has_more(&self) -> bool {
         self.offset < self.buf_len || self.send_zlp
     }
@@ -442,7 +476,7 @@ struct InXferGuard(usize);
 impl Drop for InXferGuard {
     fn drop(&mut self) {
         critical_section::with(|cs| {
-            EP_IN_XFERS.borrow(cs).borrow_mut()[self.0] = None;
+            EP_IN_XFERS.borrow(cs).borrow_mut()[self.0].clear();
         });
     }
 }
@@ -742,6 +776,15 @@ pub struct InterruptHandler<T: Instance> {
     _uart: PhantomData<T>,
 }
 
+fn notify_endpoints(mut pending: u32) {
+    while pending != 0 {
+        let bit = pending.trailing_zeros() as usize;
+        pending &= pending - 1;
+        let wakers = if bit & 1 == 0 { &EP_IN_WAKERS } else { &EP_OUT_WAKERS };
+        wakers[bit / 2].wake();
+    }
+}
+
 impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
     unsafe fn on_interrupt() {
         let regs = T::regs();
@@ -752,26 +795,28 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
 
         if ints.bus_reset() {
             regs.inte().write_clear(|w| w.set_bus_reset(true));
+            let mut notify = 0;
             critical_section::with(|cs| {
                 let mut in_xfers = EP_IN_XFERS.borrow(cs).borrow_mut();
                 for (i, slot) in in_xfers.iter_mut().enumerate() {
-                    if let Some(xfer) = slot.as_mut() {
+                    if let Some(xfer) = slot.active() {
                         if !xfer.done && xfer.error.is_none() {
                             xfer.error = Some(EndpointDisabledError);
                         }
-                        EP_IN_WAKERS[i].wake();
+                        notify |= 1 << (2 * i);
                     }
                 }
                 let mut out_xfers = EP_OUT_XFERS.borrow(cs).borrow_mut();
                 for (i, slot) in out_xfers.iter_mut().enumerate() {
-                    if let Some(xfer) = slot.as_mut() {
+                    if let Some(xfer) = slot.active() {
                         if xfer.result.is_none() {
                             xfer.result = Some(Err(EndpointError::Disabled));
                         }
-                        EP_OUT_WAKERS[i].wake();
+                        notify |= 2 << (2 * i);
                     }
                 }
             });
+            notify_endpoints(notify);
             BUS_WAKER.wake();
         }
         if ints.dev_resume_from_host() {
@@ -797,6 +842,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
 
             let sie_status = regs.sie_status().read();
             let ep0_aborted = sie_status.setup_rec() || sie_status.bus_reset();
+            let mut notify = 0;
 
             critical_section::with(|cs| {
                 let mut in_xfers = EP_IN_XFERS.borrow(cs).borrow_mut();
@@ -808,21 +854,22 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
                         T::dpram().ep_in_buffer_control(i).write(|w| w.set_stall(true));
                     } else if s.ep_in(i) {
                         if i == 0 && ep0_aborted {
-                            if let Some(xfer) = in_xfers[0].as_mut() {
-                                if !xfer.done && xfer.error.is_none() {
-                                    xfer.error = Some(EndpointDisabledError);
-                                }
+                            if let Some(xfer) = in_xfers[0].active()
+                                && !xfer.done
+                                && xfer.error.is_none()
+                            {
+                                xfer.error = Some(EndpointDisabledError);
                             }
-                            EP_IN_WAKERS[0].wake();
-                        } else if let Some(xfer) = in_xfers[i].as_mut() {
+                            notify |= 1;
+                        } else if let Some(xfer) = in_xfers[i].active() {
                             if i > 0 && !T::dpram().ep_in_control(i - 1).read().enable() {
                                 xfer.error = Some(EndpointDisabledError);
-                                EP_IN_WAKERS[i].wake();
+                                notify |= 1 << (2 * i);
                             } else if xfer.service::<T>(cs, i) {
-                                EP_IN_WAKERS[i].wake();
+                                notify |= 1 << (2 * i);
                             }
                         } else {
-                            EP_IN_WAKERS[i].wake();
+                            notify |= 1 << (2 * i);
                         }
                     }
 
@@ -830,25 +877,26 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
                         T::dpram().ep_out_buffer_control(i).write(|w| w.set_stall(true));
                     } else if s.ep_out(i) {
                         if i == 0 && ep0_aborted {
-                            if let Some(xfer) = out_xfers[0].as_mut() {
-                                if xfer.result.is_none() {
-                                    xfer.result = Some(Err(EndpointError::Disabled));
-                                }
+                            if let Some(xfer) = out_xfers[0].active()
+                                && xfer.result.is_none()
+                            {
+                                xfer.result = Some(Err(EndpointError::Disabled));
                             }
-                            EP_OUT_WAKERS[0].wake();
-                        } else if let Some(xfer) = out_xfers[i].as_mut() {
+                            notify |= 2;
+                        } else if let Some(xfer) = out_xfers[i].active() {
                             if i > 0 && !T::dpram().ep_out_control(i - 1).read().enable() {
                                 xfer.result = Some(Err(EndpointError::Disabled));
-                                EP_OUT_WAKERS[i].wake();
+                                notify |= 2 << (2 * i);
                             } else if xfer.service::<T>(cs, i) {
-                                EP_OUT_WAKERS[i].wake();
+                                notify |= 2 << (2 * i);
                             }
                         } else {
-                            EP_OUT_WAKERS[i].wake();
+                            notify |= 2 << (2 * i);
                         }
                     }
                 }
             });
+            notify_endpoints(notify);
         }
     }
 }
@@ -1054,13 +1102,13 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
 
                 critical_section::with(|cs| {
                     let mut in_xfers = EP_IN_XFERS.borrow(cs).borrow_mut();
-                    for xfer in in_xfers.iter_mut().skip(1).flatten() {
+                    for xfer in in_xfers.iter_mut().skip(1).filter_map(InXfer::active) {
                         if !xfer.done && xfer.error.is_none() {
                             xfer.error = Some(EndpointDisabledError);
                         }
                     }
                     let mut out_xfers = EP_OUT_XFERS.borrow(cs).borrow_mut();
-                    for xfer in out_xfers.iter_mut().skip(1).flatten() {
+                    for xfer in out_xfers.iter_mut().skip(1).filter_map(OutXfer::active) {
                         if xfer.result.is_none() {
                             xfer.result = Some(Err(EndpointError::Disabled));
                         }
@@ -1205,7 +1253,7 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
             let pid = !T::dpram().ep_out_buffer_control(0).read().pid(0);
             arm_ep_out_buffer::<T>(0, pid, max_packet_size);
             EP_OUT_XFERS.borrow(cs).borrow_mut()[0] =
-                Some(OutXfer::new(buf, max_packet_size, 0x100, 64, false, false, false));
+                OutXfer::new(buf, max_packet_size, 0x100, 64, false, false, false);
             None
         });
         if let Some(res) = immediate {
@@ -1221,9 +1269,9 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
             }
             critical_section::with(|cs| {
                 let mut xfers = EP_OUT_XFERS.borrow(cs).borrow_mut();
-                let xfer = xfers[0].as_mut().unwrap();
+                let xfer = xfers[0].active().unwrap();
                 if let Some(res) = xfer.result {
-                    xfers[0] = None;
+                    xfers[0].clear();
                     return Poll::Ready(res);
                 }
                 Poll::Pending
@@ -1248,7 +1296,7 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
             let pid = !T::dpram().ep_in_buffer_control(0).read().pid(0);
             arm_ep_in_buffer::<T>(0, pid, first_len as u16);
 
-            EP_IN_XFERS.borrow(cs).borrow_mut()[0] = Some(InXfer {
+            EP_IN_XFERS.borrow(cs).borrow_mut()[0] = InXfer {
                 buf_ptr: data.as_ptr(),
                 buf_len: data.len(),
                 offset: first_len,
@@ -1260,7 +1308,7 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
                 double: false,
                 done: false,
                 error: None,
-            });
+            };
             false
         });
         if aborted {
@@ -1277,13 +1325,13 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
                 }
                 critical_section::with(|cs| {
                     let mut xfers = EP_IN_XFERS.borrow(cs).borrow_mut();
-                    let xfer = xfers[0].as_mut().unwrap();
+                    let xfer = xfers[0].active().unwrap();
                     if let Some(err) = xfer.error {
-                        xfers[0] = None;
+                        xfers[0].clear();
                         return Poll::Ready(Err(err));
                     }
                     if xfer.done {
-                        xfers[0] = None;
+                        xfers[0].clear();
                         return Poll::Ready(Ok(()));
                     }
                     Poll::Pending
@@ -1439,7 +1487,7 @@ impl<'d, T: Instance> driver::EndpointOut for Endpoint<'d, T, Out> {
             if xfer.service::<T>(cs, index) {
                 return xfer.result;
             }
-            EP_OUT_XFERS.borrow(cs).borrow_mut()[index] = Some(xfer);
+            EP_OUT_XFERS.borrow(cs).borrow_mut()[index] = xfer;
             None
         });
         if let Some(res) = immediate {
@@ -1451,13 +1499,13 @@ impl<'d, T: Instance> driver::EndpointOut for Endpoint<'d, T, Out> {
             EP_OUT_WAKERS[index].register(cx.waker());
             critical_section::with(|cs| {
                 let mut xfers = EP_OUT_XFERS.borrow(cs).borrow_mut();
-                let xfer = xfers[index].as_mut().unwrap();
+                let xfer = xfers[index].active().unwrap();
                 if let Some(res) = xfer.result {
-                    xfers[index] = None;
+                    xfers[index].clear();
                     return Poll::Ready(res);
                 }
                 if !T::dpram().ep_out_control(index - 1).read().enable() {
-                    xfers[index] = None;
+                    xfers[index].clear();
                     return Poll::Ready(Err(EndpointError::Disabled));
                 }
                 Poll::Pending
@@ -1503,7 +1551,7 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
                     if xfer.service::<T>(cs, index) {
                         return Poll::Ready(Ok(false));
                     }
-                    EP_IN_XFERS.borrow(cs).borrow_mut()[index] = Some(xfer);
+                    EP_IN_XFERS.borrow(cs).borrow_mut()[index] = xfer;
                     return Poll::Ready(Ok(true));
                 }
                 let val = T::dpram().ep_in_buffer_control(index).read();
@@ -1525,7 +1573,7 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
                     return Poll::Ready(Ok(false));
                 }
 
-                EP_IN_XFERS.borrow(cs).borrow_mut()[index] = Some(InXfer {
+                EP_IN_XFERS.borrow(cs).borrow_mut()[index] = InXfer {
                     buf_ptr: buf.as_ptr(),
                     buf_len: buf.len(),
                     offset: first_len,
@@ -1537,7 +1585,7 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
                     double: false,
                     done: false,
                     error: None,
-                });
+                };
                 Poll::Ready(Ok(true))
             })
         })
@@ -1554,22 +1602,22 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
             EP_IN_WAKERS[index].register(cx.waker());
             critical_section::with(|cs| {
                 let mut xfers = EP_IN_XFERS.borrow(cs).borrow_mut();
-                let xfer = xfers[index].as_mut().unwrap();
+                let xfer = xfers[index].active().unwrap();
                 if let Some(err) = xfer.error {
-                    xfers[index] = None;
+                    xfers[index].clear();
                     return Poll::Ready(Err(err));
                 }
                 if !T::dpram().ep_in_control(index - 1).read().enable() {
-                    xfers[index] = None;
+                    xfers[index].clear();
                     return Poll::Ready(Err(EndpointDisabledError));
                 }
                 if xfer.done {
-                    xfers[index] = None;
+                    xfers[index].clear();
                     trace!("WRITE OK");
                     return Poll::Ready(Ok(()));
                 }
                 if xfer.service::<T>(cs, index) {
-                    xfers[index] = None;
+                    xfers[index].clear();
                     trace!("WRITE OK");
                     return Poll::Ready(Ok(()));
                 }
@@ -1600,4 +1648,58 @@ fn register_ep0_wakers(cx: &mut core::task::Context) {
     EP_IN_WAKERS[0].register(cx.waker());
     EP_OUT_WAKERS[0].register(cx.waker());
     BUS_WAKER.register(cx.waker());
+}
+
+#[cfg(test)]
+mod tests {
+    extern crate std;
+
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::Arc;
+    use std::task::{Wake, Waker};
+
+    use super::*;
+
+    struct Counter {
+        wakes: AtomicUsize,
+        replacement: Option<Waker>,
+    }
+
+    impl Wake for Counter {
+        fn wake(self: Arc<Self>) {
+            self.wakes.fetch_add(1, Ordering::Relaxed);
+            if let Some(next) = &self.replacement {
+                EP_OUT_WAKERS[EP_COUNT - 1].register(next);
+            }
+        }
+    }
+
+    #[test]
+    fn sparse_notifications_survive_reregistration() {
+        let last = EP_COUNT - 1;
+        let counter = |replacement| {
+            Arc::new(Counter {
+                wakes: AtomicUsize::new(0),
+                replacement,
+            })
+        };
+        let next = counter(None);
+        let first = counter(Some(Waker::from(next.clone())));
+        let skipped = counter(None);
+        let displaced = counter(None);
+        EP_IN_WAKERS[0].register(&Waker::from(first.clone()));
+        if last != 0 {
+            EP_IN_WAKERS[last].register(&Waker::from(skipped.clone()));
+        }
+        EP_OUT_WAKERS[last].register(&Waker::from(displaced.clone()));
+
+        notify_endpoints(0b11 | (2 << (2 * last)));
+        assert_eq!(first.wakes.load(Ordering::Relaxed), 1);
+        assert_eq!(skipped.wakes.load(Ordering::Relaxed), 0);
+        assert_eq!(displaced.wakes.load(Ordering::Relaxed), 1);
+        assert_eq!(next.wakes.load(Ordering::Relaxed), 1);
+        notify_endpoints(2 << (2 * last));
+        assert_eq!(displaced.wakes.load(Ordering::Relaxed), 1);
+        assert_eq!(next.wakes.load(Ordering::Relaxed), 2);
+    }
 }

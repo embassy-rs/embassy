@@ -210,6 +210,9 @@ document-features = "0.2.10"
 rp-binary-info = { version = "0.1.0", optional = true }
 smart-leds-trait = "0.3.2"
 
+[target.'cfg(not(target_os = "none"))'.dev-dependencies]
+critical-section = { version = "1.2", features = ["std"] }
+
 [dev-dependencies]
 embassy-executor = { version = "0.10.0", path = "../embassy-executor", features = ["platform-std", "executor-thread"] }
 static_cell = { version = "2" }
