@@ -2,7 +2,7 @@
 
 mod line_coding;
 
-#[cfg(feature = "device")]
+#[cfg(feature = "device-base")]
 pub mod device;
 #[cfg(feature = "host")]
 pub mod host;

@@ -15,10 +15,10 @@
 //! with `CLEAR_FEATURE(ENDPOINT_HALT)` or `viClear()`, or by the application calling
 //! [`UsbtmcClass::clear_stall`].
 
-#[cfg(feature = "device")]
+#[cfg(feature = "device-base")]
 pub mod device;
 pub mod types;
 
-#[cfg(feature = "device")]
+#[cfg(feature = "device-base")]
 pub use device::*;
 pub use types::*;

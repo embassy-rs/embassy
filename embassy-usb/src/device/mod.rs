@@ -2,6 +2,7 @@
 
 mod builder;
 mod descriptor_reader;
+#[cfg(feature = "msos")]
 pub mod msos;
 #[cfg(feature = "high-speed")]
 pub(crate) mod other_speed;
@@ -394,7 +395,9 @@ struct Inner<'d> {
     /// false => `config_descriptor` is HS, `other_speed_fields` is FS.
     #[cfg(feature = "high-speed")]
     full_speed_fields: bool,
+    #[cfg(feature = "bos")]
     bos_descriptor: &'d [u8],
+    #[cfg(feature = "msos")]
     msos_descriptor: crate::msos::MsOsDescriptorSet<'d>,
 
     device_state: UsbDeviceState,
@@ -507,8 +510,14 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
     pub fn buffer_usage(&self) -> UsbBufferReport {
         UsbBufferReport {
             config_descriptor_used: self.inner.config_descriptor_used(),
+            #[cfg(feature = "bos")]
             bos_descriptor_used: self.inner.bos_descriptor.len(),
+            #[cfg(not(feature = "bos"))]
+            bos_descriptor_used: 0,
+            #[cfg(feature = "msos")]
             msos_descriptor_used: self.inner.msos_descriptor.len(),
+            #[cfg(not(feature = "msos"))]
+            msos_descriptor_used: 0,
             control_buffer_size: self.control_buf.len(),
         }
     }
@@ -1205,6 +1214,7 @@ impl<'d> Inner<'d> {
                 _ => InResponse::Rejected,
             },
 
+            #[cfg(feature = "msos")]
             (RequestType::Vendor, Recipient::Device) => {
                 if !self.msos_descriptor.is_empty()
                     && req.request == self.msos_descriptor.vendor_code()
@@ -1254,7 +1264,10 @@ impl<'d> Inner<'d> {
         }
 
         match dtype {
-            descriptor_type::BOS => InResponse::Accepted(self.bos_descriptor),
+            #[cfg(feature = "bos")]
+            descriptor_type::BOS if index == 0 && req.index == 0 && !self.bos_descriptor.is_empty() => {
+                InResponse::Accepted(self.bos_descriptor)
+            }
             // USB 2.0 §9.4.3: device and configuration descriptors use index 0.
             // Any other index does not exist.
             descriptor_type::DEVICE if index == 0 => InResponse::Accepted(&self.device_descriptor),

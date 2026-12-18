@@ -419,7 +419,11 @@ fn interface_requests_require_configured_state() {
 fn get_descriptor_rejects_nonzero_index() {
     with_device_fullspeed(|usb| {
         configure(usb);
-        for dtype in [descriptor_type::DEVICE, descriptor_type::CONFIGURATION] {
+        for dtype in [
+            descriptor_type::DEVICE,
+            descriptor_type::CONFIGURATION,
+            descriptor_type::BOS,
+        ] {
             assert_eq!(
                 request(usb, 0x80, Request::GET_DESCRIPTOR, u16::from(dtype) << 8 | 1, 0, 18),
                 Response::Rejected
@@ -676,7 +680,7 @@ fn set_configuration_resets_alt_settings() {
     assert!(!usb.bus.io.is_enabled(0x83));
 }
 
-#[cfg(all(feature = "device", feature = "host"))]
+#[cfg(feature = "host")]
 #[test]
 fn test_ccid_device_and_host_interop() {
     let driver = TestDriver::default();
@@ -751,7 +755,6 @@ fn test_endpoint_stall_from_class() {
     assert_eq!(endpoint_request(&mut usb, Request::GET_STATUS, 1), Response::Status(0));
 }
 
-#[cfg(feature = "device")]
 #[test]
 fn test_bluetooth_hci_device_descriptors() {
     let mut state = crate::class::bth::State::new();
@@ -954,7 +957,6 @@ fn test_printer_device_descriptors() {
     assert_eq!(iface[4], 2); // 2 bulk endpoints (OUT and IN)
 }
 
-#[cfg(feature = "device")]
 #[test]
 fn test_vendor_device_descriptors() {
     let mut state = crate::class::vendor::State::new();
@@ -971,16 +973,54 @@ fn test_vendor_device_descriptors() {
         &mut control_buf,
     );
 
-    let config = crate::class::vendor::Config::new()
-        .with_interface_name("Vendor Bulk Interface")
-        .with_winusb(&["{12345678-1234-1234-1234-123456789ABC}"])
-        .with_webusb(Some(crate::class::vendor::Url::new("https://example.com")), 0x42);
+    let config = crate::class::vendor::Config::new().with_interface_name("Vendor Bulk Interface");
+    #[cfg(feature = "msos")]
+    let config = config.with_winusb(&["{12345678-1234-1234-1234-123456789ABC}"]);
+    #[cfg(feature = "webusb")]
+    let config = config.with_webusb(Some(crate::class::vendor::Url::new("https://example.com")), 0x42);
 
     let vendor = crate::class::vendor::VendorClass::new(&mut builder, &mut state, config);
     assert_eq!(vendor.max_packet_size(), 64);
     assert_eq!(vendor.interface().0, 0);
 
-    let usb = builder.build();
+    let mut usb = builder.build();
+    let usage = usb.buffer_usage();
+    let device = get_descriptor(&mut usb, descriptor_type::DEVICE).unwrap();
+    let bos = get_descriptor(&mut usb, descriptor_type::BOS);
+    assert_eq!(&device[2..4], &[if bos.is_some() { 0x10 } else { 0 }, 2]);
+    assert_eq!(usage.bos_descriptor_used, bos.as_ref().map_or(0, |b| b.len()));
+    #[cfg(feature = "bos")]
+    {
+        let bos = bos.unwrap();
+        assert_eq!(u16::from_le_bytes([bos[2], bos[3]]) as usize, bos.len());
+        assert_eq!(
+            bos[4],
+            1 + u8::from(cfg!(feature = "msos")) + u8::from(cfg!(feature = "webusb"))
+        );
+    }
+    #[cfg(not(feature = "bos"))]
+    assert_eq!(bos, None);
+
+    let url = request(&mut usb, 0xc0, 0x42, 1, 2, 255);
+    #[cfg(feature = "webusb")]
+    assert_eq!(url, Response::Data(b"\x0e\x03\x01example.com".to_vec()));
+    #[cfg(not(feature = "webusb"))]
+    assert_eq!(url, Response::Rejected);
+
+    let msos = request(&mut usb, 0xc0, 2, 0, 7, 255);
+    #[cfg(feature = "msos")]
+    {
+        let Response::Data(data) = msos else { panic!() };
+        assert_eq!(usage.msos_descriptor_used, data.len());
+        assert_eq!(u16::from_le_bytes([data[8], data[9]]) as usize, data.len());
+        // Check the MS OS 2.0 descriptor contains WINUSB.
+        assert!(data.windows(6).any(|w| w == b"WINUSB"));
+    }
+    #[cfg(not(feature = "msos"))]
+    {
+        assert_eq!(usage.msos_descriptor_used, 0);
+        assert_eq!(msos, Response::Rejected);
+    }
     drop(usb);
 
     let desc = &config_descriptor[..];
@@ -991,20 +1031,138 @@ fn test_vendor_device_descriptors() {
         .expect("Vendor interface descriptor not found");
     assert_eq!(iface[4], 2); // 2 endpoints (Bulk OUT, Bulk IN)
 
-    // Check BOS descriptor has WebUSB platform capability
-    let bos = &bos_descriptor[..];
-    assert!(bos.len() >= 5);
-    assert_eq!(bos[0], 5); // bLength
-    assert_eq!(bos[1], 15); // BOS descriptor type
-    // Platform capability UUID present
-    assert!(bos.windows(16).any(|w| w
-        == [
-            0x38, 0xB6, 0x08, 0x34, 0xA9, 0x09, 0xA0, 0x47, 0x8B, 0xFD, 0xA0, 0x76, 0x88, 0x15, 0xB6, 0x65,
-        ]));
+    #[cfg(feature = "webusb")]
+    {
+        // Check the BOS descriptor header (bLength and type) and WebUSB platform capability UUID.
+        assert_eq!(&bos_descriptor[..2], &[5, descriptor_type::BOS]);
+        assert!(bos_descriptor.windows(16).any(|w| w
+            == [
+                0x38, 0xB6, 0x08, 0x34, 0xA9, 0x09, 0xA0, 0x47, 0x8B, 0xFD, 0xA0, 0x76, 0x88, 0x15, 0xB6, 0x65,
+            ]));
+    }
+}
 
-    // Check MS OS 2.0 descriptor contains WINUSB
-    let msos = &msos_descriptor[..];
-    assert!(msos.windows(6).any(|w| w == b"WINUSB"));
+#[cfg(all(feature = "msos", feature = "webusb"))]
+#[test]
+fn mtp_and_vendor_route_shared_code_by_index() {
+    use crate::class::{mtp, vendor};
+
+    const CODE: u8 = 0x42;
+    let mut mtp_state = mtp::State::new();
+    let mut vendor_state = vendor::State::new();
+    let mut config_descriptor = [0; 256];
+    let mut bos_descriptor = [0; 128];
+    let mut msos_descriptor = [0; 256];
+    let mut control_buf = [0; 64];
+    let mut builder = Builder::new(
+        TestDriver::default(),
+        Config::new(0x1234, 0x5678),
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut msos_descriptor,
+        &mut control_buf,
+    );
+    builder.msos_descriptor(msos::windows_version::WIN8_1, CODE);
+    let mtp = mtp::MtpClass::new(&mut builder, &mut mtp_state, mtp::Config::new().with_msos(true));
+    let config = vendor::Config::new()
+        .with_winusb(&["{12345678-1234-1234-1234-123456789ABC}"])
+        .with_webusb(Some(vendor::Url::new("https://example.com")), CODE);
+    let vendor = vendor::VendorClass::new(&mut builder, &mut vendor_state, config);
+    assert_eq!((mtp.interface().0, vendor.interface().0), (0, 1));
+
+    let mut usb = builder.build();
+    assert_eq!(
+        request(&mut usb, 0xc0, CODE, 1, 2, 255),
+        Response::Data(b"\x0e\x03\x01example.com".to_vec())
+    );
+    for value in [0, 1] {
+        assert_eq!(request(&mut usb, 0xc0, CODE, value, 3, 255), Response::Rejected);
+    }
+
+    let Response::Data(data) = request(&mut usb, 0xc0, CODE, 0, 7, 255) else {
+        panic!("MS OS descriptor request rejected")
+    };
+    assert_eq!(u16::from_le_bytes([data[8], data[9]]) as usize, data.len());
+    let configuration = &data[10..];
+    assert_eq!(configuration[..4], [8, 0, 1, 0]);
+    assert_eq!(
+        u16::from_le_bytes([configuration[6], configuration[7]]) as usize,
+        configuration.len()
+    );
+    let mut functions = &configuration[8..];
+    for (interface, id) in [(0, b"MTP\0\0\0\0\0"), (1, b"WINUSB\0\0")] {
+        let len = u16::from_le_bytes([functions[6], functions[7]]) as usize;
+        let (subset, rest) = functions.split_at(len);
+        assert_eq!(subset[..6], [8, 0, 2, 0, interface, 0]);
+        assert_eq!(subset[8..12], [20, 0, 3, 0]);
+        assert_eq!(&subset[12..20], id);
+        functions = rest;
+    }
+    assert!(functions.is_empty());
+}
+
+#[cfg(feature = "webusb")]
+#[test]
+fn webusb_maximum_landing_url() {
+    use crate::class::web_usb::device::{Config as WebConfig, State, Url, WebUsb};
+
+    let url = "x".repeat(252);
+    let config = WebConfig {
+        max_packet_size: 64,
+        landing_url: Some(Url::new(&url)),
+        vendor_code: 0x41,
+    };
+    let mut state = State::new();
+    let mut config_descriptor = [0; 64];
+    let mut bos_descriptor = [0; 64];
+    let mut control_buf = [0; 255];
+    let mut builder = Builder::new(
+        TestDriver::default(),
+        Config::new(0x1234, 0x5678),
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut [],
+        &mut control_buf,
+    );
+    WebUsb::configure(&mut builder, &mut state, &config);
+    let mut usb = builder.build();
+    let bos = get_descriptor(&mut usb, descriptor_type::BOS).unwrap();
+    assert_eq!(&bos[34..], &[0x41, 1]);
+    let Response::Data(data) = request(&mut usb, 0xc0, 0x41, 1, 2, 255) else {
+        panic!("WebUSB GET_URL rejected")
+    };
+    assert_eq!(&data[..3], &[255, 3, 255]);
+    assert_eq!(&data[3..], url.as_bytes());
+}
+
+#[test]
+fn cmsis_dap_descriptors() {
+    use crate::class::cmsis_dap_v2::device::{CmsisDapV2Class, State};
+
+    let mut state = State::new();
+    let mut config_descriptor = [0; 64];
+    let mut bos_descriptor = [0; 64];
+    let mut msos_descriptor = [0; 256];
+    let mut control_buf = [0; 64];
+    let mut builder = Builder::new(
+        TestDriver::default(),
+        Config::new(0x1234, 0x5678),
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut msos_descriptor,
+        &mut control_buf,
+    );
+    #[cfg(feature = "msos")]
+    builder.msos_descriptor(msos::windows_version::WIN8_1, 0x51);
+    let _dap = CmsisDapV2Class::new(&mut builder, &mut state, Default::default());
+    let mut usb = builder.build();
+    let config = get_descriptor(&mut usb, descriptor_type::CONFIGURATION).unwrap();
+    assert!(config.windows(8).any(|w| w == [9, 4, 0, 0, 2, 0xff, 0, 0]));
+    let response = request(&mut usb, 0xc0, 0x51, 0, 7, 255);
+    #[cfg(feature = "msos")]
+    assert!(matches!(response, Response::Data(bytes) if bytes.windows(6).any(|w| w == b"WINUSB")));
+    #[cfg(not(feature = "msos"))]
+    assert_eq!(response, Response::Rejected);
 }
 
 struct RecordingHandler<'a> {
@@ -1135,7 +1293,6 @@ fn endpoint_fields(desc: &[u8], ep_addr: u8) -> (u16, u8) {
 }
 
 /// The descriptor `GET_DESCRIPTOR` returns for `dtype`, through the whole control request path.
-#[cfg(feature = "high-speed")]
 fn get_descriptor(usb: &mut UsbDevice<'_, TestDriver>, dtype: u8) -> Option<std::vec::Vec<u8>> {
     match request(usb, 0x80, Request::GET_DESCRIPTOR, u16::from(dtype) << 8, 0, 255) {
         Response::Data(data) => Some(data),
@@ -1351,7 +1508,7 @@ fn device_qualifier() {
             [
                 10,
                 descriptor_type::DEVICE_QUALIFIER,
-                0x10,
+                if cfg!(feature = "bos") { 0x10 } else { 0 },
                 0x02,
                 0xef,
                 0x02,
@@ -1373,6 +1530,32 @@ fn device_qualifier() {
             Response::Rejected
         );
     });
+}
+
+#[test]
+fn missing_bos_reports_usb_2_0_and_stalls() {
+    use crate::class::cmsis_dap_v2::device::{CmsisDapV2Class, State};
+
+    let mut config = Config::new(0x1234, 0x5678);
+    config.bcd_usb = UsbVersion::TwoOne;
+    let mut state = State::new();
+    let mut config_descriptor = [0; 64];
+    let mut control_buf = [0; 64];
+    let mut builder = Builder::new(
+        TestDriver::default(),
+        config,
+        &mut config_descriptor,
+        &mut [],
+        &mut [],
+        &mut control_buf,
+    );
+    let _dap = CmsisDapV2Class::new(&mut builder, &mut state, Default::default());
+    let mut usb = builder.build();
+    let device = get_descriptor(&mut usb, descriptor_type::DEVICE).unwrap();
+    assert_eq!(&device[2..4], &[0, 2]);
+    assert_eq!(get_descriptor(&mut usb, descriptor_type::BOS), None);
+    assert_eq!(usb.buffer_usage().bos_descriptor_used, 0);
+    assert_eq!(usb.buffer_usage().msos_descriptor_used, 0);
 }
 
 #[test]
@@ -1509,11 +1692,8 @@ fn test_superspeed_descriptors() {
     // SuperSpeedPlus USB Device Capability
 
     with_device_superspeed(|usb| {
-        let (d, c, b) = (
-            &usb.inner.device_descriptor,
-            &*usb.inner.config_descriptor,
-            usb.inner.bos_descriptor,
-        );
+        let b = get_descriptor(usb, descriptor_type::BOS).unwrap();
+        let (d, c) = (&usb.inner.device_descriptor, &*usb.inner.config_descriptor);
         // Device: bcdUSB = 3.2, bMaxPacketSize0 = 9; the driver is started with 512.
         assert_eq!((&d[2..4], d[7], usb.bus.started_with), (&[0x20, 0x03][..], 9, 512));
         // Configuration: wTotalLength, bMaxPower = 113 (900 mA in 8 mA units).

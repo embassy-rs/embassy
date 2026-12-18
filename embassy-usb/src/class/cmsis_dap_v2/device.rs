@@ -3,8 +3,10 @@
 use core::mem::MaybeUninit;
 
 use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointOut};
+#[cfg(feature = "msos")]
+use crate::msos;
 use crate::types::{InterfaceNumber, StringIndex};
-use crate::{Builder, EndpointOptions, Handler, InterfaceHandler, msos};
+use crate::{Builder, EndpointOptions, Handler, InterfaceHandler};
 
 /// Configuration for [`CmsisDapV2Class`].
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -94,13 +96,18 @@ impl<'d, D: Driver<'d>> CmsisDapV2Class<'d, D> {
     pub fn new(builder: &mut Builder<'d, D>, state: &'d mut State, config: Config) -> Self {
         // DAP - Custom Class 0
         let iface_string = builder.string();
+        #[cfg(feature = "msos")]
+        let winusb = !builder.msos_writer().is_empty();
         let mut function = builder.function(0xFF, 0, 0);
-        function.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
-        function.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
-            "DeviceInterfaceGUIDs",
+        #[cfg(feature = "msos")]
+        if winusb {
+            function.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
             // CMSIS-DAP standard GUID, from https://arm-software.github.io/CMSIS_5/DAP/html/group__DAP__ConfigUSB__gr.html
-            msos::PropertyData::RegMultiSz(&["{CDB3B5AD-293B-4663-AA36-1AAE46463776}"]),
-        ));
+            function.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
+                "DeviceInterfaceGUIDs",
+                msos::PropertyData::RegMultiSz(&["{CDB3B5AD-293B-4663-AA36-1AAE46463776}"]),
+            ));
+        }
         let mut interface = function.interface();
         let interface_number = interface.interface_number();
         let mut alt = interface.alt_setting(0xFF, 0, 0, Some(iface_string));

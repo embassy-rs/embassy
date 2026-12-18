@@ -136,6 +136,7 @@ impl<'a> DescriptorWriter<'a> {
         }
     }
 
+    #[cfg(any(feature = "bos", not(feature = "high-speed")))]
     pub fn into_buf(self) -> &'a mut [u8] {
         &mut self.buf[..self.position]
     }
@@ -579,12 +580,16 @@ pub(crate) fn control_max_packet_size(config: &Config) -> u16 {
     config.max_packet_size_0 as u16
 }
 
+pub(crate) const BOS_HEADER_LEN: usize = 5;
+
 /// A writer for Binary Object Store descriptor.
+#[cfg(feature = "bos")]
 pub struct BosWriter<'a> {
     pub(crate) writer: DescriptorWriter<'a>,
     num_caps_mark: Option<usize>,
 }
 
+#[cfg(feature = "bos")]
 impl<'a> BosWriter<'a> {
     pub(crate) const fn new(writer: DescriptorWriter<'a>) -> Self {
         Self {
@@ -594,7 +599,7 @@ impl<'a> BosWriter<'a> {
     }
 
     pub(crate) fn bos(&mut self) {
-        if (self.writer.buf.len() - self.writer.position) < 5 {
+        if (self.writer.buf.len() - self.writer.position) < BOS_HEADER_LEN {
             return;
         }
         self.num_caps_mark = Some(self.writer.position + 4);

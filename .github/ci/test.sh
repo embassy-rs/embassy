@@ -44,5 +44,9 @@ cargo test --manifest-path ./embassy-crypto-rand/Cargo.toml
 cargo test --manifest-path ./embassy-usb-dfu/Cargo.toml --features dfu
 cargo test --manifest-path ./embassy-usb/Cargo.toml
 cargo test --manifest-path ./embassy-usb/Cargo.toml --features superspeed
+for features in device-base device-base,bos device-base,msos device-base,webusb \
+    device-base,high-speed device-base,superspeed; do
+    cargo test --manifest-path ./embassy-usb/Cargo.toml --lib --no-default-features --features "$features"
+done
 cargo test --manifest-path ./embassy-usb-synopsys-otg/Cargo.toml
 cargo test --manifest-path ./embassy-net/Cargo.toml --features tcp,dhcpv4,medium-ethernet,ipv6

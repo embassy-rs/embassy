@@ -38,7 +38,8 @@ default = ["device", "host"]
 #! roles that are enabled.
 
 ## Enable the USB device stack.
-device = []
+device = ["device-base", "msos", "webusb"]
+device-base = []
 ## Enable the USB host stack.
 host = ["embassy-time"]
 
@@ -60,7 +61,11 @@ high-speed = []
 ## USB 3.x device support: the `UsbDeviceSpeed::Super` speed, with SuperSpeed descriptors
 ## and the USB 3.x control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). Off by default.
 ## Enables `high-speed`.
-superspeed = ["high-speed"]
+superspeed = ["high-speed", "bos"]
+
+bos = []
+msos = ["bos"]
+webusb = ["bos"]
 
 #! ### Logging
 

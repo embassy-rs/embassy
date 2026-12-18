@@ -9,12 +9,15 @@ use super::types::*;
 use crate::class::read_packet;
 use crate::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use crate::driver::{Driver, Endpoint, EndpointIn};
+#[cfg(feature = "msos")]
+use crate::msos;
 use crate::types::{InterfaceNumber, StringIndex};
-use crate::{Builder, EndpointOptions, Handler, InterfaceHandler, msos};
+use crate::{Builder, EndpointOptions, Handler, InterfaceHandler};
 
 /// Configuration for the MTP device class.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(not(feature = "msos"), non_exhaustive)]
 pub struct Config<'d> {
     /// Optional interface string descriptor. Defaults to `Some("MTP")`.
     pub interface_name: Option<&'d str>,
@@ -22,6 +25,7 @@ pub struct Config<'d> {
     /// binds its native MTP/WPD driver automatically.
     ///
     /// When enabled, the `Builder` must be supplied with a non-empty `msos_descriptor_buf`.
+    #[cfg(feature = "msos")]
     pub msos_descriptor: bool,
     /// Polling interval in ms for the Interrupt-IN event endpoint. Defaults to `16`.
     pub interrupt_poll_ms: u8,
@@ -38,6 +42,7 @@ impl<'d> Config<'d> {
     pub const fn new() -> Self {
         Self {
             interface_name: Some("MTP"),
+            #[cfg(feature = "msos")]
             msos_descriptor: false,
             interrupt_poll_ms: 16,
             interrupt_max_packet_size: 64,
@@ -53,6 +58,7 @@ impl<'d> Config<'d> {
     }
 
     /// Enables or disables emitting the MS OS 2.0 `"MTP"` compatible ID descriptor.
+    #[cfg(feature = "msos")]
     pub const fn with_msos(mut self, enabled: bool) -> Self {
         self.msos_descriptor = enabled;
         self
@@ -287,11 +293,13 @@ impl<'d, D: Driver<'d>> MtpClass<'d, D> {
 
         let iface_string = config.interface_name.map(|_| builder.string());
 
+        #[cfg(feature = "msos")]
         if config.msos_descriptor && builder.msos_writer().is_empty() {
             builder.msos_descriptor(msos::windows_version::WIN8_1, 0x02);
         }
 
         let mut func = builder.function(USB_CLASS_STILL_IMAGE, USB_SUBCLASS_STILL_IMAGE, USB_PROTOCOL_MTP);
+        #[cfg(feature = "msos")]
         if config.msos_descriptor {
             func.msos_feature(msos::CompatibleIdFeatureDescriptor::new("MTP", ""));
         }
@@ -769,7 +777,10 @@ mod tests {
             &mut control_buf,
         );
 
-        let mtp = MtpClass::new(&mut builder, &mut state, Config::new().with_msos(true));
+        let config = Config::new();
+        #[cfg(feature = "msos")]
+        let config = config.with_msos(true);
+        let mtp = MtpClass::new(&mut builder, &mut state, config);
         assert_eq!(mtp.interface().0, 0);
         assert_eq!(mtp.max_packet_size(), 64);
 
@@ -790,6 +801,7 @@ mod tests {
         assert_eq!(iface[4], 3);
 
         // MS OS 2.0 compatible ID "MTP"
+        #[cfg(feature = "msos")]
         assert!(msos_descriptor.windows(4).any(|w| w == b"MTP\0"));
     }
 

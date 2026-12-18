@@ -26,12 +26,12 @@ macro_rules! const_max {
 
 pub use embassy_usb_driver as driver;
 
-#[cfg(any(feature = "device", feature = "host"))]
+#[cfg(any(feature = "device-base", feature = "host"))]
 pub mod class;
 pub mod control;
-#[cfg(feature = "device")]
+#[cfg(feature = "device-base")]
 pub mod descriptor;
-#[cfg(feature = "device")]
+#[cfg(feature = "device-base")]
 pub mod device;
 pub mod types;
 
@@ -51,11 +51,13 @@ mod config {
     include!(concat!(env!("OUT_DIR"), "/config.rs"));
 }
 
-#[cfg(feature = "device")]
+#[cfg(all(feature = "device-base", feature = "msos"))]
+pub use device::msos;
+#[cfg(feature = "device-base")]
 pub use device::{
     Builder, CONFIGURATION_NONE, CONFIGURATION_VALUE, Config, EndpointOptions, FunctionBuilder, Handler, HandlerFull,
     InterfaceAltBuilder, InterfaceBuilder, InterfaceHandler, RemoteWakeupError, UsbBufferReport, UsbDevice,
-    UsbDeviceSpeed, UsbDeviceState, UsbVersion, msos,
+    UsbDeviceSpeed, UsbDeviceState, UsbVersion,
 };
-#[cfg(feature = "device")]
+#[cfg(feature = "device-base")]
 pub use driver::EndpointInterval;

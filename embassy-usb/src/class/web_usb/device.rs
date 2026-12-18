@@ -13,8 +13,12 @@ const USB_CLASS_VENDOR: u8 = 0xff;
 const USB_SUBCLASS_NONE: u8 = 0x00;
 const USB_PROTOCOL_NONE: u8 = 0x00;
 
-const WEB_USB_REQUEST_GET_URL: u16 = 0x02;
-const WEB_USB_DESCRIPTOR_TYPE_URL: u8 = 0x03;
+pub(crate) const WEB_USB_REQUEST_GET_URL: u16 = 0x02;
+pub(crate) const WEB_USB_DESCRIPTOR_TYPE_URL: u8 = 0x03;
+// WebUSB Platform Capability UUID: {3408b638-09a9-47a0-8bfd-a0768815b665}
+const WEB_USB_PLATFORM_CAPABILITY_UUID: [u8; 16] = [
+    0x38, 0xb6, 0x08, 0x34, 0xa9, 0x09, 0xa0, 0x47, 0x8b, 0xfd, 0xa0, 0x76, 0x88, 0x15, 0xb6, 0x65,
+];
 
 /// URL descriptor for WebUSB landing page.
 ///
@@ -67,43 +71,52 @@ pub struct Config<'d> {
     pub vendor_code: u8,
 }
 
-struct Control<'d> {
+pub(crate) struct Control<'d> {
     ep_buf: [u8; 128],
     vendor_code: u8,
-    landing_url: Option<&'d Url<'d>>,
+    landing_url: Option<(&'d [u8], u8)>,
 }
 
 impl<'d> Control<'d> {
-    fn new(config: &'d Config<'d>) -> Self {
-        Control {
-            ep_buf: [0u8; 128],
-            vendor_code: config.vendor_code,
-            landing_url: config.landing_url.as_ref(),
+    pub(crate) fn new(vendor_code: u8, landing_url: Option<(&'d [u8], u8)>) -> Self {
+        Self {
+            ep_buf: [0; 128],
+            vendor_code,
+            landing_url,
         }
+    }
+
+    pub(crate) fn capability(&self) -> [u8; 21] {
+        let mut data = [0; 21]; // bReserved = 0
+        data[1..17].copy_from_slice(&WEB_USB_PLATFORM_CAPABILITY_UUID);
+        data[18] = 1; // bcdVersion of WebUSB (1.0), little-endian at bytes 17 and 18
+        data[19] = self.vendor_code; // bVendorCode
+        data[20] = u8::from(self.landing_url.is_some()); // iLandingPage
+        data
     }
 }
 
-impl<'d> Handler for Control<'d> {
-    fn control_in(&mut self, req: Request, _data: &mut [u8]) -> Option<InResponse<'_>> {
-        let landing_value = if self.landing_url.is_some() { 1 } else { 0 };
-        if req.request_type == RequestType::Vendor
-            && req.recipient == Recipient::Device
-            && req.request == self.vendor_code
-            && req.value == landing_value
-            && req.index == WEB_USB_REQUEST_GET_URL
-            && let Some(url) = self.landing_url
+impl Handler for Control<'_> {
+    fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
+        let (url, scheme) = self.landing_url?;
+        if req.request_type != RequestType::Vendor
+            || req.recipient != Recipient::Device
+            || req.request != self.vendor_code
+            || req.value != 1
+            || req.index != WEB_USB_REQUEST_GET_URL
         {
-            let url_bytes = url.as_bytes();
-            let len = url_bytes.len();
-
-            self.ep_buf[0] = len as u8 + 3;
-            self.ep_buf[1] = WEB_USB_DESCRIPTOR_TYPE_URL;
-            self.ep_buf[2] = url.scheme();
-            self.ep_buf[3..3 + len].copy_from_slice(url_bytes);
-
-            return Some(InResponse::Accepted(&self.ep_buf[..3 + len]));
+            return None;
         }
-        None
+
+        let len = url.len() + 3;
+        let Some(data) = self.ep_buf.get_mut(..len).or_else(|| buf.get_mut(..len)) else {
+            return Some(InResponse::Rejected);
+        };
+        data[0] = len as u8;
+        data[1] = WEB_USB_DESCRIPTOR_TYPE_URL;
+        data[2] = scheme;
+        data[3..].copy_from_slice(url);
+        Some(InResponse::Accepted(data))
     }
 }
 
@@ -145,38 +158,11 @@ impl<'d, D: Driver<'d>> WebUsb<'d, D> {
         let mut iface = func.interface();
         let mut alt = iface.alt_setting(USB_CLASS_VENDOR, USB_SUBCLASS_NONE, USB_PROTOCOL_NONE, None);
 
-        alt.bos_capability(
-            capability_type::PLATFORM,
-            &[
-                // PlatformCapabilityUUID (3408b638-09a9-47a0-8bfd-a0768815b665)
-                0x0,
-                0x38,
-                0xb6,
-                0x08,
-                0x34,
-                0xa9,
-                0x09,
-                0xa0,
-                0x47,
-                0x8b,
-                0xfd,
-                0xa0,
-                0x76,
-                0x88,
-                0x15,
-                0xb6,
-                0x65,
-                // bcdVersion of WebUSB (1.0)
-                0x00,
-                0x01,
-                // bVendorCode
-                config.vendor_code,
-                // iLandingPage
-                if config.landing_url.is_some() { 1 } else { 0 },
-            ],
-        );
-
-        let control = state.control.write(Control::new(config));
+        let control = state.control.write(Control::new(
+            config.vendor_code,
+            config.landing_url.as_ref().map(|url| (url.as_bytes(), url.scheme())),
+        ));
+        alt.bos_capability(capability_type::PLATFORM, &control.capability());
 
         drop(func);
 

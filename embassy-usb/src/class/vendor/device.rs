@@ -9,11 +9,17 @@
 use core::mem::MaybeUninit;
 
 use crate::class::NoOverflow;
-use crate::control::{InResponse, Recipient, Request, RequestType};
+#[cfg(feature = "webusb")]
+use crate::class::web_usb::device as web_usb;
+#[cfg(feature = "webusb")]
+use crate::control::{InResponse, Request};
+#[cfg(feature = "webusb")]
 use crate::descriptor::capability_type;
 use crate::driver::{Driver, Endpoint, EndpointDisabledError, EndpointError, EndpointIn, EndpointOut};
+#[cfg(feature = "msos")]
+use crate::msos;
 use crate::types::{InterfaceNumber, StringIndex};
-use crate::{Builder, EndpointOptions, Handler, InterfaceHandler, msos};
+use crate::{Builder, EndpointOptions, Handler};
 
 /// USB class code for Vendor Specific devices (0xFF).
 pub const USB_CLASS_VENDOR: u8 = 0xFF;
@@ -23,14 +29,6 @@ pub const USB_SUBCLASS_NONE: u8 = 0x00;
 
 /// Default protocol code (none/vendor-specific).
 pub const USB_PROTOCOL_NONE: u8 = 0x00;
-
-const WEB_USB_REQUEST_GET_URL: u16 = 0x02;
-const WEB_USB_DESCRIPTOR_TYPE_URL: u8 = 0x03;
-
-// WebUSB Platform Capability UUID: {3408b638-09a9-47a0-8bfd-a0768815b665}
-const WEB_USB_PLATFORM_CAPABILITY_UUID: [u8; 16] = [
-    0x38, 0xB6, 0x08, 0x34, 0xA9, 0x09, 0xA0, 0x47, 0x8B, 0xFD, 0xA0, 0x76, 0x88, 0x15, 0xB6, 0x65,
-];
 
 /// Vendor class error.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -62,11 +60,13 @@ impl embedded_io_async::Error for VendorError {
     }
 }
 
+#[cfg(feature = "webusb")]
 /// URL descriptor for WebUSB landing page.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Url<'d>(&'d str, u8);
 
+#[cfg(feature = "webusb")]
 impl<'d> Url<'d> {
     /// Create a new WebUSB URL descriptor.
     pub fn new(url: &'d str) -> Self {
@@ -85,7 +85,7 @@ impl<'d> Url<'d> {
         Self(stripped_url, prefix)
     }
 
-    pub(crate) fn as_bytes(&self) -> &[u8] {
+    pub(crate) fn as_bytes(&self) -> &'d [u8] {
         self.0.as_bytes()
     }
 
@@ -97,6 +97,7 @@ impl<'d> Url<'d> {
 /// Configuration for the Vendor class.
 #[derive(Clone, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg_attr(not(all(feature = "msos", feature = "webusb")), non_exhaustive)]
 pub struct Config<'d> {
     /// Vendor subclass code (default: `0x00`).
     pub subclass: u8,
@@ -111,12 +112,16 @@ pub struct Config<'d> {
     /// load `winusb.sys` without an INF file or manual driver installation.
     ///
     /// Example: `&["{CDB3B5AD-293B-4663-AA36-1AAE46463776}"]`
+    #[cfg(feature = "msos")]
     pub msos_interface_guids: Option<&'d [&'d str]>,
     /// Whether WebUSB platform capability should be registered.
+    #[cfg(feature = "webusb")]
     pub webusb: bool,
     /// Optional WebUSB URL landing page.
+    #[cfg(feature = "webusb")]
     pub webusb_landing_url: Option<Url<'d>>,
     /// WebUSB vendor request code (default: `0x01`).
+    #[cfg(feature = "webusb")]
     pub webusb_vendor_code: u8,
     /// Options for the bulk OUT endpoint, which receives the data the host sends.
     pub out_endpoint_options: EndpointOptions,
@@ -131,9 +136,13 @@ impl<'d> Config<'d> {
             subclass: USB_SUBCLASS_NONE,
             protocol: USB_PROTOCOL_NONE,
             interface_name: None,
+            #[cfg(feature = "msos")]
             msos_interface_guids: None,
+            #[cfg(feature = "webusb")]
             webusb: false,
+            #[cfg(feature = "webusb")]
             webusb_landing_url: None,
+            #[cfg(feature = "webusb")]
             webusb_vendor_code: 0x01,
             out_endpoint_options: EndpointOptions::new(),
             in_endpoint_options: EndpointOptions::new(),
@@ -147,12 +156,14 @@ impl<'d> Config<'d> {
     }
 
     /// Set Microsoft OS 2.0 WinUSB device interface GUIDs.
+    #[cfg(feature = "msos")]
     pub const fn with_winusb(mut self, guids: &'d [&'d str]) -> Self {
         self.msos_interface_guids = Some(guids);
         self
     }
 
     /// Enable WebUSB platform capability with an optional landing URL and vendor request code.
+    #[cfg(feature = "webusb")]
     pub const fn with_webusb(mut self, landing_url: Option<Url<'d>>, vendor_code: u8) -> Self {
         self.webusb = true;
         self.webusb_landing_url = landing_url;
@@ -195,12 +206,10 @@ impl<'d> State<'d> {
 }
 
 struct Control<'d> {
-    iface: InterfaceNumber,
     iface_string: Option<StringIndex>,
     interface_name: Option<&'d str>,
-    webusb_vendor_code: u8,
-    webusb_landing_url: Option<Url<'d>>,
-    ep_buf: [u8; 128],
+    #[cfg(feature = "webusb")]
+    webusb: web_usb::Control<'d>,
 }
 
 impl<'d> Handler for Control<'d> {
@@ -212,30 +221,9 @@ impl<'d> Handler for Control<'d> {
         }
     }
 
-    fn control_in(&mut self, req: Request, _data: &mut [u8]) -> Option<InResponse<'_>> {
-        if let Some(ref url) = self.webusb_landing_url {
-            if req.request_type == RequestType::Vendor
-                && req.recipient == Recipient::Device
-                && req.request == self.webusb_vendor_code
-                && req.value == 1
-                && req.index == WEB_USB_REQUEST_GET_URL
-            {
-                let url_bytes = url.as_bytes();
-                let len = url_bytes.len();
-                self.ep_buf[0] = len as u8 + 3;
-                self.ep_buf[1] = WEB_USB_DESCRIPTOR_TYPE_URL;
-                self.ep_buf[2] = url.scheme();
-                self.ep_buf[3..3 + len].copy_from_slice(url_bytes);
-                return Some(InResponse::Accepted(&self.ep_buf[..3 + len]));
-            }
-        }
-        None
-    }
-}
-
-impl<'d> InterfaceHandler for Control<'d> {
-    fn owns(&self, iface: InterfaceNumber) -> bool {
-        iface == self.iface
+    #[cfg(feature = "webusb")]
+    fn control_in<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> Option<InResponse<'a>> {
+        self.webusb.control_in(req, buf)
     }
 }
 
@@ -253,14 +241,14 @@ impl<'d, D: Driver<'d>> VendorClass<'d, D> {
     pub fn new(builder: &mut Builder<'d, D>, state: &'d mut State<'d>, config: Config<'d>) -> Self {
         let iface_string = config.interface_name.map(|_| builder.string());
 
-        if config.msos_interface_guids.is_some() {
-            if builder.msos_writer().is_empty() {
-                builder.msos_descriptor(msos::windows_version::WIN8_1, 0x02);
-            }
+        #[cfg(feature = "msos")]
+        if config.msos_interface_guids.is_some() && builder.msos_writer().is_empty() {
+            builder.msos_descriptor(msos::windows_version::WIN8_1, 0x02);
         }
 
         let mut func = builder.function(USB_CLASS_VENDOR, config.subclass, config.protocol);
 
+        #[cfg(feature = "msos")]
         if let Some(guids) = config.msos_interface_guids {
             func.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
             func.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
@@ -273,16 +261,18 @@ impl<'d, D: Driver<'d>> VendorClass<'d, D> {
         let interface_number = iface.interface_number();
         let mut alt = iface.alt_setting(USB_CLASS_VENDOR, config.subclass, config.protocol, iface_string);
 
+        let control = state.control.write(Control {
+            iface_string,
+            interface_name: config.interface_name,
+            #[cfg(feature = "webusb")]
+            webusb: web_usb::Control::new(
+                config.webusb_vendor_code,
+                config.webusb_landing_url.map(|url| (url.as_bytes(), url.scheme())),
+            ),
+        });
+        #[cfg(feature = "webusb")]
         if config.webusb || config.webusb_landing_url.is_some() {
-            let mut bos_cap = [0u8; 21];
-            bos_cap[0] = 0x00; // bReserved
-            bos_cap[1..17].copy_from_slice(&WEB_USB_PLATFORM_CAPABILITY_UUID);
-            bos_cap[17] = 0x00; // bcdVersion (1.0) LSB
-            bos_cap[18] = 0x01; // bcdVersion (1.0) MSB
-            bos_cap[19] = config.webusb_vendor_code;
-            bos_cap[20] = if config.webusb_landing_url.is_some() { 1 } else { 0 };
-
-            alt.bos_capability(capability_type::PLATFORM, &bos_cap);
+            alt.bos_capability(capability_type::PLATFORM, &control.webusb.capability());
         }
 
         let read_ep = alt.endpoint_bulk_out(None, config.out_endpoint_options);
@@ -290,15 +280,7 @@ impl<'d, D: Driver<'d>> VendorClass<'d, D> {
 
         drop(func);
 
-        let control = state.control.write(Control {
-            iface: interface_number,
-            iface_string,
-            interface_name: config.interface_name,
-            webusb_vendor_code: config.webusb_vendor_code,
-            webusb_landing_url: config.webusb_landing_url,
-            ep_buf: [0u8; 128],
-        });
-        builder.interface_handler(control);
+        builder.handler(control);
 
         VendorClass {
             read_ep,
@@ -526,6 +508,7 @@ mod tests {
 
     use super::*;
 
+    #[cfg(feature = "webusb")]
     #[test]
     fn test_url_parsing() {
         let https_url = Url::new("https://example.com/test");
@@ -545,39 +528,42 @@ mod tests {
     fn test_config_builder() {
         let config = Config::new()
             .with_interface_name("Vendor Bulk")
-            .with_subclass_protocol(0x01, 0x02)
-            .with_winusb(&["{12345678-1234-1234-1234-123456789ABC}"])
-            .with_webusb(Some(Url::new("https://example.com")), 0x22);
+            .with_subclass_protocol(0x01, 0x02);
+        #[cfg(feature = "msos")]
+        let config = config.with_winusb(&["{12345678-1234-1234-1234-123456789ABC}"]);
+        #[cfg(feature = "webusb")]
+        let config = config.with_webusb(Some(Url::new("https://example.com")), 0x22);
 
         assert_eq!(config.interface_name, Some("Vendor Bulk"));
         assert_eq!(config.subclass, 0x01);
         assert_eq!(config.protocol, 0x02);
+        #[cfg(feature = "msos")]
         assert_eq!(
             config.msos_interface_guids,
             Some(&["{12345678-1234-1234-1234-123456789ABC}"][..])
         );
-        assert!(config.webusb);
-        assert_eq!(config.webusb_vendor_code, 0x22);
+        #[cfg(feature = "webusb")]
+        {
+            assert!(config.webusb);
+            assert_eq!(config.webusb_vendor_code, 0x22);
+        }
     }
 
+    #[cfg(feature = "webusb")]
     #[test]
     fn test_control_handler() {
+        use crate::class::web_usb::device::{WEB_USB_DESCRIPTOR_TYPE_URL, WEB_USB_REQUEST_GET_URL};
+        use crate::control::{Recipient, RequestType};
+
         let mut control = Control {
-            iface: InterfaceNumber(0),
             iface_string: Some(StringIndex::new(1)),
             interface_name: Some("Vendor Bulk"),
-            webusb_vendor_code: 0x42,
-            webusb_landing_url: Some(Url::new("https://example.com")),
-            ep_buf: [0u8; 128],
+            webusb: web_usb::Control::new(0x42, Some((b"example.com", 1))),
         };
 
         // String lookup
         assert_eq!(control.get_string(StringIndex::new(1), 0x0409), Some("Vendor Bulk"));
         assert_eq!(control.get_string(StringIndex::new(2), 0x0409), None);
-
-        // Interface ownership
-        assert!(control.owns(InterfaceNumber(0)));
-        assert!(!control.owns(InterfaceNumber(1)));
 
         // Non-vendor request rejected
         let std_req = Request {
@@ -602,6 +588,9 @@ mod tests {
             index: WEB_USB_REQUEST_GET_URL,
             length: 128,
         };
+        let mut interface_req = webusb_req;
+        interface_req.recipient = Recipient::Interface;
+        assert!(control.control_in(interface_req, &mut buf).is_none());
         let resp = control.control_in(webusb_req, &mut buf);
         match resp {
             Some(InResponse::Accepted(data)) => {

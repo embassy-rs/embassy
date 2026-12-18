@@ -5,8 +5,11 @@ use super::{
     STRING_INDEX_CUSTOM_START, UsbDevice, UsbDeviceState,
 };
 use crate::config::MAX_HANDLER_COUNT;
-use crate::descriptor::{self, BosWriter, DescriptorWriter, SynchronizationType, UsageType};
+#[cfg(feature = "bos")]
+use crate::descriptor::BosWriter;
+use crate::descriptor::{self, DescriptorWriter, SynchronizationType, UsageType};
 use crate::driver::{Driver, Endpoint, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType, Speed};
+#[cfg(feature = "msos")]
 use crate::msos::{DeviceLevelDescriptor, FunctionLevelDescriptor, MsOsDescriptorWriter};
 use crate::types::{InterfaceNumber, StringIndex};
 
@@ -158,7 +161,7 @@ pub struct Config<'a> {
 
     /// Device BCD USB version.
     ///
-    /// Default: `0x0210` ("2.1")
+    /// Default: `0x0210` (2.1) with `bos`, `0x0200` (2.0) without it.
     pub bcd_usb: UsbVersion,
 
     /// Device class code assigned by USB.org. Set to `0xff` for vendor-specific
@@ -271,7 +274,11 @@ impl<'a> Config<'a> {
             vendor_id: vid,
             product_id: pid,
             device_release: 0x0010,
-            bcd_usb: UsbVersion::TwoOne,
+            bcd_usb: if cfg!(feature = "bos") {
+                UsbVersion::TwoOne
+            } else {
+                UsbVersion::Two
+            },
             manufacturer: None,
             product: None,
             serial_number: None,
@@ -294,8 +301,9 @@ pub struct Builder<'d, D: Driver<'d>> {
     next_string_index: u8,
 
     config_descriptor: DescriptorWriter<'d>,
+    #[cfg(feature = "bos")]
     bos_descriptor: BosWriter<'d>,
-
+    #[cfg(feature = "msos")]
     msos_descriptor: MsOsDescriptorWriter<'d>,
 }
 
@@ -390,15 +398,25 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
             }
         }
 
-        let mut config_descriptor = DescriptorWriter::new(config_descriptor_buf);
-        let mut bos_descriptor = BosWriter::new(DescriptorWriter::new(bos_descriptor_buf));
-
-        config_descriptor.configuration(&config);
-        bos_descriptor.bos();
-        #[cfg(feature = "superspeed")]
-        if superspeed {
-            bos_descriptor.superspeed_capabilities(&config);
+        if !cfg!(feature = "bos") || bos_descriptor_buf.len() < descriptor::BOS_HEADER_LEN {
+            config.bcd_usb = UsbVersion::Two;
         }
+
+        let mut config_descriptor = DescriptorWriter::new(config_descriptor_buf);
+        config_descriptor.configuration(&config);
+
+        #[cfg(feature = "bos")]
+        let bos_descriptor = {
+            let mut bos = BosWriter::new(DescriptorWriter::new(bos_descriptor_buf));
+            bos.bos();
+            #[cfg(feature = "superspeed")]
+            if superspeed {
+                bos.superspeed_capabilities(&config);
+            }
+            bos
+        };
+        #[cfg(not(feature = "msos"))]
+        let _ = msos_descriptor_buf;
 
         Builder {
             driver,
@@ -409,8 +427,9 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
             next_string_index: STRING_INDEX_CUSTOM_START,
 
             config_descriptor,
+            #[cfg(feature = "bos")]
             bos_descriptor,
-
+            #[cfg(feature = "msos")]
             msos_descriptor: MsOsDescriptorWriter::new(msos_descriptor_buf),
         }
     }
@@ -425,10 +444,13 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
             driver,
             next_string_index: _,
             mut config_descriptor,
+            #[cfg(feature = "bos")]
             mut bos_descriptor,
+            #[cfg(feature = "msos")]
             msos_descriptor,
         } = self;
 
+        #[cfg(feature = "msos")]
         let msos_descriptor = msos_descriptor.build(&mut bos_descriptor);
 
         config_descriptor.end_configuration();
@@ -437,14 +459,19 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
         #[cfg(not(feature = "high-speed"))]
         let config_descriptor = config_descriptor.into_buf();
 
-        bos_descriptor.end_bos();
-        let bos_descriptor = bos_descriptor.writer.into_buf();
+        #[cfg(feature = "bos")]
+        let bos_descriptor = {
+            bos_descriptor.end_bos();
+            bos_descriptor.writer.into_buf()
+        };
 
         // Log the number of allocator bytes actually used in descriptor buffers
         trace!("USB: config_descriptor used: {}", config_descriptor.len());
         #[cfg(feature = "high-speed")]
         trace!("USB: other-speed fields used: {}", other_speed_fields.len());
+        #[cfg(feature = "bos")]
         trace!("USB: bos_descriptor used: {}", bos_descriptor.len());
+        #[cfg(feature = "msos")]
         trace!("USB: msos_descriptor used: {}", msos_descriptor.len());
         trace!("USB: control_buf size: {}", control_buf.len());
 
@@ -464,7 +491,9 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
                 other_speed_fields,
                 #[cfg(feature = "high-speed")]
                 full_speed_fields: false,
+                #[cfg(feature = "bos")]
                 bos_descriptor,
+                #[cfg(feature = "msos")]
                 msos_descriptor,
 
                 device_state: UsbDeviceState::Unpowered,
@@ -549,7 +578,7 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
         FunctionBuilder {
             builder: self,
             iface_count_index,
-
+            #[cfg(feature = "msos")]
             first_interface,
         }
     }
@@ -608,17 +637,20 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
     /// Add an MS OS 2.0 Descriptor Set.
     ///
     /// Panics if called more than once.
+    #[cfg(feature = "msos")]
     pub fn msos_descriptor(&mut self, windows_version: u32, vendor_code: u8) {
         self.msos_descriptor.header(windows_version, vendor_code);
     }
 
     /// Add an MS OS 2.0 Device Level Feature Descriptor.
+    #[cfg(feature = "msos")]
     pub fn msos_feature<T: DeviceLevelDescriptor>(&mut self, desc: T) {
         self.msos_descriptor.device_feature(desc);
     }
 
     /// Gets the underlying [`MsOsDescriptorWriter`] to allow adding subsets and features for classes that
     /// do not add their own.
+    #[cfg(feature = "msos")]
     pub fn msos_writer(&mut self) -> &mut MsOsDescriptorWriter<'d> {
         &mut self.msos_descriptor
     }
@@ -633,11 +665,13 @@ pub struct FunctionBuilder<'a, 'd, D: Driver<'d>> {
     builder: &'a mut Builder<'d, D>,
     iface_count_index: Option<usize>,
 
+    #[cfg(feature = "msos")]
     first_interface: InterfaceNumber,
 }
 
 impl<'a, 'd, D: Driver<'d>> Drop for FunctionBuilder<'a, 'd, D> {
     fn drop(&mut self) {
+        #[cfg(feature = "msos")]
         self.builder.msos_descriptor.end_function();
     }
 }
@@ -671,6 +705,7 @@ impl<'a, 'd, D: Driver<'d>> FunctionBuilder<'a, 'd, D> {
     }
 
     /// Add an MS OS 2.0 Function Level Feature Descriptor.
+    #[cfg(feature = "msos")]
     pub fn msos_feature<T: FunctionLevelDescriptor>(&mut self, desc: T) {
         if !self.builder.msos_descriptor.is_in_config_subset() {
             self.builder.msos_descriptor.configuration(0);
@@ -773,6 +808,7 @@ impl<'a, 'd, D: Driver<'d>> InterfaceAltBuilder<'a, 'd, D> {
     }
 
     /// Add a custom Binary Object Store (BOS) descriptor to this alternate setting.
+    #[cfg(feature = "bos")]
     pub fn bos_capability(&mut self, capability_type: u8, capability: &[u8]) {
         self.builder.bos_descriptor.capability(capability_type, capability);
     }

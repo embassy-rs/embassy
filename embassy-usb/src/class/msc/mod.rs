@@ -7,7 +7,7 @@ pub(crate) mod bot;
 #[allow(dead_code)]
 mod scsi;
 
-#[cfg(feature = "device")]
+#[cfg(feature = "device-base")]
 pub mod device;
 #[cfg(feature = "host")]
 pub mod host;

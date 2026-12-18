@@ -49,7 +49,7 @@ impl Default for PortStatus {
     }
 }
 
-#[cfg(feature = "device")]
+#[cfg(feature = "device-base")]
 pub mod device;
 
 #[cfg(feature = "host")]
