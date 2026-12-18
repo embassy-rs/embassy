@@ -99,6 +99,10 @@ impl EndpointOut for TestEndpoint {
 pub struct TestBus {
     /// The response to the last control request.
     pub(crate) response: Option<Response>,
+    #[cfg(test)]
+    pub(crate) hold_address_status: bool,
+    #[cfg(test)]
+    pub(crate) address_status: Option<u8>,
     /// The control endpoint size passed to `Driver::start`.
     pub(crate) started_with: u16,
     /// The data stage of the next control OUT request.
@@ -117,6 +121,10 @@ impl Default for TestBus {
     fn default() -> Self {
         Self {
             response: None,
+            #[cfg(test)]
+            hold_address_status: false,
+            #[cfg(test)]
+            address_status: None,
             started_with: 0,
             out_data: [0; 8],
             events: Default::default(),
@@ -219,6 +227,13 @@ impl Bus for TestBus {
     }
 
     async fn control_accept_set_address(&mut self, _addr: u8) {
+        #[cfg(test)]
+        {
+            self.address_status = Some(_addr);
+            if self.hold_address_status {
+                pending::<()>().await;
+            }
+        }
         self.control_accept().await;
     }
 

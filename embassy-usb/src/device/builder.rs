@@ -479,7 +479,6 @@ impl<'d, D: Driver<'d>> Builder<'d, D> {
                 ltm_enabled: false,
                 self_powered: config.self_powered,
                 address: 0,
-                set_address_pending: false,
                 interfaces,
                 handlers,
             },

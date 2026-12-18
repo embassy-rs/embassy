@@ -411,13 +411,18 @@ struct Inner<'d> {
 
     /// Our device address, or 0 if none.
     address: u8,
-    /// SET_ADDRESS requests have special handling depending on the driver.
-    /// This flag indicates that requests must be handled by `Bus::control_accept_set_address()`
-    /// instead of regular `control_accept()`.
-    set_address_pending: bool,
 
     interfaces: Vec<Interface, MAX_INTERFACE_COUNT>,
     handlers: Vec<HandlerSlot<'d>, MAX_HANDLER_COUNT>,
+}
+
+enum ControlAction {
+    Accept,
+    Reject,
+    /// SET_ADDRESS needs `Bus::control_accept_set_address()` instead of `Bus::control_accept()`.
+    SetAddress,
+    SetHalt(EndpointAddress, bool),
+    SetEndpoints(Option<InterfaceNumber>),
 }
 
 /// Bit identifying an endpoint address in a 32-bit endpoint set.
@@ -425,69 +430,39 @@ fn endpoint_bit(addr: EndpointAddress) -> u32 {
     1 << (addr.index() * 2 + usize::from(addr.is_in()))
 }
 
-/// Set of endpoint addresses referenced by `interface` in `alt_setting`.
+/// Endpoints to enable, disable and clear halt on for one interface or the whole configuration.
+/// With no alternate setting selected, disable all affected endpoints.
 ///
-/// An address is included if any descriptor in that alternate setting references it.
-/// Endpoints can be shared by several alternate settings (for example the MIDI 1.0
-/// and MIDI 2.0 bulk endpoints), and must stay enabled whenever one of those settings
-/// is selected.
-fn active_endpoints(config_descriptor: &[u8], interface: InterfaceNumber, alt_setting: u8) -> u32 {
-    let mut active = 0;
+/// An endpoint shared by alternate settings (for example the MIDI 1.0 and 2.0 bulk endpoints)
+/// stays enabled if any descriptor in the selected setting references it. Collecting masks
+/// before changing endpoints makes this independent of descriptor order and keeps only three
+/// `u32`s across the bus awaits instead of a `heapless::Vec` of addresses.
+fn endpoint_masks(config_descriptor: &[u8], only: Option<InterfaceNumber>, alt: Option<u8>) -> (u32, u32, u32) {
+    let mut enable = 0;
+    let mut disable = 0;
+    let mut clear = 0;
     foreach_endpoint(config_descriptor, |ep| {
-        if ep.interface == interface && ep.interface_alt == alt_setting {
-            active |= endpoint_bit(ep.ep_address);
+        if only.is_some_and(|iface| iface != ep.interface) {
+            return;
         }
-    })
-    .unwrap();
-    active
-}
-
-/// Enables exactly the endpoints of `interface` that are in `active`, disabling the rest.
-///
-/// Going through every descriptor of the interface (rather than deciding per descriptor
-/// from its own alternate setting) keeps shared endpoints enabled when a different
-/// alternate setting that also references them is selected.
-async fn set_interface_endpoints(
-    config_descriptor: &[u8],
-    bus: &mut impl Bus,
-    interface: InterfaceNumber,
-    active: u32,
-) {
-    // Masks rather than a list of endpoints: this future is polled from the main
-    // control loop, and a `heapless::Vec` would be spilled into its state at every
-    // `.await`. An endpoint referenced by several descriptors of the interface gets
-    // the same `enabled` value each time, so the masks need no ordering.
-    let mut enable = 0u32;
-    let mut disable = 0u32;
-    foreach_endpoint(config_descriptor, |ep| {
-        if ep.interface == interface {
-            let bit = endpoint_bit(ep.ep_address);
-            if active & bit != 0 {
-                enable |= bit;
-            } else {
-                disable |= bit;
+        let bit = endpoint_bit(ep.ep_address);
+        if alt == Some(ep.interface_alt) {
+            enable |= bit;
+            if matches!(ep.ep_type, EndpointType::Bulk | EndpointType::Interrupt) {
+                clear |= bit;
             }
+        } else {
+            disable |= bit;
         }
     })
     .unwrap();
-    set_endpoints(bus, enable, true).await;
-    set_endpoints(bus, disable & !enable, false).await;
+    (enable, disable & !enable, clear)
 }
 
-/// Enables or disables every endpoint in `mask`.
-///
-/// Only a `u32` is held across the `.await`, not a collection of addresses.
-async fn set_endpoints(bus: &mut impl Bus, mask: u32, enabled: bool) {
-    let mut mask = mask;
-    while mask != 0 {
-        let bit = mask.trailing_zeros();
-        mask &= mask - 1;
-        bus.endpoint_set_enabled(address_of_bit(bit), enabled).await;
-    }
-}
-
-/// Address of the endpoint selected by bit `n` of an [`endpoint_bit`] mask.
-fn address_of_bit(bit: u32) -> EndpointAddress {
+/// Remove the lowest set bit of a nonempty [`endpoint_bit`] mask and return its endpoint address.
+fn take_endpoint(mask: &mut u32) -> EndpointAddress {
+    let bit = mask.trailing_zeros();
+    *mask &= *mask - 1;
     EndpointAddress::from_parts(
         (bit / 2) as usize,
         if bit % 2 == 0 { Direction::Out } else { Direction::In },
@@ -521,8 +496,7 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
     /// peripheral.
     pub async fn run(&mut self) -> ! {
         loop {
-            self.run_until_suspend().await;
-            self.wait_resume().await;
+            self.handle_event().await;
         }
     }
 
@@ -534,13 +508,12 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
     /// peripheral.
     pub async fn run_until_suspend(&mut self) {
         while !self.inner.suspended {
-            let evt = self.bus.poll().await;
-            self.handle_event(evt).await;
+            self.handle_event().await;
         }
     }
 
-    async fn handle_event(&mut self, evt: Event) {
-        match evt {
+    async fn handle_event(&mut self) {
+        match self.bus.poll().await {
             Event::Setup(req) => self.handle_control(req).await,
             evt => self.inner.handle_bus_event(&mut self.bus, evt).await,
         }
@@ -550,20 +523,8 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
     pub async fn disable(&mut self) {
         if self.inner.device_state != UsbDeviceState::Disabled {
             self.bus.disable().await;
-            self.inner.device_state = UsbDeviceState::Disabled;
-            self.inner.speed = None;
-            self.inner.suspended = false;
-            self.inner.remote_wakeup_enabled = false;
-            #[cfg(feature = "superspeed")]
-            {
-                self.inner.u1_enabled = false;
-                self.inner.u2_enabled = false;
-                self.inner.ltm_enabled = false;
-            }
-
-            for h in &mut self.inner.handlers {
-                h.enabled(false);
-            }
+            self.inner.reset_features();
+            self.inner.set_bus_state(UsbDeviceState::Disabled);
         }
     }
 
@@ -574,8 +535,7 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
     /// leaves that transfer unfinished until the host sends its next SETUP.
     pub async fn wait_resume(&mut self) {
         while self.inner.suspended {
-            let evt = self.bus.poll().await;
-            self.handle_event(evt).await;
+            self.handle_event().await;
         }
     }
 
@@ -590,11 +550,7 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
     pub async fn remote_wakeup(&mut self) -> Result<(), RemoteWakeupError> {
         if self.inner.suspended && self.inner.remote_wakeup_enabled {
             self.bus.remote_wakeup().await?;
-            self.inner.suspended = false;
-
-            for h in &mut self.inner.handlers {
-                h.suspended(false);
-            }
+            self.inner.set_suspended(false);
 
             Ok(())
         } else {
@@ -612,17 +568,69 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
 
         trace!("control request: {:?}", req);
 
-        match req.direction {
-            Direction::In => self.handle_control_in(req).await,
-            Direction::Out => self.handle_control_out(req).await,
+        let req_length = req.length as usize;
+        let action = match req.direction {
+            Direction::In => {
+                let max_packet_size = self.bus.control_max_packet_size();
+                let resp_length = self.control_in_length(req_length, max_packet_size);
+                match self.inner.handle_control_in(&mut self.bus, req, self.control_buf) {
+                    // No data stage: only the status stage, as for an OUT request without data.
+                    InResponse::Accepted(_) if resp_length == 0 => ControlAction::Accept,
+                    InResponse::Accepted(data) => {
+                        let len = data.len().min(resp_length);
+                        let needs_zlp = len != resp_length && (len % max_packet_size) == 0;
+                        if let Err(e) = self.bus.control_data_in(&data[..len], needs_zlp).await {
+                            warn!("control accept_in failed: {:?}", e);
+                        }
+                        return;
+                    }
+                    InResponse::Rejected => ControlAction::Reject,
+                }
+            }
+            Direction::Out if req_length > self.control_buf.len() => {
+                warn!(
+                    "got CONTROL OUT with length {} higher than the control_buf len {}, rejecting.",
+                    req_length,
+                    self.control_buf.len()
+                );
+                ControlAction::Reject
+            }
+            Direction::Out => {
+                // SET_ADDRESS and SET_CONFIGURATION have no data stage. Calling `control_data_out`
+                // for them would wait for a packet the host never sends.
+                let total = if req_length == 0 {
+                    0
+                } else {
+                    match self.bus.control_data_out(&mut self.control_buf[..req_length]).await {
+                        Ok(total) => total,
+                        Err(e) => {
+                            warn!("usb: failed to receive CONTROL OUT data stage: {:?}", e);
+                            return;
+                        }
+                    }
+                };
+
+                let data = &self.control_buf[..total];
+                #[cfg(feature = "defmt")]
+                trace!("  control out data: {:02x}", data);
+                #[cfg(not(feature = "defmt"))]
+                trace!("  control out data: {:02x?}", data);
+                self.inner.handle_control_out(req, data)
+            }
+        };
+
+        match action {
+            ControlAction::Accept => {}
+            ControlAction::Reject => return self.bus.control_reject().await,
+            ControlAction::SetAddress => return self.bus.control_accept_set_address(self.inner.address).await,
+            ControlAction::SetHalt(addr, halt) => self.bus.endpoint_set_stalled(addr, halt).await,
+            ControlAction::SetEndpoints(only) => self.inner.set_endpoints(&mut self.bus, only).await,
         }
+        self.bus.control_accept().await;
     }
 
-    async fn handle_control_in(&mut self, req: Request) {
+    fn control_in_length(&self, mut resp_length: usize, max_packet_size: usize) -> usize {
         const DEVICE_DESCRIPTOR_LEN: usize = 18;
-
-        let mut resp_length = req.length as usize;
-        let max_packet_size = self.bus.control_max_packet_size();
 
         // If we don't have an address yet, respond with max 1 packet.
         // The host doesn't know our EP0 max packet size yet, and might assume
@@ -633,66 +641,7 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
             resp_length = max_packet_size;
         }
 
-        match self.inner.handle_control_in(&mut self.bus, req, self.control_buf).await {
-            // No data stage: only the status stage, as for an OUT request without data.
-            InResponse::Accepted(_) if resp_length == 0 => self.bus.control_accept().await,
-            InResponse::Accepted(data) => {
-                let len = data.len().min(resp_length);
-                let needs_zlp = len != resp_length && (len % max_packet_size) == 0;
-
-                if let Err(e) = self.bus.control_data_in(&data[0..len], needs_zlp).await {
-                    warn!("control accept_in failed: {:?}", e);
-                }
-            }
-            InResponse::Rejected => self.bus.control_reject().await,
-        }
-    }
-
-    async fn handle_control_out(&mut self, req: Request) {
-        let req_length = req.length as usize;
-
-        if req_length > self.control_buf.len() {
-            warn!(
-                "got CONTROL OUT with length {} higher than the control_buf len {}, rejecting.",
-                req_length,
-                self.control_buf.len()
-            );
-            self.bus.control_reject().await;
-            return;
-        }
-
-        // A request without a data stage, for example SET_ADDRESS or SET_CONFIGURATION, has
-        // nothing to receive. `control_data_out` is only for requests with a data stage, and
-        // drivers wait for a packet that the host never sends.
-        let total = if req_length == 0 {
-            0
-        } else {
-            match self.bus.control_data_out(&mut self.control_buf[..req_length]).await {
-                Ok(total) => total,
-                Err(e) => {
-                    warn!("usb: failed to receive CONTROL OUT data stage: {:?}", e);
-                    return;
-                }
-            }
-        };
-
-        let data = &self.control_buf[0..total];
-        #[cfg(feature = "defmt")]
-        trace!("  control out data: {:02x}", data);
-        #[cfg(not(feature = "defmt"))]
-        trace!("  control out data: {:02x?}", data);
-
-        match self.inner.handle_control_out(&mut self.bus, req, data).await {
-            OutResponse::Accepted => {
-                if self.inner.set_address_pending {
-                    self.bus.control_accept_set_address(self.inner.address).await;
-                    self.inner.set_address_pending = false;
-                } else {
-                    self.bus.control_accept().await;
-                }
-            }
-            OutResponse::Rejected => self.bus.control_reject().await,
-        }
+        resp_length
     }
 }
 
@@ -707,9 +656,9 @@ macro_rules! set_link_feature {
         }
         if accepted {
             $self.$name = enable;
-            OutResponse::Accepted
+            ControlAction::Accept
         } else {
-            OutResponse::Rejected
+            ControlAction::Reject
         }
     }};
 }
@@ -794,50 +743,75 @@ impl<'d> Inner<'d> {
         self.interfaces.get(number.0 as usize).map(|_| number)
     }
 
-    /// Clear halt on the bulk and interrupt endpoints of the selected alternate settings.
+    /// Apply the selected alternate settings. `only` limits SET_INTERFACE to one interface.
     ///
-    /// USB 2.0 §9.1.1.5 and §9.4.5: `SET_CONFIGURATION` and `SET_INTERFACE` return
-    /// every affected endpoint to its default, including halt clear and data
-    /// toggle `DATA0`, even when the host selects the setting already in use.
-    /// `only` limits that to one interface for `SET_INTERFACE`.
-    async fn clear_enabled_halts(&mut self, bus: &mut impl Bus, only: Option<InterfaceNumber>) {
-        let mut alts = [None; MAX_INTERFACE_COUNT];
-        for (i, iface) in self.interfaces.iter().enumerate() {
-            if only.is_some_and(|number| number.0 as usize != i) {
-                continue;
-            }
-            alts[i] = Some(iface.current_alt_setting);
+    /// USB 2.0 §9.1.1.5 and §9.4.5: SET_CONFIGURATION and SET_INTERFACE clear halt and
+    /// reset the data toggle to DATA0 on affected bulk and interrupt endpoints, even
+    /// when the host selects the setting already in use.
+    async fn set_endpoints(&mut self, bus: &mut impl Bus, only: Option<InterfaceNumber>) {
+        let configured = self.device_state == UsbDeviceState::Configured;
+        let setting = only.map_or(0, |iface| self.interfaces[iface.0 as usize].current_alt_setting);
+        let (mut enable, mut disable, mut clear) =
+            endpoint_masks(self.config_descriptor, only, configured.then_some(setting));
+
+        while enable != 0 || disable != 0 {
+            let enabled = enable != 0;
+            let addr = take_endpoint(if enabled { &mut enable } else { &mut disable });
+            bus.endpoint_set_enabled(addr, enabled).await;
+        }
+        // Clear halt after enabling the endpoints so the driver also resets the data toggle.
+        while clear != 0 {
+            bus.endpoint_set_stalled(take_endpoint(&mut clear), false).await;
         }
 
-        let mut clear = 0u32;
-        foreach_endpoint(self.config_descriptor, |ep| {
-            let Some(alt) = alts.get(ep.interface.0 as usize).copied().flatten() else {
-                return;
-            };
-            if ep.interface_alt != alt {
-                return;
-            }
-            if matches!(ep.ep_type, EndpointType::Bulk | EndpointType::Interrupt) {
-                clear |= endpoint_bit(ep.ep_address);
-            }
-        })
-        .unwrap();
-
-        for bit in 0..32u32 {
-            if clear & (1 << bit) != 0 {
-                bus.endpoint_set_stalled(address_of_bit(bit), false).await;
+        // Notify handlers after the endpoint changes are complete.
+        for h in &mut self.handlers {
+            if let Some(iface) = only {
+                h.set_alternate_setting(iface, setting);
+            } else {
+                h.configured(configured);
             }
         }
     }
 
-    /// Return every interface to alternate setting zero and tell the handlers about the ones that changed.
+    fn set_bus_state(&mut self, state: UsbDeviceState) {
+        self.device_state = state;
+        let enabled = state == UsbDeviceState::Default;
+        if !enabled {
+            self.speed = None;
+        }
+        for h in &mut self.handlers {
+            h.enabled(enabled);
+        }
+    }
+
+    fn set_suspended(&mut self, suspended: bool) {
+        self.suspended = suspended;
+        for h in &mut self.handlers {
+            h.suspended(suspended);
+        }
+    }
+
+    fn reset_features(&mut self) {
+        self.suspended = false;
+        self.remote_wakeup_enabled = false;
+        #[cfg(feature = "superspeed")]
+        {
+            self.u1_enabled = false;
+            self.u2_enabled = false;
+            self.ltm_enabled = false;
+        }
+    }
+
+    /// Return every interface to alternate setting zero. Notify handlers of changes,
+    /// or of every interface on a bus reset.
     ///
     /// USB 2.0 §9.1.1.5: the default setting when a device is configured is alternate
     /// setting zero. This holds for SET_CONFIGURATION even when the host selects the
     /// configuration that is already active.
-    fn reset_alt_settings(&mut self) {
+    fn reset_alt_settings(&mut self, notify_all: bool) {
         for (i, iface) in self.interfaces.iter_mut().enumerate() {
-            if iface.current_alt_setting == 0 {
+            if !notify_all && iface.current_alt_setting == 0 {
                 continue;
             }
             iface.current_alt_setting = 0;
@@ -854,68 +828,40 @@ impl<'d> Inner<'d> {
                 trace!("usb: reset (speed: {:?})", speed);
                 self.device_state = UsbDeviceState::Default;
                 self.speed = Some(speed);
-                self.suspended = false;
-                self.remote_wakeup_enabled = false;
-                #[cfg(feature = "superspeed")]
-                {
-                    self.u1_enabled = false;
-                    self.u2_enabled = false;
-                    self.ltm_enabled = false;
-                }
+                self.reset_features();
                 self.address = 0;
 
                 for h in &mut self.handlers {
                     h.reset();
                 }
 
-                for (i, iface) in self.interfaces.iter_mut().enumerate() {
-                    iface.current_alt_setting = 0;
-
-                    for h in &mut self.handlers {
-                        h.set_alternate_setting(InterfaceNumber::new(i as _), 0);
-                    }
-                }
+                self.reset_alt_settings(true);
             }
             Event::Resume => {
                 trace!("usb: resume");
-                self.suspended = false;
-                for h in &mut self.handlers {
-                    h.suspended(false);
-                }
+                self.set_suspended(false);
             }
             Event::Suspend => {
                 trace!("usb: suspend");
-                self.suspended = true;
-                for h in &mut self.handlers {
-                    h.suspended(true);
-                }
+                self.set_suspended(true);
             }
             Event::PowerDetected => {
                 trace!("usb: power detected");
                 bus.enable().await;
-                self.device_state = UsbDeviceState::Default;
-
-                for h in &mut self.handlers {
-                    h.enabled(true);
-                }
+                self.set_bus_state(UsbDeviceState::Default);
             }
             // Handled by `UsbDevice::handle_event()`, which owns the control request handling.
             Event::Setup(_) => {}
             Event::PowerRemoved => {
                 trace!("usb: power removed");
                 bus.disable().await;
-                self.device_state = UsbDeviceState::Unpowered;
-                self.speed = None;
-
-                for h in &mut self.handlers {
-                    h.enabled(false);
-                }
+                self.set_bus_state(UsbDeviceState::Unpowered);
             }
             _ => {}
         }
     }
 
-    async fn handle_control_out(&mut self, bus: &mut impl Bus, req: Request, data: &[u8]) -> OutResponse {
+    fn handle_control_out(&mut self, req: Request, data: &[u8]) -> ControlAction {
         const CONFIGURATION_NONE_U16: u16 = CONFIGURATION_NONE as u16;
         const CONFIGURATION_VALUE_U16: u16 = CONFIGURATION_VALUE as u16;
 
@@ -926,105 +872,49 @@ impl<'d> Inner<'d> {
                     // support is a Request Error. The configuration descriptor
                     // reports support in bmAttributes D5.
                     if !self.config.supports_remote_wakeup {
-                        return OutResponse::Rejected;
+                        return ControlAction::Reject;
                     }
                     let enabled = req.request == Request::SET_FEATURE;
                     self.remote_wakeup_enabled = enabled;
                     for h in &mut self.handlers {
                         h.remote_wakeup_enabled(enabled);
                     }
-                    OutResponse::Accepted
+                    ControlAction::Accept
                 }
                 // USB 2.0 §9.4.6: address 0 in Default stays there. Address 0 in
                 // Address returns the device to Default. The response from
                 // Configured is not specified, so it stalls.
-                (Request::SET_ADDRESS, 0) => match self.device_state {
-                    UsbDeviceState::Default => {
-                        self.address = 0;
-                        self.set_address_pending = true;
-                        OutResponse::Accepted
-                    }
-                    UsbDeviceState::Addressed => {
-                        self.address = 0;
-                        self.set_address_pending = true;
-                        self.device_state = UsbDeviceState::Default;
-                        for h in &mut self.handlers {
-                            h.addressed(0);
+                (Request::SET_ADDRESS, addr @ 0..=127) => {
+                    if addr == 0 {
+                        match self.device_state {
+                            UsbDeviceState::Default => {
+                                self.address = 0;
+                                return ControlAction::SetAddress;
+                            }
+                            UsbDeviceState::Addressed => self.device_state = UsbDeviceState::Default,
+                            _ => return ControlAction::Reject,
                         }
-                        OutResponse::Accepted
+                    } else {
+                        self.device_state = UsbDeviceState::Addressed;
                     }
-                    _ => OutResponse::Rejected,
-                },
-                (Request::SET_ADDRESS, addr @ 1..=127) => {
                     self.address = addr as u8;
-                    self.set_address_pending = true;
-                    self.device_state = UsbDeviceState::Addressed;
                     for h in &mut self.handlers {
                         h.addressed(self.address);
                     }
-                    OutResponse::Accepted
+                    ControlAction::SetAddress
                 }
-                (Request::SET_CONFIGURATION, CONFIGURATION_VALUE_U16) => {
-                    debug!("SET_CONFIGURATION: configured");
-                    self.device_state = UsbDeviceState::Configured;
-                    self.reset_alt_settings();
-
-                    // Enable the endpoints belonging to each interface's selected
-                    // alternate setting. An endpoint shared by several alternate
-                    // settings stays enabled as long as the selected setting
-                    // references it.
-                    let mut active = [0u32; MAX_INTERFACE_COUNT];
-                    foreach_endpoint(self.config_descriptor, |ep| {
-                        let iface = &self.interfaces[ep.interface.0 as usize];
-                        if ep.interface_alt == iface.current_alt_setting {
-                            active[ep.interface.0 as usize] |= endpoint_bit(ep.ep_address);
-                        }
-                    })
-                    .unwrap();
-                    let mut enable = 0u32;
-                    let mut disable = 0u32;
-                    foreach_endpoint(self.config_descriptor, |ep| {
-                        let bit = endpoint_bit(ep.ep_address);
-                        if active[ep.interface.0 as usize] & bit != 0 {
-                            enable |= bit;
-                        } else {
-                            disable |= bit;
-                        }
-                    })
-                    .unwrap();
-                    set_endpoints(bus, enable, true).await;
-                    set_endpoints(bus, disable & !enable, false).await;
-                    // Halt is cleared after the endpoints are enabled. Drivers are
-                    // not required to drop STALL just because an endpoint is enabled.
-                    self.clear_enabled_halts(bus, None).await;
-
-                    // Notify handlers.
-                    for h in &mut self.handlers {
-                        h.configured(true);
-                    }
-
-                    OutResponse::Accepted
-                }
-                (Request::SET_CONFIGURATION, CONFIGURATION_NONE_U16) => {
-                    if self.device_state != UsbDeviceState::Default {
+                (Request::SET_CONFIGURATION, CONFIGURATION_VALUE_U16 | CONFIGURATION_NONE_U16) => {
+                    if req.value == CONFIGURATION_VALUE_U16 {
+                        debug!("SET_CONFIGURATION: configured");
+                        self.device_state = UsbDeviceState::Configured;
+                    } else if self.device_state == UsbDeviceState::Default {
+                        return ControlAction::Accept;
+                    } else {
                         debug!("SET_CONFIGURATION: unconfigured");
                         self.device_state = UsbDeviceState::Addressed;
-                        self.reset_alt_settings();
-
-                        // Disable all endpoints.
-                        let mut disable = 0u32;
-                        foreach_endpoint(self.config_descriptor, |ep| {
-                            disable |= endpoint_bit(ep.ep_address);
-                        })
-                        .unwrap();
-                        set_endpoints(bus, disable, false).await;
-
-                        // Notify handlers.
-                        for h in &mut self.handlers {
-                            h.configured(false);
-                        }
                     }
-                    OutResponse::Accepted
+                    self.reset_alt_settings(false);
+                    ControlAction::SetEndpoints(None)
                 }
                 // USB 2.0 debug devices use a standard device feature selector,
                 // but the actual mode transition is device-specific.
@@ -1036,14 +926,14 @@ impl<'d> Inner<'d> {
                     if self.config.max_speed == UsbDeviceSpeed::Super && req.index == 0 && req.length == 6 =>
                 {
                     let &[u1_sel, u1_pel, u2_sel_lo, u2_sel_hi, u2_pel_lo, u2_pel_hi] = data else {
-                        return OutResponse::Rejected;
+                        return ControlAction::Reject;
                     };
                     let u2_sel = u16::from_le_bytes([u2_sel_lo, u2_sel_hi]);
                     let u2_pel = u16::from_le_bytes([u2_pel_lo, u2_pel_hi]);
                     for h in &mut self.handlers {
                         h.set_sel(u1_sel, u1_pel, u2_sel, u2_pel);
                     }
-                    OutResponse::Accepted
+                    ControlAction::Accept
                 }
                 #[cfg(feature = "superspeed")]
                 (Request::SET_ISOCH_DELAY, delay_ns)
@@ -1052,7 +942,7 @@ impl<'d> Inner<'d> {
                     for h in &mut self.handlers {
                         h.set_isoch_delay(delay_ns);
                     }
-                    OutResponse::Accepted
+                    ControlAction::Accept
                 }
                 #[cfg(feature = "superspeed")]
                 (Request::SET_FEATURE | Request::CLEAR_FEATURE, Request::FEATURE_DEVICE_U1_ENABLE)
@@ -1072,39 +962,24 @@ impl<'d> Inner<'d> {
                 {
                     set_link_feature!(self, ltm_enabled, req.request == Request::SET_FEATURE)
                 }
-                _ => OutResponse::Rejected,
+                _ => ControlAction::Reject,
             },
             (RequestType::Standard, Recipient::Interface) => {
                 let Some(iface_num) = self.configured_interface(req.index) else {
-                    return OutResponse::Rejected;
+                    return ControlAction::Reject;
                 };
-                let iface = &mut self.interfaces[iface_num.0 as usize];
-
-                match req.request {
-                    Request::SET_INTERFACE => {
-                        let new_altsetting = req.value as u8;
-
-                        if new_altsetting >= iface.num_alt_settings {
-                            warn!("SET_INTERFACE: trying to select alt setting out of range.");
-                            return OutResponse::Rejected;
-                        }
-
-                        iface.current_alt_setting = new_altsetting;
-
-                        // Enable the endpoints referenced by the new alternate setting
-                        // and disable those only used by other settings. Endpoints shared
-                        // between settings (for example MIDI 1.0 and 2.0) stay enabled.
-                        let active = active_endpoints(self.config_descriptor, iface_num, new_altsetting);
-                        set_interface_endpoints(self.config_descriptor, &mut *bus, iface_num, active).await;
-                        self.clear_enabled_halts(bus, Some(iface_num)).await;
-
-                        for h in &mut self.handlers {
-                            h.set_alternate_setting(iface_num, new_altsetting);
-                        }
-                        OutResponse::Accepted
-                    }
-                    _ => OutResponse::Rejected,
+                if req.request != Request::SET_INTERFACE {
+                    return ControlAction::Reject;
                 }
+
+                let iface = &mut self.interfaces[iface_num.0 as usize];
+                let setting = req.value as u8;
+                if setting >= iface.num_alt_settings {
+                    warn!("SET_INTERFACE: trying to select alt setting out of range.");
+                    return ControlAction::Reject;
+                }
+                iface.current_alt_setting = setting;
+                ControlAction::SetEndpoints(Some(iface_num))
             }
             (RequestType::Standard, Recipient::Endpoint) => match (req.request, req.value) {
                 (Request::SET_FEATURE | Request::CLEAR_FEATURE, Request::FEATURE_ENDPOINT_HALT) if req.length == 0 => {
@@ -1113,24 +988,17 @@ impl<'d> Inner<'d> {
                     else {
                         // Control pipes do not implement the optional halt feature, and isochronous
                         // endpoints cannot halt.
-                        return OutResponse::Rejected;
+                        return ControlAction::Reject;
                     };
-                    bus.endpoint_set_stalled(ep_addr, req.request == Request::SET_FEATURE)
-                        .await;
-                    OutResponse::Accepted
+                    ControlAction::SetHalt(ep_addr, req.request == Request::SET_FEATURE)
                 }
-                _ => OutResponse::Rejected,
+                _ => ControlAction::Reject,
             },
             _ => self.handle_control_out_delegated(req, data),
         }
     }
 
-    async fn handle_control_in<'a>(
-        &'a mut self,
-        bus: &mut impl Bus,
-        req: Request,
-        buf: &'a mut [u8],
-    ) -> InResponse<'a> {
+    fn handle_control_in<'a>(&'a mut self, bus: &mut impl Bus, req: Request, buf: &'a mut [u8]) -> InResponse<'a> {
         match (req.request_type, req.recipient) {
             (RequestType::Standard, Recipient::Device) => match req.request {
                 Request::GET_STATUS => {
@@ -1220,13 +1088,15 @@ impl<'d> Inner<'d> {
         }
     }
 
-    fn handle_control_out_delegated(&mut self, req: Request, data: &[u8]) -> OutResponse {
+    fn handle_control_out_delegated(&mut self, req: Request, data: &[u8]) -> ControlAction {
         for h in &mut self.handlers {
-            if let Some(res) = h.control_out(req, data) {
-                return res;
+            match h.control_out(req, data) {
+                Some(OutResponse::Accepted) => return ControlAction::Accept,
+                Some(OutResponse::Rejected) => return ControlAction::Reject,
+                None => {}
             }
         }
-        OutResponse::Rejected
+        ControlAction::Reject
     }
 
     fn handle_control_in_delegated<'a>(&'a mut self, req: Request, buf: &'a mut [u8]) -> InResponse<'a> {

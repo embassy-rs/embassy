@@ -145,6 +145,64 @@ fn setup_event_from_poll_runs_the_control_request() {
 }
 
 #[test]
+fn setup_during_suspend_survives_a_cancelled_wait() {
+    use core::task::{Context, Waker};
+
+    with_device_fullspeed(|usb| {
+        configure(usb);
+        usb.bus.events.push_back(Event::Suspend);
+        block_on(usb.run_until_suspend());
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(core::pin::pin!(usb.wait_resume()).poll(&mut cx).is_pending());
+
+        usb.bus.events.extend([
+            Event::Setup([1, Request::SET_INTERFACE, 1, 0, 0, 0, 0, 0]),
+            Event::Resume,
+            Event::Suspend,
+            Event::Setup([0x81, Request::GET_INTERFACE, 0, 0, 0, 0, 1, 0]),
+            Event::Resume,
+        ]);
+        block_on(usb.wait_resume());
+        assert_eq!(usb.bus.response.take(), Some(Response::Accepted));
+        assert!(usb.bus.io.is_enabled(0x83));
+
+        assert!(core::pin::pin!(usb.run()).poll(&mut cx).is_pending());
+        assert_eq!(usb.bus.response.take(), Some(Response::Status(1)));
+        assert!(!usb.inner.suspended);
+        block_on(usb.disable());
+    });
+}
+
+#[test]
+fn cancelled_set_address_does_not_change_set_configuration_status() {
+    use core::task::{Context, Waker};
+
+    with_device_fullspeed(|usb| {
+        usb.bus.events.extend([
+            Event::PowerDetected,
+            Event::Reset(Speed::Full),
+            Event::Suspend,
+            Event::Setup([0, Request::SET_ADDRESS, 7, 0, 0, 0, 0, 0]),
+        ]);
+        block_on(usb.run_until_suspend());
+        usb.bus.hold_address_status = true;
+        let mut cx = Context::from_waker(Waker::noop());
+        assert!(core::pin::pin!(usb.wait_resume()).poll(&mut cx).is_pending());
+        assert_eq!(usb.bus.address_status.take(), Some(7));
+        assert_eq!(usb.bus.response, None);
+
+        usb.bus.events.extend([
+            Event::Setup([0, Request::SET_CONFIGURATION, 1, 0, 0, 0, 0, 0]),
+            Event::Resume,
+        ]);
+        assert!(core::pin::pin!(usb.wait_resume()).poll(&mut cx).is_ready());
+        assert_eq!(usb.bus.address_status, None);
+        assert_eq!(usb.bus.response, Some(Response::Accepted));
+        assert!(usb.bus.io.is_enabled(0x82));
+    });
+}
+
+#[test]
 fn test_handle_control_endpoint_out_of_range() {
     with_device_fullspeed(|usb| {
         configure(usb);
@@ -437,7 +495,7 @@ fn get_descriptor_rejects_nonzero_index() {
             length: 9,
         };
         assert!(matches!(
-            block_on(usb.inner.handle_control_in(&mut usb.bus, req, &mut buf)),
+            usb.inner.handle_control_in(&mut usb.bus, req, &mut buf),
             InResponse::Accepted(_)
         ));
     });
@@ -466,7 +524,7 @@ fn get_descriptor_rejects_nonzero_index() {
             index: 0,
             length: 10,
         };
-        match block_on(usb.inner.handle_control_in(&mut usb.bus, req, &mut buf)) {
+        match usb.inner.handle_control_in(&mut usb.bus, req, &mut buf) {
             InResponse::Accepted(data) => assert_eq!(data.len(), 10),
             InResponse::Rejected => panic!("device qualifier index 0 should be accepted"),
         }
@@ -1076,7 +1134,8 @@ fn routed_handlers_only_see_their_interfaces() {
         let iface_b = {
             let mut iface = function.interface();
             let number = iface.interface_number();
-            iface.alt_setting(0xff, 0, 0, None);
+            let mut alt = iface.alt_setting(0xff, 0, 0, None);
+            alt.endpoint_bulk_out(Some(0x01.into()), EndpointOptions::new());
             number
         };
         (iface_a, iface_b)
@@ -1110,6 +1169,16 @@ fn routed_handlers_only_see_their_interfaces() {
     assert_eq!(request(&mut usb, 0x40, 0x01, 0, 0, 0), Response::Rejected);
     assert_eq!(a_calls.get(), 1);
     assert_eq!(b_calls.get(), 1);
+
+    assert_eq!(endpoint_request(&mut usb, Request::SET_FEATURE, 1), Response::Accepted);
+    assert_eq!(
+        request(&mut usb, 1, Request::SET_INTERFACE, 0, iface_a.0 as u16, 0),
+        Response::Accepted
+    );
+    assert_eq!(endpoint_request(&mut usb, Request::GET_STATUS, 1), Response::Status(1));
+    assert_eq!(a_alts.get(), 1);
+    assert_eq!(b_alts.get(), 0);
+    a_alts.set(0);
 
     // A bus reset delivers set_alternate_setting only to the owning handler.
     block_on(usb.inner.handle_bus_event(&mut usb.bus, Event::Reset(Speed::Full)));
@@ -2171,65 +2240,34 @@ fn test_midi2_device_enumeration_and_control() {
 
     // Enumerate the device. Alternate Setting 0 is selected by default, and the
     // endpoints it shares with Alternate Setting 1 must be enabled.
-    let set_config_req = Request {
-        direction: Direction::Out,
-        request_type: RequestType::Standard,
-        recipient: Recipient::Device,
-        request: Request::SET_CONFIGURATION,
-        value: 1,
-        index: 0,
-        length: 0,
-    };
     assert_eq!(
-        block_on(usb.inner.handle_control_out(&mut usb.bus, set_config_req, &[])),
-        OutResponse::Accepted
+        request(&mut usb, 0, Request::SET_CONFIGURATION, 1, 0, 0),
+        Response::Accepted
     );
 
     assert!(usb.bus.io.is_enabled(0x81));
     assert!(usb.bus.io.is_enabled(0x01));
 
     // Switch interface 1 to Alternate Setting 1 (MIDI 2.0)
-    let set_alt_req = Request {
-        direction: Direction::Out,
-        request_type: RequestType::Standard,
-        recipient: Recipient::Interface,
-        request: Request::SET_INTERFACE,
-        value: 1,
-        index: 1,
-        length: 0,
-    };
     assert_eq!(
-        block_on(usb.inner.handle_control_out(&mut usb.bus, set_alt_req, &[])),
-        OutResponse::Accepted
+        request(&mut usb, 1, Request::SET_INTERFACE, 1, 1, 0),
+        Response::Accepted
     );
     assert!(usb.bus.io.is_enabled(0x81));
     assert!(usb.bus.io.is_enabled(0x01));
 
     // Switching back to MIDI 1.0 must not disable the shared endpoints.
-    let set_alt0_req = Request {
-        value: 0,
-        ..set_alt_req
-    };
     assert_eq!(
-        block_on(usb.inner.handle_control_out(&mut usb.bus, set_alt0_req, &[])),
-        OutResponse::Accepted
+        request(&mut usb, 1, Request::SET_INTERFACE, 0, 1, 0),
+        Response::Accepted
     );
     assert!(usb.bus.io.is_enabled(0x81));
     assert!(usb.bus.io.is_enabled(0x01));
 
     // Switch interface 1 to invalid Alternate Setting 2
-    let set_alt_invalid = Request {
-        direction: Direction::Out,
-        request_type: RequestType::Standard,
-        recipient: Recipient::Interface,
-        request: Request::SET_INTERFACE,
-        value: 2,
-        index: 1,
-        length: 0,
-    };
     assert_eq!(
-        block_on(usb.inner.handle_control_out(&mut usb.bus, set_alt_invalid, &[])),
-        OutResponse::Rejected
+        request(&mut usb, 1, Request::SET_INTERFACE, 2, 1, 0),
+        Response::Rejected
     );
 
     // Query Group Terminal Block descriptors with the standard GET_DESCRIPTOR
@@ -2252,7 +2290,7 @@ fn test_midi2_device_enumeration_and_control() {
         ..get_gtb_req
     };
     assert!(matches!(
-        block_on(usb.inner.handle_control_in(&mut usb.bus, class_gtb_req, &mut resp_buf)),
+        usb.inner.handle_control_in(&mut usb.bus, class_gtb_req, &mut resp_buf),
         InResponse::Rejected
     ));
 
@@ -2262,14 +2300,12 @@ fn test_midi2_device_enumeration_and_control() {
         ..get_gtb_req
     };
     assert!(matches!(
-        block_on(
-            usb.inner
-                .handle_control_in(&mut usb.bus, wrong_alt_gtb_req, &mut resp_buf)
-        ),
+        usb.inner
+            .handle_control_in(&mut usb.bus, wrong_alt_gtb_req, &mut resp_buf),
         InResponse::Rejected
     ));
 
-    match block_on(usb.inner.handle_control_in(&mut usb.bus, get_gtb_req, &mut resp_buf)) {
+    match usb.inner.handle_control_in(&mut usb.bus, get_gtb_req, &mut resp_buf) {
         InResponse::Accepted(data) => {
             let blocks: heapless::Vec<_, 4> = parse_gtb_descriptors(data).expect("valid GTB descriptors");
             assert_eq!(blocks.len(), 2);
