@@ -159,7 +159,7 @@ struct NtbParametersDir {
 }
 
 /// Largest bulk IN packet the class can send, the size of its packet buffer.
-const ABS_MAX_PACKET_SIZE: usize = 512;
+const ABS_MAX_PACKET_SIZE: usize = if cfg!(feature = "high-speed") { 512 } else { 64 };
 
 /// Configuration for [`CdcNcmClass`].
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -490,24 +490,17 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
         // A high-speed device's packets are smaller while it runs at full speed.
         let max_packet_size = usize::from(self.write_ep.info().max_packet_size);
 
-        // Build first packet on a buffer, send next packets straight from `data`.
+        // Stage the header and enough data to reach a packet boundary, then send the
+        // remaining bytes straight from `data`. Only the final transfer can need a ZLP.
+        let first_transfer = max_packet_size.max(OUT_HEADER_LEN.next_power_of_two());
+        let (head, tail) = data.split_at(data.len().min(first_transfer - OUT_HEADER_LEN));
+        let end = OUT_HEADER_LEN + head.len();
         let mut buf = [0; ABS_MAX_PACKET_SIZE];
         buf[..OUT_HEADER_LEN].copy_from_slice(&header.to_le_bytes());
-
-        if OUT_HEADER_LEN + data.len() < max_packet_size {
-            // First packet is not full, just send it.
-            // No need to send ZLP because it's short for sure.
-            buf[OUT_HEADER_LEN..][..data.len()].copy_from_slice(data);
-            self.write_ep
-                .write_transfer(&buf[..OUT_HEADER_LEN + data.len()], false)
-                .await?;
-        } else {
-            let (d1, d2) = data.split_at(max_packet_size - OUT_HEADER_LEN);
-
-            buf[OUT_HEADER_LEN..max_packet_size].copy_from_slice(d1);
-            self.write_ep.write_transfer(&buf[..max_packet_size], false).await?;
-
-            self.write_ep.write_transfer(d2, true).await?;
+        buf[OUT_HEADER_LEN..end].copy_from_slice(head);
+        self.write_ep.write_transfer(&buf[..end], tail.is_empty()).await?;
+        if !tail.is_empty() {
+            self.write_ep.write_transfer(tail, true).await?;
         }
 
         Ok(())
@@ -528,11 +521,22 @@ impl<'d, D: Driver<'d>> Receiver<'d, D> {
     ///
     /// This waits until a packet is successfully received from the endpoint buffers.
     pub async fn read_packet(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        let mut ntb = [0; NTB_MAX_SIZE];
+        let range = self.read_ntb(&mut ntb, buf.len()).await?;
+        let packet = &ntb[range];
+        buf[..packet.len()].copy_from_slice(packet);
+        Ok(packet.len())
+    }
+
+    async fn read_ntb(
+        &mut self,
+        ntb: &mut [u8; NTB_MAX_SIZE],
+        max_len: usize,
+    ) -> Result<core::ops::Range<usize>, EndpointError> {
         // Retry loop
         loop {
             // read NTB
-            let mut ntb = [0u8; NTB_MAX_SIZE];
-            let pos = self.read_ep.read_transfer(&mut ntb).await?;
+            let pos = self.read_ep.read_transfer(ntb).await?;
 
             let ntb = &ntb[..pos];
 
@@ -567,17 +571,17 @@ impl<'d, D: Driver<'d>> Receiver<'d, D> {
             }
 
             // Process actual datagram, finally.
-            let Some(datagram) = ntb.get(datagram_index..datagram_index + datagram_len) else {
+            let range = datagram_index..datagram_index + datagram_len;
+            if range.end > ntb.len() {
                 warn!("NDP has a datagram pointer out of range.");
                 continue;
-            };
-            let Some(buf) = buf.get_mut(..datagram_len) else {
+            }
+            if datagram_len > max_len {
                 warn!("Received datagram longer than the buffer, dropped.");
                 continue;
-            };
-            buf.copy_from_slice(datagram);
+            }
 
-            return Ok(datagram_len);
+            return Ok(range);
         }
     }
 
@@ -609,45 +613,119 @@ impl<'d, D: Driver<'d>> Receiver<'d, D> {
 
 #[cfg(test)]
 mod tests {
-    use embassy_futures::block_on;
+    extern crate std;
+
+    use core::pin::pin;
+    use core::ptr::NonNull;
+    use std::boxed::Box;
+    use std::sync::Mutex;
+    use std::vec;
+
+    use embassy_futures::{block_on, poll_once};
+    use embassy_net_driver_channel::driver::{Driver as _, DriverBuf, LinkState, RawDriverBuf};
 
     use super::*;
     use crate::device::test_utils::{TestDriver, TestEndpoint, TestIo};
     use crate::driver::{EndpointError, EndpointType};
 
     /// One NTB16 with a single datagram of `len` bytes, as a host sends it.
-    fn ntb(len: usize) -> ([u8; 128], usize) {
-        let block = 12 + 16 + len;
-        let mut ntb = [0; 128];
+    fn ntb<const N: usize>(offset: usize, len: usize) -> ([u8; N], usize) {
+        let block = offset + len;
+        let mut ntb = [0; N];
         ntb[0..4].copy_from_slice(&SIG_NTH.to_le_bytes());
         ntb[4..6].copy_from_slice(&12u16.to_le_bytes()); // wHeaderLength
         ntb[8..10].copy_from_slice(&(block as u16).to_le_bytes()); // wBlockLength
         ntb[10..12].copy_from_slice(&12u16.to_le_bytes()); // wNdpIndex
         ntb[12..16].copy_from_slice(&SIG_NDP_NO_FCS.to_le_bytes());
         ntb[16..18].copy_from_slice(&16u16.to_le_bytes()); // wLength
-        ntb[20..22].copy_from_slice(&28u16.to_le_bytes()); // wDatagramIndex
+        ntb[20..22].copy_from_slice(&(offset as u16).to_le_bytes()); // wDatagramIndex
         ntb[22..24].copy_from_slice(&(len as u16).to_le_bytes()); // wDatagramLength
-        for (i, byte) in ntb[28..block].iter_mut().enumerate() {
+        for (i, byte) in ntb[offset..block].iter_mut().enumerate() {
             *byte = i as u8;
         }
         (ntb, block)
+    }
+
+    fn class(io: &TestIo) -> CdcNcmClass<'_, TestDriver> {
+        CdcNcmClass {
+            comm_if: InterfaceNumber(2),
+            comm_ep: TestEndpoint::new(io, 0x81, EndpointType::Interrupt, 16),
+            read_ep: TestEndpoint::new(io, 0x02, EndpointType::Bulk, ABS_MAX_PACKET_SIZE as u16),
+            write_ep: TestEndpoint::new(io, 0x82, EndpointType::Bulk, ABS_MAX_PACKET_SIZE as u16),
+            _control: &ControlShared { mac_addr: [0; 6] },
+        }
     }
 
     #[test]
     fn network_connection_names_the_communication_interface() {
         // Communication interface 2 (its data interface would be 3), as in a composite device.
         let state = TestIo::default();
-        let (_, mut receiver) = CdcNcmClass::<TestDriver> {
-            comm_if: InterfaceNumber(2),
-            comm_ep: TestEndpoint::new(&state, 0x81, EndpointType::Interrupt, 16),
-            read_ep: TestEndpoint::new(&state, 0x02, EndpointType::Bulk, 64),
-            write_ep: TestEndpoint::new(&state, 0x82, EndpointType::Bulk, 64),
-            _control: &ControlShared { mac_addr: [0; 6] },
-        }
-        .split();
+        let (_, mut receiver) = class(&state).split();
         block_on(receiver.wait_connection()).unwrap();
         // NetworkConnection, connected: wIndex is the communication interface (CDC 1.2 §6.3.1).
         assert_eq!(state.writes(0x81)[0].0, [0xa1, 0x00, 0x01, 0x00, 2, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn channel_retries_bad_ntbs_and_reuses_the_rx_slot() {
+        static RETURNED: Mutex<Option<Box<[u8]>>> = Mutex::new(None);
+
+        fn release(raw: NonNull<RawDriverBuf>) {
+            let raw = unsafe { Box::from_raw(raw.as_ptr()) };
+            let data = core::ptr::slice_from_raw_parts_mut(raw.data.as_ptr(), raw.capacity);
+            let storage = unsafe { Box::from_raw(data) };
+            assert!(RETURNED.lock().unwrap().replace(storage).is_none());
+        }
+
+        fn packet(storage: Box<[u8]>) -> DriverBuf {
+            let capacity = storage.len();
+            let raw = Box::new(RawDriverBuf {
+                free: release,
+                pool: core::ptr::null(),
+                data: NonNull::new(Box::into_raw(storage).cast()).unwrap(),
+                capacity,
+                headroom: 0,
+                len: 0,
+                meta: Default::default(),
+            });
+            unsafe { DriverBuf::from_raw(NonNull::from(Box::leak(raw))) }
+        }
+
+        for (capacity, in_place) in [(128, false), (1514, false), (2047, false), (2048, true), (2112, true)] {
+            let mut storage = vec![0; capacity].into_boxed_slice();
+            let io = TestIo::default();
+            let mut state = embassy_net::State::<1, 1>::new();
+            let (runner, mut device) = class(&io).into_embassy_net_device(&mut state, [0; 6], 1514);
+            let mut runner = pin!(runner.run());
+
+            let limit = capacity.min(1514);
+            let (oversize, size) = ntb::<NTB_MAX_SIZE>(28, limit + 1);
+            let frames = [(28, limit), (NTB_MAX_SIZE - 64, 64), (32, limit - 1)];
+            for (i, (offset, len)) in frames.into_iter().enumerate() {
+                let (mut bytes, end) = ntb::<NTB_MAX_SIZE>(offset, len);
+                io.push_read(0x02, &oversize[..size]);
+                io.push_read(0x02, &bytes[..end - 1]);
+                bytes[offset] = i as u8 + 1;
+                io.push_read(0x02, &bytes[..end]);
+
+                let slot = storage.as_ptr();
+                device.rx_give(packet(storage));
+                assert!(poll_once(runner.as_mut()).is_pending());
+                assert_eq!(io.read_count(), 3 * (i + 1));
+                assert_eq!(device.link_state(), LinkState::Up);
+
+                let frame = device.receive().unwrap();
+                let headroom = if in_place { offset } else { 0 };
+                assert_eq!(frame.headroom(), headroom);
+                assert_eq!(frame.as_ptr(), slot.wrapping_add(headroom));
+                assert_eq!(&*frame, &bytes[offset..end]);
+                assert!(RETURNED.lock().unwrap().is_none());
+                drop(frame);
+                storage = RETURNED.lock().unwrap().take().unwrap();
+                assert_eq!(storage.as_ptr(), slot);
+            }
+            assert_eq!(io.writes(0x81).len(), 1);
+        }
     }
 
     fn control<'a>(shared: &'a ControlShared) -> Control<'a> {
@@ -715,17 +793,44 @@ mod tests {
         ]);
     }
 
+    #[test]
+    fn write_packet_terminates_only_at_the_end_of_the_ntb() {
+        let data: [u8; 1024] = core::array::from_fn(|i| i as u8);
+        for size in [8usize, 16, 32, 64, 512] {
+            if size > ABS_MAX_PACKET_SIZE {
+                continue;
+            }
+            let first = 28usize.next_multiple_of(size);
+            for len in [first - 1, first, first + 1, first + size] {
+                let state = TestIo::default();
+                let mut sender = Sender::<TestDriver> {
+                    write_ep: TestEndpoint::new(&state, 0x82, EndpointType::Bulk, size as u16),
+                    seq: 0,
+                };
+                let packet = &data[..len - 28];
+                block_on(sender.write_packet(packet)).unwrap();
+                let writes = state.writes(0x82);
+                let (last, preceding) = writes.split_last().unwrap();
+                assert!(
+                    preceding
+                        .iter()
+                        .all(|(bytes, zlp)| bytes.len().is_multiple_of(size) && !zlp)
+                );
+                assert_eq!(last.1 && last.0.len().is_multiple_of(size), len.is_multiple_of(size));
+                let bytes = writes.iter().flat_map(|(bytes, _)| bytes);
+                assert!(bytes.skip(28).eq(packet));
+            }
+        }
+    }
+
     /// `read_packet` into `buf`, the host sending one NTB per datagram length.
     fn receive<const N: usize>(datagram_lens: [usize; N], buf: &mut [u8]) -> Result<usize, EndpointError> {
         let state = TestIo::default();
-        for (ntb, len) in datagram_lens.map(ntb) {
-            state.push_read(0x02, &ntb[..len]);
+        for len in datagram_lens {
+            let (ntb, size) = ntb::<128>(28, len);
+            state.push_read(0x02, &ntb[..size]);
         }
-        let mut receiver = Receiver::<TestDriver> {
-            comm_if: InterfaceNumber(0),
-            comm_ep: TestEndpoint::new(&state, 0x81, EndpointType::Interrupt, 16),
-            read_ep: TestEndpoint::new(&state, 0x02, EndpointType::Bulk, 64),
-        };
+        let (_, mut receiver) = class(&state).split();
         block_on(receiver.read_packet(buf))
     }
 
@@ -734,6 +839,31 @@ mod tests {
         let mut buf = [0; 64];
         assert_eq!(receive([64], &mut buf), Ok(64));
         assert!(buf.iter().enumerate().all(|(i, &b)| b == i as u8));
+    }
+
+    #[test]
+    fn read_packet_preserves_the_tail_of_a_large_buffer() {
+        let mut buf = [0xaa; NTB_MAX_SIZE];
+        assert_eq!(receive([40], &mut buf), Ok(40));
+        assert!(buf[..40].iter().enumerate().all(|(i, &b)| b == i as u8));
+        assert!(buf[40..].iter().all(|&b| b == 0xaa));
+    }
+
+    #[test]
+    fn read_ntb_ignores_stale_bytes_and_accepts_a_trailing_ndp() {
+        let state = TestIo::default();
+        let (_, mut receiver) = class(&state).split();
+        let (mut bytes, len) = ntb::<128>(28, 40);
+        bytes.copy_within(12..28, len);
+        bytes[8..10].copy_from_slice(&((len + 16) as u16).to_le_bytes());
+        bytes[10..12].copy_from_slice(&(len as u16).to_le_bytes());
+        bytes[len..len + 4].copy_from_slice(&SIG_NDP_WITH_FCS.to_le_bytes());
+        let mut storage = [0; NTB_MAX_SIZE];
+        storage[..len + 16].copy_from_slice(&bytes[..len + 16]);
+        state.push_read(0x02, &bytes[..len]);
+        state.push_read(0x02, &bytes[..len + 16]);
+        assert_eq!(block_on(receiver.read_ntb(&mut storage, 40)), Ok(28..len));
+        assert_eq!(state.read_count(), 2);
     }
 
     #[test]

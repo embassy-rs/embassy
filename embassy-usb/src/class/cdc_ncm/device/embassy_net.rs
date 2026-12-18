@@ -44,6 +44,7 @@ impl<'d, D: Driver<'d>> Runner<'d, D> {
     pub async fn run(mut self) -> ! {
         let (state_chan, mut rx_chan, mut tx_chan) = self.ch.split();
         let rx_fut = async move {
+            let mut scratch = [0; super::NTB_MAX_SIZE];
             loop {
                 trace!("WAITING for connection");
                 state_chan.set_link_state(LinkState::Down);
@@ -55,10 +56,20 @@ impl<'d, D: Driver<'d>> Runner<'d, D> {
 
                 loop {
                     let mut p = rx_chan.rx_buf().await;
-                    p.set_len(self.mtu.min(p.capacity()));
-                    match self.rx_usb.read_packet(&mut p).await {
-                        Ok(n) => {
-                            p.set_len(n);
+                    let max_len = self.mtu.min(p.capacity());
+                    let (ntb, in_pool) = match p.storage_mut().first_chunk_mut() {
+                        Some(ntb) => (ntb, true),
+                        None => (&mut scratch, false),
+                    };
+                    match self.rx_usb.read_ntb(ntb, max_len).await {
+                        Ok(range) => {
+                            let len = range.len();
+                            if in_pool {
+                                p.reserve(range.start);
+                            } else {
+                                p.storage_mut()[..len].copy_from_slice(&scratch[range]);
+                            }
+                            p.set_len(len);
                             rx_chan.rx(p).await;
                         }
                         Err(e) => {
