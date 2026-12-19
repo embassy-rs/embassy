@@ -106,10 +106,12 @@ impl<'d> MTimer<'d> {
 
 /// Initialize the SIO machine timer.
 pub unsafe fn init() {
-    let timer_cycles = clocks::clk_ref_freq() / embassy_time_driver::TICK_HZ as u32;
+    const TICK_HZ: u32 = 1_000_000;
+
+    let timer_cycles = clocks::clk_ref_freq() / TICK_HZ;
     assert!(timer_cycles < 512);
     assert!(timer_cycles > 0);
-    assert!(timer_cycles * embassy_time_driver::TICK_HZ as u32 == clocks::clk_ref_freq());
+    assert!(timer_cycles * TICK_HZ == clocks::clk_ref_freq());
 
     pac::TICKS.riscv_cycles().write(|w| w.0 = timer_cycles);
     pac::TICKS.riscv_ctrl().write(|w| w.0 = 1);
