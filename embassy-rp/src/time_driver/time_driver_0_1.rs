@@ -127,9 +127,16 @@ pub(crate) unsafe fn init() {
     #[cfg(feature = "_rp235x")]
     {
         let cycle_count = clk_ref_freq() / 1_000_000;
-
-        pac::TICKS.timer0_cycles().write(|w| w.0 = cycle_count);
-        pac::TICKS.timer0_ctrl().write(|w| w.set_enable(true));
+        #[cfg(not(feature = "_timer1-time-driver"))]
+        {
+            pac::TICKS.timer0_cycles().write(|w| w.0 = cycle_count);
+            pac::TICKS.timer0_ctrl().write(|w| w.set_enable(true));
+        }
+        #[cfg(feature = "_timer1-time-driver")]
+        {
+            pac::TICKS.timer1_cycles().write(|w| w.0 = cycle_count);
+            pac::TICKS.timer1_ctrl().write(|w| w.set_enable(true));
+        }
     }
 
     // init alarms
