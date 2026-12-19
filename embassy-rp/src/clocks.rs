@@ -1168,8 +1168,8 @@ pub(crate) unsafe fn init(config: ClockConfig) {
     {
         let cycle_count = clk_ref_freq / 1_000_000;
 
-        pac::TICKS.timer0_cycles().write(|w| w.0 = cycle_count);
-        pac::TICKS.timer0_ctrl().write(|w| w.set_enable(true));
+//        pac::TICKS.timer0_cycles().write(|w| w.0 = cycle_count);
+//        pac::TICKS.timer0_ctrl().write(|w| w.set_enable(true));
 
         pac::TICKS.watchdog_cycles().write(|w| w.0 = cycle_count);
         pac::TICKS.watchdog_ctrl().write(|w| w.set_enable(true));

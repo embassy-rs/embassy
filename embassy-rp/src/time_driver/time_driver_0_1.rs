@@ -11,6 +11,8 @@ use embassy_time_queue_utils::Queue;
 
 use crate::interrupt;
 use crate::interrupt::InterruptExt;
+use crate::pac;
+use crate::clocks::clk_ref_freq;
 #[cfg(feature = "rp2040")]
 use crate::pac::TIMER;
 #[cfg(all(feature = "_rp235x", not(feature = "_timer1-time-driver",)))]
@@ -121,6 +123,15 @@ impl TimerDriver {
 
 /// safety: must be called exactly once at bootup
 pub(crate) unsafe fn init() {
+
+    #[cfg(feature = "_rp235x")]
+    {
+        let cycle_count = clk_ref_freq() / 1_000_000;
+
+        pac::TICKS.timer0_cycles().write(|w| w.0 = cycle_count);
+        pac::TICKS.timer0_ctrl().write(|w| w.set_enable(true));
+    }
+
     // init alarms
     critical_section::with(|cs| {
         let alarm = DRIVER.alarms.borrow(cs);
