@@ -9,10 +9,8 @@ use critical_section::{CriticalSection, Mutex};
 use embassy_time_driver::Driver;
 use embassy_time_queue_utils::Queue;
 
-use crate::interrupt;
-use crate::interrupt::InterruptExt;
-use crate::pac;
 use crate::clocks::clk_ref_freq;
+use crate::interrupt::InterruptExt;
 #[cfg(feature = "rp2040")]
 use crate::pac::TIMER;
 #[cfg(all(feature = "_rp235x", not(feature = "_timer1-time-driver",)))]
@@ -20,6 +18,7 @@ use crate::pac::TIMER0 as TIMER;
 #[cfg(all(feature = "_rp235x", feature = "_timer1-time-driver"))]
 use crate::pac::TIMER1 as TIMER;
 use crate::time_driver::AlarmState;
+use crate::{interrupt, pac};
 
 struct TimerDriver {
     alarms: Mutex<AlarmState>,
@@ -123,7 +122,6 @@ impl TimerDriver {
 
 /// safety: must be called exactly once at bootup
 pub(crate) unsafe fn init() {
-
     #[cfg(feature = "_rp235x")]
     {
         let cycle_count = clk_ref_freq() / 1_000_000;
