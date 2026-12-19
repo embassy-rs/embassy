@@ -2,6 +2,7 @@
 
 use embassy_hal_internal::PeripheralType;
 
+mod adc_triggers;
 mod bridge_converter;
 mod fullbridge;
 pub mod hrtim;
@@ -10,6 +11,9 @@ pub mod timing_unit;
 
 use core::marker::PhantomData;
 
+#[cfg(not(hrtim_v1))]
+pub use adc_triggers::{AdcEvenEvent, AdcOddEvent};
+pub use adc_triggers::{AdcEvenEvents, AdcOddEvents};
 pub use bridge_converter::BridgeConverter;
 use embassy_hal_internal::Peri;
 pub use fullbridge::FullBridgeConverter;

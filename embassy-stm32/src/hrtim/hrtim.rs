@@ -7,6 +7,9 @@ use embassy_hal_internal::Peri;
 #[cfg(any(hrtim_v2, hrtim_g5))]
 use super::TimF;
 use super::{Instance, TimA, TimB, TimC, TimD, TimE};
+#[cfg(not(hrtim_v1))]
+use crate::hrtim::adc_triggers::{AdcEvenEvent, AdcOddEvent};
+use crate::hrtim::adc_triggers::{AdcEvenEvents, AdcOddEvents};
 use crate::hrtim::{Master, SubTimer};
 use crate::rcc;
 use crate::timer::low_level::OutputPolarity;
@@ -57,6 +60,33 @@ impl From<FaultSamplingDiv> for stm32_metapac::hrtim::vals::Samplingdiv {
 /// Config for the HRTIM block
 #[non_exhaustive]
 pub struct Config {
+    /// ADC trigger 1 event sources
+    pub adc_trigger1_sources: AdcOddEvents,
+    /// ADC trigger 2 event sources
+    pub adc_trigger2_sources: AdcEvenEvents,
+    /// ADC trigger 3 event sources
+    pub adc_trigger3_sources: AdcOddEvents,
+    /// ADC trigger 4 event sources
+    pub adc_trigger4_sources: AdcEvenEvents,
+    /// ADC trigger 5 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger5_source: AdcOddEvent,
+    /// ADC trigger 6 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger6_source: AdcEvenEvent,
+    /// ADC trigger 7 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger7_source: AdcOddEvent,
+    /// ADC trigger 8 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger8_source: AdcEvenEvent,
+    /// ADC trigger 9 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger9_source: AdcOddEvent,
+    /// ADC trigger 10 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger10_source: AdcEvenEvent,
+
     /// Fault sampling prescaler
     pub fault_sampling_div: FaultSamplingDiv,
     /// Config for each fault
@@ -68,6 +98,22 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            adc_trigger1_sources: AdcOddEvents::empty(),
+            adc_trigger2_sources: AdcEvenEvents::empty(),
+            adc_trigger3_sources: AdcOddEvents::empty(),
+            adc_trigger4_sources: AdcEvenEvents::empty(),
+            #[cfg(not(hrtim_v1))]
+            adc_trigger5_source: AdcOddEvent::MasterCmp1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger6_source: AdcEvenEvent::MasterCmp1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger7_source: AdcOddEvent::MasterCmp1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger8_source: AdcEvenEvent::MasterCmp1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger9_source: AdcOddEvent::MasterCmp1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger10_source: AdcEvenEvent::MasterCmp1,
             fault_sampling_div: FaultSamplingDiv::Div1,
             fault_configs: [const { None }; _],
             fault_when_halted: false,
@@ -276,6 +322,29 @@ impl<'d, H: Instance> Hrtim<'d, H> {
                 Self::setup_fault(n, cfg);
             }
         }
+
+        H::regs().adc1r(0).write_value(stm32_metapac::hrtim::regs::HrtimAdc1r(
+            config.adc_trigger1_sources.bits(),
+        ));
+        H::regs().adc2r(0).write_value(stm32_metapac::hrtim::regs::HrtimAdc2r(
+            config.adc_trigger2_sources.bits(),
+        ));
+        H::regs().adc1r(1).write_value(stm32_metapac::hrtim::regs::HrtimAdc1r(
+            config.adc_trigger3_sources.bits(),
+        ));
+        H::regs().adc2r(1).write_value(stm32_metapac::hrtim::regs::HrtimAdc2r(
+            config.adc_trigger4_sources.bits(),
+        ));
+
+        #[cfg(not(hrtim_v1))]
+        H::regs().adcer().modify(|w| {
+            w.set_adc5trg(config.adc_trigger5_source.into());
+            w.set_adc6trg(config.adc_trigger6_source.into());
+            w.set_adc7trg(config.adc_trigger7_source.into());
+            w.set_adc8trg(config.adc_trigger8_source.into());
+            w.set_adc9trg(config.adc_trigger9_source.into());
+            w.set_adc10trg(config.adc_trigger10_source.into());
+        });
 
         tim
     }
