@@ -230,174 +230,174 @@ bitflags::bitflags! {
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct AdcOddEvents: u32 {
         /// Mastertiming unit compare match 1
-        const MasterCmp1 = 1 << 0;
+        const MASTER_CMP1 = 1 << 0;
         /// Mastertiming unit compare match 2
-        const MasterCmp2 = 1 << 1;
+        const MASTER_CMP2 = 1 << 1;
         /// Mastertiming unit compare match 3
-        const MasterCmp3 = 1 << 2;
+        const MASTER_CMP3 = 1 << 2;
         /// Mastertiming unit compare match 4
-        const MasterCmp4 = 1 << 3;
+        const MASTER_CMP4 = 1 << 3;
         /// Mastertiming unit period event
-        const MasterPeriod = 1 << 4;
+        const MASTER_PERIOD = 1 << 4;
         /// External event 1
-        const Eev1 = 1 << 5;
+        const EEV1 = 1 << 5;
         /// External event 2
-        const Eev2 = 1 << 6;
+        const EEV2 = 1 << 6;
         /// External event 3
-        const Eev3 = 1 << 7;
+        const EEV3 = 1 << 7;
         /// External event 4
-        const Eev4 = 1 << 8;
+        const EEV4 = 1 << 8;
         /// External event 5
-        const Eev5 = 1 << 9;
+        const EEV5 = 1 << 9;
         /// Tim unit A compare match 2
         #[cfg(hrtim_v1)]
-        const TimACmp2 = 1 << 10;
+        const TIMA_CMP2 = 1 << 10;
         /// Tim unit F compare match 2
         #[cfg(not(hrtim_v1))]
-        const TimFCmp2 = 1 << 10;
+        const TIMF_CMP2 = 1 << 10;
         /// Tim unit A compare match 3
-        const TimACmp3 = 1 << 11;
+        const TIMA_CMP3 = 1 << 11;
         /// Tim unit A compare match 4
-        const TimACmp4 = 1 << 12;
+        const TIMA_CMP4 = 1 << 12;
         /// Tim unit A period event
-        const TimAPeriod = 1 << 13;
+        const TIMA_PERIOD = 1 << 13;
         /// Tim unit A reset or roll-over event
-        const TimAReset = 1 << 14;
+        const TIMA_RESET = 1 << 14;
         /// Tim unit B compare match 2
         #[cfg(hrtim_v1)]
-        const TimBCmp2 = 1 << 15;
+        const TIMB_CMP2 = 1 << 15;
         /// Tim unit F compare match 3
         #[cfg(not(hrtim_v1))]
-        const TimFCmp3 = 1 << 15;
+        const TIMF_CMP3 = 1 << 15;
         /// Tim unit B compare match 3
-        const TimBCmp3 = 1 << 16;
+        const TIMB_CMP3 = 1 << 16;
         /// Tim unit B compare match 4
-        const TimBCmp4 = 1 << 17;
+        const TIMB_CMP4 = 1 << 17;
         /// Tim unit B period event
-        const TimBPeriod = 1 << 18;
+        const TIMB_PERIOD = 1 << 18;
         /// Tim unit B reset or roll-over event
-        const TimBReset = 1 << 19;
+        const TIMB_RESET = 1 << 19;
         /// Tim unit C compare match 2
         #[cfg(hrtim_v1)]
-        const TimCCmp2 = 1 << 20;
+        const TIMC_CMP2 = 1 << 20;
         /// Tim unit F compare match 4
         #[cfg(not(hrtim_v1))]
-        const TimFCmp4 = 1 << 20;
+        const TIMF_CMP4 = 1 << 20;
         /// Tim unit C compare match 3
-        const TimCCmp3 = 1 << 21;
+        const TIMC_CMP3 = 1 << 21;
         /// Tim unit C compare match 4
-        const TimCCmp4 = 1 << 22;
+        const TIMC_CMP4 = 1 << 22;
         /// Tim unit C period event
-        const TimCPeriod = 1 << 23;
+        const TIMC_PERIOD = 1 << 23;
         /// Tim unit D compare match 2
         #[cfg(hrtim_v1)]
-        const TimDCmp2 = 1 << 24;
+        const TIMD_CMP2 = 1 << 24;
         /// Tim unit F period event
         #[cfg(not(hrtim_v1))]
-        const TimFPeriod = 1 << 24;
+        const TIMF_PERIOD = 1 << 24;
         /// Tim unit D compare match 3
-        const TimDCmp3 = 1 << 25;
+        const TIMD_CMP3 = 1 << 25;
         /// Tim unit D compare match 4
-        const TimDCmp4 = 1 << 26;
+        const TIMD_CMP4 = 1 << 26;
         /// Tim unit D period event
-        const TimDPeriod = 1 << 27;
+        const TIMD_PERIOD = 1 << 27;
         /// Tim unit E compare match 2
         #[cfg(hrtim_v1)]
-        const TimECmp2 = 1 << 28;
+        const TIME_CMP2 = 1 << 28;
         /// Tim unit F reset or roll-over event
         #[cfg(not(hrtim_v1))]
-        const TimFReset = 1 << 28;
+        const TIMF_RESET = 1 << 28;
         /// Tim unit E compare match 3
-        const TimECmp3 = 1 << 29;
+        const TIME_CMP3 = 1 << 29;
         /// Tim unit E compare match 4
-        const TimECmp4 = 1 << 30;
+        const TIME_CMP4 = 1 << 30;
         /// Tim unit E period event
-        const TimEPeriod = 1 << 31;
+        const TIME_PERIOD = 1 << 31;
     }
 
     /// ADC event source for ADC trigger 2 and 4
     #[derive(Clone, Copy, PartialEq, Eq, Debug)]
     pub struct AdcEvenEvents: u32 {
         /// Mastertiming unit compare match 1
-        const MasterCmp1 = 1 << 0;
+        const MASTER_CMP1 = 1 << 0;
         /// Mastertiming unit compare match 2
-        const MasterCmp2 = 1 << 1;
+        const MASTER_CMP2 = 1 << 1;
         /// Mastertiming unit compare match 3
-        const MasterCmp3 = 1 << 2;
+        const MASTER_CMP3 = 1 << 2;
         /// Mastertiming unit compare match 4
-        const MasterCmp4 = 1 << 3;
+        const MASTER_CMP4 = 1 << 3;
         /// Mastertiming unit period event
-        const MasterPeriod = 1 << 4;
+        const MASTER_PERIOD = 1 << 4;
         /// External event 6
-        const Eev6 = 1 << 5;
+        const EEV6 = 1 << 5;
         /// External event 7
-        const Eev7 = 1 << 6;
+        const EEV7 = 1 << 6;
         /// External event 8
-        const Eev8 = 1 << 7;
+        const EEV8 = 1 << 7;
         /// External event 9
-        const Eev9 = 1 << 8;
+        const EEV9 = 1 << 8;
         /// External event 10
-        const Eev10 = 1 << 9;
+        const EEV10 = 1 << 9;
         /// Tim unit A compare match 2
-        const TimACmp2 = 1 << 10;
+        const TIMA_CMP2 = 1 << 10;
         /// Tim unit A compare match 3
         #[cfg(hrtim_v1)]
-        const TimACmp3 = 1 << 11;
+        const TIMA_CMP3 = 1 << 11;
         /// Tim unit F compare match 2
         #[cfg(not(hrtim_v1))]
-        const TimFCmp2 = 1 << 11;
+        const TIMF_CMP2 = 1 << 11;
         /// Tim unit A compare match 4
-        const TimACmp4 = 1 << 12;
+        const TIMA_CMP4 = 1 << 12;
         /// Tim unit A period event
-        const TimAPeriod = 1 << 13;
+        const TIMA_PERIOD = 1 << 13;
         /// Tim unit B compare match 2
-        const TimBCmp2 = 1 << 14;
+        const TIMB_CMP2 = 1 << 14;
         /// Tim unit B compare match 3
         #[cfg(hrtim_v1)]
-        const TimBCmp3 = 1 << 15;
+        const TIMB_CMP3 = 1 << 15;
         /// Tim unit F compare match 3
         #[cfg(not(hrtim_v1))]
-        const TimFCmp3 = 1 << 15;
+        const TIMF_CMP3 = 1 << 15;
         /// Tim unit B compare match 4
-        const TimBCmp4 = 1 << 16;
+        const TIMB_CMP4 = 1 << 16;
         /// Tim unit B period event
-        const TimBPeriod = 1 << 17;
+        const TIMB_PERIOD = 1 << 17;
         /// Tim unit C compare match 2
-        const TimCCmp2 = 1 << 18;
+        const TIMC_CMP2 = 1 << 18;
         /// Tim unit C compare match 3
         #[cfg(hrtim_v1)]
-        const TimCCmp3 = 1 << 19;
+        const TIMC_CMP3 = 1 << 19;
         /// Tim unit F compare match 4
         #[cfg(not(hrtim_v1))]
-        const TimFCmp4 = 1 << 19;
+        const TIMF_CMP4 = 1 << 19;
         /// Tim unit C compare match 4
-        const TimCCmp4 = 1 << 20;
+        const TIMC_CMP4 = 1 << 20;
         /// Tim unit C period event
-        const TimCPeriod = 1 << 21;
+        const TIMC_PERIOD = 1 << 21;
         /// Tim unit C reset or roll-over event
-        const TimCReset = 1 << 22;
+        const TIMC_RESET = 1 << 22;
         /// Tim unit D compare match 2
-        const TimDCmp2 = 1 << 23;
+        const TIMD_CMP2 = 1 << 23;
         /// Tim unit D compare match 3
         #[cfg(hrtim_v1)]
-        const TimDCmp3 = 1 << 24;
+        const TIMD_CMP3 = 1 << 24;
         /// Tim unit F period event
         #[cfg(not(hrtim_v1))]
-        const TimFPeriod = 1 << 24;
+        const TIMF_PERIOD = 1 << 24;
         /// Tim unit D compare match 4
-        const TimDCmp4 = 1 << 25;
+        const TIMD_CMP4 = 1 << 25;
         /// Tim unit D period event
-        const TimDPeriod = 1 << 26;
+        const TIMD_PERIOD = 1 << 26;
         /// Tim unit D reset or roll-over event
-        const TimDReset = 1 << 27;
+        const TIMD_RESET = 1 << 27;
         /// Tim unit E compare match 2
-        const TimECmp2 = 1 << 28;
+        const TIME_CMP2 = 1 << 28;
         /// Tim unit E compare match 3
-        const TimECmp3 = 1 << 29;
+        const TIME_CMP3 = 1 << 29;
         /// Tim unit E compare match 4
-        const TimECmp4 = 1 << 30;
+        const TIME_CMP4 = 1 << 30;
         /// Tim unit E reset or roll-over event
-        const TimEReset = 1 << 31;
+        const TIME_RESET = 1 << 31;
     }
 }
 
