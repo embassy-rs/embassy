@@ -17,6 +17,7 @@ build = [
     {target = "thumbv6m-none-eabi", features = ["qspi-as-gpio", "rp2040", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["rp235xa", "_timer1-time-driver"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["rp235xa", "_mtimer-time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["log", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["binary-info", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["dcp-intrinsics", "rp235xa", "time-driver"]},
