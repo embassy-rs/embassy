@@ -1,4 +1,7 @@
 //! Machine timer driver for RP2350.
+//!
+//! This module is available on RP235x without enabling `_mtimer-time-driver`.
+//! Counter and alarm values are expressed in microseconds.
 
 use core::cell::Cell;
 use core::marker::PhantomData;

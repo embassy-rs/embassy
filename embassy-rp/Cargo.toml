@@ -77,7 +77,7 @@ time-driver = ["dep:embassy-time-driver", "embassy-time-driver?/tick-hz-1_000_00
 _timer1-time-driver = ["time-driver"]
 ## Select the not-yet-implemented low-power time driver.
 _lp-time-driver = ["time-driver"]
-## Select the not-yet-implemented machine-timer driver.
+## Use the SIO machine timer for the `embassy-time` time driver on RP235x.
 _mtimer-time-driver = ["time-driver"]
 
 ## Enable the thread-mode executor.
