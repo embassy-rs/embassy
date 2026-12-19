@@ -16,6 +16,8 @@ build = [
     {target = "thumbv6m-none-eabi", features = ["intrinsics", "rp2040", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["qspi-as-gpio", "rp2040", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "time-driver"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["rp235xa", "_timer1-time-driver"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["rp235xa", "_mtimer-time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["log", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["binary-info", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["dcp-intrinsics", "rp235xa", "time-driver"]},
@@ -70,6 +72,13 @@ unstable-pac = []
 
 ## Enable the timer for use with `embassy-time` with a 1MHz tick rate.
 time-driver = ["dep:embassy-time-driver", "embassy-time-driver?/tick-hz-1_000_000", "dep:embassy-time-queue-utils"]
+## The following time-driver selection features are mutually exclusive.
+## Use TIMER1 instead of TIMER0 for the time driver on RP235x.
+_timer1-time-driver = ["time-driver"]
+## Select the not-yet-implemented low-power time driver.
+_lp-time-driver = ["time-driver"]
+## Select the not-yet-implemented machine-timer driver.
+_mtimer-time-driver = ["time-driver"]
 
 ## Enable the thread-mode executor.
 executor-thread = ["dep:embassy-executor"]
@@ -185,7 +194,7 @@ embassy-embedded-hal = { version = "0.6.0", path = "../embassy-embedded-hal" }
 embassy-usb-driver = { version = "0.3.0", path = "../embassy-usb-driver" }
 embassy-crypto = { version = "0.1.0", path = "../embassy-crypto", optional = true }
 embassy-executor = { version = "0.10.0", path = "../embassy-executor", optional = true }
-defmt = { version = "1.0.1", optional = true }
+defmt = { version = "1.2.0", optional = true }
 log = { version = "0.4.14", optional = true }
 cortex-m-rt = ">=0.6.15,<0.8"
 cortex-m = "0.7.6"
@@ -212,4 +221,6 @@ smart-leds-trait = "0.3.2"
 
 [dev-dependencies]
 embassy-executor = { version = "0.10.0", path = "../embassy-executor", features = ["platform-std", "executor-thread"] }
+critical-section = { version = "1.2.0", features = ["std"] }
+embassy-time-queue-utils = { version = "0.3.2", path = "../embassy-time-queue-utils", features = ["generic-queue-8"] }
 static_cell = { version = "2" }
