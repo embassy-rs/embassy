@@ -8,7 +8,7 @@ use embassy_hal_internal::Peri;
 use super::TimF;
 use super::{Instance, TimA, TimB, TimC, TimD, TimE};
 #[cfg(not(hrtim_v1))]
-use crate::hrtim::adc_triggers::{AdcEvenEvent, AdcOddEvent};
+use crate::hrtim::adc_triggers::{AdcEvenEvent, AdcOddEvent, AdcPostscaler};
 use crate::hrtim::adc_triggers::{AdcEvenEvents, AdcOddEvents};
 use crate::hrtim::{Master, SubTimer};
 use crate::rcc;
@@ -60,6 +60,37 @@ impl From<FaultSamplingDiv> for stm32_metapac::hrtim::vals::Samplingdiv {
 /// Config for the HRTIM block
 #[non_exhaustive]
 pub struct Config {
+    /// ADC trigger 1 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger1_postscaler: AdcPostscaler,
+    /// ADC trigger 2 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger2_postscaler: AdcPostscaler,
+    /// ADC trigger 3 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger3_postscaler: AdcPostscaler,
+    /// ADC trigger 4 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger4_postscaler: AdcPostscaler,
+    /// ADC trigger 5 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger5_postscaler: AdcPostscaler,
+    /// ADC trigger 6 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger6_postscaler: AdcPostscaler,
+    /// ADC trigger 7 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger7_postscaler: AdcPostscaler,
+    /// ADC trigger 8 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger8_postscaler: AdcPostscaler,
+    /// ADC trigger 9 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger9_postscaler: AdcPostscaler,
+    /// ADC trigger 10 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger10_postscaler: AdcPostscaler,
+
     /// ADC trigger 1 event sources
     pub adc_trigger1_sources: AdcOddEvents,
     /// ADC trigger 2 event sources
@@ -98,6 +129,27 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            #[cfg(not(hrtim_v1))]
+            adc_trigger1_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger2_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger3_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger4_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger5_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger6_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger7_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger8_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger9_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger10_postscaler: AdcPostscaler::Div1,
+
             adc_trigger1_sources: AdcOddEvents::empty(),
             adc_trigger2_sources: AdcEvenEvents::empty(),
             adc_trigger3_sources: AdcOddEvents::empty(),
@@ -322,6 +374,23 @@ impl<'d, H: Instance> Hrtim<'d, H> {
                 Self::setup_fault(n, cfg);
             }
         }
+
+        #[cfg(not(hrtim_v1))]
+        H::regs().adcps1().modify(|w| {
+            w.set_adc1psc(config.adc_trigger1_postscaler.into());
+            w.set_adc2psc(config.adc_trigger2_postscaler.into());
+            w.set_adc3psc(config.adc_trigger3_postscaler.into());
+            w.set_adc4psc(config.adc_trigger4_postscaler.into());
+            w.set_adc5psc(config.adc_trigger5_postscaler.into());
+        });
+        #[cfg(not(hrtim_v1))]
+        H::regs().adcps2().modify(|w| {
+            w.set_adc6psc(config.adc_trigger6_postscaler.into());
+            w.set_adc7psc(config.adc_trigger7_postscaler.into());
+            w.set_adc8psc(config.adc_trigger8_postscaler.into());
+            w.set_adc9psc(config.adc_trigger9_postscaler.into());
+            w.set_adc10psc(config.adc_trigger10_postscaler.into());
+        });
 
         H::regs().adc1r(0).write_value(stm32_metapac::hrtim::regs::HrtimAdc1r(
             config.adc_trigger1_sources.bits(),

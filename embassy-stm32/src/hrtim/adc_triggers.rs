@@ -400,3 +400,81 @@ bitflags::bitflags! {
         const TimEReset = 1 << 31;
     }
 }
+
+#[cfg(not(hrtim_v1))]
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum AdcPostscaler {
+    Div1,
+    Div2,
+    Div3,
+    Div4,
+    Div5,
+    Div6,
+    Div7,
+    Div8,
+    Div9,
+    Div10,
+    Div11,
+    Div12,
+    Div13,
+    Div14,
+    Div15,
+    Div16,
+    Div17,
+    Div18,
+    Div19,
+    Div20,
+    Div21,
+    Div22,
+    Div23,
+    Div24,
+    Div25,
+    Div26,
+    Div27,
+    Div28,
+    Div29,
+    Div30,
+    Div31,
+    Div32,
+}
+
+#[cfg(not(hrtim_v1))]
+impl From<AdcPostscaler> for u8 {
+    fn from(value: AdcPostscaler) -> Self {
+        match value {
+            AdcPostscaler::Div1 => 0,
+            AdcPostscaler::Div2 => 1,
+            AdcPostscaler::Div3 => 2,
+            AdcPostscaler::Div4 => 3,
+            AdcPostscaler::Div5 => 4,
+            AdcPostscaler::Div6 => 5,
+            AdcPostscaler::Div7 => 6,
+            AdcPostscaler::Div8 => 7,
+            AdcPostscaler::Div9 => 8,
+            AdcPostscaler::Div10 => 9,
+            AdcPostscaler::Div11 => 10,
+            AdcPostscaler::Div12 => 11,
+            AdcPostscaler::Div13 => 12,
+            AdcPostscaler::Div14 => 13,
+            AdcPostscaler::Div15 => 14,
+            AdcPostscaler::Div16 => 15,
+            AdcPostscaler::Div17 => 16,
+            AdcPostscaler::Div18 => 17,
+            AdcPostscaler::Div19 => 18,
+            AdcPostscaler::Div20 => 19,
+            AdcPostscaler::Div21 => 20,
+            AdcPostscaler::Div22 => 21,
+            AdcPostscaler::Div23 => 22,
+            AdcPostscaler::Div24 => 23,
+            AdcPostscaler::Div25 => 24,
+            AdcPostscaler::Div26 => 25,
+            AdcPostscaler::Div27 => 26,
+            AdcPostscaler::Div28 => 27,
+            AdcPostscaler::Div29 => 28,
+            AdcPostscaler::Div30 => 29,
+            AdcPostscaler::Div31 => 30,
+            AdcPostscaler::Div32 => 31,
+        }
+    }
+}
