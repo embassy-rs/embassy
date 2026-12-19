@@ -9,7 +9,6 @@ use critical_section::{CriticalSection, Mutex};
 use embassy_time_driver::Driver;
 use embassy_time_queue_utils::Queue;
 
-use crate::clocks::clk_ref_freq;
 use crate::interrupt::InterruptExt;
 #[cfg(feature = "rp2040")]
 use crate::pac::TIMER;
@@ -124,6 +123,7 @@ impl TimerDriver {
 pub(crate) unsafe fn init() {
     #[cfg(feature = "_rp235x")]
     {
+        use crate::clocks::clk_ref_freq;
         let cycle_count = clk_ref_freq() / 1_000_000;
         #[cfg(not(feature = "_timer1-time-driver"))]
         {
