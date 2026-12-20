@@ -126,7 +126,7 @@ pub(crate) unsafe fn init() {
     #[cfg(feature = "_rp235x")]
     {
         use crate::clocks::clk_ref_freq;
-        let cycle_count = clk_ref_freq() / 1_000_000;
+        let cycle_count = clk_ref_freq() / embassy_time_driver::TICK_HZ as u32;
         #[cfg(not(feature = "_timer1-time-driver"))]
         {
             pac::TICKS.timer0_cycles().write(|w| w.0 = cycle_count);

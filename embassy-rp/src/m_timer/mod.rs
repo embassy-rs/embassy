@@ -14,6 +14,7 @@ use crate::{clocks, interrupt, pac};
 const TIMER: pac::sio::Sio = pac::SIO;
 
 static ALARM_VALUE: Mutex<Cell<u64>> = Mutex::new(Cell::new(u64::MAX));
+static TICK_HZ: Mutex<Cell<u32>> = Mutex::new(Cell::new(1_000_000));
 static INTERRUPT_HANDLER: Mutex<Cell<Option<fn()>>> = Mutex::new(Cell::new(None));
 
 /// MTimer configuration.
@@ -60,7 +61,7 @@ impl<'d> MTimer<'d> {
 
     /// Read the 64-bit counter value in microseconds.
     pub fn now(&self) -> u64 {
-        now()
+        ticks_to_micros(now_ticks())
     }
 
     /// Set the counter value in microseconds.
@@ -68,12 +69,12 @@ impl<'d> MTimer<'d> {
         if self.is_running() {
             panic!("timer must be stopped before setting counter");
         }
-        set_counter(value_us);
+        set_counter_ticks(micros_to_ticks(value_us));
     }
 
     /// Set an alarm for a specific counter value in microseconds.
     pub fn set_alarm(&mut self, alarm_us: u64) -> Result<(), Error> {
-        if alarm_us <= now() {
+        if alarm_us <= ticks_to_micros(now_ticks()) {
             return Err(Error::AlarmInPast);
         }
         set_alarm(alarm_us);
@@ -112,13 +113,12 @@ impl<'d> MTimer<'d> {
 }
 
 /// Initialize the SIO machine timer.
-pub unsafe fn init() {
-    const TICK_HZ: u32 = 1_000_000;
-
-    let timer_cycles = clocks::clk_ref_freq() / TICK_HZ;
+pub unsafe fn init(tick_hz: u32) {
+    critical_section::with(|cs| TICK_HZ.borrow(cs).set(tick_hz));
+    let timer_cycles = clocks::clk_ref_freq() / tick_hz;
     assert!(timer_cycles < 512);
     assert!(timer_cycles > 0);
-    assert!(timer_cycles * TICK_HZ == clocks::clk_ref_freq());
+    assert!(timer_cycles * tick_hz == clocks::clk_ref_freq());
 
     pac::TICKS.riscv_cycles().write(|w| w.0 = timer_cycles);
     pac::TICKS.riscv_ctrl().write(|w| w.0 = 1);
@@ -136,8 +136,7 @@ fn SIO_IRQ_MTIMECMP() {
     }
 }
 
-/// Read the 64-bit counter value in microseconds.
-pub fn now() -> u64 {
+pub(crate) fn now_ticks() -> u64 {
     loop {
         let hi = TIMER.mtimeh().read();
         let lo = TIMER.mtime().read();
@@ -148,33 +147,42 @@ pub fn now() -> u64 {
     }
 }
 
-/// Set the counter value in microseconds.
-pub fn set_counter(value_us: u64) {
-    TIMER.mtime().write_value(value_us as u32);
-    TIMER.mtimeh().write_value((value_us >> 32) as u32);
+/// Read the 64-bit counter value in microseconds.
+pub fn now() -> u64 {
+    ticks_to_micros(now_ticks())
 }
 
-/// Set the machine-timer compare value.
-pub fn set_alarm_value(alarm_us: u64) {
-    critical_section::with(|cs| ALARM_VALUE.borrow(cs).set(alarm_us));
+fn set_counter_ticks(value_ticks: u64) {
+    TIMER.mtime().write_value(value_ticks as u32);
+    TIMER.mtimeh().write_value((value_ticks >> 32) as u32);
+}
+
+/// Set the counter value in microseconds.
+pub fn set_counter(value_us: u64) {
+    set_counter_ticks(micros_to_ticks(value_us));
+}
+
+pub(crate) fn set_alarm_value(alarm_ticks: u64) {
+    critical_section::with(|cs| ALARM_VALUE.borrow(cs).set(alarm_ticks));
     TIMER.mtimecmp().write_value(u32::MAX);
-    TIMER.mtimecmph().write_value((alarm_us >> 32) as u32);
-    TIMER.mtimecmp().write_value(alarm_us as u32);
+    TIMER.mtimecmph().write_value((alarm_ticks >> 32) as u32);
+    TIMER.mtimecmp().write_value(alarm_ticks as u32);
 }
 
 /// Arm an alarm for an absolute microsecond timestamp.
 pub fn set_alarm(alarm_us: u64) -> bool {
-    if alarm_us <= now() {
+    let alarm_ticks = micros_to_ticks(alarm_us);
+    if alarm_ticks <= now_ticks() {
         disable_alarm();
         return false;
     }
-    set_alarm_value(alarm_us);
+    set_alarm_value(alarm_ticks);
     true
 }
 
 /// Check whether the alarm has elapsed.
 pub fn alarm_fired() -> bool {
-    critical_section::with(|cs| now() >= ALARM_VALUE.borrow(cs).get())
+    critical_section::with(|cs| now_ticks() >= ALARM_VALUE.borrow(cs).get())
 }
 
 /// Clear the alarm state.
@@ -195,4 +203,20 @@ pub fn enable_alarm() {
     if alarm != u64::MAX {
         set_alarm_value(alarm);
     }
+}
+
+fn micros_to_ticks(microseconds: u64) -> u64 {
+    let tick_hz = critical_section::with(|cs| TICK_HZ.borrow(cs).get()) as u128;
+    if tick_hz == 1_000_000 {
+        return microseconds;
+    }
+    (((microseconds as u128).saturating_mul(tick_hz)).div_ceil(1_000_000)).min(u64::MAX as u128) as u64
+}
+
+fn ticks_to_micros(ticks: u64) -> u64 {
+    let tick_hz = critical_section::with(|cs| TICK_HZ.borrow(cs).get()) as u128;
+    if tick_hz == 1_000_000 {
+        return ticks;
+    }
+    (((ticks as u128).saturating_mul(1_000_000)) / tick_hz).min(u64::MAX as u128) as u64
 }

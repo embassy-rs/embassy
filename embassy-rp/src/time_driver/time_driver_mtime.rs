@@ -21,7 +21,7 @@ embassy_time_driver::time_driver_impl!(static DRIVER: TimerDriver = TimerDriver{
 
 impl Driver for TimerDriver {
     fn now(&self) -> u64 {
-        crate::m_timer::now()
+        crate::m_timer::now_ticks()
     }
 
     fn schedule_wake(&self, at: u64, waker: &core::task::Waker) {
@@ -44,7 +44,7 @@ impl TimerDriver {
         alarm.timestamp.set(timestamp);
         crate::m_timer::set_alarm_value(timestamp);
 
-        let now = crate::m_timer::now();
+        let now = crate::m_timer::now_ticks();
         if timestamp <= now {
             alarm.timestamp.set(u64::MAX);
             false
@@ -78,7 +78,7 @@ pub unsafe fn init() {
     }
 
     let _mtimer = crate::m_timer::MTimer::new(crate::m_timer::Config::default(), mtime_interrupt);
-    unsafe { crate::m_timer::init() };
+    unsafe { crate::m_timer::init(embassy_time_driver::TICK_HZ as u32) };
 
     critical_section::with(|cs| {
         let alarm = DRIVER.alarms.borrow(cs);
