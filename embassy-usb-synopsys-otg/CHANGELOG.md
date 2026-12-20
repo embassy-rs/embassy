@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Fix: `Hcfg::frlistlen`/`set_frlistlen` used a 1-bit mask (and the getter shifted the wrong way), so only frame lists of 8 or 32 entries could be set; `Hctsiz::set_schedinfo` wrote bits 15:8 (the descriptor count) instead of bits 7:0.
+
 ## 0.5.0 - 2026-12-07
 
 `embassy-usb-driver` 0.3 support, and many device and host fixes.
