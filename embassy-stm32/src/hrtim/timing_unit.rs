@@ -148,12 +148,13 @@ pub enum CountingMode {
 
 /// Only relevant in UpDown counting mode
 #[cfg(not(hrtim_v1))]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum RollOverMode {
     /// Event generated when the counter is equal to 0 or to the period value
     ZeroOrPeriod,
     /// Event generated when the counter is equal to 0
+    #[default]
     Zero,
     /// Event generated when the counter is equal to the period value
     Period,
