@@ -78,7 +78,7 @@ pub unsafe fn init() {
     }
 
     let _mtimer = crate::m_timer::MTimer::new(crate::m_timer::Config::default(), mtime_interrupt);
-    unsafe { crate::m_timer::init(embassy_time_driver::TICK_HZ as u32) };
+    unsafe { crate::m_timer::init() };
 
     critical_section::with(|cs| {
         let alarm = DRIVER.alarms.borrow(cs);

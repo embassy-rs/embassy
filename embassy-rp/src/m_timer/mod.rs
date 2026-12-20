@@ -2,6 +2,9 @@
 //!
 //! This module is available on RP235x without enabling `_mtimer-time-driver`.
 //! Counter and alarm values are expressed in microseconds.
+//! With `_mtimer-time-driver`, conversions use the compile-time
+//! `embassy_time_driver::TICK_HZ` value. Without it, call `init(tick_hz)` with the
+//! hardware tick frequency.
 
 use core::cell::Cell;
 use core::marker::PhantomData;
@@ -13,7 +16,23 @@ use crate::{clocks, interrupt, pac};
 
 const TIMER: pac::sio::Sio = pac::SIO;
 
+const fn gcd(a: u64, b: u64) -> u64 {
+    if b == 0 { a } else { gcd(b, a % b) }
+}
+
+#[cfg(feature = "_mtimer-time-driver")]
+const GCD_1M: u64 = gcd(embassy_time_driver::TICK_HZ, 1_000_000);
+#[cfg(feature = "_mtimer-time-driver")]
+const MICROS_TO_TICKS_NUMERATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
+#[cfg(feature = "_mtimer-time-driver")]
+const MICROS_TO_TICKS_DENOMINATOR: u64 = 1_000_000 / GCD_1M;
+#[cfg(feature = "_mtimer-time-driver")]
+const TICKS_TO_MICROS_NUMERATOR: u64 = 1_000_000 / GCD_1M;
+#[cfg(feature = "_mtimer-time-driver")]
+const TICKS_TO_MICROS_DENOMINATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
+
 static ALARM_VALUE: Mutex<Cell<u64>> = Mutex::new(Cell::new(u64::MAX));
+#[cfg(not(feature = "_mtimer-time-driver"))]
 static TICK_HZ: Mutex<Cell<u32>> = Mutex::new(Cell::new(1_000_000));
 static INTERRUPT_HANDLER: Mutex<Cell<Option<fn()>>> = Mutex::new(Cell::new(None));
 
@@ -113,6 +132,24 @@ impl<'d> MTimer<'d> {
 }
 
 /// Initialize the SIO machine timer.
+#[cfg(feature = "_mtimer-time-driver")]
+pub unsafe fn init() {
+    let tick_hz = embassy_time_driver::TICK_HZ as u32;
+
+    let timer_cycles = clocks::clk_ref_freq() / tick_hz;
+    assert!(timer_cycles < 512);
+    assert!(timer_cycles > 0);
+    assert!(timer_cycles * tick_hz == clocks::clk_ref_freq());
+
+    pac::TICKS.riscv_cycles().write(|w| w.0 = timer_cycles);
+    pac::TICKS.riscv_ctrl().write(|w| w.0 = 1);
+    TIMER.mtime().write_value(0);
+    TIMER.mtimeh().write_value(0);
+    unsafe { interrupt::SIO_IRQ_MTIMECMP.enable() };
+}
+
+/// Initialize the SIO machine timer with a custom tick frequency.
+#[cfg(not(feature = "_mtimer-time-driver"))]
 pub unsafe fn init(tick_hz: u32) {
     critical_section::with(|cs| TICK_HZ.borrow(cs).set(tick_hz));
     let timer_cycles = clocks::clk_ref_freq() / tick_hz;
@@ -205,18 +242,30 @@ pub fn enable_alarm() {
     }
 }
 
+#[cfg(feature = "_mtimer-time-driver")]
+fn micros_to_ticks(microseconds: u64) -> u64 {
+    let Some(value) = microseconds.checked_mul(MICROS_TO_TICKS_NUMERATOR) else {
+        return u64::MAX;
+    };
+    u64::div_ceil(value, MICROS_TO_TICKS_DENOMINATOR)
+}
+
+#[cfg(not(feature = "_mtimer-time-driver"))]
 fn micros_to_ticks(microseconds: u64) -> u64 {
     let tick_hz = critical_section::with(|cs| TICK_HZ.borrow(cs).get()) as u128;
-    if tick_hz == 1_000_000 {
-        return microseconds;
-    }
     (((microseconds as u128).saturating_mul(tick_hz)).div_ceil(1_000_000)).min(u64::MAX as u128) as u64
 }
 
+#[cfg(feature = "_mtimer-time-driver")]
+fn ticks_to_micros(ticks: u64) -> u64 {
+    let Some(value) = ticks.checked_mul(TICKS_TO_MICROS_NUMERATOR) else {
+        return u64::MAX;
+    };
+    value / TICKS_TO_MICROS_DENOMINATOR
+}
+
+#[cfg(not(feature = "_mtimer-time-driver"))]
 fn ticks_to_micros(ticks: u64) -> u64 {
     let tick_hz = critical_section::with(|cs| TICK_HZ.borrow(cs).get()) as u128;
-    if tick_hz == 1_000_000 {
-        return ticks;
-    }
     (((ticks as u128).saturating_mul(1_000_000)) / tick_hz).min(u64::MAX as u128) as u64
 }
