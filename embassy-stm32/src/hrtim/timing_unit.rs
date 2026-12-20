@@ -529,7 +529,7 @@ impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
     ///
     /// Clears any faults status if the underlaying fault is no longer active
     ///
-    /// PANIC: Not available for master timer
+    /// Use [Common::enable_outputs] to enable outputs across multiple timers
     pub fn enable_output(&mut self, output: Output) {
         let timing_id = self.tim;
         // Write only register
@@ -543,7 +543,7 @@ impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
     ///
     /// Clears any faults status if the underlaying fault is no longer active
     ///
-    /// PANIC: Not available for master timer
+    /// Use [Common::enable_outputs] to enable outputs across multiple timers
     pub fn enable_outputs(&mut self) {
         let timing_id = self.tim;
         // Write only register
@@ -557,7 +557,7 @@ impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
     ///
     /// Clears any faults status if the underlaying fault is no longer active
     ///
-    /// PANIC: Not available for master timer
+    /// Use [Common::disable_outputs] to disable outputs across multiple timers
     pub fn disable_output(&mut self, output: Output) {
         let timing_id = self.tim;
         // Write only register
@@ -571,7 +571,7 @@ impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
     ///
     /// Clears any faults status if the underlaying fault is no longer active
     ///
-    /// PANIC: Not available for master timer
+    /// Use [Common::disable_outputs] to disable outputs across multiple timers
     pub fn disable_outputs(&mut self) {
         let timing_id = self.tim;
         // Write only register

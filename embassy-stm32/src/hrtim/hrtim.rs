@@ -3,6 +3,7 @@
 use core::marker::PhantomData;
 
 use embassy_hal_internal::Peri;
+use stm32_metapac::hrtim::regs::{HrtimOdisr, HrtimOenr};
 
 #[cfg(any(hrtim_v2, hrtim_g5))]
 use super::TimF;
@@ -582,6 +583,44 @@ bitflags::bitflags! {
         const MASTER = 1 << 7;
     }
 
+    /// Set of timer outputs
+    ///
+    /// This is used for methods like [Common::enable_outputs]
+    // Matches the bits for HRTIM_OENR/HRTIM_ODISR
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub struct TimerOutputs: u32 {
+        /// Timing unit A CH1
+        const TIMA_CH1 = 1 << 0;
+        /// Timing unit A CH2
+        const TIMA_CH2 = 1 << 1;
+
+        /// Timing unit B CH1
+        const TIMB_CH1 = 1 << 2;
+        /// Timing unit B CH2
+        const TIMB_CH2 = 1 << 3;
+
+        /// Timing unit C CH1
+        const TIMC_CH1 = 1 << 4;
+        /// Timing unit C CH2
+        const TIMC_CH2 = 1 << 5;
+
+        /// Timing unit D CH1
+        const TIMD_CH1 = 1 << 6;
+        /// Timing unit D CH2
+        const TIMD_CH2 = 1 << 7;
+
+        /// Timing unit E CH1
+        const TIME_CH1 = 1 << 8;
+        /// Timing unit E CH2
+        const TIME_CH2 = 1 << 9;
+
+        /// Timing unit F CH1
+        #[cfg(not(hrtim_v1))]
+        const TIMF_CH1 = 1 << 10;
+        /// Timing unit F CH2
+        #[cfg(not(hrtim_v1))]
+        const TIMF_CH2 = 1 << 11;
+    }
 }
 
 impl Faults {
@@ -756,5 +795,15 @@ impl<'d, H: Instance> Common<'d, H> {
                 w.set_mcen(false);
             }
         });
+    }
+
+    /// Enable multiple timer outputs at the exact same time
+    pub fn enable_outputs(&self, outputs: TimerOutputs) {
+        H::regs().oenr().write_value(HrtimOenr(outputs.bits()));
+    }
+
+    /// Disable multiple timer outputs at the exact same time
+    pub fn disable_outputs(&self, outputs: TimerOutputs) {
+        H::regs().odisr().write_value(HrtimOdisr(outputs.bits()));
     }
 }
