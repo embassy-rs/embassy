@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Host: the RX FIFO gets the FIFO RAM the TX FIFOs don't need: they hold at most one 512-byte non-periodic packet and one 1024-byte periodic packet. Allocating an OUT pipe whose max packet size exceeds its TX FIFO fails instead of hanging.
 - Fix: `Hcfg::frlistlen`/`set_frlistlen` used a 1-bit mask (and the getter shifted the wrong way), so only frame lists of 8 or 32 entries could be set; `Hctsiz::set_schedinfo` wrote bits 15:8 (the descriptor count) instead of bits 7:0.
 
 ## 0.5.0 - 2026-12-07
