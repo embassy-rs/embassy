@@ -16,6 +16,7 @@ complete operations in low power mode and handling interrupts, so that applicati
 If the `time-driver` feature is enabled, the HAL provides a global time driver for [embassy-time](https://crates.io/crates/embassy-time). Embassy-RP selects a 1 MHz tick rate for this feature.
 On RP235x, `_timer1-time-driver` selects TIMER1 instead of TIMER0, while `_mtimer-time-driver`
 selects the SIO machine timer and `_lp-time-driver` selects the always-on timer.
+These three RP235x time-driver selection features are mutually exclusive.
 
 ## RP235x machine timer
 

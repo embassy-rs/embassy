@@ -16,6 +16,7 @@ use crate::{clocks, interrupt, pac};
 
 const TIMER: pac::sio::Sio = pac::SIO;
 
+#[cfg(feature = "_mtimer-time-driver")]
 const fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
