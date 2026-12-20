@@ -29,6 +29,7 @@ cargo test --manifest-path ./embassy-rp/Cargo.toml --no-default-features --featu
 cargo test --manifest-path ./embassy-rp/Cargo.toml --no-default-features --features time-driver,rp235xa,_test
 cargo test --manifest-path ./embassy-rp/Cargo.toml --no-default-features --features time-driver,_timer1-time-driver,rp235xa,_test
 cargo test --manifest-path ./embassy-rp/Cargo.toml --no-default-features --features time-driver,_mtimer-time-driver,rp235xa,_test
+cargo test --manifest-path ./embassy-rp/Cargo.toml --no-default-features --features time-driver,_lp-time-driver,rp235xa,_test
 
 cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --features stm32f429vg,time-driver-any,single-bank,low-power,jiff,test
 cargo test --manifest-path ./embassy-stm32/Cargo.toml --no-default-features --features stm32f429vg,time-driver-any,dual-bank,test

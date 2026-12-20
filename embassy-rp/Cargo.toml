@@ -18,6 +18,7 @@ build = [
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["rp235xa", "_timer1-time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["rp235xa", "_mtimer-time-driver"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["rp235xa", "_lp-time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["log", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["binary-info", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["dcp-intrinsics", "rp235xa", "time-driver"]},
@@ -75,7 +76,7 @@ time-driver = ["dep:embassy-time-driver", "embassy-time-driver?/tick-hz-1_000_00
 ## The following time-driver selection features are mutually exclusive.
 ## Use TIMER1 instead of TIMER0 for the time driver on RP235x.
 _timer1-time-driver = ["time-driver"]
-## Select the not-yet-implemented low-power time driver.
+## Use the AON timer for the low-power `embassy-time` time driver on RP235x.
 _lp-time-driver = ["time-driver"]
 ## Use the SIO machine timer for the `embassy-time` time driver on RP235x.
 _mtimer-time-driver = ["time-driver"]
