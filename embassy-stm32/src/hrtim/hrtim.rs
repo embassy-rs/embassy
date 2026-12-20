@@ -806,4 +806,9 @@ impl<'d, H: Instance> Common<'d, H> {
     pub fn disable_outputs(&self, outputs: TimerOutputs) {
         H::regs().odisr().write_value(HrtimOdisr(outputs.bits()));
     }
+
+    /// Read enable/disable status of multiple timer outputs at the exact same time
+    pub fn enabled_outputs(&self) -> TimerOutputs {
+        TimerOutputs::from_bits_truncate(H::regs().oenr().read().0)
+    }
 }
