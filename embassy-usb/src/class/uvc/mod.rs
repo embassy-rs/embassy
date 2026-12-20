@@ -189,6 +189,11 @@ const MAX_BULK_PACKET_SIZE_FULL_SPEED: u16 = 64;
 #[cfg(feature = "device")]
 const MAX_BULK_PACKET_SIZE_HIGH_SPEED: u16 = 512;
 
+/// Frame interval in 100 ns units for a frame rate. Panics if `fps` is zero.
+pub const fn interval_for_fps(fps: u32) -> u32 {
+    10_000_000 / fps
+}
+
 /// Builds a standard UVC 16-byte GUID from a 4-character FourCC code.
 pub const fn fourcc_guid(fourcc: [u8; 4]) -> [u8; 16] {
     [
@@ -196,6 +201,11 @@ pub const fn fourcc_guid(fourcc: [u8; 4]) -> [u8; 16] {
         0x71,
     ]
 }
+
+const GUID_YUY2: [u8; 16] = fourcc_guid(*b"YUY2");
+const GUID_NV12: [u8; 16] = fourcc_guid(*b"NV12");
+const GUID_I420: [u8; 16] = fourcc_guid(*b"I420");
+const GUID_H264: [u8; 16] = fourcc_guid(*b"H264");
 
 /// The pixel format of a video stream.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -211,6 +221,13 @@ pub enum PixelFormat {
     I420,
     /// H.264 / AVC elementary stream using `VS_FORMAT_FRAME_BASED` (`H264` GUID).
     H264,
+    /// Any other uncompressed format using `VS_FORMAT_UNCOMPRESSED`.
+    Uncompressed {
+        /// Format GUID (see [`fourcc_guid`]).
+        guid: [u8; 16],
+        /// Bits per pixel (e.g. 16).
+        bits_per_pixel: u8,
+    },
     /// Arbitrary frame-based payload format using `VS_FORMAT_FRAME_BASED`.
     FrameBased {
         /// Format GUID (see [`fourcc_guid`]).
@@ -228,7 +245,9 @@ impl PixelFormat {
         match self {
             PixelFormat::Mjpeg | PixelFormat::Yuy2 | PixelFormat::H264 => 16,
             PixelFormat::Nv12 | PixelFormat::I420 => 12,
-            PixelFormat::FrameBased { bits_per_pixel, .. } => bits_per_pixel,
+            PixelFormat::Uncompressed { bits_per_pixel, .. } | PixelFormat::FrameBased { bits_per_pixel, .. } => {
+                bits_per_pixel
+            }
         }
     }
 
@@ -241,11 +260,11 @@ impl PixelFormat {
     pub const fn guid(self) -> Option<[u8; 16]> {
         match self {
             PixelFormat::Mjpeg => None,
-            PixelFormat::Yuy2 => Some(fourcc_guid(*b"YUY2")),
-            PixelFormat::Nv12 => Some(fourcc_guid(*b"NV12")),
-            PixelFormat::I420 => Some(fourcc_guid(*b"I420")),
-            PixelFormat::H264 => Some(fourcc_guid(*b"H264")),
-            PixelFormat::FrameBased { guid, .. } => Some(guid),
+            PixelFormat::Yuy2 => Some(GUID_YUY2),
+            PixelFormat::Nv12 => Some(GUID_NV12),
+            PixelFormat::I420 => Some(GUID_I420),
+            PixelFormat::H264 => Some(GUID_H264),
+            PixelFormat::Uncompressed { guid, .. } | PixelFormat::FrameBased { guid, .. } => Some(guid),
         }
     }
 

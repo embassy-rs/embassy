@@ -117,7 +117,7 @@ impl<'d> Frame<'d> {
 
     /// Frame interval in 100 ns units for a frame rate.
     pub const fn interval_for_fps(fps: u32) -> u32 {
-        10_000_000 / fps
+        super::interval_for_fps(fps)
     }
 
     fn frame_size(&self, pixel_format: PixelFormat) -> u32 {
@@ -2006,6 +2006,20 @@ mod tests {
         assert_eq!(hd[0], VS_FORMAT_FRAME_BASED);
         assert_eq!(&hd[3..7], b"H264");
         assert_eq!(hd[25], 1);
+
+        let guid = fourcc_guid(*b"UYVY");
+        let uyvy = Format::new(
+            PixelFormat::Uncompressed {
+                guid,
+                bits_per_pixel: 16,
+            },
+            &FRAMES,
+        );
+        let ud = format_descriptor(&uyvy, 1);
+        assert_eq!(ud[0], VS_FORMAT_UNCOMPRESSED);
+        assert_eq!(&ud[3..19], &guid);
+        assert_eq!(ud[19], 16);
+        assert_eq!(2 + ud.len(), 27);
     }
 
     #[test]
