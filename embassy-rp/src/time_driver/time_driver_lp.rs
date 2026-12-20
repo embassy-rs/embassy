@@ -85,6 +85,7 @@ impl TimerDriver {
         }
     }
 
+    #[allow(dead_code)]
     fn check_alarm(&self) {
         AonTimer::static_clear_alarm();
         critical_section::with(|cs| {
@@ -98,6 +99,7 @@ impl TimerDriver {
         });
     }
 
+    #[allow(dead_code)]
     fn trigger_alarm(&self, cs: CriticalSection) {
         let mut next = self.queue.borrow(cs).borrow_mut().next_expiration(self.now());
         while !self.set_alarm(cs, next) {
