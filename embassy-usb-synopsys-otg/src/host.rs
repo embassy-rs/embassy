@@ -918,21 +918,22 @@ where
                     };
 
                     // Program the frame interval for the detected device speed.
-                    // The PHY clock rate determines the HFIR value:
-                    //   HS PHY, 8-bit UTMI+ or ULPI: 60 MHz → HFIR = 60000 for FS
-                    //   HS PHY, 16-bit UTMI+:        30 MHz → HFIR = 30000 for FS
-                    //   Internal FS PHY:             48 MHz → HFIR = 48000 for FS
+                    // The PHY clock rate determines the HFIR value. A frame lasts FRIVL + 1
+                    // PHY clocks, so 1 ms is:
+                    //   HS PHY, 8-bit UTMI+ or ULPI: 60 MHz → HFIR = 59999 for FS
+                    //   HS PHY, 16-bit UTMI+:        30 MHz → HFIR = 29999 for FS
+                    //   Internal FS PHY:             48 MHz → HFIR = 47999 for FS
                     let r = self.instance.regs;
                     let phy_type = self.instance.phy_type;
                     match speed {
                         Speed::Full | Speed::Low => {
                             // Both FS and LS use 1 ms frame intervals.
                             let frivl = if !phy_type.high_speed() {
-                                48_000
+                                47_999
                             } else if r.gusbcfg().read().phyif() {
-                                30_000
+                                29_999
                             } else {
-                                60_000
+                                59_999
                             };
                             r.hfir().write(|w| w.set_frivl(frivl));
                         }
