@@ -110,7 +110,6 @@ async fn main(_spawner: Spawner){
     usb_config.product = Some("UAC2 Microphone");
     usb_config.max_power = 100;
     usb_config.max_packet_size_0 = 64;
-    usb_config.max_speed = SPEED;
 
     // Configuration Descriptor (over sized) buffer
     let mut config_descriptor_buf = [0;512];

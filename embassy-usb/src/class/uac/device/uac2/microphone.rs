@@ -104,7 +104,10 @@ const MAX_SAMPLE_RATE_COUNT: usize = 10;
 const fn max_iso_packet_size(speed: UsbDeviceSpeed) -> usize {
     match speed {
         UsbDeviceSpeed::Full => 1023,
-        UsbDeviceSpeed::High | UsbDeviceSpeed::Super | UsbDeviceSpeed::SuperPlus => 1024,
+        #[cfg(feature = "high-speed")]
+        UsbDeviceSpeed::High => 1024,
+        #[cfg(feature = "superspeed")]
+        UsbDeviceSpeed::Super => 1024,
     }
 }
 
@@ -146,7 +149,10 @@ impl Channels<'_> {
 pub const fn packet_rate_hz(speed: UsbDeviceSpeed) -> u32 {
     match speed {
         UsbDeviceSpeed::Full => 1000,
-        UsbDeviceSpeed::High | UsbDeviceSpeed::Super | UsbDeviceSpeed::SuperPlus => 8000,
+        #[cfg(feature = "high-speed")]
+        UsbDeviceSpeed::High => 8000,
+        #[cfg(feature = "superspeed")]
+        UsbDeviceSpeed::Super => 8000,
     }
 }
 
