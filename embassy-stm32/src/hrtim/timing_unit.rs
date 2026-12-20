@@ -525,6 +525,26 @@ impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
         });
     }
 
+    /// Force a set event *now*
+    ///
+    /// Ignored for [Output::Two] when deadtime is used
+    pub fn force_set_event(&mut self, output: Output) {
+        H::regs()
+            .tim(self.tim.index())
+            .setr(output as usize)
+            .modify(|w| w.set_st(true));
+    }
+
+    /// Force a rst event *now*
+    ///
+    /// Ignored for [Output::Two] when deadtime is used
+    pub fn force_rst_event(&mut self, output: Output) {
+        H::regs()
+            .tim(self.tim.index())
+            .rstr(output as usize)
+            .modify(|w| w.set_st(true));
+    }
+
     /// Enable output
     ///
     /// Clears any faults status if the underlaying fault is no longer active
