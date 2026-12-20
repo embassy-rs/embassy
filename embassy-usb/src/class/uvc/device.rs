@@ -23,127 +23,30 @@ use embassy_sync::signal::Signal;
 use embassy_usb_driver::EndpointInterval;
 use heapless::Vec;
 
+use super::{
+    BCD_UVC_15, CLOCK_FREQUENCY_HZ, CS_INTERFACE, CT_AE_MODE_CONTROL, CT_EXPOSURE_TIME_ABSOLUTE_CONTROL,
+    CT_FOCUS_ABSOLUTE_CONTROL, CT_FOCUS_AUTO_CONTROL, CT_ZOOM_ABSOLUTE_CONTROL, ERR_INVALID_CONTROL,
+    ERR_INVALID_REQUEST, ERR_INVALID_UNIT, ERR_NO_ERROR, ERR_OUT_OF_RANGE, GET_CUR, GET_DEF, GET_INFO, GET_LEN,
+    GET_MAX, GET_MIN, GET_RES, HEADER_EOF, HEADER_EOH, HEADER_ERR, HEADER_FID, HEADER_PTS, HEADER_SCR, HEADER_STI,
+    INPUT_TERMINAL_ID, ITT_CAMERA, MAX_BULK_PACKET_SIZE_FULL_SPEED, MAX_BULK_PACKET_SIZE_HIGH_SPEED, MAX_FORMATS,
+    MAX_FRAME_INTERVALS, MAX_PACKET_SIZE_FULL_SPEED, MAX_PACKET_SIZE_HIGH_SPEED, PAYLOAD_HEADER_LEN_MIN,
+    PAYLOAD_HEADER_LEN_PTS, PAYLOAD_HEADER_LEN_PTS_SCR, PC_PROTOCOL_15, PROCESSING_UNIT_ID,
+    PU_BACKLIGHT_COMPENSATION_CONTROL, PU_BRIGHTNESS_CONTROL, PU_CONTRAST_CONTROL, PU_GAIN_CONTROL, PU_GAMMA_CONTROL,
+    PU_HUE_AUTO_CONTROL, PU_HUE_CONTROL, PU_POWER_LINE_FREQUENCY_CONTROL, PU_SATURATION_CONTROL, PU_SHARPNESS_CONTROL,
+    PU_WHITE_BALANCE_TEMPERATURE_AUTO_CONTROL, PU_WHITE_BALANCE_TEMPERATURE_CONTROL, SC_VIDEO_INTERFACE_COLLECTION,
+    SC_VIDEOCONTROL, SC_VIDEOSTREAMING, SET_CUR, STILL_CONTROL_LEN, STREAM_CONTROL_LEN, StreamControl, TT_STREAMING,
+    USB_CLASS_VIDEO, VC_HEADER, VC_INPUT_TERMINAL, VC_OUTPUT_TERMINAL, VC_PROCESSING_UNIT,
+    VC_REQUEST_ERROR_CODE_CONTROL, VS_COMMIT_CONTROL, VS_FORMAT_FRAME_BASED, VS_FORMAT_MJPEG, VS_FORMAT_UNCOMPRESSED,
+    VS_FRAME_FRAME_BASED, VS_FRAME_MJPEG, VS_FRAME_UNCOMPRESSED, VS_INPUT_HEADER, VS_PROBE_CONTROL,
+    VS_STILL_COMMIT_CONTROL, VS_STILL_IMAGE_FRAME, VS_STILL_IMAGE_TRIGGER_CONTROL, VS_STILL_PROBE_CONTROL, u16_at,
+    u32_at,
+};
+pub use super::{PixelFormat, fourcc_guid};
 use crate::control::{self, InResponse, OutResponse, Recipient, Request, RequestType};
 use crate::descriptor::{SynchronizationType, UsageType};
 use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointType};
 use crate::types::InterfaceNumber;
 use crate::{Builder, EndpointOptions, Handler, InterfaceHandler, UsbDeviceSpeed};
-
-const USB_CLASS_VIDEO: u8 = 0x0E;
-const SC_VIDEOCONTROL: u8 = 0x01;
-const SC_VIDEOSTREAMING: u8 = 0x02;
-const SC_VIDEO_INTERFACE_COLLECTION: u8 = 0x03;
-const PC_PROTOCOL_15: u8 = 0x01;
-const BCD_UVC_15: u16 = 0x0150;
-
-const CS_INTERFACE: u8 = 0x24;
-
-// Video control interface descriptor subtypes.
-const VC_HEADER: u8 = 0x01;
-const VC_INPUT_TERMINAL: u8 = 0x02;
-const VC_OUTPUT_TERMINAL: u8 = 0x03;
-const VC_PROCESSING_UNIT: u8 = 0x05;
-
-// Video streaming interface descriptor subtypes.
-const VS_INPUT_HEADER: u8 = 0x01;
-const VS_STILL_IMAGE_FRAME: u8 = 0x03;
-const VS_FORMAT_UNCOMPRESSED: u8 = 0x04;
-const VS_FRAME_UNCOMPRESSED: u8 = 0x05;
-const VS_FORMAT_MJPEG: u8 = 0x06;
-const VS_FRAME_MJPEG: u8 = 0x07;
-const VS_FORMAT_FRAME_BASED: u8 = 0x10;
-const VS_FRAME_FRAME_BASED: u8 = 0x11;
-
-const ITT_CAMERA: u16 = 0x0201;
-const TT_STREAMING: u16 = 0x0101;
-
-// Requests.
-const SET_CUR: u8 = 0x01;
-const GET_CUR: u8 = 0x81;
-const GET_MIN: u8 = 0x82;
-const GET_MAX: u8 = 0x83;
-const GET_RES: u8 = 0x84;
-const GET_LEN: u8 = 0x85;
-const GET_INFO: u8 = 0x86;
-const GET_DEF: u8 = 0x87;
-
-// VideoControl interface control selectors.
-const VC_REQUEST_ERROR_CODE_CONTROL: u8 = 0x02;
-
-// Camera Terminal control selectors.
-const CT_AE_MODE_CONTROL: u8 = 0x02;
-const CT_EXPOSURE_TIME_ABSOLUTE_CONTROL: u8 = 0x04;
-const CT_FOCUS_ABSOLUTE_CONTROL: u8 = 0x06;
-const CT_FOCUS_AUTO_CONTROL: u8 = 0x08;
-const CT_ZOOM_ABSOLUTE_CONTROL: u8 = 0x0B;
-
-// Processing Unit control selectors.
-const PU_BACKLIGHT_COMPENSATION_CONTROL: u8 = 0x01;
-const PU_BRIGHTNESS_CONTROL: u8 = 0x02;
-const PU_CONTRAST_CONTROL: u8 = 0x03;
-const PU_GAIN_CONTROL: u8 = 0x04;
-const PU_POWER_LINE_FREQUENCY_CONTROL: u8 = 0x05;
-const PU_HUE_CONTROL: u8 = 0x06;
-const PU_SATURATION_CONTROL: u8 = 0x07;
-const PU_SHARPNESS_CONTROL: u8 = 0x08;
-const PU_GAMMA_CONTROL: u8 = 0x09;
-const PU_WHITE_BALANCE_TEMPERATURE_CONTROL: u8 = 0x0A;
-const PU_WHITE_BALANCE_TEMPERATURE_AUTO_CONTROL: u8 = 0x0B;
-const PU_HUE_AUTO_CONTROL: u8 = 0x10;
-
-// Video streaming interface control selectors.
-const VS_PROBE_CONTROL: u8 = 0x01;
-const VS_COMMIT_CONTROL: u8 = 0x02;
-const VS_STILL_PROBE_CONTROL: u8 = 0x03;
-const VS_STILL_COMMIT_CONTROL: u8 = 0x04;
-const VS_STILL_IMAGE_TRIGGER_CONTROL: u8 = 0x05;
-
-// VC Request Error Codes [UVC 1.5 4.2.1.2].
-const ERR_NO_ERROR: u8 = 0x00;
-const ERR_OUT_OF_RANGE: u8 = 0x04;
-const ERR_INVALID_UNIT: u8 = 0x05;
-const ERR_INVALID_CONTROL: u8 = 0x06;
-const ERR_INVALID_REQUEST: u8 = 0x07;
-
-const INPUT_TERMINAL_ID: u8 = 1;
-const PROCESSING_UNIT_ID: u8 = 2;
-
-/// `dwClockFrequency` reported in stream control and VC header.
-const CLOCK_FREQUENCY_HZ: u32 = 48_000_000;
-
-/// Minimum stream control size accepted from older UVC 1.0 hosts.
-const STREAM_CONTROL_LEN_V10: usize = 26;
-/// Size of the UVC 1.1 probe/commit control.
-const STREAM_CONTROL_LEN_V11: usize = 34;
-/// Size of the UVC 1.5 probe/commit control.
-const STREAM_CONTROL_LEN: usize = 48;
-/// Size of the UVC still image probe/commit control.
-const STILL_CONTROL_LEN: usize = 11;
-
-/// Payload header lengths and bit flags [UVC 1.5 2.4.3.3].
-const PAYLOAD_HEADER_LEN_MIN: usize = 2;
-const PAYLOAD_HEADER_LEN_PTS: usize = 6;
-const PAYLOAD_HEADER_LEN_PTS_SCR: usize = 12;
-
-const HEADER_FID: u8 = 1 << 0;
-const HEADER_EOF: u8 = 1 << 1;
-const HEADER_PTS: u8 = 1 << 2;
-const HEADER_SCR: u8 = 1 << 3;
-const HEADER_STI: u8 = 1 << 5;
-const HEADER_ERR: u8 = 1 << 6;
-const HEADER_EOH: u8 = 1 << 7;
-
-/// The input header lists one control byte per format, within the 255 byte descriptor limit.
-const MAX_FORMATS: usize = 16;
-
-/// Frame descriptors are at most 255 bytes: 26 (frame-based) plus four per frame interval.
-const MAX_FRAME_INTERVALS: usize = (255 - 26) / 4;
-
-/// Largest packet an isochronous endpoint takes without extra transactions per microframe.
-const MAX_PACKET_SIZE_FULL_SPEED: u16 = 1023;
-const MAX_PACKET_SIZE_HIGH_SPEED: u16 = 1024;
-const MAX_BULK_PACKET_SIZE_FULL_SPEED: u16 = 64;
-const MAX_BULK_PACKET_SIZE_HIGH_SPEED: u16 = 512;
 
 /// The options of the isochronous VideoStreaming endpoint: one packet per frame of up to 1023 bytes
 /// while a high-speed device runs at full speed.
@@ -178,72 +81,6 @@ pub enum StreamTransport {
     Isochronous,
     /// Bulk IN endpoint on alternate setting 0 (streaming active once committed).
     Bulk,
-}
-
-/// Builds a standard UVC 16-byte GUID from a 4-character FourCC code.
-pub const fn fourcc_guid(fourcc: [u8; 4]) -> [u8; 16] {
-    [
-        fourcc[0], fourcc[1], fourcc[2], fourcc[3], 0x00, 0x00, 0x10, 0x00, 0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B,
-        0x71,
-    ]
-}
-
-/// The pixel format of a [`Format`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum PixelFormat {
-    /// Motion JPEG: each frame is a complete JPEG image.
-    Mjpeg,
-    /// Uncompressed packed YUV 4:2:2, 16 bits per pixel (`Y0 U Y1 V`).
-    Yuy2,
-    /// Uncompressed planar YUV 4:2:0, 12 bits per pixel: the Y plane, then interleaved `U V`.
-    Nv12,
-    /// Uncompressed planar YUV 4:2:0, 12 bits per pixel: Y, then U, then V plane.
-    I420,
-    /// H.264 / AVC elementary stream using `VS_FORMAT_FRAME_BASED` (`H264` GUID).
-    H264,
-    /// Arbitrary frame-based payload format using `VS_FORMAT_FRAME_BASED`.
-    FrameBased {
-        /// Format GUID (see [`fourcc_guid`]).
-        guid: [u8; 16],
-        /// Nominal bits per pixel (e.g. 16).
-        bits_per_pixel: u8,
-        /// `true` for compressed / variable-size frames (`dwBytesPerLine = 0`).
-        variable_size: bool,
-    },
-}
-
-impl PixelFormat {
-    const fn bits_per_pixel(self) -> u8 {
-        match self {
-            PixelFormat::Mjpeg | PixelFormat::Yuy2 | PixelFormat::H264 => 16,
-            PixelFormat::Nv12 | PixelFormat::I420 => 12,
-            PixelFormat::FrameBased { bits_per_pixel, .. } => bits_per_pixel,
-        }
-    }
-
-    const fn is_frame_based(self) -> bool {
-        matches!(self, PixelFormat::H264 | PixelFormat::FrameBased { .. })
-    }
-
-    const fn variable_size(self) -> bool {
-        match self {
-            PixelFormat::H264 => true,
-            PixelFormat::FrameBased { variable_size, .. } => variable_size,
-            _ => false,
-        }
-    }
-
-    const fn guid(self) -> Option<[u8; 16]> {
-        match self {
-            PixelFormat::Mjpeg => None,
-            PixelFormat::Yuy2 => Some(fourcc_guid(*b"YUY2")),
-            PixelFormat::Nv12 => Some(fourcc_guid(*b"NV12")),
-            PixelFormat::I420 => Some(fourcc_guid(*b"I420")),
-            PixelFormat::H264 => Some(fourcc_guid(*b"H264")),
-            PixelFormat::FrameBased { guid, .. } => Some(guid),
-        }
-    }
 }
 
 /// A frame size of a [`Format`], with the frame intervals it supports.
@@ -767,102 +604,6 @@ pub struct StreamSettings<'d> {
     pub frame_interval: u32,
 }
 
-/// The UVC 1.5 probe/commit control (48 bytes) [UVC 1.5 4.3.1.1].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-struct StreamControl {
-    hint: u16,
-    format_index: u8,
-    frame_index: u8,
-    frame_interval: u32,
-    key_frame_rate: u16,
-    p_frame_rate: u16,
-    comp_quality: u16,
-    comp_window_size: u16,
-    delay: u16,
-    max_video_frame_size: u32,
-    max_payload_transfer_size: u32,
-    clock_frequency: u32,
-    framing_info: u8,
-    preferred_version: u8,
-    min_version: u8,
-    max_version: u8,
-    usage: u8,
-    bit_depth_luma: u8,
-    settings: u8,
-    max_number_of_ref_frames_plus1: u8,
-    rate_control_modes: u16,
-    layout_per_stream: u64,
-}
-
-impl StreamControl {
-    /// Parses a probe/commit control sent by the host (48 bytes for UVC 1.5, also tolerating
-    /// shorter 26/34-byte proposals).
-    fn parse(data: &[u8]) -> Option<Self> {
-        if data.len() < STREAM_CONTROL_LEN_V10 {
-            return None;
-        }
-        let u16_at = |i: usize| u16::from_le_bytes([data[i], data[i + 1]]);
-        let u32_at = |i: usize| u32::from_le_bytes([data[i], data[i + 1], data[i + 2], data[i + 3]]);
-        let v11 = data.len() >= STREAM_CONTROL_LEN_V11;
-        let v15 = data.len() >= STREAM_CONTROL_LEN;
-        Some(Self {
-            hint: u16_at(0),
-            format_index: data[2],
-            frame_index: data[3],
-            frame_interval: u32_at(4),
-            key_frame_rate: u16_at(8),
-            p_frame_rate: u16_at(10),
-            comp_quality: u16_at(12),
-            comp_window_size: u16_at(14),
-            delay: u16_at(16),
-            max_video_frame_size: u32_at(18),
-            max_payload_transfer_size: u32_at(22),
-            clock_frequency: if v11 { u32_at(26) } else { 0 },
-            framing_info: if v11 { data[30] } else { 0 },
-            preferred_version: if v11 { data[31] } else { 0 },
-            min_version: if v11 { data[32] } else { 0 },
-            max_version: if v11 { data[33] } else { 0 },
-            usage: if v15 { data[34] } else { 0 },
-            bit_depth_luma: if v15 { data[35] } else { 0 },
-            settings: if v15 { data[36] } else { 0 },
-            max_number_of_ref_frames_plus1: if v15 { data[37] } else { 0 },
-            rate_control_modes: if v15 { u16_at(38) } else { 0 },
-            layout_per_stream: if v15 {
-                u64::from_le_bytes(data[40..48].try_into().unwrap())
-            } else {
-                0
-            },
-        })
-    }
-
-    fn to_bytes(self) -> [u8; STREAM_CONTROL_LEN] {
-        let mut b = [0u8; STREAM_CONTROL_LEN];
-        b[0..2].copy_from_slice(&self.hint.to_le_bytes());
-        b[2] = self.format_index;
-        b[3] = self.frame_index;
-        b[4..8].copy_from_slice(&self.frame_interval.to_le_bytes());
-        b[8..10].copy_from_slice(&self.key_frame_rate.to_le_bytes());
-        b[10..12].copy_from_slice(&self.p_frame_rate.to_le_bytes());
-        b[12..14].copy_from_slice(&self.comp_quality.to_le_bytes());
-        b[14..16].copy_from_slice(&self.comp_window_size.to_le_bytes());
-        b[16..18].copy_from_slice(&self.delay.to_le_bytes());
-        b[18..22].copy_from_slice(&self.max_video_frame_size.to_le_bytes());
-        b[22..26].copy_from_slice(&self.max_payload_transfer_size.to_le_bytes());
-        b[26..30].copy_from_slice(&self.clock_frequency.to_le_bytes());
-        b[30] = self.framing_info;
-        b[31] = self.preferred_version;
-        b[32] = self.min_version;
-        b[33] = self.max_version;
-        b[34] = self.usage;
-        b[35] = self.bit_depth_luma;
-        b[36] = self.settings;
-        b[37] = self.max_number_of_ref_frames_plus1;
-        b[38..40].copy_from_slice(&self.rate_control_modes.to_le_bytes());
-        b[40..48].copy_from_slice(&self.layout_per_stream.to_le_bytes());
-        b
-    }
-}
-
 /// 11-byte Still Image Probe/Commit control [UVC 1.5 4.3.1.2].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 struct StillControl {
@@ -882,8 +623,8 @@ impl StillControl {
             format_index: data[0],
             frame_index: data[1],
             compression_index: data[2],
-            max_video_frame_size: u32::from_le_bytes([data[3], data[4], data[5], data[6]]),
-            max_payload_transfer_size: u32::from_le_bytes([data[7], data[8], data[9], data[10]]),
+            max_video_frame_size: u32_at(data, 3),
+            max_payload_transfer_size: u32_at(data, 7),
         })
     }
 
@@ -1478,7 +1219,7 @@ impl<'d> Control<'d> {
             self.set_vc_error(ERR_INVALID_REQUEST);
             return OutResponse::Rejected;
         }
-        let v = u16::from_le_bytes([data[0], data[1]]);
+        let v = u16_at(data, 0);
         if v < r.min || v > r.max {
             self.set_vc_error(ERR_OUT_OF_RANGE);
             return OutResponse::Rejected;
@@ -1543,7 +1284,7 @@ impl<'d> Control<'d> {
                 }
                 CT_EXPOSURE_TIME_ABSOLUTE_CONTROL if ct.exposure_time_abs.is_some() && data.len() == 4 => {
                     let r = ct.exposure_time_abs.unwrap();
-                    let v = u32::from_le_bytes([data[0], data[1], data[2], data[3]]);
+                    let v = u32_at(data, 0);
                     if v < r.min || v > r.max {
                         self.set_vc_error(ERR_OUT_OF_RANGE);
                         OutResponse::Rejected
@@ -2208,6 +1949,7 @@ fn still_image_frame_descriptor(still: &StillConfig) -> Vec<u8, 255> {
 mod tests {
     extern crate std;
 
+    use super::super::{STREAM_CONTROL_LEN_V10, STREAM_CONTROL_LEN_V11};
     use super::*;
     use crate::device::test_utils::TestDriver;
 
@@ -2270,13 +2012,13 @@ mod tests {
     fn frame_descriptor_fields() {
         let d = frame_descriptor(&FORMATS[0], &FRAMES[0], 1);
         assert_eq!(d[0], VS_FRAME_UNCOMPRESSED);
-        assert_eq!(u16::from_le_bytes([d[3], d[4]]), 160);
-        assert_eq!(u16::from_le_bytes([d[5], d[6]]), 120);
-        let max_size = u32::from_le_bytes([d[15], d[16], d[17], d[18]]);
+        assert_eq!(u16_at(&d, 3), 160);
+        assert_eq!(u16_at(&d, 5), 120);
+        let max_size = u32_at(&d, 15);
         assert_eq!(max_size, 160 * 120 * 2);
         assert_eq!(d[23], 2);
-        assert_eq!(u32::from_le_bytes([d[24], d[25], d[26], d[27]]), 333_333);
-        let max_bit_rate = u32::from_le_bytes([d[11], d[12], d[13], d[14]]);
+        assert_eq!(u32_at(&d, 24), 333_333);
+        let max_bit_rate = u32_at(&d, 11);
         assert_eq!(max_bit_rate as u64, 160 * 120 * 2 * 8 * 10_000_000 / 333_333);
     }
 
@@ -2373,14 +2115,14 @@ mod tests {
 
         let all = descriptors(&config_buf);
         let total: usize = all.iter().map(|d| d.len()).sum();
-        assert_eq!(u16::from_le_bytes([all[0][2], all[0][3]]) as usize, total);
+        assert_eq!(u16_at(&all[0], 2) as usize, total);
 
         assert_eq!(all[1][1], 0x0B);
         assert_eq!((all[1][4], all[1][5], all[1][6]), (0x0E, 0x03, 0x01));
 
         let vc: std::vec::Vec<_> = all[3..].iter().take_while(|d| d[1] == CS_INTERFACE).collect();
         assert_eq!(vc.len(), 4);
-        assert_eq!(u16::from_le_bytes([vc[0][3], vc[0][4]]), BCD_UVC_15);
+        assert_eq!(u16_at(&vc[0], 3), BCD_UVC_15);
         assert_eq!(vc[2][2], VC_PROCESSING_UNIT);
         assert_eq!(vc[3][2], VC_OUTPUT_TERMINAL);
         assert_eq!(vc[3][7], PROCESSING_UNIT_ID);
