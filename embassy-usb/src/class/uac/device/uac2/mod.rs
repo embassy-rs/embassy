@@ -5,7 +5,7 @@
 //!   audio function, with explicit feedback, for high-speed devices
 //! - The `microphone` class with line in (device to host) only, with implicit feedback
 //!   (no feedback endpoint), for full- and high-speed devices
-//! 
+//!
 pub mod io_box;
 pub mod microphone;
 

@@ -57,9 +57,9 @@ use embassy_sync::signal::Signal;
 use embassy_usb_driver::EndpointInterval;
 use heapless::Vec;
 
+pub use super::super::Volume;
 pub use super::super::function::FeatureUnitControls;
 use super::super::{Channel, SampleWidth};
-pub use super::super::Volume;
 use super::channel_config;
 use crate::class::uac::terminal_type::TerminalType;
 use crate::class::uac::uac2_codes::{
@@ -226,11 +226,7 @@ pub struct Config<'d, const N: usize> {
 
 impl<'d, const N: usize> Config<'d, N> {
     /// Creates a Microphone configuration without Feature Unit.
-    pub const fn new(
-        sample_rates_hz: &'d [u32],
-        sample_width: SampleWidth,
-        line_in_channels: Channels<'d>,
-    ) -> Self {
+    pub const fn new(sample_rates_hz: &'d [u32], sample_width: SampleWidth, line_in_channels: Channels<'d>) -> Self {
         Self {
             sample_rates_hz,
             sample_width,
@@ -311,8 +307,7 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             line_in_volume_range.min_db < line_in_volume_range.max_db && line_in_volume_range.res_db > 0,
             "a volume range needs min < max and a positive step"
         );
-        
-        
+
         let line_in_max_packet_size =
             max_packet_size(speed, max_rate_hz, sample_width, line_in_channels.count()) as u16;
         assert!(
@@ -427,7 +422,7 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             &[],
         );
         in_alt.descriptor(descriptor_type::CS_ENDPOINT, &iso_data_endpoint());
-        
+
         drop(func);
 
         let shared = &mut state.shared;
@@ -435,7 +430,7 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
         shared.line_in_volume_range = line_in_volume_range;
         shared.sample_rates_hz = sample_rates_hz;
         shared.sample_rate_hz.store(sample_rates_hz[0], Ordering::Relaxed);
-        
+
         state.control = Some(Control {
             shared: &state.shared,
             control_interface_number: control_interface,
