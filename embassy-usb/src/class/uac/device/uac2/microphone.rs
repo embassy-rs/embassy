@@ -49,16 +49,15 @@
 use core::cell::RefCell;
 #[cfg(target_has_atomic = "32")]
 use core::sync::atomic::AtomicU32;
-#[cfg(not(target_has_atomic = "32"))]
-use portable_atomic::AtomicU32;
 use core::sync::atomic::{AtomicBool, Ordering};
-
 
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::signal::Signal;
 use embassy_usb_driver::EndpointInterval;
 use heapless::Vec;
+#[cfg(not(target_has_atomic = "32"))]
+use portable_atomic::AtomicU32;
 
 pub use super::super::Volume;
 pub use super::super::function::FeatureUnitControls;
