@@ -122,3 +122,66 @@ impl ops::IndexMut<ops::RangeTo<usize>> for WriteBuffer {
         unsafe { &mut *(&mut self.buf[range] as *mut Aligned<A4, [u8]> as *mut [u8] as *mut WriteBuffer) }
     }
 }
+
+// nvram text processing
+
+const fn is_ws(b: u8) -> bool {
+    // NOTE: str::trim_end() trims Unicode whitespace; this trims ASCII only.
+    matches!(b, b' ' | b'\t' | b'\n' | b'\r' | 0x0b | 0x0c)
+}
+
+const fn put(out: &mut [u8], n: usize, b: u8) {
+    if n < out.len() {
+        out[n] = b;
+    }
+}
+
+/// Convert an nvram text file to the blob the chip takes: strip `#` comments and trailing
+/// whitespace, drop empty lines, NUL-terminate each line and end with a double NUL.
+///
+/// Writes as much of the blob as fits in `out` and returns its full length.
+const fn nvram_process(input: &[u8], out: &mut [u8]) -> usize {
+    let mut n = 0;
+    let mut i = 0;
+    while i < input.len() {
+        let mut eol = i;
+        while eol < input.len() && input[eol] != b'\n' {
+            eol += 1;
+        }
+
+        let mut end = i;
+        while end < eol && input[end] != b'#' {
+            end += 1;
+        }
+        while end > i && is_ws(input[end - 1]) {
+            end -= 1;
+        }
+
+        if end > i {
+            while i < end {
+                put(out, n, input[i]);
+                n += 1;
+                i += 1;
+            }
+            put(out, n, 0);
+            n += 1;
+        }
+        i = eol + 1;
+    }
+    put(out, n, 0);
+    put(out, n + 1, 0);
+    n + 2
+}
+
+/// Length of the blob [`nvram_render`] makes from `input`. Used by [`nvram_bytes!`](crate::nvram_bytes).
+pub const fn nvram_output_len(input: &[u8]) -> usize {
+    nvram_process(input, &mut [])
+}
+
+/// Convert an nvram text file to the blob the chip takes. `N` must be [`nvram_output_len`] of
+/// `input`. Used by [`nvram_bytes!`](crate::nvram_bytes).
+pub const fn nvram_render<const N: usize>(input: &[u8]) -> [u8; N] {
+    let mut out = [0u8; N];
+    core::assert!(nvram_process(input, &mut out) == N);
+    out
+}

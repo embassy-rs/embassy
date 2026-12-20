@@ -17,7 +17,7 @@ use portable_atomic::AtomicU32;
 
 use super::{
     Channel, ChannelConfig, Feedback, FeedbackRefresh, MAX_AUDIO_CHANNEL_COUNT, MAX_AUDIO_CHANNEL_INDEX, SampleWidth,
-    Volume,
+    Volume, feedback_len, feedback_options,
 };
 use crate::class::uac::terminal_type::TerminalType;
 use crate::class::uac::uac1_codes::*;
@@ -25,7 +25,7 @@ use crate::control::{self, InResponse, OutResponse, Recipient, Request, RequestT
 use crate::descriptor::{SynchronizationType, UsageType};
 use crate::driver::{Driver, Endpoint, EndpointInfo, EndpointType};
 use crate::types::InterfaceNumber;
-use crate::{Builder, EndpointOptions, Handler, InterfaceAltBuilder};
+use crate::{Builder, Handler, InterfaceAltBuilder};
 
 /// Maximum allowed sampling rate in Hz: the 3-byte tSamFreq field's limit.
 const MAX_SAMPLE_RATE_HZ: u32 = 0xFF_FFFF;
@@ -624,11 +624,11 @@ impl<'d> AudioFunction<'d> {
             let ep = alt.alloc_endpoint_in(
                 EndpointType::Isochronous,
                 None,
-                4, // Feedback packets are 3 bytes (10.14 format) at full speed, 4 (16.16) at high speed.
+                feedback_len(speed),
                 EndpointInterval::from_ms(1),
-                EndpointOptions::new(),
+                feedback_options(),
             );
-            (Feedback::new(ep, speed), refresh)
+            (Feedback::new(ep), refresh)
         });
         // The audio data endpoint's descriptors point at the synch endpoint; the synch endpoint's go after.
         Self::write_as_endpoint_descriptors(

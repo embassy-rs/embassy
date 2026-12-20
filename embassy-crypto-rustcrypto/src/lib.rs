@@ -2,6 +2,14 @@
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 
+// The unit test binary links this crate's drivers, and they draw randomness
+// through `embassy_crypto::rng_fill_bytes`, which resolves against a
+// registration no Cargo feature provides. `embassy-crypto-test` registers one
+// (its `TestRng`); cargo passes it to this target as a dev-dependency, but
+// rustc links a crate only when something names it, so name it here.
+#[cfg(test)]
+use embassy_crypto_test as _;
+
 #[cfg(any(
     feature = "embassy-crypto-md5",
     feature = "embassy-crypto-sha1",
@@ -30,9 +38,6 @@
     feature = "embassy-crypto-shake256",
 ))]
 mod hash;
-
-#[cfg(feature = "embassy-crypto-poly1305")]
-mod poly1305;
 
 #[cfg(any(
     feature = "embassy-crypto-aes128-ecb",
@@ -70,7 +75,6 @@ mod ec;
     feature = "embassy-crypto-chacha8-poly1305",
     feature = "embassy-crypto-chacha12-poly1305",
     feature = "embassy-crypto-chacha20-poly1305",
-    feature = "embassy-crypto-chacha20-djb",
 ))]
 mod chacha;
 
@@ -79,3 +83,6 @@ mod x25519;
 
 #[cfg(feature = "embassy-crypto-ed25519")]
 mod ed25519;
+
+#[cfg(feature = "embassy-crypto-ml-kem-768")]
+mod ml_kem;

@@ -62,9 +62,19 @@ pub(super) fn to_jiff(t: RawDateTime, prediv_s: u16) -> Result<jiff::civil::Date
         return Err(InvalidDateTimeError);
     }
     // A subsecond counter above `prediv_s` (right after a shift) is taken as the start of
-    // the second. Below 1e9, as `elapsed <= prediv_s`.
-    let elapsed = prediv_s.saturating_sub(t.subsecond) as u64;
-    let nanosecond = (elapsed * 1_000_000_000 / (prediv_s as u64 + 1)) as i32;
+    // the second. `elapsed <= prediv_s`, so `elapsed * 1e9 / (prediv_s + 1)` is computed
+    // from the quotient and remainder of `1e9 / (prediv_s + 1)`:
+    // floor(e * n / d) == e * floor(n / d) + floor(e * (n % d) / d).
+    // Both terms stay within u32: `e * (n % d) <= prediv_s^2` and the result is < 1e9.
+    debug_assert!(
+        prediv_s as u32 <= u16::MAX as u32,
+        "PREDIV_S too large: elapsed * rem can overflow u32"
+    );
+
+    let d = prediv_s as u32 + 1;
+    let (quot, rem) = (1_000_000_000u32 / d, 1_000_000_000u32 % d);
+    let elapsed = prediv_s.saturating_sub(t.subsecond) as u32;
+    let nanosecond = (elapsed * quot + elapsed * rem / d) as i32;
     jiff::civil::DateTime::new(
         2000 + t.year as i16,
         t.month as i8,

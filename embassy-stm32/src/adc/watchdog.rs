@@ -8,6 +8,7 @@ use core::task::Poll;
 use super::{Adc, AdcChannel, AdcRegs, BorrowedChannel, ConversionMode, Instance, SampleTimeOf};
 use crate::atomic::AtomicClear;
 use crate::mode::{Async, Mode};
+use crate::rcc::{PowerMode, WakeGuard};
 
 /// Select which of the hardware analog watchdogs to use.
 #[derive(Copy, Clone, Debug, PartialEq, Eq)]
@@ -183,7 +184,7 @@ impl<T: Instance> AnalogWatchdog<T, Async> {
         channel: impl BorrowedChannel<'a, T>,
         sample_time: SampleTimeOf<T>,
     ) -> u16 {
-        let _scoped_wake_guard = <T as crate::rcc::SealedRccPeripheral>::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         let channel = channel.reborrow_adc();
         let r = T::regs();

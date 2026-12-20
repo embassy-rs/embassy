@@ -21,6 +21,12 @@ use crate::peripherals::USB;
 use crate::wait::{block_for_us, wait_for_us};
 use crate::{Peri, interrupt};
 
+/// The number of registers is 8, allowing up to 16 mono-
+/// directional/single-buffer or up to 7 double-buffer endpoints in any combination. For
+/// example the USB peripheral can be programmed to have 4 double buffer endpoints
+/// and 8 single-buffer/mono-directional endpoints.
+const USB_MAX_PIPES: usize = 8;
+
 /// Interrupt handler.
 pub struct USBHostInterruptHandler<I: Instance> {
     _marker: PhantomData<I>,
@@ -97,9 +103,19 @@ impl<I: Instance> interrupt::typelevel::Handler<I::Interrupt> for USBHostInterru
     }
 }
 
-const EP_COUNT: usize = crate::peripherals::USB::HOST_CHANNEL_COUNT;
-const USBRAM_SIZE: usize = crate::peripherals::USB::USBRAM_SIZE;
-const USBRAM_ALIGN: usize = crate::peripherals::USB::USBRAM_ALIGN;
+const EP_COUNT: usize = 8;
+
+#[cfg(usbram_16x1_512)]
+const USBRAM_SIZE: usize = 512;
+#[cfg(any(usbram_16x2_1024, usbram_32_1024))]
+const USBRAM_SIZE: usize = 1024;
+#[cfg(usbram_32_2048)]
+const USBRAM_SIZE: usize = 2048;
+
+#[cfg(not(any(usbram_32_2048, usbram_32_1024)))]
+const USBRAM_ALIGN: usize = 2;
+#[cfg(any(usbram_32_2048, usbram_32_1024))]
+const USBRAM_ALIGN: usize = 4;
 
 /// Endpoint buffer memory is allocated in fixed-size blocks tracked by the
 /// `HostState::used_blocks` bitmap, so it can be reclaimed on pipe drop. 64
@@ -863,15 +879,6 @@ impl<'d, I: SealedHostInstance> UsbHostAllocator<'d> for Allocator<'d, I> {
         endpoint: &embassy_usb_driver::EndpointInfo,
         _split: Option<embassy_usb_driver::host::SplitInfo>,
     ) -> Result<Self::Pipe<T, D>, embassy_usb_driver::host::HostError> {
-        let max_packet_size = endpoint.max_packet_size;
-        let max_mps = match T::ep_type() {
-            EndpointType::Control | EndpointType::Bulk | EndpointType::Interrupt => 64,
-            EndpointType::Isochronous => 1023,
-        };
-        if max_packet_size == 0 || max_packet_size > max_mps {
-            return Err(HostError::Other("packet size exceeds full-speed limit"));
-        }
-
         let state = I::host_state();
         let new_index = if T::ep_type() == EndpointType::Control {
             // Only a single control channel is available
@@ -882,7 +889,7 @@ impl<'d, I: SealedHostInstance> UsbHostAllocator<'d> for Allocator<'d, I> {
 
                 // Ignore index 0
                 let new_index = (pipes | 1).trailing_ones();
-                if new_index as usize >= EP_COUNT {
+                if new_index as usize >= USB_MAX_PIPES {
                     Err(HostError::OutOfPipes)
                 } else {
                     state.allocated_pipes.store(pipes | 1 << new_index, Ordering::Relaxed);
@@ -890,6 +897,8 @@ impl<'d, I: SealedHostInstance> UsbHostAllocator<'d> for Allocator<'d, I> {
                 }
             })?
         };
+
+        let max_packet_size = endpoint.max_packet_size;
 
         let buffer_in = if D::is_in() {
             let (len, len_bits) = calc_receive_len_bits(max_packet_size);
@@ -943,10 +952,6 @@ impl<'d, I: SealedHostInstance> UsbHostAllocator<'d> for Allocator<'d, I> {
 
 impl<'d, I: SealedHostInstance> UsbHostController<'d> for UsbHost<'d, I> {
     type Allocator = Allocator<'d, I>;
-
-    fn max_speed(&self) -> Option<Speed> {
-        Some(Speed::Full)
-    }
 
     fn allocator(&self) -> Self::Allocator {
         Allocator { _marker: PhantomData }

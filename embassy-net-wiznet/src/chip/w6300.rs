@@ -51,11 +51,10 @@ impl super::SealedChip for W6300 {
     // Sn_IRCLR (Sn_IR Clear Register)
     const SOCKET_INTR_CLR: Self::Address = (RegisterBlock::Socket0, 0x0028);
 
-    // MACRAW mode. See Page 57 of https://docs.wiznet.io/pdf-viewer?file=%2Fassets%2Ffiles%2F20251204_W6300_DS_V101E-4f4cd2e75de8d76f51a741f6a492ea01.pdf
-    // Note: Bit 7 is MAC filter. On the W5500 this is normally turned ON however the W6300 will not successfully retrieve an IP address with this enabled. Disabling for now and will have live with the extra noise.
-    const SOCKET_MODE_VALUE: u8 = 0b0000_0111;
+    // MACRAW mode with MAC filtering. See Page 57 of https://docs.wiznet.io/pdf-viewer?file=%2Fassets%2Ffiles%2F20251204_W6300_DS_V101E-4f4cd2e75de8d76f51a741f6a492ea01.pdf
+    const SOCKET_MODE_VALUE: u8 = 0b1000_0111;
 
-    const BUF_SIZE: u16 = 0x1000;
+    const BUF_SIZE: u16 = 0x4000;
     const AUTO_WRAP: bool = true;
 
     fn rx_addr(addr: u16) -> Self::Address {
@@ -71,30 +70,18 @@ impl super::SealedChip for W6300 {
         address: Self::Address,
         data: &mut [u8],
     ) -> Result<(), SPI::Error> {
-        let instruction_phase = [address.0 as u8];
-        let address_phase = address.1.to_be_bytes();
-        let dummy_phase = [0u8];
-        let operations = &mut [
-            Operation::Write(&instruction_phase),
-            Operation::Write(&address_phase),
-            Operation::Write(&dummy_phase),
-            Operation::TransferInPlace(data),
-        ];
-        spi.transaction(operations).await
+        let [addr_hi, addr_lo] = address.1.to_be_bytes();
+        // Instruction, address and dummy phases.
+        let header = [address.0 as u8, addr_hi, addr_lo, 0];
+        spi.transaction(&mut [Operation::Write(&header), Operation::Read(data)])
+            .await
     }
 
     async fn bus_write<SPI: SpiDevice>(spi: &mut SPI, address: Self::Address, data: &[u8]) -> Result<(), SPI::Error> {
-        // Set the Write Access Bit
-        let instruction_phase = [(address.0 as u8) | 0b0010_0000];
-        let address_phase = address.1.to_be_bytes();
-        let dummy_phase = [0u8];
-
-        let operations = &mut [
-            Operation::Write(&instruction_phase),
-            Operation::Write(&address_phase),
-            Operation::Write(&dummy_phase),
-            Operation::Write(data),
-        ];
-        spi.transaction(operations).await
+        let [addr_hi, addr_lo] = address.1.to_be_bytes();
+        // Instruction (with the Write Access Bit set), address and dummy phases.
+        let header = [(address.0 as u8) | 0b0010_0000, addr_hi, addr_lo, 0];
+        spi.transaction(&mut [Operation::Write(&header), Operation::Write(data)])
+            .await
     }
 }

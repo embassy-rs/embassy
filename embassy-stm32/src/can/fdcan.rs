@@ -12,7 +12,7 @@ use embassy_sync::waitqueue::AtomicWaker;
 use crate::can::fd::peripheral::Registers;
 use crate::gpio::{AfType, OutputType, PinNumber, Pull, Speed};
 use crate::interrupt::typelevel::Interrupt;
-use crate::rcc::{self, RccInfo, RccPeripheral, SealedRccPeripheral, WakeGuard};
+use crate::rcc::{self, PowerMode, RccInfo, RccPeripheral, SealedRccPeripheral, WakeGuard};
 use crate::{Peri, interrupt, peripherals};
 
 pub(crate) mod fd;
@@ -155,9 +155,9 @@ fn calc_ns_per_timer_tick(
         (TimestampSource::None, _) | (TimestampSource::FromTIM3, _) => 0,
         // Use timestamp from Rx FIFO to adjust timestamp reported to user
         (_, crate::can::fd::config::FrameTransmissionConfig::ClassicCanOnly) => {
-            let prescale: u64 = ({ info.regs.regs.nbtp().read().nbrp() } + 1) as u64
-                * ({ info.regs.regs.tscc().read().tcp() } + 1) as u64;
-            1_000_000_000_u64 / (freq.0 as u64 * prescale)
+            let prescale: u32 = ({ info.regs.regs.nbtp().read().nbrp() } as u32 + 1)
+                * ({ info.regs.regs.tscc().read().tcp() } as u32 + 1);
+            (1_000_000_000u32 / freq.0 / prescale) as u64
         }
         // For VBR this is too hard because the FDCAN timer switches clock rate you need to configure to use
         // timer3 instead which is too hard to do from this module.
@@ -304,7 +304,7 @@ impl<'d> CanConfigurator<'d> {
             _marker: PhantomData,
             config: self.config,
             _mode: mode,
-            _wake_guard: self.info.rcc_info.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             properties: Properties::new(&self.info),
             info: InfoRef::new(&self.info),
         }
@@ -482,13 +482,13 @@ impl<'d> Can<'d> {
                 _marker: PhantomData,
                 config: self.config,
                 _mode: self._mode,
-                _wake_guard: self.info.rcc_info.wake_guard(),
+                _wake_guard: WakeGuard::new(PowerMode::Sleep),
                 info: TxInfoRef::new(&self.info),
             },
             CanRx {
                 _marker: PhantomData,
                 _mode: self._mode,
-                _wake_guard: self.info.rcc_info.wake_guard(),
+                _wake_guard: WakeGuard::new(PowerMode::Sleep),
                 info: RxInfoRef::new(&self.info),
             },
             Properties {
@@ -502,7 +502,7 @@ impl<'d> Can<'d> {
             _marker: PhantomData,
             config: tx.config,
             _mode: rx._mode,
-            _wake_guard: tx.info.rcc_info.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             properties: Properties::new(&tx.info),
             info: InfoRef::new(&tx.info),
         }
@@ -565,7 +565,7 @@ impl<'c, 'd, const TX_BUF_SIZE: usize, const RX_BUF_SIZE: usize> BufferedCan<'d,
         BufferedCan {
             _marker: PhantomData,
             _mode,
-            _wake_guard: info.rcc_info.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             tx_buf,
             rx_buf,
             properties: Properties::new(info),
@@ -679,7 +679,7 @@ impl<'c, 'd, const TX_BUF_SIZE: usize, const RX_BUF_SIZE: usize> BufferedCanFd<'
         BufferedCanFd {
             _marker: PhantomData,
             _mode,
-            _wake_guard: info.rcc_info.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             tx_buf,
             rx_buf,
             properties: Properties::new(info),

@@ -29,6 +29,7 @@ macro_rules! impl_digest {
             pub const OUTPUT_SIZE: usize = $size;
 
             /// Start a new hash computation.
+            #[inline]
             pub fn new() -> Self {
                 Self {
                     ctx: driver::$drv::init(),
@@ -36,11 +37,13 @@ macro_rules! impl_digest {
             }
 
             /// Absorb `data`.
+            #[inline]
             pub fn update(&mut self, data: &[u8]) {
                 driver::$drv::update(&mut self.ctx, data);
             }
 
             /// Finish the computation and return the digest.
+            #[inline]
             pub fn finalize(self) -> [u8; $size] {
                 let mut out = [0u8; $size];
                 driver::$drv::finalize(self.ctx, &mut out);
@@ -48,6 +51,7 @@ macro_rules! impl_digest {
             }
 
             /// Compute the digest of `data` in one call.
+            #[inline]
             pub fn digest(data: &[u8]) -> [u8; $size] {
                 let mut h = Self::new();
                 h.update(data);
@@ -56,12 +60,14 @@ macro_rules! impl_digest {
         }
 
         impl Default for $name {
+            #[inline]
             fn default() -> Self {
                 Self::new()
             }
         }
 
         impl core::fmt::Debug for $name {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.debug_struct(stringify!($name)).finish_non_exhaustive()
             }
@@ -96,6 +102,7 @@ macro_rules! impl_hmac {
             pub const OUTPUT_SIZE: usize = $size;
 
             /// Start a new MAC computation with `key`.
+            #[inline]
             pub fn new(key: &[u8]) -> Self {
                 Self {
                     ctx: driver::$drv::init(key),
@@ -103,11 +110,13 @@ macro_rules! impl_hmac {
             }
 
             /// Absorb `data`.
+            #[inline]
             pub fn update(&mut self, data: &[u8]) {
                 driver::$drv::update(&mut self.ctx, data);
             }
 
             /// Finish the computation and return the tag.
+            #[inline]
             pub fn finalize(self) -> [u8; $size] {
                 let mut out = [0u8; $size];
                 driver::$drv::finalize(self.ctx, &mut out);
@@ -118,6 +127,7 @@ macro_rules! impl_hmac {
             ///
             /// A truncated `tag` (shorter than the full tag) is compared against
             /// the corresponding prefix; an empty one never verifies.
+            #[inline]
             pub fn verify(self, tag: &[u8]) -> Result<(), crate::Error> {
                 let out = self.finalize();
                 if tag.is_empty() || tag.len() > out.len() || !crate::ct::eq(&out[..tag.len()], tag) {
@@ -127,6 +137,7 @@ macro_rules! impl_hmac {
             }
 
             /// Compute the tag of `data` under `key` in one call.
+            #[inline]
             pub fn mac(key: &[u8], data: &[u8]) -> [u8; $size] {
                 let mut m = Self::new(key);
                 m.update(data);
@@ -135,6 +146,7 @@ macro_rules! impl_hmac {
         }
 
         impl core::fmt::Debug for $name {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.debug_struct(stringify!($name)).finish_non_exhaustive()
             }
@@ -347,6 +359,7 @@ macro_rules! impl_xof {
 
         impl $name {
             /// Start a new hash computation.
+            #[inline]
             pub fn new() -> Self {
                 Self {
                     ctx: driver::$drv::init(),
@@ -354,12 +367,14 @@ macro_rules! impl_xof {
             }
 
             /// Absorb `data`.
+            #[inline]
             pub fn update(&mut self, data: &[u8]) {
                 driver::$drv::update(&mut self.ctx, data);
             }
 
             /// Finish absorbing, applying the padding, and return the reader
             /// that output is squeezed from.
+            #[inline]
             pub fn finalize(self) -> $reader {
                 $reader {
                     reader: driver::$drv::finalize(self.ctx),
@@ -368,12 +383,14 @@ macro_rules! impl_xof {
         }
 
         impl Default for $name {
+            #[inline]
             fn default() -> Self {
                 Self::new()
             }
         }
 
         impl core::fmt::Debug for $name {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.debug_struct(stringify!($name)).finish_non_exhaustive()
             }
@@ -390,12 +407,14 @@ macro_rules! impl_xof {
 
         impl $reader {
             /// Squeeze the next `out.len()` bytes of output.
+            #[inline]
             pub fn squeeze(&mut self, out: &mut [u8]) {
                 driver::$drv::squeeze(&mut self.reader, out);
             }
         }
 
         impl core::fmt::Debug for $reader {
+            #[inline]
             fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
                 f.debug_struct(stringify!($reader)).finish_non_exhaustive()
             }

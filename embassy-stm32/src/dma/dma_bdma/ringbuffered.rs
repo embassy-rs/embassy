@@ -6,7 +6,7 @@ use super::{Channel, Dir, Increment, Request, STATE};
 use crate::dma::ringbuffer::{DmaCtrl, ReadableDmaRingBuffer, WritableDmaRingBuffer};
 use crate::dma::word::Word;
 use crate::dma::{RingBufferError, TransferOptions};
-use crate::rcc::MaybeWakeGuard;
+use crate::rcc::{MaybeWakeGuard, PowerMode};
 
 /// Storage for the ring buffer DMA linked-list table.
 /// In this implementation it is zero sized.
@@ -89,7 +89,7 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
         DmaCtrlImpl(channel.reborrow()).reset_complete_count();
 
         Self {
-            wake_guard: channel.info().wake_guard().into(),
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             channel,
             ringbuf: ReadableDmaRingBuffer::new(buffer),
         }
@@ -263,7 +263,7 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         DmaCtrlImpl(channel.reborrow()).reset_complete_count();
 
         Self {
-            wake_guard: channel.info().wake_guard().into(),
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             channel,
             ringbuf: WritableDmaRingBuffer::new(buffer),
         }

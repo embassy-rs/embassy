@@ -21,8 +21,9 @@ use embassy_stm32::flash::{FLASH_BASE, FLASH_SIZE, Flash, WRITE_SIZE};
 use embassy_stm32::mode::Blocking;
 use embassy_stm32::pac;
 use embassy_time::{Duration, Timer};
+use stm32wb_hci::shci::{FusErrorCode, FusStateKind, ReadyResponse};
+use stm32wb_hci::wire::OrUnknown;
 
-use crate::shci::{SchiSysEventReady, ShciFusGetStateErrorCode};
 use crate::sub::sys::Sys;
 pub use crate::wb::tables::StackType;
 
@@ -169,7 +170,7 @@ pub fn cancel_upgrade() {
 pub async fn request_upgrade(
     sys: &mut Sys<'_>,
     flash: &mut Flash<'_, Blocking>,
-    ready: SchiSysEventReady,
+    ready: OrUnknown<ReadyResponse>,
     fus_0_5_3: Option<&[u8]>,
     fus_1_2_0: Option<&[u8]>,
     fus_v2: Option<&[u8]>,
@@ -250,7 +251,7 @@ pub async fn request_upgrade(
 
             set_upgrade_pending(true);
 
-            if ready == SchiSysEventReady::WirelessFwRunning {
+            if ready == OrUnknown::Known(ReadyResponse::WirelessFwRunning) {
                 // Ask the running wireless stack to reboot into FUS.
                 start_upgrade(sys).await.map_err(|_| Error::Command)?;
             }
@@ -303,8 +304,12 @@ pub async fn start_upgrade(sys: &mut Sys<'_>) -> Result<(), Error> {
 /// Returns `Ok(())` once the wireless stack is running (upgrade completed, or nothing
 /// to do). Resets the system as required by the FUS state machine; otherwise loops
 /// forever, so it never returns `Err` on transient states.
-pub async fn boot(ready_event: SchiSysEventReady, sys: &mut Sys<'_>, stack_type: StackType) -> Result<(), Error> {
-    let firmware_started = ready_event == SchiSysEventReady::WirelessFwRunning
+pub async fn boot(
+    ready_event: OrUnknown<ReadyResponse>,
+    sys: &mut Sys<'_>,
+    stack_type: StackType,
+) -> Result<(), Error> {
+    let firmware_started = ready_event == OrUnknown::Known(ReadyResponse::WirelessFwRunning)
         && (sys
             .wireless_fw_info()
             .is_some_and(|info| info.version_major() + info.version_minor() > 0)
@@ -327,7 +332,7 @@ pub async fn boot(ready_event: SchiSysEventReady, sys: &mut Sys<'_>, stack_type:
     // installed stack is deleted conservatively.
     let delete_first = stack_type != StackType::None
         && sys.fus_info().is_some_and(|info| info.wireless_stack_version != 0)
-        && (ready_event != SchiSysEventReady::WirelessFwRunning
+        && (ready_event != OrUnknown::Known(ReadyResponse::WirelessFwRunning)
             || sys
                 .wireless_fw_info()
                 .is_some_and(|info| info.stack_type() != stack_type));
@@ -339,9 +344,8 @@ pub async fn boot(ready_event: SchiSysEventReady, sys: &mut Sys<'_>, stack_type:
     loop {
         let state = sys.shci_c2_fus_get_state().await.map_err(|_| Error::Command)?;
 
-        match state.state() {
-            // FUS_STATE_VALUE_IDLE
-            0x00 => {
+        match state.kind() {
+            FusStateKind::Idle => {
                 if upgrade_pending {
                     // The pending flag is cleared before requesting the upgrade: if the
                     // device reboots before the command is processed, we do not retry on
@@ -403,23 +407,22 @@ pub async fn boot(ready_event: SchiSysEventReady, sys: &mut Sys<'_>, stack_type:
                     }
                 }
             }
-            // FUS upgrade, wireless stack upgrade, or service ongoing
-            0x10..=0x3F => {
-                trace!("FUS operation ongoing (state 0x{:02x})", state.state());
+            FusStateKind::WirelessUpgradeOngoing(s)
+            | FusStateKind::FusUpgradeOngoing(s)
+            | FusStateKind::ServiceOngoing(s) => {
+                trace!("FUS operation ongoing (state 0x{:02x})", s);
                 Timer::after(Duration::from_secs(1)).await;
             }
-            // FUS_STATE_ERROR_STATE_NOT_RUNNING: the wireless stack is running
-            0xFE => {
+            FusStateKind::NotRunning => {
                 // The FUS handed control to the wireless stack without resetting us;
                 // reset to boot cleanly with the new firmware.
                 SCB::sys_reset();
             }
-            // FUS_STATE_VALUE_ERROR
-            0xFF => match state.error_code() {
+            FusStateKind::Error(error_code) => match error_code {
                 // This is the first time in the life of the product the FUS is involved.
                 // After this command, it will be properly initialized; request the
                 // device to reboot.
-                Some(ShciFusGetStateErrorCode::FusStateErrorErrUnknown) => {
+                Some(OrUnknown::Known(FusErrorCode::Unknown)) => {
                     SCB::sys_reset();
                 }
                 error_code => {
@@ -433,8 +436,8 @@ pub async fn boot(ready_event: SchiSysEventReady, sys: &mut Sys<'_>, stack_type:
                     sys.shci_c2_fus_fwupgrade(0, 0).await.map_err(|_| Error::Command)?;
                 }
             },
-            state => {
-                error!("unexpected FUS state 0x{:02x}", state);
+            FusStateKind::Unknown(raw) => {
+                error!("unexpected FUS state 0x{:02x}", raw);
 
                 return Err(Error::Fus);
             }

@@ -20,6 +20,11 @@ fi
 
 export RUSTFLAGS=-Dwarnings
 export DEFMT_LOG=trace,embassy_hal_internal=debug,embassy_net_esp_hosted=debug,cyw43=info,cyw43_pio=info,xarxa=info
+# use same profile settings for all crates, so cargo-batch can share more units.
+# for this to work, this has to match the profile set in examples.
+export CARGO_PROFILE_RELEASE_DEBUG=2
+export CARGO_PROFILE_RELEASE_OPT_LEVEL=s
+export CARGO_PROFILE_RELEASE_BUILD_OVERRIDE_DEBUG=false
 if [[ -z "${CARGO_TARGET_DIR}" ]]; then
     export CARGO_TARGET_DIR=target_ci
 fi
@@ -54,14 +59,11 @@ rm -rf out/tests/nrf5340-dk
 rm -rf out/tests/nrf51422-dk
 
 # temporarily disabled
-rm -rf out/tests/stm32f767zi
 rm -f out/tests/stm32f429zi/i2s_dma
 
 # the HIL test farm boards' USB ports aren't plugged into a host running usb-server, yet
 rm -f out/tests/rpi-pico/usb
 rm -f out/tests/nrf52840-dk/usb
-
-rm -f out/tests/stm32u585ai/saes
 
 # temporarily disabled, flaky.
 rm -f out/tests/stm32wba65ri/adc
@@ -73,5 +75,6 @@ rm -rf out/tests/stm32f100rd
 rm -rf out/tests/stm32f107vc
 rm -rf out/tests/mspm0g3507
 rm -rf out/tests/stm32f429i-disc1
+rm -rf out/tests/stm32h5f5j-dk
 
 teleprobe client run -r out/tests

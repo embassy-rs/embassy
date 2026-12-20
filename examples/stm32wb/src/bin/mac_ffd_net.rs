@@ -133,7 +133,7 @@ async fn main(spawner: Spawner) {
     let send_buf = [0u8; 20];
 
     socket.bind((ipv6_addr, 8000), ListenSocketAddr::UNSPECIFIED).unwrap();
-    socket.send_to(&send_buf, remote_addr).await.unwrap();
+    socket.send_slice(&send_buf, remote_addr).await.unwrap();
 
     Timer::after(Duration::from_secs(2)).await;
 

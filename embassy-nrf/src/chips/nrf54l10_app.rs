@@ -478,6 +478,30 @@ embassy_hal_internal::peripherals! {
     RADIO,
 
 
+    // EGU channels
+    EGU10_CH0,
+    EGU10_CH1,
+    EGU10_CH2,
+    EGU10_CH3,
+    EGU10_CH4,
+    EGU10_CH5,
+    EGU10_CH6,
+    EGU10_CH7,
+    EGU10_CH8,
+    EGU10_CH9,
+    EGU10_CH10,
+    EGU10_CH11,
+    EGU10_CH12,
+    EGU10_CH13,
+    EGU10_CH14,
+    EGU10_CH15,
+    EGU20_CH0,
+    EGU20_CH1,
+    EGU20_CH2,
+    EGU20_CH3,
+    EGU20_CH4,
+    EGU20_CH5,
+
     // GPIOTE instances
     GPIOTE20,
     GPIOTE30,
@@ -684,13 +708,13 @@ impl_ppi_group!(PPI20_GROUP5, DPPIC20, 5);
 impl_ppi_group!(PPI30_GROUP0, DPPIC30, 0);
 impl_ppi_group!(PPI30_GROUP1, DPPIC30, 1);
 
-impl_timer!(TIMER00, TIMER00, TIMER00, 6, F128MHz);
-impl_timer!(TIMER10, TIMER10, TIMER10, 8, F32MHz);
-impl_timer!(TIMER20, TIMER20, TIMER20, 6, F16MHz);
-impl_timer!(TIMER21, TIMER21, TIMER21, 6, F16MHz);
-impl_timer!(TIMER22, TIMER22, TIMER22, 6, F16MHz);
-impl_timer!(TIMER23, TIMER23, TIMER23, 6, F16MHz);
-impl_timer!(TIMER24, TIMER24, TIMER24, 6, F16MHz);
+impl_timer!(TIMER00, TIMER00, TIMER00, 6, crate::util::mcu_frequency());
+impl_timer!(TIMER10, TIMER10, TIMER10, 8, 32_000_000);
+impl_timer!(TIMER20, TIMER20, TIMER20, 6, 16_000_000);
+impl_timer!(TIMER21, TIMER21, TIMER21, 6, 16_000_000);
+impl_timer!(TIMER22, TIMER22, TIMER22, 6, 16_000_000);
+impl_timer!(TIMER23, TIMER23, TIMER23, 6, 16_000_000);
+impl_timer!(TIMER24, TIMER24, TIMER24, 6, 16_000_000);
 
 impl_twim!(SERIAL20, TWIM20, SERIAL20);
 impl_twim!(SERIAL21, TWIM21, SERIAL21);
@@ -706,28 +730,7 @@ impl_pwm!(PWM20, PWM20, PWM20);
 impl_pwm!(PWM21, PWM21, PWM21);
 impl_pwm!(PWM22, PWM22, PWM22);
 
-#[cfg(feature = "_s")]
-impl_spim!(
-    SERIAL00,
-    SPIM00,
-    SERIAL00,
-    match pac::OSCILLATORS_S.pll().currentfreq().read().currentfreq() {
-        pac::oscillators::vals::Currentfreq::Ck128m => 128_000_000,
-        pac::oscillators::vals::Currentfreq::Ck64m => 64_000_000,
-        _ => unreachable!(),
-    }
-);
-#[cfg(feature = "_ns")]
-impl_spim!(
-    SERIAL00,
-    SPIM00,
-    SERIAL00,
-    match pac::OSCILLATORS_NS.pll().currentfreq().read().currentfreq() {
-        pac::oscillators::vals::Currentfreq::Ck128m => 128_000_000,
-        pac::oscillators::vals::Currentfreq::Ck64m => 64_000_000,
-        _ => unreachable!(),
-    }
-);
+impl_spim!(SERIAL00, SPIM00, SERIAL00, crate::util::mcu_frequency());
 impl_spim!(SERIAL20, SPIM20, SERIAL20, 16_000_000);
 impl_spim!(SERIAL21, SPIM21, SERIAL21, 16_000_000);
 impl_spim!(SERIAL22, SPIM22, SERIAL22, 16_000_000);
@@ -739,7 +742,7 @@ impl_spis!(SERIAL21, SPIS21, SERIAL21);
 impl_spis!(SERIAL22, SPIS22, SERIAL22);
 impl_spis!(SERIAL30, SPIS30, SERIAL30);
 
-impl_uarte!(SERIAL00, UARTE00, SERIAL00);
+impl_uarte!(SERIAL00, UARTE00, SERIAL00, crate::util::mcu_frequency());
 impl_uarte!(SERIAL20, UARTE20, SERIAL20);
 impl_uarte!(SERIAL21, UARTE21, SERIAL21);
 impl_uarte!(SERIAL22, UARTE22, SERIAL22);
@@ -833,6 +836,29 @@ impl_vpr!(VPR, VPR00, VPR00);
 
 #[cfg(feature = "_s")]
 impl_sqspi!(VPR);
+
+impl_egu_channel!(EGU10_CH0, EGU10, 0, EGU10);
+impl_egu_channel!(EGU10_CH1, EGU10, 1, EGU10);
+impl_egu_channel!(EGU10_CH2, EGU10, 2, EGU10);
+impl_egu_channel!(EGU10_CH3, EGU10, 3, EGU10);
+impl_egu_channel!(EGU10_CH4, EGU10, 4, EGU10);
+impl_egu_channel!(EGU10_CH5, EGU10, 5, EGU10);
+impl_egu_channel!(EGU10_CH6, EGU10, 6, EGU10);
+impl_egu_channel!(EGU10_CH7, EGU10, 7, EGU10);
+impl_egu_channel!(EGU10_CH8, EGU10, 8, EGU10);
+impl_egu_channel!(EGU10_CH9, EGU10, 9, EGU10);
+impl_egu_channel!(EGU10_CH10, EGU10, 10, EGU10);
+impl_egu_channel!(EGU10_CH11, EGU10, 11, EGU10);
+impl_egu_channel!(EGU10_CH12, EGU10, 12, EGU10);
+impl_egu_channel!(EGU10_CH13, EGU10, 13, EGU10);
+impl_egu_channel!(EGU10_CH14, EGU10, 14, EGU10);
+impl_egu_channel!(EGU10_CH15, EGU10, 15, EGU10);
+impl_egu_channel!(EGU20_CH0, EGU20, 0, EGU20);
+impl_egu_channel!(EGU20_CH1, EGU20, 1, EGU20);
+impl_egu_channel!(EGU20_CH2, EGU20, 2, EGU20);
+impl_egu_channel!(EGU20_CH3, EGU20, 3, EGU20);
+impl_egu_channel!(EGU20_CH4, EGU20, 4, EGU20);
+impl_egu_channel!(EGU20_CH5, EGU20, 5, EGU20);
 
 embassy_hal_internal::interrupt_mod!(
     SWI00,

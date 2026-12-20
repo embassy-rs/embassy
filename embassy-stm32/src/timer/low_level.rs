@@ -227,7 +227,7 @@ impl From<OutputCompareMode> for crate::pac::timer::vals::Ocm {
 }
 
 /// Timer output pin polarity.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum OutputPolarity {
     /// Active high (higher duty value makes the pin spend more time high).

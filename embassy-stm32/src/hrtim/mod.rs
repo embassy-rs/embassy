@@ -4,25 +4,22 @@ use embassy_hal_internal::PeripheralType;
 
 mod bridge_converter;
 mod fullbridge;
-mod hrtim;
-pub mod low_level;
+pub mod hrtim;
 mod resonant_converter;
-#[cfg(feature = "stm32-hrtim")]
-/// provides an adapter for the stm32-hrtim crate
-pub mod stm32_hrtim;
-mod timer_unit;
+pub mod timing_unit;
 
 use core::marker::PhantomData;
 
 pub use bridge_converter::BridgeConverter;
 use embassy_hal_internal::Peri;
 pub use fullbridge::FullBridgeConverter;
-pub use hrtim::Hrtim;
+pub use hrtim::{Config, Hrtim};
 pub use resonant_converter::ResonantConverter;
-pub use timer_unit::{Config, TimingUnit};
+pub use timing_unit::TimingUnit;
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::rcc::RccPeripheral;
+use crate::timer::low_level::OutputPolarity;
 use crate::timer::simple_pwm::PwmPinConfig;
 
 /// Timing unit.
@@ -83,7 +80,7 @@ pub enum Output {
 ///
 /// A timer output can listen to one or several of these
 #[derive(Clone, Copy)]
-pub enum TriggerSource {
+pub enum CrossbarTriggerSource {
     /// Period event
     Period,
     /// Compare match 1
@@ -94,6 +91,42 @@ pub enum TriggerSource {
     Cmp3,
     /// Compare match 4
     Cmp4,
+    /// Mater timing unit period event
+    MasterPeriod,
+    /// Mater timing unit compare match 1
+    MasterCmp1,
+    /// Mater timing unit compare match 2
+    MasterCmp2,
+    /// Mater timing unit compare match 3
+    MasterCmp3,
+    /// Mater timing unit compare match 4
+    MasterCmp4,
+    // TODO: Add all the outer trigger sources
+}
+
+/// Timer counter trigger source
+///
+/// A timer output can listen to one or several of these
+#[derive(Clone, Copy)]
+pub enum CounterTriggerSource {
+    /// Compare match 1
+    Cmp1,
+    /// Compare match 2
+    Cmp2,
+    /// Compare match 3
+    Cmp3,
+    /// Compare match 4
+    Cmp4,
+    /// Mater timing unit period event
+    MasterPeriod,
+    /// Mater timing unit compare match 1
+    MasterCmp1,
+    /// Mater timing unit compare match 2
+    MasterCmp2,
+    /// Mater timing unit compare match 3
+    MasterCmp3,
+    /// Mater timing unit compare match 4
+    MasterCmp4,
     // TODO: Add all the outer trigger sources
 }
 
@@ -121,15 +154,9 @@ pub enum TimF {}
 /// Sub timer token
 ///
 /// You get this from [Hrtim], use it with [TimingUnit::new]
-pub struct SubTimer<'d, T, C> {
-    _p: PhantomData<&'d (T, C)>,
+pub struct SubTimer<'d, H, T> {
+    _p: PhantomData<&'d (H, T)>,
 }
-
-/// Common token
-///
-/// Needed when starting/stopping timers etc
-#[non_exhaustive]
-pub struct Common;
 
 /// Timer unit trait.
 #[allow(private_bounds)]
@@ -176,85 +203,138 @@ impl SealedTimingUnitInstance for TimF {}
 /// HRTIM pin1 wrapper.
 ///
 /// This wraps a pin for timer output 1 to make it usable with a HRTIM timing unit
-pub struct HrPin1<'d, T, C, #[cfg(afio)] A> {
+pub struct HrPin1<'d, H, T, #[cfg(afio)] A> {
     #[allow(unused)]
     pub(crate) pin: Flex<'d>,
-    phantom: PhantomData<if_afio!((T, C, A))>,
+    pub(crate) af_num: u8,
+    pub(crate) pin_config: PwmPinConfig,
+    phantom: PhantomData<if_afio!((H, T, A))>,
 }
 
-impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin1<'d, T, C, A>) {
+impl<'d, H: Instance, T: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin1<'d, H, T, A>) {
     /// Create a new PWM pin instance.
-    pub fn new(pin: Peri<'d, if_afio!(impl Out1Pin<T, C, A>)>, output_type: OutputType) -> Self {
-        // TODO: Dont force low as default. Also
-        let pin =
-            critical_section::with(|_| set_as_af!(pin, AfType::output(output_type, Speed::VeryHigh), Flex::set_low));
+    pub fn new(pin: Peri<'d, if_afio!(impl Out1Pin<H, T, A>)>, output_type: OutputType) -> Self {
+        Self::new_with_config(
+            pin,
+            PwmPinConfig {
+                output_type,
+                speed: Speed::Medium,
+                pull: crate::gpio::Pull::None,
+            },
+        )
+    }
+
+    /// Create a new PWM pin instance with a specific configuration.
+    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out1Pin<H, T, A>)>, pin_config: PwmPinConfig) -> Self {
+        let af_num = pin.af_num();
+        let pin: Flex = Flex::new(pin);
         Self {
             pin,
+            af_num,
+            pin_config,
             phantom: PhantomData,
         }
     }
 
-    /// Create a new PWM pin instance with a specific configuration.
-    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out1Pin<T, C, A>)>, pin_config: PwmPinConfig) -> Self {
-        #[cfg(gpio_v1)]
-        let af_type = AfType::output(pin_config.output_type, pin_config.speed);
-        #[cfg(gpio_v2)]
-        let af_type = AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull);
-        let pin = critical_section::with(|_| set_as_af!(pin, af_type, Flex::set_low));
-
-        Self {
-            pin,
-            phantom: PhantomData,
-        }
+    /// Connect to hrtim peripheral
+    ///
+    /// Dont call this until the HRTIM timing unit is ready,
+    /// Idle states etc should be setup before calling this to prevent glitches on the pins.
+    pub(crate) fn connect(self) -> Flex<'d> {
+        connect(self.pin, self.pin_config, self.af_num)
     }
 }
 
 /// HRTIM pin2 wrapper.
 ///
 /// This wraps a pin for timer output 2 to make it usable with a HRTIM timing unit
-pub struct HrPin2<'d, T, C, #[cfg(afio)] A> {
+pub struct HrPin2<'d, H, T, #[cfg(afio)] A> {
     #[allow(unused)]
     pub(crate) pin: Flex<'d>,
-    phantom: PhantomData<if_afio!((T, C, A))>,
+    pub(crate) af_num: u8,
+    pub(crate) pin_config: PwmPinConfig,
+    phantom: PhantomData<if_afio!((H, T, A))>,
 }
 
-impl<'d, T: Instance, C: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin2<'d, T, C, A>) {
+impl<'d, H: Instance, T: TimingUnitInstance, #[cfg(afio)] A> if_afio!(HrPin2<'d, H, T, A>) {
     /// Create a new PWM pin instance.
-    pub fn new(pin: Peri<'d, if_afio!(impl Out2Pin<T, C, A>)>, output_type: OutputType) -> Self {
-        let pin =
-            critical_section::with(|_| set_as_af!(pin, AfType::output(output_type, Speed::VeryHigh), Flex::set_low));
-        Self {
+    pub fn new(pin: Peri<'d, if_afio!(impl Out2Pin<H, T, A>)>, output_type: OutputType) -> Self {
+        Self::new_with_config(
             pin,
-            phantom: PhantomData,
-        }
+            PwmPinConfig {
+                output_type,
+                speed: Speed::Medium,
+                pull: crate::gpio::Pull::None,
+            },
+        )
     }
 
     /// Create a new PWM pin instance with a specific configuration.
-    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out2Pin<T, C, A>)>, pin_config: PwmPinConfig) -> Self {
-        #[cfg(gpio_v1)]
-        let af_type = AfType::output(pin_config.output_type, pin_config.speed);
-        #[cfg(gpio_v2)]
-        let af_type = AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull);
-        let pin = critical_section::with(|_| set_as_af!(pin, af_type, Flex::set_low));
-
+    pub fn new_with_config(pin: Peri<'d, if_afio!(impl Out2Pin<H, T, A>)>, pin_config: PwmPinConfig) -> Self {
+        let af_num = pin.af_num();
+        let pin: Flex = Flex::new(pin);
         Self {
             pin,
+            af_num,
+            pin_config,
             phantom: PhantomData,
         }
     }
+
+    /// Connect to hrtim peripheral
+    ///
+    /// Dont call this until the HRTIM timing unit is ready,
+    /// Idle states etc should be setup before calling this to prevent glitches on the pins.
+    pub(crate) fn connect(self) -> Flex<'d> {
+        connect(self.pin, self.pin_config, self.af_num)
+    }
 }
 
-/// Wrapper a pin that can be used as output to one of the HRTIM timer instances
-pub struct Pin<P> {
-    /// The speed setting of the pin
-    pub speed: Speed,
-
-    /// The pin
-    pub pin: P,
+fn connect(mut pin: Flex, pin_config: PwmPinConfig, af_num: u8) -> Flex {
+    #[cfg(gpio_v1)]
+    let af_type = AfType::output(pin_config.output_type, pin_config.speed);
+    #[cfg(gpio_v2)]
+    let af_type = AfType::output_pull(pin_config.output_type, pin_config.speed, pin_config.pull);
+    pin.set_as_af_unchecked(af_num, af_type);
+    pin
 }
 
 pin_trait!(Out1Pin, Instance, TimingUnitInstance, @A);
 pin_trait!(Out2Pin, Instance, TimingUnitInstance, @A);
+
+impl From<OutputPolarity> for stm32_metapac::hrtim::vals::Pol {
+    fn from(value: OutputPolarity) -> Self {
+        match value {
+            OutputPolarity::ActiveHigh => stm32_metapac::hrtim::vals::Pol::ActiveHigh,
+            OutputPolarity::ActiveLow => stm32_metapac::hrtim::vals::Pol::ActiveLow,
+        }
+    }
+}
+
+/// Output state after a fault
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum FaultPolarity {
+    /// No action: the output is not affected by the fault input and stays in run mode
+    NoAction,
+    /// The output is set to its active level
+    SetActive,
+    /// The output is set to its inactive level
+    SetInactive,
+    /// The output put into high impedance mode
+    SetHighZ,
+}
+
+impl From<FaultPolarity> for stm32_metapac::hrtim::vals::Fault {
+    fn from(value: FaultPolarity) -> Self {
+        match value {
+            FaultPolarity::NoAction => stm32_metapac::hrtim::vals::Fault::Disabled,
+            FaultPolarity::SetActive => stm32_metapac::hrtim::vals::Fault::SetActive,
+            FaultPolarity::SetInactive => stm32_metapac::hrtim::vals::Fault::SetInactive,
+            FaultPolarity::SetHighZ => stm32_metapac::hrtim::vals::Fault::SetHighZ,
+        }
+    }
+}
 
 /// Prescaler
 #[repr(u8)]
@@ -346,8 +426,7 @@ impl Prescaler {
             Prescaler::Div128,
         ]
         .iter()
-        .skip_while(|psc| **psc as u32 <= val)
-        .next()
+        .find(|psc| **psc as u32 >= val)
         .unwrap()
     }
 
@@ -355,8 +434,7 @@ impl Prescaler {
     pub fn compute_min_low_res(val: u32) -> Self {
         *[Prescaler::Div32, Prescaler::Div64, Prescaler::Div128]
             .iter()
-            .skip_while(|psc| **psc as u32 <= val)
-            .next()
+            .find(|psc| **psc as u32 >= val)
             .unwrap()
     }
 }

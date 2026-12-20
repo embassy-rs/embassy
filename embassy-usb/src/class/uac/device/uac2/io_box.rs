@@ -4,9 +4,11 @@
 //! `IO_BOX` category. Both streams are asynchronous: line out reports the device's sample
 //! rate through an explicit feedback endpoint, and line in sizes its packets after it.
 //!
-//! It works at full and high speed, whichever [`Config::max_speed`](crate::Config::max_speed)
-//! builds the descriptors for: one packet per frame (1 ms) at full speed, one per microframe
-//! (125 µs) at high speed.
+//! It works at full and high speed: one packet per frame (1 ms) at full speed, one per microframe
+//! (125 µs) at high speed. A high-speed device runs at full speed when the host or a hub doesn't
+//! do high speed. Its full-speed packets are then capped at 1023 bytes, so only streams that fit
+//! a full-speed packet play correctly. [`Feedback::packet_rate_hz`](crate::class::uac::device::Feedback::packet_rate_hz) gives the packet rate at the
+//! speed the bus runs at.
 //!
 //! ```text
 //! CLOCK_SOURCE (internal programmable)
@@ -52,7 +54,7 @@
 //! let n = io.line_out.read_transfer(&mut buf).await?; // what the host plays
 //! io.line_in.write_transfer(&frames, false).await?; // what the device records, one packet's worth
 //! // the device's sample rate, 16.16 samples per packet, every packet or so
-//! io.feedback.write((((rate_hz as u64) << 16) / io_box::packet_rate_hz(SPEED) as u64) as u32).await?;
+//! io.feedback.write((((rate_hz as u64) << 16) / io.feedback.packet_rate_hz() as u64) as u32).await?;
 //!
 //! // the rate the host selected, and the first output's volume
 //! let hz = io.control_monitor.sample_rate_hz();
@@ -73,7 +75,7 @@ use heapless::Vec;
 use portable_atomic::AtomicU32;
 
 pub use super::super::function::FeatureUnitControls;
-use super::super::{Channel, SampleWidth, feedback_len};
+use super::super::{Channel, SampleWidth, feedback_len, feedback_options};
 pub use super::super::{Feedback, Volume};
 use super::channel_config;
 use crate::class::uac::terminal_type::TerminalType;
@@ -123,7 +125,10 @@ const MAX_SAMPLE_RATE_COUNT: usize = 10;
 const fn max_iso_packet_size(speed: UsbDeviceSpeed) -> usize {
     match speed {
         UsbDeviceSpeed::Full => 1023,
-        UsbDeviceSpeed::High | UsbDeviceSpeed::Super | UsbDeviceSpeed::SuperPlus => 1024,
+        #[cfg(feature = "high-speed")]
+        UsbDeviceSpeed::High => 1024,
+        #[cfg(feature = "superspeed")]
+        UsbDeviceSpeed::Super => 1024,
     }
 }
 
@@ -164,7 +169,10 @@ impl Channels<'_> {
 pub const fn packet_rate_hz(speed: UsbDeviceSpeed) -> u32 {
     match speed {
         UsbDeviceSpeed::Full => 1000,
-        UsbDeviceSpeed::High | UsbDeviceSpeed::Super | UsbDeviceSpeed::SuperPlus => 8000,
+        #[cfg(feature = "high-speed")]
+        UsbDeviceSpeed::High => 8000,
+        #[cfg(feature = "superspeed")]
+        UsbDeviceSpeed::Super => 8000,
     }
 }
 
@@ -370,6 +378,18 @@ impl<'d, D: Driver<'d>, const N: usize> IoBox<'d, D, N> {
             max_packet_size(speed, max_rate_hz, sample_width, line_out_channels.count()) as u16;
         let line_in_max_packet_size =
             max_packet_size(speed, max_rate_hz, sample_width, line_in_channels.count()) as u16;
+        // A high-speed device's packets while it runs at full speed.
+        #[allow(unused_variables)]
+        let stream_options = |channels: Channels| {
+            #[allow(unused_mut)]
+            let mut options = EndpointOptions::new();
+            #[cfg(feature = "high-speed")]
+            {
+                let size = max_packet_size(UsbDeviceSpeed::Full, max_rate_hz, sample_width, channels.count());
+                options.full_speed_max_packet_size = Some(size.min(max_iso_packet_size(UsbDeviceSpeed::Full)) as u16);
+            }
+            options
+        };
         assert!(
             builder.control_buf_len() >= 2 + 12 * sample_rates_hz.len(),
             "control_buf too small for the sample rate RANGE reply"
@@ -493,7 +513,7 @@ impl<'d, D: Driver<'d>, const N: usize> IoBox<'d, D, N> {
             None,
             line_out_max_packet_size,
             EndpointInterval::NONE,
-            EndpointOptions::new(),
+            stream_options(line_out_channels),
         );
         // Allocated before the feedback endpoint, so that drivers allocating in order don't
         // give the feedback endpoint line out's endpoint number.
@@ -502,7 +522,7 @@ impl<'d, D: Driver<'d>, const N: usize> IoBox<'d, D, N> {
             None,
             line_in_max_packet_size,
             EndpointInterval::NONE,
-            EndpointOptions::new(),
+            stream_options(line_in_channels),
         );
 
         out_alt.endpoint_descriptor(
@@ -516,9 +536,9 @@ impl<'d, D: Driver<'d>, const N: usize> IoBox<'d, D, N> {
         let feedback_ep = out_alt.alloc_endpoint_in(
             EndpointType::Isochronous,
             None,
-            feedback_len(speed) as u16,
+            feedback_len(speed),
             EndpointInterval::from_ms(1),
-            EndpointOptions::new(),
+            feedback_options(),
         );
         out_alt.endpoint_descriptor(
             &feedback_ep.info(),
@@ -583,7 +603,7 @@ impl<'d, D: Driver<'d>, const N: usize> IoBox<'d, D, N> {
         Self {
             line_out: out_ep,
             line_in: in_ep,
-            feedback: Feedback::new(feedback_ep, speed),
+            feedback: Feedback::new(feedback_ep),
             interrupt: interrupt_ep.map(|ep| Interrupt {
                 ep,
                 shared: &state.shared,

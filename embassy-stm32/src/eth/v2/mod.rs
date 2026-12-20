@@ -18,7 +18,7 @@ use crate::eth::ETH;
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::interrupt::typelevel::Interrupt;
 use crate::peripherals::SYSCFG;
-use crate::rcc::MaybeWakeGuard;
+use crate::rcc::{MaybeWakeGuard, PowerMode};
 use crate::{interrupt, rcc};
 
 /// Access a per-channel DMA/MTL register at channel 0.
@@ -552,7 +552,7 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
         phy.phy_init()?;
         let this = Self {
             _peri: peri,
-            wake_guard: T::RCC_INFO.wake_guard().into(),
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             tx: TDesRing::new(
                 &mut queue.tx_desc,
                 &mut queue.tx_buf,

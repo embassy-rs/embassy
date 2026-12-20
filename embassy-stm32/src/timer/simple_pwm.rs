@@ -14,7 +14,7 @@ use crate::gpio::Pull;
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::pac::timer::regs;
 use crate::pac::timer::vals::Ccds;
-use crate::rcc::MaybeWakeGuard;
+use crate::rcc::{MaybeWakeGuard, PowerMode};
 use crate::time::Hertz;
 #[cfg(timer_v2)]
 use crate::timer::low_level::DitheringConfig;
@@ -274,7 +274,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwm<'d, T> {
         freq: Hertz,
         counting_mode: CountingMode,
     ) -> Self {
-        let mut wake_guard: MaybeWakeGuard = T::RCC_INFO.wake_guard().into();
+        let mut wake_guard: MaybeWakeGuard = MaybeWakeGuard::new(PowerMode::Sleep);
         wake_guard.enable();
 
         let mut this = Self {

@@ -27,7 +27,7 @@ use crate::pac::AFIO;
 use crate::pac::SYSCFG;
 use crate::pac::eth::vals::{Dm, Fes, Ifg, Pbl, Rps, Rsf, Tps, Tsf};
 use crate::pac::{ETH, RCC};
-use crate::rcc::MaybeWakeGuard;
+use crate::rcc::{MaybeWakeGuard, PowerMode};
 
 /// Interrupt handler.
 pub struct InterruptHandler<T: Instance> {
@@ -339,7 +339,7 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
             _pins: pins,
             phy,
             mac_addr,
-            wake_guard: T::RCC_INFO.wake_guard().into(),
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             link_state: LinkState::Down,
             tx: TDesRing::new(
                 &mut queue.tx_desc,

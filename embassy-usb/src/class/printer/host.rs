@@ -9,23 +9,9 @@ use embassy_usb_driver::{Direction as UsbDirection, EndpointAddress, EndpointInf
 use super::{
     PRINTER_SUBCLASS_PRINTER, PortStatus, REQ_GET_DEVICE_ID, REQ_GET_PORT_STATUS, REQ_SOFT_RESET, USB_CLASS_PRINTER,
 };
-use crate::host::class::ClassMatch;
 use crate::host::control::SetupPacket;
-use crate::host::descriptor::{ClassCode, ConfigurationDescriptorChain, InterfaceDescriptor};
+use crate::host::descriptor::ConfigurationDescriptorChain;
 use crate::host::handler::EnumerationInfo;
-
-/// Matcher for USB Printer class interfaces.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct PrinterMatcher;
-
-impl ClassMatch for PrinterMatcher {
-    const NAME: &'static str = "Printer";
-    const CODE: Option<ClassCode> = Some(ClassCode::new(0x07, 0x01, 0x02));
-
-    fn matches(iface: &InterfaceDescriptor) -> bool {
-        iface.interface_class == USB_CLASS_PRINTER && iface.interface_subclass == PRINTER_SUBCLASS_PRINTER
-    }
-}
 
 /// USB printer host error.
 #[derive(Debug)]
@@ -278,35 +264,5 @@ impl<'d, A: UsbHostAllocator<'d>> embedded_io_async::Write for PrinterHost<'d, A
 impl<'d, A: UsbHostAllocator<'d>> embedded_io_async::Read for PrinterHost<'d, A> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         PrinterHost::read(self, buf).await
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn test_printer_matcher() {
-        let iface = InterfaceDescriptor {
-            interface_number: 0,
-            alternate_setting: 0,
-            num_endpoints: 2,
-            interface_class: 0x07,
-            interface_subclass: 0x01,
-            interface_protocol: 0x02,
-            interface_name: 0,
-        };
-        assert!(PrinterMatcher::matches(&iface));
-
-        let non_printer = InterfaceDescriptor {
-            interface_number: 0,
-            alternate_setting: 0,
-            num_endpoints: 2,
-            interface_class: 0x03, // HID
-            interface_subclass: 0x01,
-            interface_protocol: 0x01,
-            interface_name: 0,
-        };
-        assert!(!PrinterMatcher::matches(&non_printer));
     }
 }

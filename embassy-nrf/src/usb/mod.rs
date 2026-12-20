@@ -440,6 +440,10 @@ impl<'d, V: VbusDetect + 'd> driver::Driver<'d> for Driver<'d, V> {
     type EndpointIn = Endpoint<'d, In>;
     type Bus = Bus<'d, V>;
 
+    fn max_speed(&self) -> Speed {
+        Speed::Full
+    }
+
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, driver::EndpointAllocError> {
         let index = self.alloc_in.allocate(config.ep_type, config.addr)?;
         let ep_addr = EndpointAddress::from_parts(index, Direction::In);

@@ -15,7 +15,7 @@ use crate::Peri;
 use crate::gpio::{AfType, Flex, Pull};
 use crate::interrupt::typelevel::{Binding, Interrupt};
 use crate::pac::timer::vals::Etp;
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 use crate::timer::TimerChannel;
 
@@ -109,7 +109,7 @@ impl<'d, T: GeneralInstance4Channel> OnePulse<'d, T> {
         let mut this = Self {
             inner: Timer::new(tim),
             _pin: pin.pin,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         this.inner.set_trigger_source(Ts::Ti1fEd);
@@ -137,7 +137,7 @@ impl<'d, T: GeneralInstance4Channel> OnePulse<'d, T> {
         let mut this = Self {
             inner: Timer::new(tim),
             _pin: _pin.pin,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         this.inner.set_trigger_source(Ts::Ti1fp1);
@@ -166,7 +166,7 @@ impl<'d, T: GeneralInstance4Channel> OnePulse<'d, T> {
         let mut this = Self {
             inner: Timer::new(tim),
             _pin: _pin.pin,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         this.inner.set_trigger_source(Ts::Ti2fp2);
@@ -194,7 +194,7 @@ impl<'d, T: GeneralInstance4Channel> OnePulse<'d, T> {
         let mut this = Self {
             inner: Timer::new(tim),
             _pin: _pin.pin,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         };
 
         this.inner.regs_gp16().smcr().modify(|r| {

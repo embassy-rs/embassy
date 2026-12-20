@@ -3,6 +3,7 @@
 /// Constant-time equality of two equal-length slices.
 ///
 /// Returns `false` if the lengths differ (the lengths are not secret).
+#[inline]
 pub(crate) fn eq(a: &[u8], b: &[u8]) -> bool {
     if a.len() != b.len() {
         return false;
@@ -15,6 +16,7 @@ pub(crate) fn eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Constant-time `a < b` for big-endian integers of equal width.
+#[inline]
 pub(crate) fn lt(a: &[u8], b: &[u8]) -> bool {
     debug_assert_eq!(a.len(), b.len());
     // Compute `a - b` from the least significant byte; the final borrow is the result.
@@ -27,6 +29,7 @@ pub(crate) fn lt(a: &[u8], b: &[u8]) -> bool {
 }
 
 /// Constant-time check that all bytes are zero.
+#[inline]
 pub(crate) fn is_zero(a: &[u8]) -> bool {
     let mut acc = 0u8;
     for x in a {
@@ -36,6 +39,7 @@ pub(crate) fn is_zero(a: &[u8]) -> bool {
 }
 
 /// Overwrite `buf` with zeros in a way the compiler cannot optimize away.
+#[inline]
 pub(crate) fn zeroize(buf: &mut [u8]) {
     for b in buf {
         // SAFETY: `b` is a valid, aligned `&mut u8`.

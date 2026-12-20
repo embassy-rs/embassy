@@ -17,7 +17,7 @@ use crate::dma::{ReadableRingBuffer, RingBufferError, RingBufferTableSlot};
 use crate::gpio::Flex;
 use crate::interrupt::InterruptExt;
 use crate::mode::Async;
-use crate::rcc::{MaybeWakeGuard, WakeGuard};
+use crate::rcc::{MaybeWakeGuard, PowerMode};
 use crate::time::Hertz;
 use crate::usart::Regs;
 
@@ -131,7 +131,7 @@ impl<'d> UartRx<'d, Async> {
         let rx = unsafe { self.rx.as_ref().map(|x| x.clone_unchecked()) };
         let rts = unsafe { self.rts.as_ref().map(|x| x.clone_unchecked()) };
 
-        let wake_guard = WakeGuard::no_stop().into();
+        let wake_guard = MaybeWakeGuard::new(PowerMode::Sleep);
 
         // Don't disable the clock
         mem::forget(self);

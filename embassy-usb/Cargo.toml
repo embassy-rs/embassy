@@ -1,6 +1,6 @@
 [package]
 name = "embassy-usb"
-version = "0.6.0"
+version = "0.7.0"
 edition = "2024"
 license = "MIT OR Apache-2.0"
 description = "Async USB device and host stack for embedded devices in Rust."
@@ -17,6 +17,7 @@ build = [
     {target = "thumbv6m-none-eabi", features = ["max-interface-count-1"]},
     {target = "thumbv6m-none-eabi", features = ["max-interface-count-8"]},
     {target = "thumbv6m-none-eabi", features = ["max-handler-count-8"]},
+    {target = "thumbv6m-none-eabi", features = ["high-speed"]},
     {target = "thumbv6m-none-eabi", features = ["superspeed"]},
 ]
 
@@ -51,12 +52,15 @@ test-utils = ["host", "device"]
 ## `host` enables it too.
 embassy-time = ["dep:embassy-time"]
 
-## USB 3.x device support: SuperSpeed / SuperSpeedPlus descriptors and the USB 3.x
-## control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). Full- and high-speed
-## devices don't need it and shouldn't pay for it, so it is off by default.
-## Setting `Config::max_speed` to `Super` or `SuperPlus` without this feature
-## panics in `Builder::new`.
-superspeed = []
+## High-speed (480 Mbit/s) device support: the `UsbDeviceSpeed::High` speed, with the
+## descriptors for both full and high speed, `DEVICE_QUALIFIER` and `OTHER_SPEED_CONFIGURATION`.
+## Off by default, so that full-speed devices don't carry the code.
+high-speed = []
+
+## USB 3.x device support: the `UsbDeviceSpeed::Super` speed, with SuperSpeed descriptors
+## and the USB 3.x control requests (`SET_SEL`, `SET_ISOCH_DELAY`, U1/U2/LTM). Off by default.
+## Enables `high-speed`.
+superspeed = ["high-speed"]
 
 #! ### Logging
 
@@ -94,9 +98,9 @@ max-handler-count-8 = []
 [dependencies]
 embassy-futures = { version = "0.1.2", path = "../embassy-futures" }
 embassy-usb-driver = { version = "0.3.0", path = "../embassy-usb-driver" }
-embassy-sync = { version = "0.8.0", path = "../embassy-sync" }
-embassy-net-driver-channel = { version = "0.4.0", path = "../embassy-net-driver-channel" }
-embassy-time = { version = "0.5.1", path = "../embassy-time", optional = true }
+embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
+embassy-net-driver-channel = { version = "0.5.0", path = "../embassy-net-driver-channel" }
+embassy-time = { version = "0.5.2", path = "../embassy-time", optional = true }
 
 defmt = { version = "1", optional = true }
 log = { version = "0.4.14", optional = true }
@@ -116,4 +120,4 @@ portable-atomic = "1.5"
 [dev-dependencies]
 env_logger = "0.11"
 critical-section = { version = "1.1", features = ["std"] }
-embassy-time = { version = "0.5.1", path = "../embassy-time", features = ["mock-driver", "generic-queue-8"] }
+embassy-time = { version = "0.5.2", path = "../embassy-time", features = ["mock-driver", "generic-queue-8"] }

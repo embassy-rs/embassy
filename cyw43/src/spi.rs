@@ -304,11 +304,12 @@ where
         assert!(addr.is_multiple_of(4));
 
         while !data.is_empty() {
-            // Ensure transfer doesn't cross a window boundary.
+            // Ensure transfer doesn't cross a 4 KiB page, which nests inside the window,
+            // as pico-sdk's cybt_mem_read does.
             let window_offs = addr & BACKPLANE_ADDRESS_MASK;
-            let window_remaining = BACKPLANE_WINDOW_SIZE - window_offs as usize;
+            let page_remaining = BACKPLANE_PAGE_SIZE - (addr as usize & (BACKPLANE_PAGE_SIZE - 1));
 
-            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(window_remaining);
+            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(page_remaining);
 
             self.backplane_set_window(addr).await;
 
@@ -350,11 +351,12 @@ where
         assert!(addr.is_multiple_of(4));
 
         while !data.is_empty() {
-            // Ensure transfer doesn't cross a window boundary.
+            // Ensure transfer doesn't cross a 4 KiB page, which nests inside the window,
+            // as pico-sdk's cybt_mem_write does.
             let window_offs = addr & BACKPLANE_ADDRESS_MASK;
-            let window_remaining = BACKPLANE_WINDOW_SIZE - window_offs as usize;
+            let page_remaining = BACKPLANE_PAGE_SIZE - (addr as usize & (BACKPLANE_PAGE_SIZE - 1));
 
-            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(window_remaining);
+            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(page_remaining);
             buf[4..][..len].copy_from_slice(&data[..len]);
 
             self.backplane_set_window(addr).await;

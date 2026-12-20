@@ -35,7 +35,7 @@ use crate::waitqueue::WakerRegistration;
 #[derive(Debug)]
 pub struct Channel<'a, M: RawMutex, T> {
     buf: BufferPtr<T>,
-    phantom: PhantomData<&'a mut T>,
+    phantom: PhantomData<&'a ()>,
     state: Mutex<M, State>,
 }
 
@@ -103,8 +103,10 @@ impl<T> BufferPtr<T> {
     }
 }
 
-unsafe impl<T> Send for BufferPtr<T> {}
-unsafe impl<T> Sync for BufferPtr<T> {}
+// The channel moves exclusive access to the slots between the sender and the receiver, which can
+// be on different threads. It never shares a `&T`.
+unsafe impl<T: Send> Send for BufferPtr<T> {}
+unsafe impl<T: Send> Sync for BufferPtr<T> {}
 
 /// Send-only access to a [`Channel`].
 #[derive(Debug)]

@@ -10,7 +10,7 @@ use embassy_net::{StackStorage, StaticPool};
 use embassy_stm32::eth::{Ethernet, GenericPhy, PacketQueue, Sma};
 use embassy_stm32::peripherals::{ETH, ETH_SMA};
 #[cfg(feature = "stop")]
-use embassy_stm32::rcc::{StopMode, WakeGuard};
+use embassy_stm32::rcc::{PowerMode, WakeGuard};
 use embassy_stm32::rng::Rng;
 use embassy_stm32::{bind_interrupts, eth, peripherals, rng};
 use static_cell::{ConstStaticCell, StaticCell};
@@ -19,6 +19,7 @@ teleprobe_meta::timeout!(120);
 
 #[cfg(not(any(
     feature = "stm32h563zi",
+    feature = "stm32h5f5j-dk",
     feature = "stm32f767zi",
     feature = "stm32f207zg",
     feature = "stm32h723zg"
@@ -29,6 +30,7 @@ bind_interrupts!(struct Irqs {
 });
 #[cfg(any(
     feature = "stm32h563zi",
+    feature = "stm32h5f5j-dk",
     feature = "stm32f767zi",
     feature = "stm32f207zg",
     feature = "stm32h723zg"
@@ -72,6 +74,8 @@ async fn main(spawner: Spawner) {
     let n = 6;
     #[cfg(feature = "stm32h723zg")]
     let n = 7;
+    #[cfg(feature = "stm32h5f5j-dk")]
+    let n = 8;
 
     let mac_addr = [0x00, n, 0xDE, 0xAD, 0xBE, 0xEF];
 
@@ -83,6 +87,7 @@ async fn main(spawner: Spawner) {
 
     static PACKETS: StaticCell<PacketQueue<PACKET_QUEUE_SIZE, PACKET_QUEUE_SIZE>> = StaticCell::new();
 
+    #[cfg(not(feature = "stm32h5f5j-dk"))]
     let device = unwrap!(Ethernet::new(
         PACKETS.init(PacketQueue::<PACKET_QUEUE_SIZE, PACKET_QUEUE_SIZE>::new()),
         p.ETH,
@@ -100,6 +105,23 @@ async fn main(spawner: Spawner) {
         p.ETH_SMA,
         p.PA2,
         p.PC1,
+        Irqs,
+    ));
+    #[cfg(feature = "stm32h5f5j-dk")]
+    let device = unwrap!(Ethernet::new(
+        PACKETS.init(PacketQueue::<PACKET_QUEUE_SIZE, PACKET_QUEUE_SIZE>::new()),
+        p.ETH,
+        p.PA1,
+        p.PD1,
+        p.PC4,
+        p.PE5,
+        p.PB12,
+        p.PG12,
+        p.PB11,
+        mac_addr,
+        p.ETH_SMA,
+        p.PJ6,
+        p.PJ7,
         Irqs,
     ));
 
@@ -124,7 +146,7 @@ async fn main(spawner: Spawner) {
     //stack.routes().add_default_ipv4_route(Ipv4Addr::new(10, 42, 0, 1), eth.handle()).unwrap();
 
     #[cfg(feature = "stop")]
-    let _guard = WakeGuard::new(StopMode::Stop1);
+    let _guard = WakeGuard::new(PowerMode::Sleep);
 
     // Launch network task
     spawner.spawn(unwrap!(net_task(runner)));

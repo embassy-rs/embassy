@@ -17,7 +17,7 @@ use crate::ppi::{Event, Task};
 pub(crate) trait SealedInstance {
     /// The number of CC registers this instance has.
     const CCS: usize;
-    const INPUT_FREQUENCY: Frequency;
+    fn clk() -> u32;
     fn regs() -> pac::timer::Timer;
 }
 
@@ -32,13 +32,13 @@ pub trait Instance: SealedInstance + PeripheralType + 'static + Send {
 pub trait ExtendedInstance: Instance {}
 
 macro_rules! impl_timer {
-    (
-        $type:ident, $pac_type:ident, $irq:ident,
-        $ccs:literal, $freq:ident
-    ) => {
+    ($type:ident, $pac_type:ident, $irq:ident, $ccs:literal, $clk:expr) => {
         impl crate::timer::SealedInstance for peripherals::$type {
             const CCS: usize = $ccs;
-            const INPUT_FREQUENCY: crate::timer::Frequency = crate::timer::Frequency::$freq;
+
+            fn clk() -> u32 {
+                $clk
+            }
 
             fn regs() -> pac::timer::Timer {
                 unsafe { pac::timer::Timer::from_ptr(pac::$pac_type.as_ptr()) }
@@ -51,7 +51,7 @@ macro_rules! impl_timer {
     };
 
     ($type:ident, $pac_type:ident, $irq:ident, $ccs:literal) => {
-        impl_timer!($type, $pac_type, $irq, $ccs, F16MHz);
+        impl_timer!($type, $pac_type, $irq, $ccs, 16_000_000);
     };
 
     ($type:ident, $pac_type:ident, $irq:ident) => {
@@ -121,7 +121,7 @@ impl Frequency {
 pub struct Timer<'d> {
     r: pac::timer::Timer,
     ccs: usize,
-    input_frequency: u8,
+    clk: u32,
     _p: PhantomData<&'d ()>,
 }
 
@@ -148,7 +148,7 @@ impl<'d> Timer<'d> {
         let this = Self {
             r: regs,
             ccs: T::CCS,
-            input_frequency: T::INPUT_FREQUENCY as u8,
+            clk: T::clk(),
             _p: PhantomData,
         };
 
@@ -250,13 +250,22 @@ impl<'d> Timer<'d> {
     ///
     /// This will stop the timer if it isn't already stopped,
     /// because the timer may exhibit 'unpredictable behaviour' if it's frequency is changed while it's running.
+    ///
+    /// # Panics
+    /// Panics when the timer's input clock can't be divided to the requested frequency by a power of two (at most 512).
     pub fn set_frequency(&self, frequency: Frequency) {
-        let prescaler = (frequency as u8 as i8) - (self.input_frequency as i8);
-        debug_assert!((0..=9).contains(&prescaler), "unsupported timer frequency");
+        let hz = frequency.as_hz();
+        let divisor = self.clk / hz;
+        assert!(
+            self.clk % hz == 0 && divisor.is_power_of_two() && divisor <= 512,
+            "unsupported timer frequency"
+        );
 
         self.stop();
 
-        self.r.prescaler().write(|w| w.set_prescaler(prescaler as u8));
+        self.r
+            .prescaler()
+            .write(|w| w.set_prescaler(divisor.trailing_zeros() as u8));
     }
 
     /// Returns this timer's `n`th CC register.

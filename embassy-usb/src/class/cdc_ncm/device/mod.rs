@@ -339,8 +339,6 @@ pub struct CdcNcmClass<'d, D: Driver<'d>> {
     write_ep: D::EndpointIn,
 
     _control: &'d ControlShared,
-
-    max_packet_size: usize,
 }
 
 impl<'d, D: Driver<'d>> CdcNcmClass<'d, D> {
@@ -412,9 +410,8 @@ impl<'d, D: Driver<'d>> CdcNcmClass<'d, D> {
         let mut alt = iface.alt_setting(USB_CLASS_CDC_DATA, 0x00, CDC_PROTOCOL_NTB, None);
         let read_ep = alt.endpoint_bulk_out(None, out_endpoint_options);
         let write_ep = alt.endpoint_bulk_in(None, in_endpoint_options);
-        let max_packet_size = write_ep.info().max_packet_size as usize;
         assert!(
-            max_packet_size <= ABS_MAX_PACKET_SIZE,
+            usize::from(write_ep.info().max_packet_size) <= ABS_MAX_PACKET_SIZE,
             "CDC-NCM supports bulk packets of up to 512 bytes"
         );
 
@@ -435,7 +432,6 @@ impl<'d, D: Driver<'d>> CdcNcmClass<'d, D> {
             read_ep,
             write_ep,
             _control: &state.shared,
-            max_packet_size,
         }
     }
 
@@ -447,7 +443,6 @@ impl<'d, D: Driver<'d>> CdcNcmClass<'d, D> {
             Sender {
                 write_ep: self.write_ep,
                 seq: 0,
-                max_packet_size: self.max_packet_size,
             },
             Receiver {
                 comm_if: self.comm_if,
@@ -464,7 +459,6 @@ impl<'d, D: Driver<'d>> CdcNcmClass<'d, D> {
 pub struct Sender<'d, D: Driver<'d>> {
     write_ep: D::EndpointIn,
     seq: u16,
-    max_packet_size: usize,
 }
 
 impl<'d, D: Driver<'d>> Sender<'d, D> {
@@ -493,11 +487,14 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
             ndp_term2: 0x00,
         };
 
+        // A high-speed device's packets are smaller while it runs at full speed.
+        let max_packet_size = usize::from(self.write_ep.info().max_packet_size);
+
         // Build first packet on a buffer, send next packets straight from `data`.
         let mut buf = [0; ABS_MAX_PACKET_SIZE];
         buf[..OUT_HEADER_LEN].copy_from_slice(&header.to_le_bytes());
 
-        if OUT_HEADER_LEN + data.len() < self.max_packet_size {
+        if OUT_HEADER_LEN + data.len() < max_packet_size {
             // First packet is not full, just send it.
             // No need to send ZLP because it's short for sure.
             buf[OUT_HEADER_LEN..][..data.len()].copy_from_slice(data);
@@ -505,12 +502,10 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
                 .write_transfer(&buf[..OUT_HEADER_LEN + data.len()], false)
                 .await?;
         } else {
-            let (d1, d2) = data.split_at(self.max_packet_size - OUT_HEADER_LEN);
+            let (d1, d2) = data.split_at(max_packet_size - OUT_HEADER_LEN);
 
-            buf[OUT_HEADER_LEN..self.max_packet_size].copy_from_slice(d1);
-            self.write_ep
-                .write_transfer(&buf[..self.max_packet_size], false)
-                .await?;
+            buf[OUT_HEADER_LEN..max_packet_size].copy_from_slice(d1);
+            self.write_ep.write_transfer(&buf[..max_packet_size], false).await?;
 
             self.write_ep.write_transfer(d2, true).await?;
         }
@@ -648,7 +643,6 @@ mod tests {
             read_ep: TestEndpoint::new(&state, 0x02, EndpointType::Bulk, 64),
             write_ep: TestEndpoint::new(&state, 0x82, EndpointType::Bulk, 64),
             _control: &ControlShared { mac_addr: [0; 6] },
-            max_packet_size: 64,
         }
         .split();
         block_on(receiver.wait_connection()).unwrap();

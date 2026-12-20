@@ -98,17 +98,17 @@ async fn main(spawner: Spawner) {
     info!("IP address: {:?}", local_addr);
 
     // Then we can use it!
-    let mut buf = [0; 4096];
     loop {
         let mut socket = unwrap!(UdpSocket::new(stack));
         socket.bind(1234, ListenSocketAddr::UNSPECIFIED).unwrap();
 
         loop {
-            let (n, ep) = socket.recv_from(&mut buf).await.unwrap();
-            if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+            let (buf, ep) = socket.recv().await.unwrap();
+            if let Ok(s) = core::str::from_utf8(&buf) {
                 info!("rxd from {}: {}", ep, s);
             }
-            socket.send_to(&buf[..n], ep).await.unwrap();
+            // Send the received buffer back, without copying it.
+            socket.send(buf, ep).await.map_err(|(e, _)| e).unwrap();
         }
     }
 }

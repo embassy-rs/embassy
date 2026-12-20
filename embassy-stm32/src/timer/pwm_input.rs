@@ -10,7 +10,7 @@ use crate::Peri;
 use crate::gpio::{AfType, Pull};
 use crate::interrupt::typelevel::{Binding, Interrupt};
 use crate::pac::timer::vals::Urs;
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 
 /// PWM Input driver.
@@ -88,7 +88,7 @@ impl<'d, T: GeneralInstance4Channel> PwmInput<'d, T> {
         Self {
             channel: ch1,
             inner,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         }
     }
 

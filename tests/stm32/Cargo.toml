@@ -27,21 +27,22 @@ stm32h723zg = ["embassy-stm32/stm32h723zg", "not-stop", "spi-v345", "jiff", "not
 stm32l073rz = ["embassy-stm32/stm32l073rz", "stop", "jiff", "cm0", "not-gpdma", "rng", "eeprom", "adc"]
 stm32l152re = ["embassy-stm32/stm32l152re", "stop", "spi-v1", "jiff", "not-gpdma", "eeprom", "adc"]
 stm32l496zg = ["embassy-stm32/stm32l496zg", "stop", "jiff", "not-gpdma", "rng", "adc"]
-stm32l4a6zg = ["embassy-stm32/stm32l4a6zg", "stop", "jiff", "not-gpdma", "rng", "hash", "aes-basic", "adc"]
+stm32l4a6zg = ["embassy-stm32/stm32l4a6zg", "stop", "jiff", "not-gpdma", "rng", "hash", "aes-basic", "aes-driver", "adc"]
 stm32l4r5zi = ["embassy-stm32/stm32l4r5zi", "stop", "jiff", "not-gpdma", "rng", "dual-bank", "adc"]
 stm32l552ze = ["embassy-stm32/stm32l552ze", "stop", "jiff", "not-gpdma", "rng", "hash", "dual-bank", "adc"]
-stm32u585ai = ["embassy-stm32/stm32u585ai", "stop", "spi-v345", "jiff", "rng", "hash", "cordic", "pka", "aes-via-saes", "saes", "adc", "adf"]
-stm32u5a5zj = ["embassy-stm32/stm32u5a5zj", "stop", "spi-v345", "jiff", "rng", "hash", "cordic", "pka", "aes", "adc", "adf"] # the SAES of this board never leaves its busy state
-stm32wb55rg = ["embassy-stm32/stm32wb55rg", "embassy-stm32-wpan?/stm32wb55rg", "stop", "jiff", "not-gpdma", "ble", "mac" , "rng", "hsem", "pka", "adc", "mem2mem", "mem2mem-bdma"]
-stm32wba52cg = ["embassy-stm32/stm32wba52cg", "stop", "spi-v345", "jiff", "rng", "hash", "adc", "pka", "aes", "saes-full"]
-stm32wba65ri = ["embassy-stm32/stm32wba65ri", "stop", "spi-v345", "jiff", "rng", "hash", "adc", "aes"]
-stm32wl55jc = ["embassy-stm32/stm32wl55jc-cm4", "stop", "not-gpdma", "rng", "jiff", "hsem", "aes", "pka", "adc", "adc-dac"]
+stm32u585ai = ["embassy-stm32/stm32u585ai", "stop", "spi-v345", "jiff", "rng", "hash", "cordic", "pka", "aes-via-saes", "saes", "aes-driver", "adc", "adf"]
+stm32u5a5zj = ["embassy-stm32/stm32u5a5zj", "stop", "spi-v345", "jiff", "rng", "hash", "cordic", "pka", "aes", "aes-driver", "adc", "adf"] # the SAES of this board never leaves its busy state
+stm32wb55rg = ["embassy-stm32/stm32wb55rg", "embassy-stm32-wpan?/stm32wb55rg", "stop", "jiff", "not-gpdma", "ble", "mac" , "rng", "hsem", "pka", "aes", "aes-driver", "adc", "mem2mem", "mem2mem-bdma"]
+stm32wba52cg = ["embassy-stm32/stm32wba52cg", "stop", "spi-v345", "jiff", "rng", "hash", "aes-driver", "adc", "pka", "aes", "saes-full"]
+stm32wba65ri = ["embassy-stm32/stm32wba65ri", "stop", "spi-v345", "jiff", "rng", "hash", "aes-driver", "adc", "aes"]
+stm32wl55jc = ["embassy-stm32/stm32wl55jc-cm4", "stop", "not-gpdma", "rng", "jiff", "hsem", "aes", "pka", "aes-driver", "adc", "adc-dac"]
 stm32f091rc = ["embassy-stm32/stm32f091rc", "not-stop", "cm0", "not-gpdma", "jiff", "adc"]
 stm32h503rb = ["embassy-stm32/stm32h503rb", "stop", "jiff", "spi-v345", "rng", "hash-v34", "adc"]
 stm32h7s3l8 = ["embassy-stm32/stm32h7s3l8", "not-stop", "spi-v345", "rng", "cordic", "hash-v34", "cryp", "pka", "adc"] # TODO: fdcan crashes.
-stm32u083rc = ["embassy-stm32/stm32u083rc", "stop", "cm0", "rng", "jiff", "aes", "adc"]
+stm32u083rc = ["embassy-stm32/stm32u083rc", "stop", "cm0", "rng", "jiff", "aes", "aes-driver", "adc"]
 # Boards that aren't a Nucleo with the chip of the same name.
 stm32f429i-disc1 = ["embassy-stm32/stm32f429zi", "not-stop", "spi-v1", "not-gpdma", "usb"]
+stm32h5f5j-dk = ["embassy-stm32/stm32h5f5lj", "stop", "spi-v345", "jiff", "eth", "rng", "fdcan", "hash-v34", "cordic", "adc", "dac", "edata", "pka", "aes", "saes-full", "ltdc", "usb"]
 
 i2s_f4 = []
 spi-v1 = []
@@ -67,6 +68,8 @@ aes = [
 aes-via-saes = ["aes-ecb-cbc", "embassy-stm32/embassy-crypto-saes"]
 # The CRYP peripheral itself, on top of the drivers it serves.
 cryp = ["aes"]
+# The AES peripheral itself, through its own API.
+aes-driver = []
 # The SAES peripheral itself, through its own API; `saes-full` where it has CTR
 # and the authenticated modes (not on STM32U5).
 saes = []
@@ -93,7 +96,7 @@ can = []
 fdcan = []
 pwm = []
 ble = ["dep:embassy-stm32-wpan", "embassy-stm32-wpan/wb-ble", "embassy-stm32-wpan/wb-hci", "embassy-stm32-wpan/wb-fw-1-24-0", "embassy-stm32-wpan/wb-stack-full", "dep:stm32wb-hci", "dep:bt-hci"]
-mac = ["dep:embassy-stm32-wpan", "embassy-stm32-wpan/wb-mac"]
+mac = ["dep:embassy-stm32-wpan", "embassy-stm32-wpan/wb-mac", "embassy-stm32-wpan/wb-fw-1-24-0"]
 embassy-stm32-wpan = []
 not-gpdma = []
 mem2mem = []
@@ -114,6 +117,7 @@ dual-bank = ["embassy-stm32/dual-bank"]
 single-bank = ["embassy-stm32/single-bank"]
 eeprom = []
 edata = []
+ltdc = []
 afio = []
 rtc-v1 = []
 # The board's USB device port is plugged into a host running `usb-server`.
@@ -127,7 +131,7 @@ cm0 = ["portable-atomic/unsafe-assume-single-core"]
 teleprobe-meta = "1"
 
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["defmt"] }
-embassy-time = { version = "0.5.1", path = "../../embassy-time", features = ["defmt", "tick-hz-131_072", "defmt-timestamp-uptime"] }
+embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt", "tick-hz-131_072", "defmt-timestamp-uptime"] }
 embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = [ "defmt", "unstable-pac", "memory-x", "time-driver-any"]  }
 embassy-futures = { version = "0.1.2", path = "../../embassy-futures" }
 embedded-storage = "0.3.1"
@@ -155,7 +159,7 @@ rand_chacha = { version = "0.10.0", default-features = false }
 static_cell = "2"
 portable-atomic = { version = "1.14", features = [] }
 critical-section = "1.2"
-stm32wb-hci = { version = "0.22.0", default-features = false, optional = true }
+stm32wb-hci = { version = "0.23.0", default-features = false, optional = true }
 bt-hci = { version = "0.11.0", optional = true }
 sdio = "0.5.0"
 block-device-driver = "0.2.0"
@@ -179,6 +183,11 @@ required-features = [ "adc",]
 name = "adf_lpdma"
 path = "src/bin/adf_lpdma.rs"
 required-features = [ "adf",]
+
+[[bin]]
+name = "aes"
+path = "src/bin/aes.rs"
+required-features = [ "aes-driver",]
 
 [[bin]]
 name = "afio"
@@ -301,6 +310,11 @@ path = "src/bin/i2s_dma.rs"
 required-features = [ "i2s_f4",]
 
 [[bin]]
+name = "ltdc"
+path = "src/bin/ltdc.rs"
+required-features = [ "ltdc",]
+
+[[bin]]
 name = "mem2mem"
 path = "src/bin/mem2mem.rs"
 required-features = [ "mem2mem",]
@@ -404,28 +418,10 @@ opt-level = 's'
 overflow-checks = true
 
 [profile.release]
-codegen-units = 1
 debug = 2
-debug-assertions = false
-incremental = false
+opt-level = "s"
 lto = "fat"
-opt-level = 's'
-overflow-checks = false
-
-# do not optimize proc-macro crates = faster builds from scratch
-[profile.dev.build-override]
-codegen-units = 8
-debug = false
-debug-assertions = false
-opt-level = 0
-overflow-checks = false
-
-[profile.release.build-override]
-codegen-units = 8
-debug = false
-debug-assertions = false
-opt-level = 0
-overflow-checks = false
+codegen-units = 1
 
 [package.metadata.embassy]
 build = [
@@ -460,5 +456,6 @@ build = [
   { target = "thumbv7em-none-eabi", features = ["stm32h723zg"], artifact-dir = "out/tests/stm32h723zg" },
   { target = "thumbv6m-none-eabi", features = ["stm32f091rc"], artifact-dir = "out/tests/stm32f091rc" },
   { target = "thumbv8m.main-none-eabihf", features = ["stm32h503rb"], artifact-dir = "out/tests/stm32h503rb" },
+  { target = "thumbv8m.main-none-eabihf", features = ["stm32h5f5j-dk"], artifact-dir = "out/tests/stm32h5f5j-dk" },
   { target = "thumbv6m-none-eabi", features = ["stm32u083rc"], artifact-dir = "out/tests/stm32u083rc" }
 ]

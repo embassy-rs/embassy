@@ -12,9 +12,8 @@ use embassy_usb_driver::host::{PipeError, SplitInfo, UsbHostAllocator, UsbPipe, 
 use embassy_usb_driver::{Direction as UsbDirection, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType};
 
 use crate::class::cdc_acm::{LineCoding, ParityType, StopBits};
-use crate::host::class::ClassMatch;
 use crate::host::control::SetupPacket;
-use crate::host::descriptor::{ClassCode, ConfigurationDescriptorChain, InterfaceDescriptor};
+use crate::host::descriptor::ConfigurationDescriptorChain;
 use crate::host::handler::EnumerationInfo;
 
 /// WCH VID and common CH34x PIDs.
@@ -27,19 +26,6 @@ pub mod id {
     pub const PID_CH340K: u16 = 0x7522;
     /// CH341 alternate PID.
     pub const PID_CH341_ALT: u16 = 0x5523;
-}
-
-/// Matcher for the vendor-specific CH34x interface.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct Ch34xMatcher;
-
-impl ClassMatch for Ch34xMatcher {
-    const NAME: &'static str = "CH34x";
-    const CODE: Option<ClassCode> = Some(ClassCode::new(0xFF, 0x01, 0x02));
-
-    fn matches(iface: &InterfaceDescriptor) -> bool {
-        iface.interface_class == 0xFF
-    }
 }
 
 // Vendor request codes
@@ -558,19 +544,5 @@ mod tests {
         assert_eq!(calculate_baud_divisor(9600).unwrap(), 0xB282);
         assert!(calculate_baud_divisor(100).is_err());
         assert!(calculate_baud_divisor(3_000_000).is_err());
-    }
-
-    #[test]
-    fn test_matcher() {
-        let iface = InterfaceDescriptor {
-            interface_number: 0,
-            alternate_setting: 0,
-            num_endpoints: 2,
-            interface_class: 0xFF,
-            interface_subclass: 0x01,
-            interface_protocol: 0x02,
-            interface_name: 0,
-        };
-        assert!(Ch34xMatcher::matches(&iface));
     }
 }

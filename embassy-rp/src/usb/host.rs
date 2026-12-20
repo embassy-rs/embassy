@@ -720,6 +720,10 @@ fn yield_epx<T: SealedHostInstance>(index: usize) -> bool {
     }
 
     state.mark_epx_yielded(index);
+    // Resume round-robin from here.
+    if let Some(slot) = HostState::epx_slot(index) {
+        state.with_arbiter(|a| a.last = slot);
+    }
 
     // Nothing was transferred. Revoke the buffer before another pipe installs its own.
     buf_ctrl.modify(|w| {
@@ -1426,7 +1430,8 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
 
     /// Claim EPX and run one transaction on it. `arm` programs the buffer once this
     /// pipe owns the endpoint.
-    async fn run_transaction(&mut self, mut arm: impl FnMut(&mut Self)) -> Result<(), PipeError> {
+    /// Returns the received length, read while owning EPX.
+    async fn run_transaction(&mut self, mut arm: impl FnMut(&mut Self)) -> Result<u16, PipeError> {
         let deadline = self
             .control_timeout_us
             .map(|us| embassy_time::Instant::now() + embassy_time::Duration::from_micros(us));
@@ -1452,8 +1457,9 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
             // outcome leaves the guard armed and its `Drop` issues STOP_TRANS.
             match result? {
                 TransactionStatus::Complete => {
+                    let length = self.buffer_control().read().length(0);
                     guard.disarm();
-                    return Ok(());
+                    return Ok(length);
                 }
                 // Isochronous data is only valid in its own frame, so a yielded
                 // transfer is dropped rather than replayed later.
@@ -1486,9 +1492,7 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
 
     /// Receive one packet, returning its length.
     async fn transfer_in_packet(&mut self, len: u16, pid: bool) -> Result<usize, PipeError> {
-        self.run_transaction(|s| s.set_data_in(len, pid)).await?;
-
-        Ok(self.buffer_control().read().length(0) as usize)
+        Ok(self.run_transaction(|s| s.set_data_in(len, pid)).await? as usize)
     }
 
     /// Send one packet, returning how much of `data` it carried.
@@ -1809,6 +1813,12 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
         poll_fn(|cx| {
             self.waker().register(cx.waker());
 
+            // Yield if EPX was handed to another pipe.
+            if T::host_state().current_channel.load(Ordering::Acquire) != self.index {
+                T::host_state().take_epx_yielded(self.epx_slot());
+                return Poll::Ready(Ok(BulkEvent::NakYield));
+            }
+
             // The device was removed: NAKs from it would otherwise be retried forever.
             if T::host_state().generation(self.dev_addr) != self.generation {
                 return Poll::Ready(Err(PipeError::Disconnected));
@@ -1823,9 +1833,6 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
                 return Poll::Ready(Err(error));
             }
 
-            // Clear only; buffer state identifies progress.
-            T::host_state().take_epx_completed(self.epx_slot());
-
             // Buffers must complete in order. Both from one read: the controller can complete
             // both in between two.
             let control = self.buffer_control().read();
@@ -1836,7 +1843,8 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> Channel<'d, T
                 return Poll::Ready(Err(PipeError::BadResponse));
             }
 
-            if self.take_nak_yield() {
+            // Yield after collecting buffers completed at stop.
+            if self.take_nak_yield() || T::host_state().take_epx_completed(self.epx_slot()) {
                 return Poll::Ready(Ok(BulkEvent::NakYield));
             }
 
@@ -2037,7 +2045,8 @@ impl<'d, T: SealedHostInstance, E: pipe::Type, D: pipe::Direction> UsbPipe<E, D>
             } else {
                 0
             };
-            self.control_status(false).await?;
+            // No data stage, status stage is IN (USB 2.0 §8.5.3).
+            self.control_status(length == 0).await?;
             Ok(read)
         }
         .await;

@@ -19,7 +19,7 @@ use super::{Channel, Dir, Request, STATE};
 use crate::_generated::DmaChannel;
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac;
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 
 pub mod linked_list;
 pub mod ringbuffered;
@@ -77,17 +77,6 @@ pub(crate) struct ChannelInfo {
     pub(crate) supports_2d: bool,
     #[cfg(any(feature = "_dual-core", feature = "low-power"))]
     pub(crate) irq: pac::Interrupt,
-    #[cfg(feature = "low-power")]
-    pub(crate) stop_mode: crate::rcc::StopMode,
-}
-
-impl ChannelInfo {
-    fn wake_guard(&self) -> WakeGuard {
-        WakeGuard::new(
-            #[cfg(feature = "low-power")]
-            self.stop_mode,
-        )
-    }
 }
 
 /// DMA request priority
@@ -1052,7 +1041,7 @@ impl<'d> Channel<'d> {
         self.start();
 
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1082,7 +1071,7 @@ impl<'d> Channel<'d> {
         );
         self.start();
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1124,7 +1113,7 @@ impl<'d> Channel<'d> {
         self.start();
 
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1155,7 +1144,7 @@ impl<'d> Channel<'d> {
         self.start();
 
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1189,7 +1178,7 @@ impl<'d> Channel<'d> {
         self.start();
 
         LinkedListTransfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }

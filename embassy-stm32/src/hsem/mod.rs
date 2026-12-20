@@ -129,7 +129,7 @@ impl<'a, T: Instance> HardwareSemaphoreChannel<'a, T> {
             return lock;
         }
 
-        let _scoped_wake_guard = T::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = crate::rcc::WakeGuard::new(T::RCC_INFO.active_mode());
         let core = CoreId::current();
 
         let _irq = self.clear_and_enable_interupt(core);
@@ -158,7 +158,7 @@ impl<'a, T: Instance> HardwareSemaphoreChannel<'a, T> {
             return lock;
         }
 
-        let _scoped_wake_guard = T::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = crate::rcc::WakeGuard::new(T::RCC_INFO.active_mode());
         let core = CoreId::current();
 
         let _irq = self.clear_and_enable_interupt(core);
@@ -215,7 +215,7 @@ impl<'a, T: Instance> HardwareSemaphoreChannel<'a, T> {
     /// pending it is consumed and this returns immediately. Otherwise this waits
     /// for the next notification and consumes it.
     pub async fn listen(&mut self) {
-        let _scoped_wake_guard = T::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = crate::rcc::WakeGuard::new(T::RCC_INFO.active_mode());
         let core = CoreId::current();
 
         // Enable the notification interrupt without clearing a pending

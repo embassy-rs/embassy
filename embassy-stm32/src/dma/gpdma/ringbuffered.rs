@@ -11,7 +11,7 @@ use crate::dma::gpdma::linked_list::{LinearItem, RunMode, Table};
 use crate::dma::ringbuffer::{DmaCtrl, ReadableDmaRingBuffer, WritableDmaRingBuffer};
 use crate::dma::word::Word;
 use crate::dma::{Dir, Request, RingBufferError};
-use crate::rcc::MaybeWakeGuard;
+use crate::rcc::{MaybeWakeGuard, PowerMode};
 
 /// Storage for the ring buffer DMA linked-list table.
 /// `Table<LinearItem, 1>` is 24 bytes.
@@ -145,7 +145,7 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
         DmaCtrlImpl::new(channel.reborrow()).reset_complete_count();
 
         Self {
-            wake_guard: channel.info().wake_guard().into(),
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             channel,
             ringbuf: ReadableDmaRingBuffer::new(buffer),
         }
@@ -321,7 +321,7 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         DmaCtrlImpl::new(channel.reborrow()).reset_complete_count();
 
         Self {
-            wake_guard: channel.info().wake_guard().into(),
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             channel,
             ringbuf: WritableDmaRingBuffer::new(buffer),
         }

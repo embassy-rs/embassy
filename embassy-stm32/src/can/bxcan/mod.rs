@@ -21,7 +21,7 @@ use super::util;
 use crate::can::enums::{BusError, RefCountOp, TryReadError};
 use crate::gpio::{AfType, OutputType, Pull, Speed};
 use crate::interrupt::typelevel::Interrupt;
-use crate::rcc::{self, RccPeripheral, WakeGuard};
+use crate::rcc::{self, PowerMode, RccPeripheral, WakeGuard};
 use crate::{Peri, interrupt, peripherals};
 
 /// Interrupt handler.
@@ -235,7 +235,7 @@ impl<'d> Can<'d> {
         Self {
             phantom: PhantomData,
             info: InfoRef::new(T::info()),
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             periph_clock: T::frequency(),
         }
     }

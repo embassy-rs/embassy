@@ -1105,6 +1105,42 @@ impl<'d> SimplePwm<'d> {
             pin.set_as_output(drive);
         }
     }
+
+    /// Returns reference to `Seq0 Start` task endpoint for PPI.
+    /// # Safety
+    ///
+    /// Interacting with the sequence while it runs puts it in an unknown state
+    #[inline(always)]
+    pub unsafe fn task_start_seq0(&self) -> Task<'d> {
+        Task::from_reg(self.r.tasks_dma().seq(0).start())
+    }
+
+    /// Returns reference to `Seq1 Started` task endpoint for PPI.
+    /// # Safety
+    ///
+    /// Interacting with the sequence while it runs puts it in an unknown state
+    #[inline(always)]
+    pub unsafe fn task_start_seq1(&self) -> Task<'d> {
+        Task::from_reg(self.r.tasks_dma().seq(1).start())
+    }
+
+    /// Returns reference to `NextStep` task endpoint for PPI.
+    /// # Safety
+    ///
+    /// Interacting with the sequence while it runs puts it in an unknown state
+    #[inline(always)]
+    pub unsafe fn task_next_step(&self) -> Task<'d> {
+        Task::from_reg(self.r.tasks_nextstep())
+    }
+
+    /// Returns reference to `Stop` task endpoint for PPI.
+    /// # Safety
+    ///
+    /// Interacting with the sequence while it runs puts it in an unknown state
+    #[inline(always)]
+    pub unsafe fn task_stop(&self) -> Task<'d> {
+        Task::from_reg(self.r.tasks_stop())
+    }
 }
 
 impl<'a> Drop for SimplePwm<'a> {

@@ -5,31 +5,15 @@
 
 use core::marker::PhantomData;
 
-use embassy_usb_driver::EndpointInterval;
 use embassy_usb_driver::host::{PipeError, UsbHostAllocator, UsbPipe, pipe};
 use heapless::Vec;
 
 use crate::class::midi::{
     CS_GR_TRM_BLOCK, GR_TRM_BLOCK_HEADER_LEN, GR_TRM_BLOCK_LEN, GroupTerminalBlock, GtbError, MAX_GTBS, MAX_MIDI_JACKS,
-    MAX_UMP_BYTES, MIDI_PACKET_SIZE, MessageType, MidiPacket, MidiPacketError, MidiPacketReader, USB_AUDIO_CLASS,
-    USB_MIDISTREAMING_SUBCLASS, UmpError, UmpPacket, UmpReader, endpoint_groups, parse_gtb_descriptors,
+    MAX_UMP_BYTES, MIDI_PACKET_SIZE, MessageType, MidiPacket, MidiPacketError, MidiPacketReader, UmpError, UmpPacket,
+    UmpReader, endpoint_groups, parse_gtb_descriptors,
 };
-use crate::host::class::{ClassError, ClassMatch, HostClass};
-use crate::host::descriptor::{ClassCode, InterfaceDescriptor};
 use crate::host::handler::EnumerationInfo;
-
-/// Matcher for the MIDI streaming interface.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct MidiMatcher;
-
-impl ClassMatch for MidiMatcher {
-    const NAME: &'static str = "MIDI";
-    const CODE: Option<ClassCode> = Some(ClassCode::new(USB_AUDIO_CLASS, USB_MIDISTREAMING_SUBCLASS, 0));
-
-    fn matches(iface: &InterfaceDescriptor) -> bool {
-        iface.interface_class == USB_AUDIO_CLASS && iface.interface_subclass == USB_MIDISTREAMING_SUBCLASS
-    }
-}
 
 mod descriptors;
 mod transport;
@@ -115,20 +99,6 @@ impl From<UmpError> for MidiError {
 impl From<GtbError> for MidiError {
     fn from(error: GtbError) -> Self {
         Self::Gtb(error)
-    }
-}
-
-impl From<MidiError> for ClassError {
-    fn from(error: MidiError) -> Self {
-        match error {
-            MidiError::Transfer(error) => Self::Transfer(error),
-            MidiError::NoInterface => Self::NoMatch,
-            MidiError::NoPipe => Self::NoPipe,
-            MidiError::Descriptor(_) | MidiError::Gtb(_) => Self::InvalidDescriptor,
-            MidiError::Packet(_) | MidiError::Ump(_) => Self::InvalidResponse,
-            MidiError::UnsupportedTopology => Self::Unsupported("MIDI topology"),
-            _ => Self::Unsupported("MIDI"),
-        }
     }
 }
 
@@ -1106,42 +1076,6 @@ impl<'d, A: UsbHostAllocator<'d>> Midi2Host<'d, A> {
         }
     }
 
-    /// Activate on a control pipe of its own, free it, then allocate the data pipes, so two free pipes
-    /// suffice. If that fails, a fresh control pipe puts the device back on alternate setting 0.
-    async fn connect_with_own_control_pipe(
-        alloc: &A,
-        info: MidiInfo,
-        enum_info: &EnumerationInfo,
-    ) -> Result<Self, MidiError> {
-        let alloc_control = || {
-            alloc
-                .alloc_pipe::<pipe::Control, pipe::InOut>(
-                    enum_info.device_address,
-                    &embassy_usb_driver::EndpointInfo::new(
-                        0.into(),
-                        embassy_usb_driver::EndpointType::Control,
-                        (enum_info.device_desc.max_packet_size0 as u16).min(enum_info.speed().max_packet_size()),
-                        EndpointInterval::NONE,
-                    ),
-                    enum_info.split(),
-                )
-                .map_err(|_| MidiError::NoPipe)
-        };
-        let mut control = alloc_control()?;
-        let topology = info.activate(&mut control).await?;
-        drop(control);
-        match Self::new(alloc, info, enum_info) {
-            Ok(host) => Ok(host.with_topology(topology)),
-            Err(error) => {
-                // Best effort, on a fresh control pipe.
-                if let Ok(mut control) = alloc_control() {
-                    let _ = info.deactivate(&mut control).await;
-                }
-                Err(error)
-            }
-        }
-    }
-
     /// The function this host was opened from.
     pub fn info(&self) -> &MidiInfo {
         &self.info
@@ -1211,32 +1145,6 @@ fn chunk_len(data: &[u8], max: usize) -> usize {
         len += packet;
     }
     len
-}
-
-impl<'d, A: UsbHostAllocator<'d>> HostClass<'d, A> for Midi2Host<'d, A> {
-    const NAME: &'static str = "MIDI 2.0";
-    type Info = MidiInfo;
-
-    fn probe(enum_info: &EnumerationInfo, cfg: &[u8]) -> Option<MidiInfo> {
-        MidiInfo::midi2_from_config(cfg, enum_info).ok()
-    }
-
-    async fn open(alloc: &A, _cfg: &[u8], info: MidiInfo, enum_info: &EnumerationInfo) -> Result<Self, ClassError> {
-        Ok(Self::connect_with_own_control_pipe(alloc, info, enum_info).await?)
-    }
-}
-
-impl<'d, A: UsbHostAllocator<'d>> HostClass<'d, A> for MidiHost<'d, A> {
-    const NAME: &'static str = "MIDI 1.0";
-    type Info = MidiInfo;
-
-    fn probe(enum_info: &EnumerationInfo, cfg: &[u8]) -> Option<MidiInfo> {
-        MidiInfo::midi1_from_config(cfg, enum_info).ok()
-    }
-
-    async fn open(alloc: &A, _cfg: &[u8], info: MidiInfo, enum_info: &EnumerationInfo) -> Result<Self, ClassError> {
-        Ok(Self::from_info(alloc, info, enum_info)?)
-    }
 }
 
 /// Read a string descriptor (such as a block name) as UTF-8 truncated to `N` bytes, in the device's
@@ -1313,6 +1221,8 @@ where
 
 #[cfg(test)]
 mod tests {
+    use embassy_usb_driver::EndpointInterval;
+
     use super::*;
 
     #[test]
@@ -1678,30 +1588,6 @@ mod tests {
     }
 
     #[test]
-    fn midi2_host_class_opens_with_topology_and_rolls_back_on_failure() {
-        use embassy_futures::block_on;
-
-        use crate::host::test_utils::{MockHost, MockState};
-
-        let enum_info = crate::host::test_utils::enumeration_info();
-        let info = <Midi2Host<'_, MockHost<'_>> as HostClass<'_, MockHost<'_>>>::probe(&enum_info, MIDI2_CONFIG)
-            .expect("MIDI 2.0 function");
-
-        let state = MockState::new();
-        state.set_gtb_descriptors(MIDI2_GTB);
-        let host = MockHost::new(&state);
-        let midi = block_on(Midi2Host::open(&host, MIDI2_CONFIG, info, &enum_info)).unwrap();
-        assert_eq!(state.set_interface(), Some((1, 1)));
-        assert!(midi.topology().input_groups().eq([0, 1, 2]));
-
-        // Blocks that cannot be read put the device back on MIDI 1.0.
-        let state = MockState::new();
-        let host = MockHost::new(&state);
-        assert!(block_on(Midi2Host::open(&host, MIDI2_CONFIG, info, &enum_info)).is_err());
-        assert_eq!(state.set_interface(), Some((1, 0)));
-    }
-
-    #[test]
     fn failed_midi2_activation_leaves_the_device_usable_as_midi1() {
         use embassy_futures::block_on;
         use embassy_usb_driver::{EndpointInfo, EndpointType};
@@ -1777,6 +1663,7 @@ mod tests {
     #[test]
     fn midi2_host_checks_groups_and_reassembles_split_packets() {
         use embassy_futures::block_on;
+        use embassy_usb_driver::{EndpointInfo, EndpointType};
 
         use crate::host::test_utils::{MockHost, MockState};
 
@@ -1785,7 +1672,11 @@ mod tests {
         let state = MockState::new();
         state.set_gtb_descriptors(MIDI2_GTB);
         let alloc = MockHost::new(&state);
-        let mut host = block_on(Midi2Host::connect_with_own_control_pipe(&alloc, info, &enum_info)).unwrap();
+        let control_ep = EndpointInfo::new(0.into(), EndpointType::Control, 64, EndpointInterval::NONE);
+        let mut control = alloc
+            .alloc_pipe::<pipe::Control, pipe::InOut>(enum_info.device_address, &control_ep, enum_info.split())
+            .unwrap();
+        let mut host = block_on(Midi2Host::connect(&alloc, &mut control, MIDI2_CONFIG, &enum_info)).unwrap();
 
         // The function accepts groups 0 and 1 from the host.
         let note = |group: u32| UmpPacket::from_u32(0x2000_3c7f | group << 24).unwrap();
@@ -1894,11 +1785,14 @@ mod tests {
         }
 
         let enum_info = crate::host::test_utils::enumeration_info();
-        let info = MidiInfo::midi2_from_config(MIDI2_CONFIG, &enum_info).unwrap();
         let state = MockState::new();
         state.set_gtb_descriptors(MIDI2_GTB);
         let alloc = NoBulk(MockHost::new(&state));
-        let result = block_on(Midi2Host::connect_with_own_control_pipe(&alloc, info, &enum_info));
+        let control_ep = EndpointInfo::new(0.into(), EndpointType::Control, 64, EndpointInterval::NONE);
+        let mut control = alloc
+            .alloc_pipe::<pipe::Control, pipe::InOut>(enum_info.device_address, &control_ep, enum_info.split())
+            .unwrap();
+        let result = block_on(Midi2Host::connect(&alloc, &mut control, MIDI2_CONFIG, &enum_info));
         assert!(matches!(result, Err(MidiError::NoPipe)));
         // Activated, then put back.
         assert_eq!(state.set_interface(), Some((1, 0)));
@@ -1907,6 +1801,7 @@ mod tests {
     #[test]
     fn a_raw_read_returns_the_held_bytes_so_nothing_stale_is_left() {
         use embassy_futures::block_on;
+        use embassy_usb_driver::{EndpointInfo, EndpointType};
 
         use crate::host::test_utils::{MockHost, MockState};
 
@@ -1915,7 +1810,11 @@ mod tests {
         let state = MockState::new();
         state.set_gtb_descriptors(MIDI2_GTB);
         let alloc = MockHost::new(&state);
-        let mut host = block_on(Midi2Host::connect_with_own_control_pipe(&alloc, info, &enum_info)).unwrap();
+        let control_ep = EndpointInfo::new(0.into(), EndpointType::Control, 64, EndpointInterval::NONE);
+        let mut control = alloc
+            .alloc_pipe::<pipe::Control, pipe::InOut>(enum_info.device_address, &control_ep, enum_info.split())
+            .unwrap();
+        let mut host = block_on(Midi2Host::connect(&alloc, &mut control, MIDI2_CONFIG, &enum_info)).unwrap();
         let out = info.output_endpoint().unwrap().to_descriptor(MidiVersion::Midi2);
         let mut sender = raw::UmpOutputPipe::open(&alloc, &out, &enum_info).unwrap();
 
@@ -1941,114 +1840,5 @@ mod tests {
         let mut packets = block_on(host.read_ump(&mut buf)).unwrap();
         assert_eq!(packets.next(), Some(Ok(UmpPacket::from_u32(0x2090_3c7f).unwrap())));
         assert_eq!(packets.next(), None);
-    }
-
-    #[test]
-    fn opening_needs_only_two_pipes_for_a_bidirectional_function() {
-        use core::cell::Cell;
-
-        use embassy_futures::block_on;
-        use embassy_usb_driver::EndpointInfo;
-        use embassy_usb_driver::host::{HostError, PipeError, SplitInfo, TimeoutConfig};
-
-        use crate::host::test_utils::{MockHost, MockPipe, MockState};
-
-        // Holds at most `max` pipes at a time.
-        #[derive(Clone)]
-        struct Limited<'d> {
-            host: MockHost<'d>,
-            live: &'d Cell<usize>,
-            max: usize,
-        }
-        struct Counted<'d> {
-            pipe: MockPipe<'d>,
-            live: &'d Cell<usize>,
-        }
-        impl Drop for Counted<'_> {
-            fn drop(&mut self) {
-                self.live.set(self.live.get() - 1);
-            }
-        }
-        impl<'d> UsbHostAllocator<'d> for Limited<'d> {
-            type Pipe<T: pipe::Type, D: pipe::Direction> = Counted<'d>;
-
-            fn alloc_pipe<T: pipe::Type, D: pipe::Direction>(
-                &self,
-                addr: u8,
-                endpoint: &EndpointInfo,
-                split: Option<SplitInfo>,
-            ) -> Result<Self::Pipe<T, D>, HostError> {
-                if self.live.get() >= self.max {
-                    return Err(HostError::OutOfPipes);
-                }
-                let pipe = self.host.alloc_pipe::<T, D>(addr, endpoint, split)?;
-                self.live.set(self.live.get() + 1);
-                Ok(Counted { pipe, live: self.live })
-            }
-        }
-        impl<T: pipe::Type, D: pipe::Direction> UsbPipe<T, D> for Counted<'_> {
-            async fn control_in(&mut self, setup: &[u8; 8], buf: &mut [u8]) -> Result<usize, PipeError>
-            where
-                T: pipe::IsControl,
-                D: pipe::IsIn,
-            {
-                UsbPipe::<T, D>::control_in(&mut self.pipe, setup, buf).await
-            }
-            async fn control_out(&mut self, setup: &[u8; 8], buf: &[u8]) -> Result<(), PipeError>
-            where
-                T: pipe::IsControl,
-                D: pipe::IsOut,
-            {
-                UsbPipe::<T, D>::control_out(&mut self.pipe, setup, buf).await
-            }
-            async fn request_in(&mut self, buf: &mut [u8]) -> Result<usize, PipeError>
-            where
-                D: pipe::IsIn,
-            {
-                UsbPipe::<T, D>::request_in(&mut self.pipe, buf).await
-            }
-            async fn request_out(&mut self, buf: &[u8], ensure_transaction_end: bool) -> Result<(), PipeError>
-            where
-                D: pipe::IsOut,
-            {
-                UsbPipe::<T, D>::request_out(&mut self.pipe, buf, ensure_transaction_end).await
-            }
-            fn set_timeout(&mut self, timeout: TimeoutConfig)
-            where
-                T: pipe::IsControl,
-            {
-                UsbPipe::<T, D>::set_timeout(&mut self.pipe, timeout)
-            }
-            fn reset_data_toggle(&mut self)
-            where
-                T: pipe::IsBulkOrInterrupt,
-            {
-                UsbPipe::<T, D>::reset_data_toggle(&mut self.pipe)
-            }
-        }
-
-        let enum_info = crate::host::test_utils::enumeration_info();
-        let info = MidiInfo::midi2_from_config(MIDI2_CONFIG, &enum_info).unwrap();
-        let open = |max| {
-            let state = MockState::new();
-            state.set_gtb_descriptors(MIDI2_GTB);
-            let live = Cell::new(0);
-            let alloc = Limited {
-                host: MockHost::new(&state),
-                live: &live,
-                max,
-            };
-            let result = block_on(Midi2Host::connect_with_own_control_pipe(&alloc, info, &enum_info));
-            (result.map(|_| ()), state.set_interface())
-        };
-
-        // Two slots suffice: the control pipe is freed before the data pipes.
-        let (result, alternate_setting) = open(2);
-        assert!(result.is_ok());
-        assert_eq!(alternate_setting, Some((1, 1)));
-        // One does not, and the device is put back on alternate setting 0.
-        let (result, alternate_setting) = open(1);
-        assert!(matches!(result, Err(MidiError::NoPipe)));
-        assert_eq!(alternate_setting, Some((1, 0)));
     }
 }

@@ -421,9 +421,10 @@ mod tests {
         #[test]
         fn passes_runs_of_blocks_through() {
             let mut io = Aligned::<A4, _>([0u8; SIZE * 3]);
+            let data = Aligned::<A4, _>([9u8; SIZE * 3]);
             block_on(async {
                 let mut adapter = BlockDeviceAdapter::new(Blocks([0; SIZE * BLOCKS], 0)).await.unwrap();
-                adapter.write_blocks(2, &[9; SIZE * 3]).await.unwrap();
+                adapter.write_blocks(2, &data[..]).await.unwrap();
                 adapter.read_blocks(2, &mut io[..]).await.unwrap();
                 assert_eq!(adapter.device.1, 1);
                 assert_eq!(io[..], [9; SIZE * 3]);

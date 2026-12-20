@@ -8,14 +8,14 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::uart::{Config, Uart};
+use embassy_msp::uart::{Config, Uart};
 use panic_probe as _;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) -> ! {
     info!("Hello world!");
 
-    let p = embassy_mspm0::init(Default::default());
+    let p = embassy_msp::init(Default::default());
 
     let instance = p.UART0;
     let tx = p.PA27;

@@ -10,7 +10,7 @@ use embassy_executor::Spawner;
 use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::rcc::mux;
 #[cfg(feature = "stop")]
-use embassy_stm32::rcc::{StopMode, WakeGuard};
+use embassy_stm32::rcc::{PowerMode, WakeGuard};
 use embassy_stm32::{adf, bind_interrupts, dma, peripherals};
 use embassy_time::{Duration, with_timeout};
 
@@ -38,7 +38,7 @@ async fn main(_spawner: Spawner) {
     // the SRDAMR autonomous-enable bits of ADF1/LPDMA1, so a sleeping CPU
     // would stall the transfer instead of letting it run through Stop.
     #[cfg(feature = "stop")]
-    let _guard = WakeGuard::new(StopMode::Stop1);
+    let _guard = WakeGuard::new(PowerMode::Sleep);
 
     let mut adf_config = adf::Config::default();
     adf_config.clock.procdiv = 0;

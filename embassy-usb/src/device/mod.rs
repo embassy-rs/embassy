@@ -3,6 +3,8 @@
 mod builder;
 mod descriptor_reader;
 pub mod msos;
+#[cfg(feature = "high-speed")]
+pub(crate) mod other_speed;
 
 #[cfg(any(test, all(feature = "test-utils", not(target_os = "none"))))]
 pub mod test_utils;
@@ -361,7 +363,8 @@ struct Interface {
 #[derive(PartialEq, Eq, Copy, Clone, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct UsbBufferReport {
-    /// Number of config descriptor bytes used
+    /// Number of config descriptor bytes used, including the endpoint fields a high-speed device
+    /// keeps for the other speed
     pub config_descriptor_used: usize,
     /// Number of bos descriptor bytes used
     pub bos_descriptor_used: usize,
@@ -381,9 +384,16 @@ pub struct UsbDevice<'d, D: Driver<'d>> {
 struct Inner<'d> {
     config: Config<'d>,
     device_descriptor: [u8; 18],
-    device_qualifier_descriptor: [u8; 10],
-    config_descriptor: &'d [u8],
-    other_speed_config_descriptor: Option<&'d [u8]>,
+    /// The configuration descriptor. A high-speed device keeps it in the form for the speed of the
+    /// last bus reset, see [`other_speed`].
+    config_descriptor: &'d mut [u8],
+    /// The endpoint fields of the configuration descriptor that differ at the other speed.
+    #[cfg(feature = "high-speed")]
+    other_speed_fields: &'d mut [u8],
+    /// true  => `config_descriptor` is FS, `other_speed_fields` is HS.
+    /// false => `config_descriptor` is HS, `other_speed_fields` is FS.
+    #[cfg(feature = "high-speed")]
+    full_speed_fields: bool,
     bos_descriptor: &'d [u8],
     msos_descriptor: crate::msos::MsOsDescriptorSet<'d>,
 
@@ -496,7 +506,7 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
     /// Useful for tuning buffer sizes for actual usage
     pub fn buffer_usage(&self) -> UsbBufferReport {
         UsbBufferReport {
-            config_descriptor_used: self.inner.config_descriptor.len(),
+            config_descriptor_used: self.inner.config_descriptor_used(),
             bos_descriptor_used: self.inner.bos_descriptor.len(),
             msos_descriptor_used: self.inner.msos_descriptor.len(),
             control_buffer_size: self.control_buf.len(),
@@ -594,6 +604,11 @@ impl<'d, D: Driver<'d>> UsbDevice<'d, D> {
 
     async fn handle_control(&mut self, req: [u8; 8]) {
         let req = Request::parse(&req);
+
+        // Every request sees the configuration descriptor for the current speed. This also
+        // undoes the last `OTHER_SPEED_CONFIGURATION` reply, which may not have finished.
+        #[cfg(feature = "high-speed")]
+        self.inner.config_descriptor_for_current_speed();
 
         trace!("control request: {:?}", req);
 
@@ -700,6 +715,38 @@ macro_rules! set_link_feature {
 }
 
 impl<'d> Inner<'d> {
+    /// Bytes of the configuration descriptor buffer in use.
+    fn config_descriptor_used(&self) -> usize {
+        #[cfg(feature = "high-speed")]
+        return self.config_descriptor.len() + self.other_speed_fields.len();
+        #[cfg(not(feature = "high-speed"))]
+        return self.config_descriptor.len();
+    }
+
+    /// Whether the last bus reset negotiated full (or low) speed.
+    #[cfg(feature = "high-speed")]
+    fn at_full_speed(&self) -> bool {
+        matches!(self.speed, Some(Speed::Low | Speed::Full))
+    }
+
+    /// Puts the full-speed (`true`) or high-speed endpoint fields in the configuration descriptor.
+    #[cfg(feature = "high-speed")]
+    fn set_full_speed_fields(&mut self, full_speed: bool) {
+        if self.full_speed_fields != full_speed {
+            other_speed::swap(self.config_descriptor, self.other_speed_fields);
+            self.full_speed_fields = full_speed;
+        }
+    }
+
+    /// Makes the configuration descriptor the one for the speed of the last bus reset.
+    #[cfg(feature = "high-speed")]
+    fn config_descriptor_for_current_speed(&mut self) {
+        if self.config.max_speed == UsbDeviceSpeed::High {
+            self.set_full_speed_fields(self.at_full_speed());
+            self.config_descriptor[1] = descriptor_type::CONFIGURATION;
+        }
+    }
+
     fn endpoint_for_request(&self, index: u16) -> Option<(EndpointAddress, EndpointType)> {
         // wIndex contains an endpoint number and direction; all other bits are reserved.
         if index & !0x8f != 0 {
@@ -986,7 +1033,7 @@ impl<'d> Inner<'d> {
                 }
                 #[cfg(feature = "superspeed")]
                 (Request::SET_SEL, 0)
-                    if self.config.max_speed >= UsbDeviceSpeed::Super && req.index == 0 && req.length == 6 =>
+                    if self.config.max_speed == UsbDeviceSpeed::Super && req.index == 0 && req.length == 6 =>
                 {
                     let &[u1_sel, u1_pel, u2_sel_lo, u2_sel_hi, u2_pel_lo, u2_pel_hi] = data else {
                         return OutResponse::Rejected;
@@ -1000,7 +1047,7 @@ impl<'d> Inner<'d> {
                 }
                 #[cfg(feature = "superspeed")]
                 (Request::SET_ISOCH_DELAY, delay_ns)
-                    if self.config.max_speed >= UsbDeviceSpeed::Super && req.index == 0 && req.length == 0 =>
+                    if self.config.max_speed == UsbDeviceSpeed::Super && req.index == 0 && req.length == 0 =>
                 {
                     for h in &mut self.handlers {
                         h.set_isoch_delay(delay_ns);
@@ -1009,19 +1056,19 @@ impl<'d> Inner<'d> {
                 }
                 #[cfg(feature = "superspeed")]
                 (Request::SET_FEATURE | Request::CLEAR_FEATURE, Request::FEATURE_DEVICE_U1_ENABLE)
-                    if self.config.max_speed >= UsbDeviceSpeed::Super =>
+                    if self.config.max_speed == UsbDeviceSpeed::Super =>
                 {
                     set_link_feature!(self, u1_enabled, req.request == Request::SET_FEATURE)
                 }
                 #[cfg(feature = "superspeed")]
                 (Request::SET_FEATURE | Request::CLEAR_FEATURE, Request::FEATURE_DEVICE_U2_ENABLE)
-                    if self.config.max_speed >= UsbDeviceSpeed::Super =>
+                    if self.config.max_speed == UsbDeviceSpeed::Super =>
                 {
                     set_link_feature!(self, u2_enabled, req.request == Request::SET_FEATURE)
                 }
                 #[cfg(feature = "superspeed")]
                 (Request::SET_FEATURE | Request::CLEAR_FEATURE, Request::FEATURE_DEVICE_LTM_ENABLE)
-                    if self.config.max_speed >= UsbDeviceSpeed::Super && self.config.ltm_capable =>
+                    if self.config.max_speed == UsbDeviceSpeed::Super && self.config.ltm_capable =>
                 {
                     set_link_feature!(self, ltm_enabled, req.request == Request::SET_FEATURE)
                 }
@@ -1268,16 +1315,20 @@ impl<'d> Inner<'d> {
                     }
                 }
             }
+            #[cfg(feature = "high-speed")]
             descriptor_type::DEVICE_QUALIFIER if self.config.max_speed == UsbDeviceSpeed::High && index == 0 => {
-                InResponse::Accepted(&self.device_qualifier_descriptor)
+                let len = crate::descriptor::DEVICE_QUALIFIER_LEN;
+                buf[..len].copy_from_slice(&crate::descriptor::device_qualifier_descriptor(&self.config));
+                InResponse::Accepted(&buf[..len])
             }
+            #[cfg(feature = "high-speed")]
             descriptor_type::OTHER_SPEED_CONFIGURATION
-                if self.config.max_speed > UsbDeviceSpeed::Full && index == 0 =>
+                if self.config.max_speed == UsbDeviceSpeed::High && index == 0 =>
             {
-                match self.other_speed_config_descriptor {
-                    Some(desc) => InResponse::Accepted(desc),
-                    None => InResponse::Rejected,
-                }
+                // The next request turns the descriptor back, see `handle_control`.
+                self.set_full_speed_fields(!self.at_full_speed());
+                self.config_descriptor[1] = descriptor_type::OTHER_SPEED_CONFIGURATION;
+                InResponse::Accepted(self.config_descriptor)
             }
             // USB_DT_DEBUG is a standard descriptor, but its endpoint contents
             // are supplied by a special-purpose debug device implementation.

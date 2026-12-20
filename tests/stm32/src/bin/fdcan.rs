@@ -24,9 +24,9 @@ bind_interrupts!(struct Irqs1 {
     FDCAN1_IT1 => can::IT1InterruptHandler<FDCAN1>;
 });
 
-#[cfg(feature = "stm32h563zi")]
+#[cfg(any(feature = "stm32h563zi", feature = "stm32h5f5j-dk"))]
 fn options() -> (Config, TestOptions) {
-    info!("H563 config");
+    info!("H5 config");
     (
         config(),
         TestOptions {

@@ -18,7 +18,6 @@ use embassy_net_nrf91::{Runner, State, TraceBuffer, TraceReader, context};
 use embassy_nrf::buffered_uarte::{self, BufferedUarteTx};
 use embassy_nrf::crypto::rng::Rng;
 use embassy_nrf::gpio::{Level, Output, OutputDrive};
-use embassy_nrf::uarte::Baudrate;
 use embassy_nrf::{bind_interrupts, interrupt, peripherals, uarte};
 use embassy_time::{Duration, Timer};
 use embedded_io_async::Write;
@@ -119,7 +118,7 @@ async fn main(spawner: Spawner) {
 
     static mut TRACE_BUF: [u8; 4096] = [0u8; 4096];
     let mut config = uarte::Config::default();
-    config.baudrate = Baudrate::Baud1m;
+    config.baudrate = 1_000_000;
     let uart = BufferedUarteTx::new(
         //let trace_uart = BufferedUarteTx::new(
         unsafe { peripherals::SERIAL0::steal() },
@@ -128,7 +127,8 @@ async fn main(spawner: Spawner) {
         //unsafe { peripherals::P0_14::steal() },
         unsafe { &mut *addr_of_mut!(TRACE_BUF) },
         config,
-    );
+    )
+    .unwrap();
 
     static STATE: StaticCell<State> = StaticCell::new();
     static TRACE: StaticCell<TraceBuffer> = StaticCell::new();

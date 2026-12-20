@@ -46,6 +46,7 @@ use xarxa::error::HostnameTooLong;
 use xarxa::iface::IfaceHandle;
 pub use xarxa::{Align, Buf, Pool, StaticPool, ValidAlign, config, error, wire};
 pub use xarxa_driver as driver;
+pub use xarxa_driver::PacketMeta;
 
 use crate::iface::{AddIfaceError, Iface};
 #[cfg(any(feature = "medium-ethernet", feature = "medium-ieee802154"))]
@@ -198,7 +199,7 @@ impl<'d> Stack<'d> {
     }
 
     /// Take the timestamp of an already-transmitted packet, sent with
-    /// [`PacketMeta::request_timestamp`](crate::driver::PacketMeta::request_timestamp) set.
+    /// [`PacketMeta::request_timestamp`] set.
     ///
     /// The timestamps of every interface land in one queue, which the [`Runner`] fills
     /// from the drivers. This only reads it, so run the runner concurrently.
@@ -395,20 +396,20 @@ impl<'d> Stack<'d> {
     pub async fn dns_query(
         &self,
         name: &str,
-        qtype: dns::DnsQueryType,
+        qtype: crate::wire::DnsType,
     ) -> Result<heapless::Vec<crate::wire::IpAddr, { xarxa::config::DNS_MAX_RESULT_COUNT }>, dns::Error> {
         use crate::wire::IpAddr;
 
         // For A and AAAA queries we try detect whether `name` is just an IP address
         match qtype {
             #[cfg(feature = "ipv4")]
-            dns::DnsQueryType::A => {
+            crate::wire::DnsType::A => {
                 if let Ok(ip) = name.parse().map(IpAddr::V4) {
                     return Ok([ip].into_iter().collect());
                 }
             }
             #[cfg(feature = "ipv6")]
-            dns::DnsQueryType::Aaaa => {
+            crate::wire::DnsType::Aaaa => {
                 if let Ok(ip) = name.parse().map(IpAddr::V6) {
                     return Ok([ip].into_iter().collect());
                 }

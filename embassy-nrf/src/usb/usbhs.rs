@@ -68,7 +68,6 @@ impl<'d, V: VbusDetect> Driver<'d, V> {
             state: T::state(),
             fifo_depth_words: FIFO_DEPTH_WORDS,
             tx_fifo_count: MAX_EP_COUNT as u8,
-            tx_fifo_min_words: 16,
             phy_type: PhyType::InternalHighSpeed,
             extra_rx_fifo_words: RX_FIFO_EXTRA_SIZE_WORDS,
             hclk_gating: false,
@@ -88,6 +87,10 @@ impl<'d, V: VbusDetect + 'd> embassy_usb_driver::Driver<'d> for Driver<'d, V> {
     type EndpointOut = Endpoint<'d, Out>;
     type EndpointIn = Endpoint<'d, In>;
     type Bus = Bus<'d, V>;
+
+    fn max_speed(&self) -> embassy_usb_driver::Speed {
+        self.inner.max_speed()
+    }
 
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, EndpointAllocError> {
         self.inner.alloc_endpoint_in(config)
@@ -348,16 +351,8 @@ impl Instance for crate::peripherals::USBHS {
     type Interrupt = crate::interrupt::typelevel::USBHS;
 }
 
-fn current_hclk() -> u32 {
-    match pac::OSCILLATORS.pll().currentfreq().read().currentfreq() {
-        pac::oscillators::vals::Currentfreq::Ck128m => 128_000_000,
-        pac::oscillators::vals::Currentfreq::Ck64m => 64_000_000,
-        _ => unreachable!(),
-    }
-}
-
 fn calculate_trdt(speed: Dspd) -> u8 {
-    let ahb_freq = current_hclk();
+    let ahb_freq = crate::util::mcu_frequency();
     match speed {
         Dspd::HIGH_SPEED => {
             assert!(ahb_freq >= 30_000_000, "AHB frequency is too low for USBHS");
@@ -388,7 +383,7 @@ fn busy_wait_us(us: u32) {
     {
         // `asm::delay()` is a conservative lower-bound in CPU cycles, which is good enough for
         // minimum hardware settle times when a real-time driver is unavailable.
-        let cycles = (current_hclk() / 1_000_000).saturating_mul(us);
+        let cycles = (crate::util::mcu_frequency() / 1_000_000).saturating_mul(us);
         cortex_m::asm::delay(cycles);
     }
 }

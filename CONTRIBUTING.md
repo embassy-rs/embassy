@@ -49,7 +49,7 @@ AI is just a tool you use to help you write code. It is not an author. You are r
 
 Embassy is not just a repo on GitHub, it is a *community* of people. When you open an issue or submit a pull request you are participating in this community.
 
-We believe our community is as valuable as our code. Using AI to automate yourself away from human interactions threatens its existence: nobody will want to participate in a community which is all LLM bots. It is also disrespectful towards the himan maintainers who are dedicating time to triage your issue or review your pull request.
+We believe our community is as valuable as our code. Using AI to automate yourself away from human interactions threatens its existence: nobody will want to participate in a community which is all LLM bots. It is also disrespectful towards the human maintainers who are dedicating time to triage your issue or review your pull request.
 
 Therefore, it is **NOT allowed** to use LLM output in the following places:
 
