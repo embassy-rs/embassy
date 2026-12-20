@@ -1,8 +1,6 @@
 //! USB Audio Class 2.0 - microphone
 //!
-//! Audio acquisition line in (device to host) in one audio function, in the
-//! `IO_BOX` category. Line out reports the device's sample rate through an
-//! implicit feedback endpoint, and line in sizes its packets after it.
+//! Audio acquisition line in (device to host) advertising itself to the OS as a microphone.
 //!
 //! It works at full and high speed, whichever [`Config::max_speed`](crate::Config::max_speed)
 //! builds the descriptors for: one packet per frame (1 ms) at full speed, one per microframe
@@ -14,45 +12,38 @@
 //!     └── IT (line connector) → [FU] → OT (USB streaming)   line in
 //! ```
 //!
-//! The clock selector is for Linux, which otherwise doesn't start the feedback endpoint.
-//!
 //! It supports any number of channels the bandwidth allows. At high speed that's one
-//! packet of up to 1024 bytes per microframe, so for example XX channels of 24-bit audio at
-//! 192 kHz, XX at 96 kHz. At full speed it's one packet of up to 1023 bytes per frame, and all
-//! periodic endpoints share 90 % of a frame (1350 bytes), so for example XX stereo 24-bit audio channels at
+//! packet of up to 1024 bytes per microframe, so for example 13 channels of 24-bit audio at
+//! 192 kHz, 26 at 96 kHz. At full speed it's one packet of up to 1023 bytes per frame, and all
+//! periodic endpoints share 90 % of a frame (1350 bytes), so for example 3 24-bit audio channels at
 //! 96 kHz.
 //!
-//! `N`, a const generic on the class's types, is the room for Feature Unit settings: the
-//! master plus the channels of the direction with more of them. Without Feature Units it can
-//! be 0.
+//! `N`, a const generic on the class's types, is the room for Feature Unit settings.
+//! Without Feature Units it can be 0.
 //!
-//! Stereo in at 48 or 96 kHz, 24-bit, with a volume control on each output:
+//! Stereo in at 48 or 96 kHz, 24-bit:
 //!
 //! ```rust,ignore
 //! use embassy_usb::class::uac::device::SampleWidth;
-//! use embassy_usb::class::uac::device::uac2::io_box::{self, Channels, Config, FeatureUnitControls, IoBox, State};
+//! use embassy_usb::class::uac::device::uac2::microphone::{self, Channels, Config, FeatureUnitControls, Microphone, State};
 //! use embassy_usb::UsbDeviceSpeed;
 //!
 //! const RATES: [u32; 2] = [48_000, 96_000];
 //! const SPEED: UsbDeviceSpeed = UsbDeviceSpeed::High;
 //! // the stream buffers: frames of one microframe at 96 kHz, plus one, 6 bytes each
-//! const MAX_PACKET: usize = io_box::max_packet_size(SPEED, 96_000, SampleWidth::Width3Byte, 2);
+//! const MAX_PACKET: usize = microphone::max_packet_size(SPEED, 96_000, SampleWidth::Width3Byte, 2);
 //!
 //! // room for the Feature Unit: the master and two channels
-//! let mut config = Config::<3>::new(&RATES, SampleWidth::Width3Byte, Channels::Numbered(2), Channels::Numbered(2));
+//! let mut config = Config::<3>::new(&RATES, SampleWidth::Width3Byte, Channels::Numbered(2));
 //! let v = FeatureUnitControls::VOLUME;
-//! config.line_out_feature_unit = [FeatureUnitControls::empty(), v, v].into_iter().collect();
-//! let mut io = IoBox::new(&mut builder, state, config);
+//! config.line_in_feature_unit = [FeatureUnitControls::empty(), v, v].into_iter().collect();
+//! let mut mic = Microphone::new(&mut builder, &mut state, config);
 //!
 //! // each in its own task, after `wait_enabled()`:
-//! let n = io.line_out.read_transfer(&mut buf).await?; // what the host plays
-//! io.line_in.write_transfer(&frames, false).await?; // what the device records, one packet's worth
-//! // the device's sample rate, 16.16 samples per packet, every packet or so
-//! io.feedback.write((((rate_hz as u64) << 16) / io_box::packet_rate_hz(SPEED) as u64) as u32).await?;
+//! mic.line_in.write_transfer(&frames, false).await?; // what the device records, one packet's worth
 //!
-//! // the rate the host selected, and the first output's volume
-//! let hz = io.control_monitor.sample_rate_hz();
-//! let volume = io.control_monitor.line_out_volume(0);
+//! // the rate the host selected
+//! let hz = mic.control_monitor.sample_rate_hz();
 //! ```
 
 use core::cell::RefCell;
@@ -120,14 +111,15 @@ const fn max_iso_packet_size(speed: UsbDeviceSpeed) -> usize {
 /// A class-specific descriptor's body: bLength is a byte, and covers itself and bDescriptorType.
 const MAX_DESCRIPTOR_BODY: usize = 255 - 2;
 
-/// The channels of one direction, as the host is told about them.
+/// The channels as the host is told about them,
+/// some OS might be able to make use of spatial channel declaration.
 #[derive(Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Channels<'d> {
-    /// Channels without speaker positions (`bmChannelConfig` 0), one to 255: an interface's
+    /// Channels without spatial positions (`bmChannelConfig` 0), one to 255: an interface's
     /// inputs and outputs. The host numbers them.
     Numbered(u8),
-    /// One channel per speaker position, in stream order. Entries must be unique and follow
+    /// One channel per spatial position, in stream order. Entries must be unique and follow
     /// `bmChannelConfig` bit order, as listed in [`Channel`].
     Spatial(&'d [Channel]),
 }
@@ -221,9 +213,9 @@ pub struct Config<'d, const N: usize> {
     /// than there are channels: the master first, then each channel in stream order. Use
     /// [`FeatureUnitControls::empty`] for no controls on a channel. At most 62 entries (the
     /// descriptor's length is a byte).
-    /// Controls the USB host can change on each line in channel, as
-    /// [`Self::line_out_feature_unit`].
     pub line_in_feature_unit: Vec<FeatureUnitControls, N, u8>,
+    /// The volume range of the line in Feature Unit.
+    pub line_in_volume_range: VolumeRange,
 }
 
 impl<'d, const N: usize> Config<'d, N> {
@@ -238,6 +230,7 @@ impl<'d, const N: usize> Config<'d, N> {
             sample_width,
             line_in_channels,
             line_in_feature_unit: Vec::new(),
+            line_in_volume_range: VolumeRange::DEFAULT,
         }
     }
 }
@@ -265,7 +258,7 @@ pub struct Microphone<'d, D: Driver<'d>, const N: usize> {
     pub control_monitor: ControlMonitor<'d, N>,
 }
 impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
-    /// Creates a new [`IoBox`] function.
+    /// Creates a new [`Microphone`] function.
     ///
     /// # Panics
     ///
@@ -280,6 +273,7 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             sample_width,
             line_in_channels,
             line_in_feature_unit,
+            line_in_volume_range,
         } = config;
         assert!(
             (1..=MAX_SAMPLE_RATE_COUNT).contains(&sample_rates_hz.len()),
@@ -307,6 +301,11 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
                 .all(|controls| FeatureUnitControls::all().contains(*controls)),
             "unsupported Feature Unit controls"
         );
+        assert!(
+            line_in_volume_range.min_db < line_in_volume_range.max_db && line_in_volume_range.res_db > 0,
+            "a volume range needs min < max and a positive step"
+        );
+        
         
         let line_in_max_packet_size =
             max_packet_size(speed, max_rate_hz, sample_width, line_in_channels.count()) as u16;
@@ -427,6 +426,7 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
 
         let shared = &mut state.shared;
         shared.line_in_controls = line_in_feature_unit;
+        shared.line_in_volume_range = line_in_volume_range;
         shared.sample_rates_hz = sample_rates_hz;
         shared.sample_rate_hz.store(sample_rates_hz[0], Ordering::Relaxed);
         

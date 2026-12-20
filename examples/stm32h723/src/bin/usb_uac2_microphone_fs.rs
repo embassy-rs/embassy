@@ -1,23 +1,16 @@
-//! UAC2 microphone at full speed with two channels, each fed a different sinusoid, and no Feature Unit.
+//! USB Audio Class 2.0 Microphone at full speed.
 //!
-//! Channel 1 = 440 Hz, channel 2 = 1000 Hz, 24-bit, at 44.1, 48 or 96 kHz.
-//! Minimal config: no Feature Unit, three advertised sample rates.
-//!
-//! Board: WeAct STM32H723VGT6 core board (25 MHz crystal). USB on the
-//! OTG_HS peripheral running full speed via its internal FS PHY (PA11/PA12).
-//!
-//! On Linux:
-//! ```text
-//! arecord -l                                # find the card number, e.g. 2
-//! arecord -D hw:2,0 -f S24_3LE -r 44100 -c 2 test441.wav
-//! arecord -D hw:2,0 -f S24_3LE -r 48000 -c 2 test48.wav
-//! arecord -D hw:2,0 -f S24_3LE -r 96000 -c 2 test96.wav
-//! # Spectra in Audacity: 440 Hz on ch1, 1000 Hz on ch2, in ALL three files.
-//! # At 44.1 kHz, check the line frequencies PRECISELY: 44.000 kHz effective
-//! # (dropped remainders) would read as ~439.6 / 999 Hz.
-//! # The 44.1k stream alternates 44- and 45-frame packets (264/270 bytes):
-//! # that's the fractional pacer and implicit feedback working.
-//! ```
+//! It is listed as microphone with two channels, or stereo, depending the OS/Software,
+//! with 3 acquisition rate.
+//! 
+//! The microphone broadcast a sinusoid on each channel:
+//! 440 Hz on channel 1 and 1000 Hz on channel 2.
+//! 
+//! IMPORTANT:
+//! Embassy examples run with `DEFMT_LOG = "trace"`. Doing so prevent the USB device to send data in a timely manner.
+//! This result in a repeating pattern of sinusoid/silence.
+//! It is therefor recommended to run this example setting `DEFMT_LOG` to either `info` or `debug`
+
 
 #![no_std]
 #![no_main]
@@ -58,20 +51,9 @@ const TONE_A_HZ: u32 = 440;
 const TONE_B_HZ: u32 = 1000;
 
 bind_interrupts!(struct Irqs {
-    OTG_HS => InterruptHandler<USB_OTG_HS>; // VERIFY: interrupt + peripheral names for H723
+    OTG_HS => InterruptHandler<USB_OTG_HS>;
 });
 
-#[cortex_m_rt::exception]
-unsafe fn HardFault(frame: &cortex_m_rt::ExceptionFrame) -> ! {
-    defmt::error!(
-        "HardFault pc={=u32:#x} cfsr={=u32:#x} hfsr={=u32:#x} bfar={=u32:#x}",
-        frame.pc() as u32,
-        core::ptr::read_volatile(0xE000_ED28 as *const u32),
-        core::ptr::read_volatile(0xE000_ED2C as *const u32),
-        core::ptr::read_volatile(0xE000_ED38 as *const u32),
-    );
-    loop {}
-}
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner){
@@ -172,6 +154,7 @@ async fn main(_spawner: Spawner){
     let mic_fut = async move{
         let mut packet = [0u8; MAX_PACKET];
         loop{
+            // Wait for interface to be selected for recording by the host
             line_in.wait_enabled().await;
             info!("line in: streaming");
             // Audio framesper USB fram: rate/1000, the remainder carried.
@@ -184,12 +167,16 @@ async fn main(_spawner: Spawner){
             loop{
                 let rate = control_monitor.sample_rate_hz();
 
-                // Phase stes for the current rate: freq * 2^32/rate
+                // Phase steps for the current rate: freq * 2^32/rate
                 // Two divisions per packet (once per ms)
                 let step_a = (((TONE_A_HZ as u64) << 32) / rate as u64) as u32;
                 let step_b = (((TONE_B_HZ as u64) << 32) / rate as u64) as u32;
-
-                accumulator = accumulator.wrapping_add(rate);
+                
+                // As 44.1 kHz is not a multiple of 1000.
+                // If selected, every 1 ms (1 full speed USB frame) we send 44_000 samples and
+                // we "accumulate" 100 samples. Every 10 ms (10 full speed USB frames),
+                // we have "accumulated" 1000 samples and therefore send 45_000 samples to keep up with the advertised 44.1 kHz rate
+                accumulator = accumulator.wrapping_add(rate); // to avoid an overflow panic
                 let frames = (accumulator / PACKET_RATE) as usize;
                 accumulator %= PACKET_RATE;
 
@@ -197,6 +184,7 @@ async fn main(_spawner: Spawner){
                 for _ in 0..frames {
                     phase_a = phase_a.wrapping_add(step_a);
                     phase_b = phase_b.wrapping_add(step_b);
+                    // Channels interleaving: 3 bytes channel 1, 3 bytes channel 2
                     for (ph, off) in [(phase_a, 0usize), (phase_b, 3usize)]{
                         let s = sine_lut[(ph >> (32 - LUT_BITS)) as usize];
                         packet[i + off] = s as u8;
@@ -206,6 +194,7 @@ async fn main(_spawner: Spawner){
                     i += FRAME_LEN;
                 }
 
+                // Break out of the loop once host stop recording
                 if line_in.write_transfer(&packet[..i], false).await.is_err(){
                     break;
                 }
