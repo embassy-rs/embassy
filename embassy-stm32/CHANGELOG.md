@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+Init:
+- fix: stm32 n6: `init()` clears PRIMASK. The boot ROM can start the application with interrupts masked (for example when a debugger loads it into SRAM), and then no interrupt was ever taken: timers never fired.
+
 Executor:
 - fix: stm32/executor: `InterruptExecutor::spawner()` no longer returns a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
 

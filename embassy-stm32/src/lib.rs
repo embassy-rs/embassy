@@ -974,7 +974,7 @@ mod dual_core {
 pub use dual_core::*;
 
 fn init_hw(config: Config) -> Peripherals {
-    critical_section::with(|cs| {
+    let p = critical_section::with(|cs| {
         let p = Peripherals::take_with_cs(cs);
 
         #[cfg(dbgmcu_n6)]
@@ -1293,5 +1293,17 @@ fn init_hw(config: Config) -> Peripherals {
         }
 
         p
-    })
+    });
+
+    // The STM32N6 boot ROM can hand over to the application with PRIMASK set (interrupts
+    // masked), e.g. when a debugger loads it into SRAM in development boot mode. Armv8-M
+    // resets PRIMASK to 0, so clear it here to give `main` the state it expects; otherwise
+    // no interrupt, including the time driver's, is ever taken. Do it only after the
+    // critical section, so no interrupt runs while the hardware is still being set up.
+    #[cfg(stm32n6)]
+    unsafe {
+        cortex_m::interrupt::enable()
+    };
+
+    p
 }
