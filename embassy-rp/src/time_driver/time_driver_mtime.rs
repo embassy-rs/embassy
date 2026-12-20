@@ -5,7 +5,6 @@ use critical_section::{CriticalSection, Mutex};
 use embassy_time_driver::Driver;
 use embassy_time_queue_utils::Queue;
 
-use crate::interrupt;
 use crate::time_driver::AlarmState;
 
 struct TimerDriver {
@@ -74,16 +73,15 @@ impl TimerDriver {
 
 /// safety: must be called exactly once at bootup
 pub unsafe fn init() {
+    fn mtime_interrupt() {
+        DRIVER.check_alarm();
+    }
+
+    let _mtimer = crate::m_timer::MTimer::new(crate::m_timer::Config::default(), mtime_interrupt);
     unsafe { crate::m_timer::init() };
 
     critical_section::with(|cs| {
         let alarm = DRIVER.alarms.borrow(cs);
         alarm.timestamp.set(u64::MAX);
     });
-}
-
-#[cfg(feature = "rt")]
-#[interrupt]
-fn SIO_IRQ_MTIMECMP() {
-    DRIVER.check_alarm()
 }

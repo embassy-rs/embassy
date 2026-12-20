@@ -14,6 +14,7 @@ use crate::{clocks, interrupt, pac};
 const TIMER: pac::sio::Sio = pac::SIO;
 
 static ALARM_VALUE: Mutex<Cell<u64>> = Mutex::new(Cell::new(u64::MAX));
+static INTERRUPT_HANDLER: Mutex<Cell<Option<fn()>>> = Mutex::new(Cell::new(None));
 
 /// MTimer configuration.
 #[derive(Clone, Copy, Default)]
@@ -35,7 +36,10 @@ pub struct MTimer<'d> {
 
 impl<'d> MTimer<'d> {
     /// Create a new MTimer instance.
-    pub fn new(_config: Config) -> Self {
+    pub fn new(_config: Config, interrupt_handler: fn()) -> Self {
+        critical_section::with(|cs| {
+            INTERRUPT_HANDLER.borrow(cs).set(Some(interrupt_handler));
+        });
         Self { _phantom: PhantomData }
     }
 
@@ -121,6 +125,15 @@ pub unsafe fn init() {
     TIMER.mtime().write_value(0);
     TIMER.mtimeh().write_value(0);
     unsafe { interrupt::SIO_IRQ_MTIMECMP.enable() };
+}
+
+#[cfg(feature = "rt")]
+#[interrupt]
+fn SIO_IRQ_MTIMECMP() {
+    let handler = critical_section::with(|cs| INTERRUPT_HANDLER.borrow(cs).get());
+    if let Some(handler) = handler {
+        handler();
+    }
 }
 
 /// Read the 64-bit counter value in microseconds.
