@@ -589,6 +589,16 @@ impl<'d> Spi<'d, Async> {
     }
 }
 
+impl<M: Mode> Drop for Spi<'_, M> {
+    fn drop(&mut self) {
+        self.info.regs.dmacr().write(|w| {
+            w.set_rxdmae(false);
+            w.set_txdmae(false);
+        });
+        self.info.regs.cr1().modify(|w| w.set_sse(false));
+    }
+}
+
 pub(crate) struct Info {
     pub(crate) regs: pac::spi::Spi,
     pub(crate) reset_fn: fn(),
