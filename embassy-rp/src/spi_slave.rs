@@ -446,19 +446,22 @@ impl<I: Instance, T: CsPin<I>> Handler<T::Interrupt> for InterruptHandler<I, T> 
         let pin_num_in_group = idx % 8;
 
         let status = pin.int_proc().ints(pin_group).read();
-        if status.edge_high(pin_num_in_group) || status.edge_low(pin_num_in_group) {
-            pin.int_proc().inte(pin_group).write_clear(|w| {
-                w.set_edge_high(pin_num_in_group, true);
-                w.set_edge_low(pin_num_in_group, true);
-            });
+        let edge_high = status.edge_high(pin_num_in_group);
+        let edge_low = status.edge_low(pin_num_in_group);
 
-            // When transfer completes stop the SPI peripheral ASAP.
-            // This prevents a second SPI master transfer from getting written into our buffer. (it gets ignored instead)
-            // Covers an edge-case where a second transfer fully completes before async task gets scheduled.
-            if status.edge_high(pin_num_in_group) {
-                I::info().regs.cr1().modify(|w| w.set_sse(false));
-            }
+        pin.int_proc().inte(pin_group).write_clear(|w| {
+            w.set_edge_high(pin_num_in_group, edge_high);
+            w.set_edge_low(pin_num_in_group, edge_low);
+        });
 
+        // When transfer completes stop the SPI peripheral ASAP.
+        // This prevents a second SPI master transfer from getting written into our buffer. (it gets ignored instead)
+        // Covers an edge-case where a second transfer fully completes before async task gets scheduled.
+        if edge_high {
+            I::info().regs.cr1().modify(|w| w.set_sse(false));
+        }
+
+        if edge_high || edge_low {
             I::waker().wake();
         }
     }
