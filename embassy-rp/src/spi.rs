@@ -660,9 +660,9 @@ pub trait TxPin<T: Instance>: GpioPin {}
 pub trait RxPin<T: Instance>: GpioPin {}
 
 /// MOSI pin.
-pub trait MosiPin<T>: GpioPin {}
+pub trait MosiPin<T: Instance>: GpioPin {}
 /// MISO pin.
-pub trait MisoPin<T>: GpioPin {}
+pub trait MisoPin<T: Instance>: GpioPin {}
 
 impl<T, I: Instance> MosiPin<I> for T where T: TxPin<I> {}
 impl<T, I: Instance> MisoPin<I> for T where T: RxPin<I> {}
