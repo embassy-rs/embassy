@@ -2,7 +2,7 @@
 //!
 //! This driver supports chips with the comp_u5 peripheral version
 //! (STM32WBA and STM32U5 series), comp_v1 (STM32G0 series), comp_v2
-//! (STM32G4 series) and comp_u0 (STM32U0 series).
+//! (STM32G4 series), comp_u0 (STM32U0 series) and comp_g5 (STM32G5 series)
 #![macro_use]
 
 use core::future::poll_fn;
@@ -20,6 +20,7 @@ use crate::rcc::RccInfo;
 use crate::{Peri, interrupt};
 
 /// Power mode for the comparator.
+#[cfg(not(comp_g5))]
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum PowerMode {
@@ -50,7 +51,7 @@ pub enum Hysteresis {
 /// Hysteresis level.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[cfg(comp_v2)]
+#[cfg(any(comp_v2, comp_g5))]
 pub enum Hysteresis {
     /// No hysteresis.
     None,
@@ -64,10 +65,20 @@ pub enum Hysteresis {
     Hyst40M,
     /// 50mV hysteresis.
     Hyst50M,
+
     /// 60mV hysteresis.
+    #[cfg(comp_v2)]
     Hyst60M,
     /// 70mV hysteresis.
+    #[cfg(comp_v2)]
     Hyst70M,
+
+    /// 73mV hysteresis.
+    #[cfg(comp_g5)]
+    Hyst73M,
+    /// 95mV hysteresis.
+    #[cfg(comp_g5)]
+    Hyst95M,
 }
 
 /// Output polarity.
@@ -95,12 +106,15 @@ pub enum InvertingInput {
     /// DAC channel 1 output.
     Dac1,
     /// DAC channel 2 output.
-    #[cfg(any(comp_u5, comp_v2))]
+    #[cfg(any(comp_u5, comp_v2, comp_g5))]
     Dac2,
+    /// DAC channel 3 output.
+    #[cfg(comp_g5)]
+    Dac3,
     /// External IO pin (INM1).
     InputPin,
     /// External IO pin (INM2).
-    #[cfg(any(comp_v1, comp_v2, comp_u0))]
+    #[cfg(any(comp_v1, comp_v2, comp_u0, comp_g5))]
     InputPin2,
     /// Extern IO pin (INM3).
     #[cfg(any(comp_v1, comp_u0))]
@@ -111,6 +125,9 @@ pub enum InvertingInput {
     /// Extern IO pin (INM5).
     #[cfg(comp_u0)]
     InputPin5,
+    /// INM of the paired comparator
+    #[cfg(comp_g5)]
+    OtherInm,
 }
 
 /// Blanking source selection.
@@ -130,17 +147,72 @@ pub enum BlankingSource {
     /// Timer blanking source 3 (check datasheet for specific timer mapping).
     Blank3,
     /// Timer blanking source 4 (check datasheet for specific timer mapping).
-    #[cfg(any(comp_v1, comp_v2, comp_u0))]
+    #[cfg(any(comp_v1, comp_v2, comp_u0, comp_g5))]
     Blank4,
     /// Timer blanking source 5 (check datasheet for specific timer mapping).
-    #[cfg(any(comp_v1, comp_v2, comp_u0))]
+    #[cfg(any(comp_v1, comp_v2, comp_u0, comp_g5))]
     Blank5,
     /// Timer blanking source 6 (check datasheet for specific timer mapping).
-    #[cfg(comp_v2)]
+    #[cfg(any(comp_v2, comp_g5))]
     Blank6,
     /// Timer blanking source 7 (check datasheet for specific timer mapping).
-    #[cfg(comp_v2)]
+    #[cfg(any(comp_v2, comp_g5))]
     Blank7,
+    /// Timer blanking source 8 (check datasheet for specific timer mapping).
+    #[cfg(comp_g5)]
+    Blank8,
+    /// Timer blanking source 9 (check datasheet for specific timer mapping).
+    #[cfg(comp_g5)]
+    Blank9,
+    /// Timer blanking source 10 (check datasheet for specific timer mapping).
+    #[cfg(comp_g5)]
+    Blank10,
+    /// Timer blanking source 11 (check datasheet for specific timer mapping).
+    #[cfg(comp_g5)]
+    Blank11,
+    /// Timer blanking source 12 (check datasheet for specific timer mapping).
+    #[cfg(comp_g5)]
+    Blank12,
+    // Blank13 is reserved on all G5's COMPs
+    /// Timer blanking source 14 (check datasheet for specific timer mapping).
+    #[cfg(comp_g5)]
+    Blank14,
+    /// Timer blanking source 15 (check datasheet for specific timer mapping).
+    #[cfg(comp_g5)]
+    Blank15,
+}
+
+impl From<BlankingSource> for vals::Blanking {
+    fn from(value: BlankingSource) -> Self {
+        match value {
+            BlankingSource::None => vals::Blanking::NoBlanking,
+            BlankingSource::Blank1 => vals::Blanking::Blank1,
+            BlankingSource::Blank2 => vals::Blanking::Blank2,
+            BlankingSource::Blank3 => vals::Blanking::Blank3,
+            #[cfg(any(comp_v1, comp_v2, comp_u0, comp_g5))]
+            BlankingSource::Blank4 => vals::Blanking::Blank4,
+            #[cfg(any(comp_v1, comp_v2, comp_u0, comp_g5))]
+            BlankingSource::Blank5 => vals::Blanking::Blank5,
+            #[cfg(any(comp_v2, comp_g5))]
+            BlankingSource::Blank6 => vals::Blanking::Blank6,
+            #[cfg(any(comp_v2, comp_g5))]
+            BlankingSource::Blank7 => vals::Blanking::Blank7,
+            #[cfg(comp_g5)]
+            BlankingSource::Blank8 => vals::Blanking::Blank8,
+            #[cfg(comp_g5)]
+            BlankingSource::Blank9 => vals::Blanking::Blank9,
+            #[cfg(comp_g5)]
+            BlankingSource::Blank10 => vals::Blanking::Blank10,
+            #[cfg(comp_g5)]
+            BlankingSource::Blank11 => vals::Blanking::Blank11,
+            #[cfg(comp_g5)]
+            BlankingSource::Blank12 => vals::Blanking::Blank12,
+            #[cfg(comp_g5)]
+            BlankingSource::Blank14 => vals::Blanking::Blank14,
+            #[cfg(comp_g5)]
+            BlankingSource::Blank15 => vals::Blanking::Blank15,
+        }
+    }
 }
 
 /// Window mode configuration.
@@ -174,6 +246,7 @@ pub enum WindowOutput {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct Config {
     /// Power mode.
+    #[cfg(not(comp_g5))]
     pub power_mode: PowerMode,
     /// Hysteresis level.
     pub hysteresis: Hysteresis,
@@ -192,6 +265,7 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            #[cfg(not(comp_g5))]
             power_mode: PowerMode::HighSpeed,
             hysteresis: Hysteresis::None,
             output_polarity: OutputPolarity::NotInverted,
@@ -499,7 +573,7 @@ impl<'d, T: Instance> Comp<'d, T, Blocking> {
 impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
     fn configure_raw(
         inp_channel: u8,
-        #[cfg(any(comp_u5, comp_v2, comp_v1, comp_u0))] inmsel: vals::Inm,
+        #[cfg(any(comp_u5, comp_v2, comp_v1, comp_u0, comp_g5))] inmsel: vals::Inm,
         config: Config,
     ) {
         #[cfg(comp_u5)]
@@ -515,7 +589,7 @@ impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
             PowerMode::MediumSpeed => vals::PowerMode::MediumSpeed,
         };
 
-        #[cfg(comp_v2)]
+        #[cfg(any(comp_v2, comp_g5))]
         let hyst = match config.hysteresis {
             Hysteresis::None => vals::Hysteresis::None,
             Hysteresis::Hyst10M => vals::Hysteresis::Hyst10m,
@@ -523,7 +597,13 @@ impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
             Hysteresis::Hyst30M => vals::Hysteresis::Hyst30m,
             Hysteresis::Hyst40M => vals::Hysteresis::Hyst40m,
             Hysteresis::Hyst50M => vals::Hysteresis::Hyst50m,
+            #[cfg(comp_g5)]
+            Hysteresis::Hyst73M => vals::Hysteresis::Hyst60m,
+            #[cfg(comp_g5)]
+            Hysteresis::Hyst95M => vals::Hysteresis::Hyst70m,
+            #[cfg(not(comp_g5))]
             Hysteresis::Hyst60M => vals::Hysteresis::Hyst60m,
+            #[cfg(not(comp_g5))]
             Hysteresis::Hyst70M => vals::Hysteresis::Hyst70m,
         };
 
@@ -540,29 +620,13 @@ impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
             OutputPolarity::Inverted => vals::Polarity::Inverted,
         };
 
-        #[cfg(any(comp_u5, comp_v1, comp_v2, comp_u0))]
-        let blanksel = match config.blanking_source {
-            BlankingSource::None => vals::Blanking::NoBlanking,
-            BlankingSource::Blank1 => vals::Blanking::Blank1,
-            BlankingSource::Blank2 => vals::Blanking::Blank2,
-            BlankingSource::Blank3 => vals::Blanking::Blank3,
-            #[cfg(any(comp_v1, comp_v2, comp_u0))]
-            BlankingSource::Blank4 => vals::Blanking::Blank4,
-            #[cfg(any(comp_v1, comp_v2, comp_u0))]
-            BlankingSource::Blank5 => vals::Blanking::Blank5,
-            #[cfg(comp_v2)]
-            BlankingSource::Blank6 => vals::Blanking::Blank6,
-            #[cfg(comp_v2)]
-            BlankingSource::Blank7 => vals::Blanking::Blank7,
-        };
-
         #[cfg(any(comp_u5, comp_u0, comp_v1))]
         let winmode = match config.window_mode {
             WindowMode::Disabled => vals::WindowMode::ThisInpsel,
             WindowMode::Enabled => vals::WindowMode::OtherInpsel,
         };
 
-        #[cfg(any(comp_u5, comp_u0, comp_v1))]
+        #[cfg(any(comp_u5, comp_u0, comp_v1, comp_g5))]
         let winout = match config.window_output {
             WindowOutput::OwnValue => vals::WindowOut::OwnValue,
             WindowOutput::XorValue => vals::WindowOut::XorValue,
@@ -571,19 +635,23 @@ impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
         #[cfg(comp_v2)]
         let inp_channel = inp_channel != 0;
 
+        // CubeMX2 pin channels are 1-based: INP1 => INPSEL 0
+        #[cfg(comp_g5)]
+        let inp_channel = inp_channel - 1;
+
         T::regs().csr().modify(|w| {
             w.set_inpsel(inp_channel);
-            #[cfg(any(comp_u5, comp_v2, comp_u0, comp_v1))]
+            #[cfg(any(comp_u5, comp_v2, comp_u0, comp_v1, comp_g5))]
             w.set_inmsel(inmsel);
-            #[cfg(any(comp_u5, comp_v2, comp_u0, comp_v1))]
+            #[cfg(any(comp_u5, comp_v2, comp_u0, comp_v1, comp_g5))]
             w.set_hyst(hyst);
             w.set_polarity(polarity);
-            #[cfg(any(comp_u5, comp_v2, comp_u0, comp_v1))]
-            w.set_blanksel(blanksel);
+            #[cfg(any(comp_u5, comp_v2, comp_u0, comp_v1, comp_g5))]
+            w.set_blanksel(config.blanking_source.into());
 
             // G4 COMP needs SCALEN/BRGEN bits to enable internal voltage references.
             // SCALEN enables the Vrefint scaler, BRGEN enables the bridge resistor divider.
-            #[cfg(comp_v2)]
+            #[cfg(any(comp_v2, comp_g5))]
             {
                 w.set_scalen(matches!(
                     inmsel,
@@ -596,17 +664,18 @@ impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
             }
 
             w.set_en(true);
+            #[cfg(any(comp_u5, comp_u0, comp_v1, comp_g5))]
+            w.set_winout(winout);
             #[cfg(any(comp_u5, comp_u0, comp_v1))]
             {
                 w.set_pwrmode(pwrmode);
                 w.set_winmode(winmode);
-                w.set_winout(winout);
             }
         });
     }
 
     fn configure(inp_channel: u8, config: Config) {
-        #[cfg(any(comp_u5, comp_v2, comp_v1))]
+        #[cfg(any(comp_u5, comp_v2, comp_v1, comp_g5))]
         let inmsel = match config.inverting_input {
             InvertingInput::OneQuarterVref => vals::Inm::QuarterVRef,
             InvertingInput::HalfVref => vals::Inm::HalfVRef,
@@ -616,16 +685,19 @@ impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
             InvertingInput::Dac1 => vals::Inm::Dac1,
             #[cfg(comp_u5)]
             InvertingInput::Dac2 => vals::Inm::Dac2,
-            #[cfg(comp_v2)]
+            #[cfg(any(comp_v2, comp_g5))]
             InvertingInput::Dac1 => vals::Inm::Daca,
-            #[cfg(comp_v2)]
+            #[cfg(any(comp_v2, comp_g5))]
             InvertingInput::Dac2 => vals::Inm::Dacb,
-
+            #[cfg(comp_g5)]
+            InvertingInput::Dac3 => vals::Inm::Dacc,
             InvertingInput::InputPin => vals::Inm::Inm1,
-            #[cfg(any(comp_v1, comp_v2))]
+            #[cfg(any(comp_v1, comp_v2, comp_g5))]
             InvertingInput::InputPin2 => vals::Inm::Inm2,
             #[cfg(comp_v1)]
             InvertingInput::InputPin3 => vals::Inm::Inm3,
+            #[cfg(comp_g5)]
+            InvertingInput::OtherInm => vals::Inm::OtherInm,
         };
 
         #[cfg(comp_u0)]
@@ -642,20 +714,25 @@ impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
             InvertingInput::InputPin5 => vals::Inm::Inm5,
         };
 
-        #[cfg(any(comp_u5, comp_v2, comp_u0, comp_v1))]
+        #[cfg(any(comp_u5, comp_v2, comp_u0, comp_v1, comp_g5))]
         Self::configure_raw(inp_channel, inmsel, config);
     }
 
     fn configure_with_input_minus_pin(inp_channel: u8, inm_channel: u8, config: Config) {
         // Map the channel to the INM enum value
-        // INM1 = 0x06, INM2 = 0x07
+        // Values from original CubeMX parts are 0-indexed
+        // INM1 = 0x06+0=0x06, INM2 = 0x06+1=0x07
         #[cfg(any(comp_u5, comp_v2, comp_v1))]
         let inmsel = vals::Inm::from_bits(0x06 + inm_channel);
+        // CubeMX2 pin channels are 1-based: INM1 => INMSEL 7
+        // INM1 = 0x07+1-1=0x07, INM2 = 0x07+2-1=0x08
+        #[cfg(comp_g5)]
+        let inmsel = vals::Inm::from_bits(0x07 + inm_channel - 1);
         // On U0 the input pins start at INMSEL 0b0101, after the VREFINT
         // dividers and DAC1 (RM0503 Table 90).
         #[cfg(comp_u0)]
         let inmsel = vals::Inm::from_bits(0x05 + inm_channel);
-        #[cfg(any(comp_u5, comp_v2, comp_u0, comp_v1))]
+        #[cfg(any(comp_u5, comp_v2, comp_u0, comp_v1, comp_g5))]
         Self::configure_raw(inp_channel, inmsel, config)
     }
 
@@ -688,48 +765,8 @@ impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
 
     /// Set the blanking source.
     pub fn set_blanking_source(&mut self, source: BlankingSource) {
-        #[cfg(comp_u5)]
-        let blanksel = match source {
-            BlankingSource::None => vals::Blanking::NoBlanking,
-            BlankingSource::Blank1 => vals::Blanking::Blank1,
-            BlankingSource::Blank2 => vals::Blanking::Blank2,
-            BlankingSource::Blank3 => vals::Blanking::Blank3,
-        };
-
-        #[cfg(comp_v2)]
-        let blanksel = match source {
-            BlankingSource::None => vals::Blanking::NoBlanking,
-            BlankingSource::Blank1 => vals::Blanking::Blank1,
-            BlankingSource::Blank2 => vals::Blanking::Blank2,
-            BlankingSource::Blank3 => vals::Blanking::Blank3,
-            BlankingSource::Blank4 => vals::Blanking::Blank4,
-            BlankingSource::Blank5 => vals::Blanking::Blank5,
-            BlankingSource::Blank6 => vals::Blanking::Blank6,
-            BlankingSource::Blank7 => vals::Blanking::Blank7,
-        };
-
-        #[cfg(comp_v1)]
-        let blanksel = match source {
-            BlankingSource::None => vals::Blanking::NoBlanking,
-            BlankingSource::Blank1 => vals::Blanking::Blank1,
-            BlankingSource::Blank2 => vals::Blanking::Blank2,
-            BlankingSource::Blank3 => vals::Blanking::Blank3,
-            BlankingSource::Blank4 => vals::Blanking::Blank4,
-            BlankingSource::Blank5 => vals::Blanking::Blank5,
-        };
-
-        #[cfg(comp_u0)]
-        let blanksel = match source {
-            BlankingSource::None => vals::Blanking::NoBlanking,
-            BlankingSource::Blank1 => vals::Blanking::Blank1,
-            BlankingSource::Blank2 => vals::Blanking::Blank2,
-            BlankingSource::Blank3 => vals::Blanking::Blank3,
-            BlankingSource::Blank4 => vals::Blanking::Blank4,
-            BlankingSource::Blank5 => vals::Blanking::Blank5,
-        };
-
         T::regs().csr().modify(|w| {
-            w.set_blanksel(blanksel);
+            w.set_blanksel(source.into());
         });
     }
 }
@@ -796,12 +833,13 @@ macro_rules! impl_comp {
             fn configure_exti(rising: bool, falling: bool) {
                 use crate::pac::EXTI;
 
-                let line = Self::exti_line() as usize;
+                let line = Self::exti_line() as usize % 32;
+                let index = $exti_line / 32;
 
                 critical_section::with(|_| {
                     // Configure rising/falling edge triggers
-                    EXTI.rtsr(0).modify(|w| w.set_line(line, rising));
-                    EXTI.ftsr(0).modify(|w| w.set_line(line, falling));
+                    EXTI.rtsr(index).modify(|w| w.set_line(line, rising));
+                    EXTI.ftsr(index).modify(|w| w.set_line(line, falling));
 
                     // Clear any pending interrupt
                     Self::clear_exti_pending();
@@ -813,38 +851,42 @@ macro_rules! impl_comp {
 
             fn enable_exti_interrupt() {
                 use crate::pac::EXTI;
-                let line = Self::exti_line() as usize;
+                let line = Self::exti_line() as usize % 32;
+                let index = $exti_line / 32;
 
                 #[cfg(any(exti_c0, exti_g0, exti_u0, exti_u5, exti_u3, exti_h5, exti_h50))]
-                EXTI.imr(0).modify(|w| w.set_line(line, true));
+                EXTI.imr(index).modify(|w| w.set_line(line, true));
 
                 #[cfg(not(any(exti_c0, exti_g0, exti_u0, exti_u5, exti_u3, exti_h5, exti_h50)))]
-                EXTI.imr(0).modify(|w| w.set_line(line, true));
+                EXTI.imr(index).modify(|w| w.set_line(line, true));
             }
 
             fn disable_exti_interrupt() {
                 use crate::pac::EXTI;
-                let line = Self::exti_line() as usize;
-                EXTI.imr(0).modify(|w| w.set_line(line, false));
+                let line = Self::exti_line() as usize % 32;
+                let index = $exti_line / 32;
+                EXTI.imr(index).modify(|w| w.set_line(line, false));
             }
 
             fn is_exti_interrupt_enabled() -> bool {
                 use crate::pac::EXTI;
-                let line = Self::exti_line() as usize;
-                EXTI.imr(0).read().line(line)
+                let line = Self::exti_line() as usize % 32;
+                let index = $exti_line / 32;
+                EXTI.imr(index).read().line(line)
             }
 
             fn clear_exti_pending() {
                 use crate::pac::EXTI;
-                let line = Self::exti_line() as usize;
+                let line = Self::exti_line() as usize % 32;
+                let index = $exti_line / 32;
 
                 #[cfg(not(any(exti_c0, exti_g0, exti_u0, exti_u5, exti_u3, exti_h5, exti_h50)))]
-                EXTI.pr(0).write(|w| w.set_line(line, true));
+                EXTI.pr(index).write(|w| w.set_line(line, true));
 
                 #[cfg(any(exti_c0, exti_g0, exti_u0, exti_u5, exti_u3, exti_h5, exti_h50))]
                 {
-                    EXTI.rpr(0).write(|w| w.set_line(line, true));
-                    EXTI.fpr(0).write(|w| w.set_line(line, true));
+                    EXTI.rpr(index).write(|w| w.set_line(line, true));
+                    EXTI.fpr(index).write(|w| w.set_line(line, true));
                 }
             }
         }
@@ -900,6 +942,34 @@ foreach_peripheral! {
     };
     (comp, COMP7) => {
         impl_comp!(COMP7, 33);
+    };
+}
+
+#[cfg(comp_g5)]
+foreach_peripheral! {
+    (comp, COMP1) => {
+        impl_comp!(COMP1, 33);
+    };
+    (comp, COMP2) => {
+        impl_comp!(COMP2, 34);
+    };
+    (comp, COMP3) => {
+        impl_comp!(COMP3, 35);
+    };
+    (comp, COMP4) => {
+        impl_comp!(COMP4, 36);
+    };
+    (comp, COMP5) => {
+        impl_comp!(COMP5, 54);
+    };
+    (comp, COMP6) => {
+        impl_comp!(COMP6, 55);
+    };
+    (comp, COMP7) => {
+        impl_comp!(COMP7, 56);
+    };
+    (comp, COMP8) => {
+        impl_comp!(COMP8, 57);
     };
 }
 

@@ -369,6 +369,7 @@ RNG:
 
 COMP:
 - feat: stm32/comp: add support for comp_v1 (used on G0)
+- feat: stm32/comp: add support for comp_g5
 
 Timer:
 - feat: stm32/time-driver: 32-bit timers now run the time driver with their full counter width instead of as 16-bit.
