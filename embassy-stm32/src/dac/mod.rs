@@ -15,7 +15,7 @@ pub use ringbuffered::RingBufferedDacChannel;
 
 use crate::dma::{ChannelAndRequest, Packing, RingBufferTableSlot, word as dma};
 use crate::mode::{Async, Blocking, Mode as PeriMode};
-#[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
+#[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))]
 use crate::pac::dac;
 use crate::pac::dac::Dac as Regs;
 use crate::rcc::{self, RccInfo, RccPeripheral, SealedRccPeripheral};
@@ -81,7 +81,7 @@ impl<T: Instance> ChannelTrigger<T> for SOFTWARE {
 }
 
 /// Operating mode for DAC channel
-#[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
+#[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum Mode {
@@ -106,7 +106,7 @@ pub enum Mode {
     SampleHoldInternalUnbuffered,
 }
 
-#[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
+#[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))]
 impl Mode {
     fn mode(&self) -> dac::vals::Mode {
         match self {
@@ -188,7 +188,7 @@ impl<'d> DacChannel<'d, Async> {
             Some(peri),
             None,
             new_dma_nonopt!(dma, _irq),
-            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
+            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))]
             Mode::NormalExternalBuffered,
             #[cfg(stm32g4)]
             vals::Wave::Disabled,
@@ -214,7 +214,7 @@ impl<'d> DacChannel<'d, Async> {
             Some(peri),
             Some(trigger.signal()),
             new_dma_nonopt!(dma, _irq),
-            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
+            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))]
             Mode::NormalExternalBuffered,
             #[cfg(stm32g4)]
             vals::Wave::Disabled,
@@ -230,7 +230,10 @@ impl<'d> DacChannel<'d, Async> {
     /// The channel is set to [`Mode::NormalInternalUnbuffered`] and enabled on creation.
     /// Note that some methods, such as `set_trigger()` and `set_mode()`, will disable the
     /// channel; you must re-enable it with `enable()`.
-    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8), not(any(stm32h56x, stm32h57x))))]
+    #[cfg(all(
+        any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5),
+        not(any(stm32h56x, stm32h57x))
+    ))]
     pub fn new_internal<T: Instance, C: Channel, D: Dma<T, C>>(
         peri: Peri<'d, T>,
         dma: Peri<'d, D>,
@@ -255,7 +258,10 @@ impl<'d> DacChannel<'d, Async> {
     /// The channel is set to [`Mode::NormalInternalUnbuffered`] and enabled on creation.
     /// Note that some methods, such as `set_trigger()` and `set_mode()`, will disable the
     /// channel; you must re-enable it with `enable()`.
-    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8), not(any(stm32h56x, stm32h57x))))]
+    #[cfg(all(
+        any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5),
+        not(any(stm32h56x, stm32h57x))
+    ))]
     pub fn new_triggered_internal<T: Instance, C: Channel, D: Dma<T, C>>(
         peri: Peri<'d, T>,
         dma: Peri<'d, D>,
@@ -394,7 +400,7 @@ impl<'d> DacChannel<'d, Blocking> {
             Some(peri),
             None,
             (),
-            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
+            #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))]
             Mode::NormalExternalBuffered,
             #[cfg(stm32g4)]
             vals::Wave::Disabled,
@@ -413,7 +419,10 @@ impl<'d> DacChannel<'d, Blocking> {
     ///
     /// By default, triggering is disabled, but it can be enabled using
     /// [`DacChannel::set_trigger()`].
-    #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8), not(any(stm32h56x, stm32h57x))))]
+    #[cfg(all(
+        any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5),
+        not(any(stm32h56x, stm32h57x))
+    ))]
     pub fn new_internal_blocking<T: Instance, C: Channel>(peri: Peri<'d, T>) -> Self {
         Self::new_inner::<T, C>(
             Some(peri),
@@ -481,7 +490,7 @@ impl<'d, M: PeriMode> DacChannel<'d, M> {
         peri: Option<Peri<'d, T>>,
         trigger: Option<u8>,
         dma: M::IfAsync<ChannelAndRequest<'d>>,
-        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))] mode: Mode,
+        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))] mode: Mode,
         #[cfg(stm32g4)] wave: dac::vals::Wave,
         #[cfg(stm32g4)] inc_trigger: Option<u8>,
     ) -> Self {
@@ -500,9 +509,9 @@ impl<'d, M: PeriMode> DacChannel<'d, M> {
             idx: C::IDX,
             dma,
         };
-        #[cfg(any(dac_v5, dac_v6, dac_v7, dac_v8))]
+        #[cfg(any(dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))]
         dac.set_hfsel();
-        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
+        #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))]
         dac.set_mode(mode);
 
         #[cfg(stm32g4)]
@@ -591,7 +600,7 @@ impl<'d, M: PeriMode> DacChannel<'d, M> {
     /// Set mode of this channel.
     ///
     /// This method disables the channel, so you may need to re-enable afterwards.
-    #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
+    #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))]
     pub fn set_mode(&mut self, mode: Mode) {
         critical_section::with(|_| {
             self.info.regs.cr().modify(|reg| {
@@ -675,7 +684,7 @@ impl<'d, M: PeriMode> DacChannel<'d, M> {
     }
 
     /// Set HFSEL as appropriate for the current peripheral clock frequency.
-    #[cfg(any(dac_v6, dac_v7))]
+    #[cfg(any(dac_v6, dac_v7, dac_g5))]
     fn set_hfsel(&mut self) {
         if self._ker_clk >= crate::time::mhz(160) {
             critical_section::with(|_| {
