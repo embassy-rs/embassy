@@ -101,7 +101,9 @@ impl<'d> SpiSlave<'d> {
 
         // Disable before selecting SPI slave mode.
         p.cr1().modify(|w| w.set_sse(false));
-        p.cr1().modify(|w| w.set_ms(true));
+
+        // Clear the FIFO's.
+        (T::info().reset_fn)();
 
         Self::apply_config(T::info(), &config);
 
@@ -135,6 +137,7 @@ impl<'d> SpiSlave<'d> {
             w.set_spo(config.polarity == Polarity::IdleHigh);
             w.set_sph(config.phase == Phase::CaptureOnSecondTransition);
         });
+        p.cr1().modify(|w| w.set_ms(true));
     }
 
     /// Disables SPI and clears RX, TX and receive-overrun state, preserving configuration.
@@ -389,6 +392,8 @@ impl<'d> SetConfig for SpiSlave<'d> {
     type Config = Config;
     type ConfigError = core::convert::Infallible;
     fn set_config(&mut self, config: &Self::Config) -> Result<(), Self::ConfigError> {
+        // Note: sse is guaranteed to be disabled here,
+        // as we only enable it for a transfer.
         Self::apply_config(self.info, config);
         Ok(())
     }

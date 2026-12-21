@@ -160,7 +160,9 @@ impl<'d, M: Mode> Spi<'d, M> {
 
         // disable (to ensure setting of spi master)
         p.cr1().modify(|w| w.set_sse(false));
-        p.cr1().modify(|w| w.set_ms(false));
+
+        // Clear the FIFO's.
+        (T::info().reset_fn)();
 
         Self::apply_config(T::info(), &config)?;
 
@@ -202,6 +204,7 @@ impl<'d, M: Mode> Spi<'d, M> {
             w.set_sph(config.phase == Phase::CaptureOnSecondTransition);
             w.set_scr(postdiv);
         });
+        p.cr1().modify(|w| w.set_ms(false));
         Ok(())
     }
 
