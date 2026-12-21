@@ -180,7 +180,7 @@ impl<'d> SpiSlave<'d> {
             Flex::new_unconfigured(clk),
             Some(Flex::new_unconfigured(mosi)),
             Some(Flex::new_unconfigured(miso)),
-            SpiSlaveCs::new(cs),
+            SpiSlaveCs::new(cs, irq),
             Some(Channel::new(tx_dma, irq)),
             Some(Channel::new(rx_dma, irq)),
             config,
@@ -204,7 +204,7 @@ impl<'d> SpiSlave<'d> {
             Flex::new_unconfigured(clk),
             Some(Flex::new_unconfigured(mosi)),
             None,
-            SpiSlaveCs::new(cs),
+            SpiSlaveCs::new(cs, irq),
             None,
             Some(Channel::new(rx_dma, irq)),
             config,
@@ -487,7 +487,14 @@ struct SpiSlaveCs<'d> {
 }
 
 impl<'d> SpiSlaveCs<'d> {
-    pub fn new<I: Instance, P: CsPin<I>>(pin: Peri<'d, P>) -> Self {
+    /// Construct a driver for the Cs pin of a SPI slave.
+    ///
+    /// The pin's interrupt must be bound to [`InterruptHandler`] for this pin. It is enabled in the
+    /// NVIC of the core this runs on, so wait on the pin from that core.
+    pub fn new<I: Instance, P: CsPin<I>>(
+        pin: Peri<'d, P>,
+        _irq: impl interrupt::typelevel::Binding<P::Interrupt, InterruptHandler<I, P>> + 'd,
+    ) -> Self {
         let mut pin = Flex::new_unconfigured(pin);
         configure_pin(&mut pin);
 
