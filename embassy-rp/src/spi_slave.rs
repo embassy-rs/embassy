@@ -11,7 +11,8 @@ use embassy_sync::waitqueue::AtomicWaker;
 use crate::dma::{Channel, ChannelInstance};
 use crate::gpio::{Flex, Pin as GpioPin};
 use crate::interrupt::typelevel::{Handler, Interrupt};
-use crate::spi::{self, Info, RxPin, TxPin, configure_pin};
+use crate::peripherals::{SPI0, SPI1};
+use crate::spi::{Info, RxPin, TxPin, configure_pin};
 use crate::{RegExt, dma, interrupt, mode, pac};
 
 // RP2040 exposes the entire transfer-count register as a u32.
@@ -28,7 +29,7 @@ const DMA_MAX_COUNT: usize = {
 // Re-exports
 pub use embedded_hal_02::spi::{Phase, Polarity};
 
-pub use crate::spi::{ClkPin, CsPin, Instance};
+pub use crate::spi::{ClkPin, CsPin};
 
 /// SPI errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -414,14 +415,29 @@ pub trait MosiPin<T>: GpioPin {}
 impl<T, I: Instance> MisoPin<I> for T where T: TxPin<I> {}
 impl<T, I: Instance> MosiPin<I> for T where T: RxPin<I> {}
 
-trait SlaveInstance {
-    fn waker() -> &'static AtomicWaker {
-        static WAKER: AtomicWaker = AtomicWaker::new();
-        &WAKER
-    }
+trait SealedInstance: crate::spi::Instance {
+    fn waker() -> &'static AtomicWaker;
 }
 
-impl<T> SlaveInstance for T where T: spi::SealedInstance {}
+/// SPI slave instance trait.
+#[allow(private_bounds)]
+pub trait Instance: SealedInstance {}
+
+macro_rules! impl_instance {
+    ($inst:ident) => {
+        impl SealedInstance for $inst {
+            fn waker() -> &'static AtomicWaker {
+                static WAKER: AtomicWaker = AtomicWaker::new();
+                &WAKER
+            }
+        }
+
+        impl Instance for $inst {}
+    };
+}
+
+impl_instance!(SPI0);
+impl_instance!(SPI1);
 
 /// Interrupt handler for an SPI [Instance] and the configured [CsPin].
 ///
