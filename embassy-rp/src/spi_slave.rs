@@ -40,8 +40,6 @@ pub enum Error {
     ReceiveOverrun,
     /// Buffer exceeds the DMA count limit.
     BufferTooLong,
-    /// DMA bus error.
-    DmaError,
     /// CS was low or changed before buffers were armed.
     NotReady,
     /// During handling of an in-progress transfer,
@@ -355,15 +353,6 @@ impl<'d> SpiSlave<'d> {
         // Bytes are left in the RX fifo (and the DMA did not get them out), or an actual FIFO overrun.
         if !rx.is_empty() && (self.info.regs.ris().read().rorris() || self.info.regs.sr().read().rne()) {
             return Err(Error::ReceiveOverrun);
-        }
-
-        if self
-            .tx_dma
-            .iter()
-            .chain(self.rx_dma.iter())
-            .any(|channel| pac::DMA.ch(channel.number() as _).ctrl_trig().read().ahb_error())
-        {
-            return Err(Error::DmaError);
         }
 
         Ok(self
