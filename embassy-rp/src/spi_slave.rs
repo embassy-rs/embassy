@@ -102,10 +102,8 @@ impl<'d> SpiSlave<'d> {
         let p = T::info().regs;
 
         // Disable before selecting SPI slave mode.
-        p.cr1().write(|w| {
-            w.set_ms(true);
-            w.set_sse(false)
-        });
+        p.cr1().modify(|w| w.set_sse(false));
+        p.cr1().modify(|w| w.set_ms(true));
 
         Self::apply_config(T::info(), &config);
 
