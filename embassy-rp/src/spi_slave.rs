@@ -458,12 +458,15 @@ impl<I: Instance, T: CsPin<I>> Handler<T::Interrupt> for InterruptHandler<I, T> 
         let pin_group = idx / 8;
         let pin_num_in_group = idx % 8;
 
-        pin.int_proc().inte(pin_group).write_clear(|w| {
-            w.set_edge_high(pin_num_in_group, true);
-            w.set_edge_low(pin_num_in_group, true);
-        });
+        let status = pin.int_proc().ints(pin_group).read();
+        if status.edge_high(pin_num_in_group) || status.edge_low(pin_num_in_group) {
+            pin.int_proc().inte(pin_group).write_clear(|w| {
+                w.set_edge_high(pin_num_in_group, true);
+                w.set_edge_low(pin_num_in_group, true);
+            });
 
-        I::waker().wake();
+            I::waker().wake();
+        }
     }
 }
 
