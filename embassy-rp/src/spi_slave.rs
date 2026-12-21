@@ -249,6 +249,9 @@ impl<'d> SpiSlave<'d> {
     /// Will return an [Error::Unsupported] when passing multibyte buffers to `rx` or `tx` when
     /// the phase [Phase::CaptureOnFirstTransition] is configured as the peripheral does not support it.
     ///
+    /// Will return an [Error::Unsupported] when passing a non-empty slice for `tx`
+    /// when the driver was constructed as `rxonly`.
+    ///
     /// TX bytes will be clocked out regardless of an [Error::ReceiveOverrun].
     ///
     /// This function is cancel-safe.
@@ -260,6 +263,11 @@ impl<'d> SpiSlave<'d> {
 
         // Multi-byte transfer for [Phase::CaptureOnFirstTransition] is unsupported by the peripheral.
         if !self.info.regs.cr0().read().sph() && (rx.len() > 1 || tx.len() > 1) {
+            return Err(Error::Unsupported);
+        }
+
+        // Write on an rxonly driver.
+        if !tx.is_empty() && self.tx_dma.is_none() {
             return Err(Error::Unsupported);
         }
 
