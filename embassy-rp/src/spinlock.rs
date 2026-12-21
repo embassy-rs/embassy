@@ -1,3 +1,5 @@
+use core::sync::atomic::{Ordering, fence};
+
 use crate::pac;
 
 pub struct Spinlock<const N: usize>(core::marker::PhantomData<()>)
@@ -10,9 +12,13 @@ where
 {
     /// Try to claim the spinlock. Will return `Some(Self)` if the lock is obtained, and `None` if the lock is
     /// already in use somewhere else.
+    ///
+    /// On success this acts as an acquire barrier.
     pub fn try_claim() -> Option<Self> {
         let lock = pac::SIO.spinlock(N).read();
         if lock > 0 {
+            // Only on success. We do not care about ordering of failed acquisitions.
+            fence(Ordering::Acquire);
             Some(Self(core::marker::PhantomData))
         } else {
             None
@@ -21,10 +27,13 @@ where
 
     /// Clear a locked spin-lock.
     ///
+    /// This acts as a release barrier.
+    ///
     /// # Safety
     ///
     /// Only call this function if you hold the spin-lock.
     pub unsafe fn release() {
+        fence(Ordering::Release);
         // Write (any value): release the lock
         pac::SIO.spinlock(N).write_value(1);
     }
