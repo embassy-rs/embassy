@@ -335,7 +335,8 @@ impl<'d> SpiSlave<'d> {
                     if cs_state.falling {
                         // Next transfer has already started.
                         // It is unclear if our buffers now have been contaminated with bytes from the next transfer.
-                        self.cs.clear_latch(CsLatch::Falling);
+                        // Clear all latches and assume we are in a clean state after this.
+                        self.cs.clear_latches_by_state(cs_state);
                         return Poll::Ready(Err(Error::Interrupted));
                     }
 
