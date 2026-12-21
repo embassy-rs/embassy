@@ -127,7 +127,7 @@ impl<'d> SpiSlave<'d> {
         }
     }
 
-    /// Apply SPI configuration (polarity) while the driver is disabled.
+    /// Apply SPI configuration (phase and polarity). Can only be applied while the driver is disabled.
     fn apply_config(info: &Info, config: &Config) {
         let p = info.regs;
         p.cr0().write(|w| {
@@ -334,7 +334,7 @@ impl<'d> SpiSlave<'d> {
                     }
 
                     if cs_state.rising {
-                        // Transfer was completed succesfully.
+                        // Transfer was completed successfully.
                         self.cs.clear_latch(CsLatch::Rising);
                         return Poll::Ready(Ok(()));
                     }
