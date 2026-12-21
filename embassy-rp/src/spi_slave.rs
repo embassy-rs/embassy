@@ -87,14 +87,15 @@ pub struct SpiSlave<'d> {
 }
 
 impl<'d> SpiSlave<'d> {
-    fn new_inner<T: Instance>(
+    fn new_inner<T: Instance, Cs: CsPin<T>>(
         _spi: Peri<'d, T>,
         clk: Flex<'d>,
         mosi: Option<Flex<'d>>,
         miso: Option<Flex<'d>>,
-        cs: SpiSlaveCs<'d>,
+        cs: Peri<'d, Cs>,
         tx_dma: Option<Channel<'d, mode::Async>>,
         rx_dma: Option<Channel<'d, mode::Async>>,
+        irq: impl interrupt::typelevel::Binding<Cs::Interrupt, InterruptHandler<T, Cs>> + 'd,
         config: Config,
     ) -> Self {
         let p = T::info().regs;
@@ -121,7 +122,7 @@ impl<'d> SpiSlave<'d> {
         Self {
             info: T::info(),
             waker: T::waker(),
-            cs,
+            cs: SpiSlaveCs::new(cs, irq),
             tx_dma,
             rx_dma,
             _pins: pins,
@@ -178,14 +179,15 @@ impl<'d> SpiSlave<'d> {
         + 'd,
         config: Config,
     ) -> Self {
-        Self::new_inner::<T>(
+        Self::new_inner(
             spi,
             Flex::new_unconfigured(clk),
             Some(Flex::new_unconfigured(mosi)),
             Some(Flex::new_unconfigured(miso)),
-            SpiSlaveCs::new(cs, irq),
+            cs,
             Some(Channel::new(tx_dma, irq)),
             Some(Channel::new(rx_dma, irq)),
+            irq,
             config,
         )
     }
@@ -202,14 +204,15 @@ impl<'d> SpiSlave<'d> {
         + 'd,
         config: Config,
     ) -> Self {
-        Self::new_inner::<T>(
+        Self::new_inner(
             spi,
             Flex::new_unconfigured(clk),
             Some(Flex::new_unconfigured(mosi)),
             None,
-            SpiSlaveCs::new(cs, irq),
+            cs,
             None,
             Some(Channel::new(rx_dma, irq)),
+            irq,
             config,
         )
     }
@@ -496,6 +499,8 @@ struct SpiSlaveCs<'d> {
 
 impl<'d> SpiSlaveCs<'d> {
     /// Construct a driver for the Cs pin of a SPI slave.
+    ///
+    /// The SPI slave peripheral must not yet be enabled when instantiating this driver.
     ///
     /// The pin's interrupt must be bound to [`InterruptHandler`] for this pin. It is enabled in the
     /// NVIC of the core this runs on, so wait on the pin from that core.
