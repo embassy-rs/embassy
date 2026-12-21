@@ -159,7 +159,8 @@ impl<'d, M: Mode> Spi<'d, M> {
         let p = T::info().regs;
 
         // disable (to ensure setting of spi master)
-        p.cr1().write(|w| w.set_sse(false));
+        p.cr1().modify(|w| w.set_sse(false));
+        p.cr1().modify(|w| w.set_ms(false));
 
         Self::apply_config(T::info(), &config)?;
 
