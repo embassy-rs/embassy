@@ -510,6 +510,7 @@ DAC:
 - feat: stm32/dac: type-erase DAC
 - feat: stm32/dac: add trigger trait impl
 - feat: stm32/dac: add DAC v9 (STM32C5) support
+- feat: stm32/dac: add DAC g5 (STM32G5) support
 
 OPAMP:
 - feat: stm32/opamp: allow VINM0 as bias input
