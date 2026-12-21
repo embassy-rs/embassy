@@ -181,8 +181,8 @@ impl<'d> SpiSlave<'d> {
         Self::new_inner::<T>(
             spi,
             Flex::new_unconfigured(clk),
-            Some(Flex::new_unconfigured(miso)),
             Some(Flex::new_unconfigured(mosi)),
+            Some(Flex::new_unconfigured(miso)),
             SpiSlaveCs::new(cs),
             Some(Channel::new(tx_dma, irq)),
             Some(Channel::new(rx_dma, irq)),
