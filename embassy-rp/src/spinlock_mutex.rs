@@ -1,7 +1,7 @@
 //! Mutex implementation utilizing an hardware spinlock
 
 use core::marker::PhantomData;
-use core::sync::atomic::{Ordering, compiler_fence};
+use core::sync::atomic::{Ordering, compiler_fence, fence};
 
 use embassy_sync::blocking_mutex::raw::{ConstInit, ScopedRawMutex};
 
@@ -49,6 +49,7 @@ where
         // Ensure the compiler doesn't re-order accesses and violate safety here
         compiler_fence(Ordering::SeqCst);
         if let Some(lock) = Spinlock::<N>::try_claim() {
+            fence(Ordering::Acquire);
             // Forget the lock, so we don't immediately unlock
             core::mem::forget(lock);
             return true;
@@ -72,7 +73,7 @@ where
         {
             fn drop(&mut self) {
                 // Ensure the compiler doesn't re-order accesses and violate safety here
-                compiler_fence(Ordering::SeqCst);
+                fence(Ordering::Release);
                 // safety: `Release` is only created after the spinlock was acquired
                 unsafe { Spinlock::<N>::release() };
                 if self.0 {

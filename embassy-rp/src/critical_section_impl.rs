@@ -1,4 +1,4 @@
-use core::sync::atomic::{AtomicU8, Ordering};
+use core::sync::atomic::{AtomicU8, Ordering, fence};
 
 use crate::pac;
 use crate::spinlock::Spinlock;
@@ -55,6 +55,7 @@ impl RpSpinlockCs {
                 core::sync::atomic::compiler_fence(Ordering::SeqCst);
                 // Read the spinlock reserved for `critical_section`
                 if let Some(lock) = Spinlock31::try_claim() {
+                    fence(Ordering::Acquire);
                     // We just acquired the lock.
                     // 1. Forget it, so we don't immediately unlock
                     core::mem::forget(lock);
@@ -80,7 +81,7 @@ impl RpSpinlockCs {
             // Set `LOCK_OWNER` back to `LOCK_UNOWNED` to ensure the next critical section tries to obtain the spinlock instead
             LOCK_OWNER.store(LOCK_UNOWNED, Ordering::Relaxed);
             // Ensure the compiler doesn't re-order accesses and violate safety here
-            core::sync::atomic::compiler_fence(Ordering::SeqCst);
+            fence(Ordering::Release);
             // Release the spinlock to allow others to enter critical_section again
             Spinlock31::release();
             // Re-enable interrupts if they were enabled when we first called acquire()
