@@ -9,7 +9,7 @@ use embassy_hal_internal::Peri;
 use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::dma::{Channel, ChannelInstance};
-use crate::gpio::{self, Flex, Pin as GpioPin};
+use crate::gpio::{Flex, Pin as GpioPin};
 use crate::interrupt::typelevel::{Handler, Interrupt};
 use crate::spi::{self, Info, RxPin, TxPin, configure_pin};
 use crate::{RegExt, dma, interrupt, mode, pac};
@@ -198,7 +198,7 @@ impl<'d> SpiSlave<'d> {
         cs: Peri<'d, Cs>,
         rx_dma: Peri<'d, RxDma>,
         irq: impl interrupt::typelevel::Binding<RxDma::Interrupt, dma::InterruptHandler<RxDma>>
-        + interrupt::typelevel::Binding<Cs::Interrupt, gpio::InterruptHandler<Cs>>
+        + interrupt::typelevel::Binding<Cs::Interrupt, InterruptHandler<T, Cs>>
         + 'd,
         config: Config,
     ) -> Self {
