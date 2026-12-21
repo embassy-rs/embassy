@@ -465,6 +465,13 @@ impl<I: Instance, T: CsPin<I>> Handler<T::Interrupt> for InterruptHandler<I, T> 
                 w.set_edge_low(pin_num_in_group, true);
             });
 
+            // When transfer completes stop the SPI peripheral ASAP.
+            // This prevents a second SPI master transfer from getting written into our buffer. (it gets ignored instead)
+            // Covers an edge-case where a second transfer fully completes before async task gets scheduled.
+            if status.edge_high(pin_num_in_group) {
+                I::info().regs.cr1().modify(|w| w.set_sse(false));
+            }
+
             I::waker().wake();
         }
     }
