@@ -12,7 +12,7 @@ use crate::dma::{Channel, ChannelInstance};
 use crate::gpio::{Flex, Pin as GpioPin};
 use crate::interrupt::typelevel::{Handler, Interrupt};
 use crate::peripherals::{SPI0, SPI1};
-use crate::spi::{Info, RxPin, TxPin, configure_pin};
+use crate::spi::{Info, RxPin, TxPin, configure_pin_opt};
 use crate::{RegExt, dma, interrupt, mode, pac};
 
 // RP2040 exposes the entire transfer-count register as a u32.
@@ -92,9 +92,9 @@ pub struct SpiSlave<'d> {
 impl<'d> SpiSlave<'d> {
     fn new_inner<T: Instance, Cs: CsPin<T>>(
         _spi: Peri<'d, T>,
-        clk: Flex<'d>,
-        mosi: Option<Flex<'d>>,
-        miso: Option<Flex<'d>>,
+        mut clk: Flex<'d>,
+        mut mosi: Flex<'d>,
+        mut miso: Option<Flex<'d>>,
         cs: Peri<'d, Cs>,
         tx_dma: Option<Channel<'d, mode::Async>>,
         rx_dma: Option<Channel<'d, mode::Async>>,
@@ -117,10 +117,9 @@ impl<'d> SpiSlave<'d> {
             reg.set_txdmae(true);
         });
 
-        let mut pins = [Some(clk), mosi, miso];
-        for pin in pins.iter_mut().flatten() {
-            configure_pin(pin);
-        }
+        configure_pin_opt(Some(&mut clk), false);
+        configure_pin_opt(Some(&mut mosi), false);
+        configure_pin_opt(miso.as_mut(), true);
 
         Self {
             info: T::info(),
@@ -128,7 +127,7 @@ impl<'d> SpiSlave<'d> {
             cs: SpiSlaveCs::new(cs, irq),
             tx_dma,
             rx_dma,
-            _pins: pins,
+            _pins: [Some(clk), Some(mosi), miso],
             phantom: PhantomData,
         }
     }
@@ -155,6 +154,10 @@ impl<'d> SpiSlave<'d> {
         let saved_cr0 = p.cr0().read();
         let saved_cr1 = p.cr1().read();
         let saved_dmacr = p.dmacr().read();
+
+        // Warning: for input pins Output Disable (OD) has been set.
+        // When reset, the MS bit is cleared and these pins are configured as if the SPI is a Master.
+        // Meaning without OD set, between the reset and writing cr1.ms, SCK and CS are output driven.
 
         // Reset clears both FIFOs and overrun state; SSP has no TX FIFO clear register.
         (info.reset_fn)();
@@ -185,7 +188,7 @@ impl<'d> SpiSlave<'d> {
         Self::new_inner(
             spi,
             Flex::new_unconfigured(clk),
-            Some(Flex::new_unconfigured(mosi)),
+            Flex::new_unconfigured(mosi),
             Some(Flex::new_unconfigured(miso)),
             cs,
             Some(Channel::new(tx_dma, irq)),
@@ -210,7 +213,7 @@ impl<'d> SpiSlave<'d> {
         Self::new_inner(
             spi,
             Flex::new_unconfigured(clk),
-            Some(Flex::new_unconfigured(mosi)),
+            Flex::new_unconfigured(mosi),
             None,
             cs,
             None,
@@ -544,7 +547,7 @@ impl<'d> SpiSlaveCs<'d> {
         _irq: impl interrupt::typelevel::Binding<P::Interrupt, InterruptHandler<I, P>> + 'd,
     ) -> Self {
         let mut pin = Flex::new_unconfigured(pin);
-        configure_pin(&mut pin);
+        configure_pin_opt(Some(&mut pin), false);
 
         let res = Self { pin, waker: I::waker() };
 
