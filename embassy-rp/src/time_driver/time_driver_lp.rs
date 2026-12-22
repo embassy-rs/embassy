@@ -38,7 +38,7 @@ fn ms_to_ticks(timestamp_ms: u64) -> u64 {
 struct TimerDriver {
     alarms: Mutex<AlarmState>,
     queue: Mutex<RefCell<Queue>>,
-    aon: Mutex<RefCell<Option<AonTimer<'static>>>>,
+    timer: Mutex<RefCell<Option<AonTimer<'static>>>>,
 }
 
 embassy_time_driver::time_driver_impl!(static DRIVER: TimerDriver = TimerDriver {
@@ -46,17 +46,17 @@ embassy_time_driver::time_driver_impl!(static DRIVER: TimerDriver = TimerDriver 
         timestamp: Cell::new(0),
     }),
     queue: Mutex::new(RefCell::new(Queue::new())),
-    aon: Mutex::new(RefCell::new(None)),
+    timer: Mutex::new(RefCell::new(None)),
 });
 
 impl Driver for TimerDriver {
     fn now(&self) -> u64 {
         critical_section::with(|cs| {
-            let aon = self.aon.borrow(cs).borrow();
-            let Some(aon) = aon.as_ref() else {
+            let timer = self.timer.borrow(cs).borrow();
+            let Some(timer) = timer.as_ref() else {
                 return 0;
             };
-            ms_to_ticks(aon.now())
+            ms_to_ticks(timer.now())
         })
     }
 
@@ -79,17 +79,17 @@ impl TimerDriver {
         let alarm = &self.alarms.borrow(cs);
         alarm.timestamp.set(timestamp);
 
-        let mut aon = self.aon.borrow(cs).borrow_mut();
-        let Some(aon) = aon.as_mut() else {
+        let mut timer = self.timer.borrow(cs).borrow_mut();
+        let Some(timer) = timer.as_mut() else {
             alarm.timestamp.set(u64::MAX);
             return false;
         };
-        let now = ms_to_ticks(aon.now());
+        let now = ms_to_ticks(timer.now());
 
         if timestamp <= now {
             alarm.timestamp.set(u64::MAX);
             false
-        } else if aon.set_alarm(ticks_to_ms(timestamp)).is_ok() {
+        } else if timer.set_alarm(ticks_to_ms(timestamp)).is_ok() {
             true
         } else {
             alarm.timestamp.set(u64::MAX);
@@ -102,18 +102,18 @@ impl TimerDriver {
             let alarm = &self.alarms.borrow(cs);
             let timestamp = alarm.timestamp.get();
             let now = {
-                let aon = self.aon.borrow(cs).borrow();
-                match aon.as_ref() {
-                    Some(aon) => ms_to_ticks(aon.now()),
+                let timer = self.timer.borrow(cs).borrow();
+                match timer.as_ref() {
+                    Some(timer) => ms_to_ticks(timer.now()),
                     None => u64::MAX,
                 }
             };
             if timestamp <= now {
                 self.trigger_alarm(cs)
             } else {
-                let mut aon = self.aon.borrow(cs).borrow_mut();
-                if let Some(aon) = aon.as_mut() {
-                    let _ = aon.set_alarm(ticks_to_ms(timestamp));
+                let mut timer = self.timer.borrow(cs).borrow_mut();
+                if let Some(timer) = timer.as_mut() {
+                    let _ = timer.set_alarm(ticks_to_ms(timestamp));
                 }
             }
         });
@@ -129,12 +129,12 @@ impl TimerDriver {
 
 /// safety: must be called exactly once at bootup
 pub(crate) unsafe fn init() {
-    let mut aon = AonTimer::new_for_time_driver();
-    aon.set_counter(0);
-    aon.start();
+    let mut timer = AonTimer::new_for_time_driver();
+    timer.set_counter(0);
+    timer.start();
 
     critical_section::with(|cs| {
-        *DRIVER.aon.borrow(cs).borrow_mut() = Some(aon);
+        *DRIVER.timer.borrow(cs).borrow_mut() = Some(timer);
     });
 
     critical_section::with(|cs| {

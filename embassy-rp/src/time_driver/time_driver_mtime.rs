@@ -11,7 +11,7 @@ use crate::time_driver::AlarmState;
 struct TimerDriver {
     alarms: Mutex<AlarmState>,
     queue: Mutex<RefCell<Queue>>,
-    mtimer: Mutex<RefCell<Option<MTimer<'static>>>>,
+    timer: Mutex<RefCell<Option<MTimer<'static>>>>,
 }
 
 embassy_time_driver::time_driver_impl!(static DRIVER: TimerDriver = TimerDriver{
@@ -19,17 +19,17 @@ embassy_time_driver::time_driver_impl!(static DRIVER: TimerDriver = TimerDriver{
         timestamp: Cell::new(0),
     }),
     queue: Mutex::new(RefCell::new(Queue::new())),
-    mtimer: Mutex::new(RefCell::new(None)),
+    timer: Mutex::new(RefCell::new(None)),
 });
 
 impl Driver for TimerDriver {
     fn now(&self) -> u64 {
         critical_section::with(|cs| {
-            let mtimer = self.mtimer.borrow(cs).borrow();
-            let Some(mtimer) = mtimer.as_ref() else {
+            let timer = self.timer.borrow(cs).borrow();
+            let Some(timer) = timer.as_ref() else {
                 return 0;
             };
-            crate::m_timer::micros_to_ticks(mtimer.now())
+            crate::m_timer::micros_to_ticks(timer.now())
         })
     }
 
@@ -51,16 +51,16 @@ impl TimerDriver {
     fn set_alarm(&self, cs: CriticalSection, timestamp: u64) -> bool {
         let alarm = &self.alarms.borrow(cs);
         alarm.timestamp.set(timestamp);
-        let mut mtimer = self.mtimer.borrow(cs).borrow_mut();
-        let Some(mtimer) = mtimer.as_mut() else {
+        let mut timer = self.timer.borrow(cs).borrow_mut();
+        let Some(timer) = timer.as_mut() else {
             alarm.timestamp.set(u64::MAX);
             return false;
         };
-        let now = crate::m_timer::micros_to_ticks(mtimer.now());
+        let now = crate::m_timer::micros_to_ticks(timer.now());
         if timestamp <= now {
             alarm.timestamp.set(u64::MAX);
             false
-        } else if mtimer.set_alarm(crate::m_timer::ticks_to_micros(timestamp)).is_ok() {
+        } else if timer.set_alarm(crate::m_timer::ticks_to_micros(timestamp)).is_ok() {
             true
         } else {
             alarm.timestamp.set(u64::MAX);
@@ -73,18 +73,18 @@ impl TimerDriver {
             let alarm = &self.alarms.borrow(cs);
             let timestamp = alarm.timestamp.get();
             let now = {
-                let mtimer = self.mtimer.borrow(cs).borrow();
-                match mtimer.as_ref() {
-                    Some(mtimer) => crate::m_timer::micros_to_ticks(mtimer.now()),
+                let timer = self.timer.borrow(cs).borrow();
+                match timer.as_ref() {
+                    Some(timer) => crate::m_timer::micros_to_ticks(timer.now()),
                     None => u64::MAX,
                 }
             };
             if timestamp <= now {
                 self.trigger_alarm(cs)
             } else {
-                let mut mtimer = self.mtimer.borrow(cs).borrow_mut();
-                if let Some(mtimer) = mtimer.as_mut() {
-                    let _ = mtimer.set_alarm(crate::m_timer::ticks_to_micros(timestamp));
+                let mut timer = self.timer.borrow(cs).borrow_mut();
+                if let Some(timer) = timer.as_mut() {
+                    let _ = timer.set_alarm(crate::m_timer::ticks_to_micros(timestamp));
                 }
             }
         });
@@ -104,14 +104,14 @@ pub unsafe fn init() {
         DRIVER.check_alarm();
     }
 
-    let mut mtimer = MTimer::new(Config::default(), mtime_interrupt);
+    let mut timer = MTimer::new(Config::default(), mtime_interrupt);
     unsafe { crate::m_timer::init() };
-    mtimer.stop();
-    mtimer.set_counter(0);
-    mtimer.start();
+    timer.stop();
+    timer.set_counter(0);
+    timer.start();
 
     critical_section::with(|cs| {
-        *DRIVER.mtimer.borrow(cs).borrow_mut() = Some(mtimer);
+        *DRIVER.timer.borrow(cs).borrow_mut() = Some(timer);
     });
 
     critical_section::with(|cs| {
