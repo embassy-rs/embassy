@@ -8,6 +8,8 @@
 
 use core::cell::Cell;
 use core::marker::PhantomData;
+#[cfg(not(feature = "_mtimer-time-driver"))]
+use core::num::NonZeroU32;
 
 use critical_section::Mutex;
 use embassy_hal_internal::interrupt::InterruptExt;
@@ -34,7 +36,7 @@ const TICKS_TO_MICROS_DENOMINATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
 
 static ALARM_VALUE: Mutex<Cell<u64>> = Mutex::new(Cell::new(u64::MAX));
 #[cfg(not(feature = "_mtimer-time-driver"))]
-static TICK_HZ: Mutex<Cell<u32>> = Mutex::new(Cell::new(1_000_000));
+static TICK_HZ: Mutex<Cell<Option<NonZeroU32>>> = Mutex::new(Cell::new(None));
 static INTERRUPT_HANDLER: Mutex<Cell<Option<fn()>>> = Mutex::new(Cell::new(None));
 
 /// MTimer configuration.
@@ -152,11 +154,19 @@ pub unsafe fn init() {
 /// Initialize the SIO machine timer with a custom tick frequency.
 #[cfg(not(feature = "_mtimer-time-driver"))]
 pub unsafe fn init(tick_hz: u32) {
-    critical_section::with(|cs| TICK_HZ.borrow(cs).set(tick_hz));
-    let timer_cycles = clocks::clk_ref_freq() / tick_hz;
+    let tick_hz = NonZeroU32::new(tick_hz).expect("tick_hz must be non-zero");
+    let tick_hz_value = tick_hz.get();
+    critical_section::with(|cs| {
+        TICK_HZ.borrow(cs).set(if tick_hz_value == 1_000_000 {
+            None
+        } else {
+            Some(tick_hz)
+        });
+    });
+    let timer_cycles = clocks::clk_ref_freq() / tick_hz_value;
     assert!(timer_cycles < 512);
     assert!(timer_cycles > 0);
-    assert!(timer_cycles * tick_hz == clocks::clk_ref_freq());
+    assert!(timer_cycles * tick_hz_value == clocks::clk_ref_freq());
 
     pac::TICKS.riscv_cycles().write(|w| w.0 = timer_cycles);
     pac::TICKS.riscv_ctrl().write(|w| w.0 = 1);
@@ -253,7 +263,10 @@ pub(crate) fn micros_to_ticks(microseconds: u64) -> u64 {
 
 #[cfg(not(feature = "_mtimer-time-driver"))]
 fn micros_to_ticks(microseconds: u64) -> u64 {
-    let tick_hz = critical_section::with(|cs| TICK_HZ.borrow(cs).get()) as u128;
+    let Some(tick_hz) = critical_section::with(|cs| TICK_HZ.borrow(cs).get()) else {
+        return microseconds;
+    };
+    let tick_hz = tick_hz.get() as u128;
     (((microseconds as u128).saturating_mul(tick_hz)).div_ceil(1_000_000)).min(u64::MAX as u128) as u64
 }
 
@@ -270,6 +283,9 @@ pub(crate) fn ticks_to_micros(ticks: u64) -> u64 {
 
 #[cfg(not(feature = "_mtimer-time-driver"))]
 fn ticks_to_micros(ticks: u64) -> u64 {
-    let tick_hz = critical_section::with(|cs| TICK_HZ.borrow(cs).get()) as u128;
+    let Some(tick_hz) = critical_section::with(|cs| TICK_HZ.borrow(cs).get()) else {
+        return ticks;
+    };
+    let tick_hz = tick_hz.get() as u128;
     (((ticks as u128).saturating_mul(1_000_000)) / tick_hz).min(u64::MAX as u128) as u64
 }
