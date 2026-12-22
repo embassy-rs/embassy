@@ -244,7 +244,7 @@ pub fn enable_alarm() {
 }
 
 #[cfg(feature = "_mtimer-time-driver")]
-fn micros_to_ticks(microseconds: u64) -> u64 {
+pub(crate) fn micros_to_ticks(microseconds: u64) -> u64 {
     let Some(value) = microseconds.checked_mul(MICROS_TO_TICKS_NUMERATOR) else {
         return u64::MAX;
     };
@@ -258,7 +258,7 @@ fn micros_to_ticks(microseconds: u64) -> u64 {
 }
 
 #[cfg(feature = "_mtimer-time-driver")]
-fn ticks_to_micros(ticks: u64) -> u64 {
+pub(crate) fn ticks_to_micros(ticks: u64) -> u64 {
     let Some(value) = ticks.checked_mul(TICKS_TO_MICROS_NUMERATOR) else {
         return u64::MAX;
     };
