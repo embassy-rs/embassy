@@ -259,6 +259,9 @@ fn micros_to_ticks(microseconds: u64) -> u64 {
 
 #[cfg(feature = "_mtimer-time-driver")]
 pub(crate) fn ticks_to_micros(ticks: u64) -> u64 {
+    if TICKS_TO_MICROS_NUMERATOR == TICKS_TO_MICROS_DENOMINATOR {
+        return ticks;
+    }
     let Some(value) = ticks.checked_mul(TICKS_TO_MICROS_NUMERATOR) else {
         return u64::MAX;
     };
