@@ -243,11 +243,7 @@ impl<'d> AonTimer<'d> {
             clock_freq_khz: 32,
             alarm_wake_mode: AlarmWakeMode::Both,
         };
-        AonTimer::new(
-            unsafe { crate::peripherals::POWMAN::steal() },
-            LpTimeDriverIrqs,
-            config,
-        )
+        AonTimer::new(unsafe { crate::peripherals::POWMAN::steal() }, LpTimeDriverIrqs, config)
     }
 
     /// Create a new AON Timer instance
