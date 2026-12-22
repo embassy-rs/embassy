@@ -130,35 +130,37 @@ fn calc_prescs(freq: Hertz) -> Result<(u8, u8), ConfigError> {
     Ok(((presc * 2) as u8, (postdiv - 1) as u8))
 }
 
-pub(crate) fn configure_pin<M: Mode>(pin: &mut Flex<'_, M>) {
-    pin.set_function(1);
-    pin.write_pad(|w| {
-        #[cfg(feature = "_rp235x")]
-        w.set_iso(false);
-        w.set_schmitt(true);
-        w.set_slewfast(false);
-        w.set_ie(true);
-        w.set_od(false);
-        w.set_pue(false);
-        w.set_pde(false);
-    });
+pub(crate) fn configure_pin_opt<M: Mode>(pin: Option<&mut Flex<'_, M>>, output: bool) {
+    if let Some(pin) = pin {
+        pin.write_pad(|w| {
+            #[cfg(feature = "_rp235x")]
+            w.set_iso(false);
+            w.set_schmitt(true);
+            w.set_slewfast(false);
+            w.set_ie(true);
+            w.set_od(!output);
+            w.set_pue(false);
+            w.set_pde(false);
+        });
+        pin.set_function(1);
+    }
 }
 
 impl<'d, M: Mode> Spi<'d, M> {
     #[allow(clippy::too_many_arguments)]
     fn new_inner<T: Instance>(
         _spi: Peri<'d, T>,
-        clk: Option<Flex<'d>>,
-        mosi: Option<Flex<'d>>,
-        miso: Option<Flex<'d>>,
-        cs: Option<Flex<'d>>,
+        mut clk: Option<Flex<'d>>,
+        mut mosi: Option<Flex<'d>>,
+        mut miso: Option<Flex<'d>>,
+        mut cs: Option<Flex<'d>>,
         tx_dma: M::IfAsync<Channel<'d, mode::Async>>,
         rx_dma: M::IfAsync<Option<Channel<'d, mode::Async>>>,
         config: Config,
     ) -> Result<Self, ConfigError> {
         let p = T::info().regs;
 
-        // disable (to ensure setting of spi master)
+        // Disable (to ensure setting of spi master)
         p.cr1().modify(|w| w.set_sse(false));
 
         // Clear the FIFO's.
@@ -172,19 +174,19 @@ impl<'d, M: Mode> Spi<'d, M> {
             reg.set_txdmae(true);
         });
 
+        configure_pin_opt(clk.as_mut(), true);
+        configure_pin_opt(mosi.as_mut(), true);
+        configure_pin_opt(miso.as_mut(), false);
+        configure_pin_opt(cs.as_mut(), true);
+
         // finally, enable.
         p.cr1().write(|w| w.set_sse(true));
-
-        let mut pins = [clk, mosi, miso, cs];
-        for pin in pins.iter_mut().flatten() {
-            configure_pin(pin);
-        }
 
         Ok(Self {
             info: T::info(),
             tx_dma,
             rx_dma,
-            _pins: pins,
+            _pins: [clk, mosi, miso, cs],
             phantom: PhantomData,
         })
     }
