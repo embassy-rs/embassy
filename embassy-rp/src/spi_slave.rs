@@ -44,6 +44,9 @@ pub enum Error {
     NotReady,
     /// During handling of an in-progress transfer,
     /// a new transfer was already started by the Master.
+    ///
+    /// The minimum time between transfers depends on the application running on this MCU.
+    /// Getting this error means that the master should use a longer delay between transfers.
     Interrupted,
     /// A transfer was issued that is not supported by this driver.
     Unsupported,
@@ -219,7 +222,7 @@ impl<'d> SpiSlave<'d> {
 
     /// Sends data, discarding received data.
     ///
-    /// Waits until CS rises.
+    /// See [Self::transfer] on how it operates and which error conditions apply.
     ///
     /// Does not return number of bytes clocked, as we require a read buffer to determine the number of bytes clocked (reliably).
     pub async fn write(&mut self, data: &[u8]) -> Result<(), Error> {
@@ -227,6 +230,8 @@ impl<'d> SpiSlave<'d> {
     }
 
     /// Reads data without supplying TX bytes.
+    ///
+    /// See [Self::transfer] on how it operates and which error conditions apply.
     ///
     /// Waits until CS rises and returns number of bytes clocked.
     pub async fn read(&mut self, data: &mut [u8]) -> Result<usize, Error> {
@@ -246,6 +251,9 @@ impl<'d> SpiSlave<'d> {
     /// Will return an [Error::NotReady] if the transfer was not fully started,
     /// but the master already started the transaction by pulling CS low.
     ///
+    /// Will return an [Error::Interrupted] if the transfer was started,
+    /// but the master triggered a subsequent transaction before we finished our bookkeeping.
+    ///
     /// Will return an [Error::Unsupported] when passing multibyte buffers to `rx` or `tx` when
     /// the phase [Phase::CaptureOnFirstTransition] is configured as the peripheral does not support it.
     ///
@@ -253,6 +261,9 @@ impl<'d> SpiSlave<'d> {
     /// when the driver was constructed as `rxonly`.
     ///
     /// TX bytes will be clocked out regardless of an [Error::ReceiveOverrun].
+    ///
+    /// This function yields to the scheduler when [Error::NotReady] or [Error::Interrupted] occurs
+    /// and a transfer is still ongoing, until the slave peripheral is no longer selected (nCS is high).
     ///
     /// This function is cancel-safe.
     pub async fn transfer(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<usize, Error> {
@@ -271,6 +282,20 @@ impl<'d> SpiSlave<'d> {
             return Err(Error::Unsupported);
         }
 
+        match self.transfer_inner(rx, tx).await {
+            Ok(count) => Ok(count),
+            Err(e @ (Error::NotReady | Error::Interrupted)) => {
+                // After the SPI and DMA have been stopped, wait for any ongoing transfer to clear.
+                self.cs.wait_for_inactive().await;
+                // Clear all latches so that subsequent calls to `transfer` have a clean slate.
+                self.cs.clear_all_latches();
+                Err(e)
+            }
+            Err(e) => Err(e),
+        }
+    }
+
+    async fn transfer_inner(&mut self, rx: &mut [u8], tx: &[u8]) -> Result<usize, Error> {
         // Note(ordering): no DMA transfers must be running when this is dropped.
         let _cleanup = DropGuard::new((), |()| {
             Self::disable_and_clear_fifos(self.info);
@@ -295,7 +320,6 @@ impl<'d> SpiSlave<'d> {
             // Preflight check if a transfer was not already started.
             let cs_state = self.cs.state();
             if cs_state.falling || cs_state.rising || !cs_state.level {
-                self.cs.clear_latches_by_state(cs_state);
                 return Err(Error::NotReady);
             }
 
@@ -320,7 +344,6 @@ impl<'d> SpiSlave<'d> {
             // Final check if a transfer was not already started.
             let cs_state = self.cs.state();
             if cs_state.falling || cs_state.rising || !cs_state.level {
-                self.cs.clear_latches_by_state(cs_state);
                 return Err(Error::NotReady);
             }
 
@@ -343,8 +366,6 @@ impl<'d> SpiSlave<'d> {
                     if cs_state.falling {
                         // Next transfer has already started.
                         // It is unclear if our buffers now have been contaminated with bytes from the next transfer.
-                        // Clear all latches and assume we are in a clean state after this.
-                        self.cs.clear_latches_by_state(cs_state);
                         return Poll::Ready(Err(Error::Interrupted));
                     }
 
@@ -356,11 +377,12 @@ impl<'d> SpiSlave<'d> {
                 }
 
                 // Configure IRQ that will wake us.
-                self.cs.configure_irqs();
+                self.cs.configure_edge_irqs();
 
                 Poll::Pending
             })
             .await?;
+
             // SPI and DMA transfers are dropped here.
         }
 
@@ -396,6 +418,7 @@ impl Drop for SpiSlave<'_> {
         self.cs.pin.pin_number().int_proc().inte(pin_group).write_clear(|w| {
             w.set_edge_high(pin_num_in_group, true);
             w.set_edge_low(pin_num_in_group, true);
+            w.set_level_high(pin_num_in_group, true);
         });
     }
 }
@@ -465,10 +488,12 @@ impl<I: Instance, T: CsPin<I>> Handler<T::Interrupt> for InterruptHandler<I, T> 
         let status = pin.int_proc().ints(pin_group).read();
         let edge_high = status.edge_high(pin_num_in_group);
         let edge_low = status.edge_low(pin_num_in_group);
+        let level_high = status.level_high(pin_num_in_group);
 
         pin.int_proc().inte(pin_group).write_clear(|w| {
             w.set_edge_high(pin_num_in_group, edge_high);
             w.set_edge_low(pin_num_in_group, edge_low);
+            w.set_level_high(pin_num_in_group, level_high);
         });
 
         // When transfer completes stop the SPI peripheral ASAP.
@@ -504,6 +529,7 @@ enum CsLatch {
 
 struct SpiSlaveCs<'d> {
     pin: Flex<'d>,
+    waker: &'static AtomicWaker,
 }
 
 impl<'d> SpiSlaveCs<'d> {
@@ -520,7 +546,7 @@ impl<'d> SpiSlaveCs<'d> {
         let mut pin = Flex::new_unconfigured(pin);
         configure_pin(&mut pin);
 
-        let res = Self { pin };
+        let res = Self { pin, waker: I::waker() };
 
         // Clear potentially old state.
         res.clear_latch(CsLatch::Falling);
@@ -559,19 +585,44 @@ impl<'d> SpiSlaveCs<'d> {
         })
     }
 
-    pub fn clear_latches_by_state(&self, state: CsState) {
+    pub fn clear_all_latches(&self) {
         let (pin_group, pin_num_in_group) = self.group_idx();
         self.pin.pin_number().io().intr(pin_group).write(|w| {
-            w.set_edge_high(pin_num_in_group, state.rising);
-            w.set_edge_low(pin_num_in_group, state.falling);
+            w.set_edge_high(pin_num_in_group, true);
+            w.set_edge_low(pin_num_in_group, true);
         })
     }
 
-    pub fn configure_irqs(&self) {
+    pub fn configure_edge_irqs(&self) {
         let (pin_group, pin_num_in_group) = self.group_idx();
         self.pin.pin_number().int_proc().inte(pin_group).write_set(|w| {
             w.set_edge_high(pin_num_in_group, true);
             w.set_edge_low(pin_num_in_group, true);
         });
+    }
+
+    pub fn configure_level_irq(&self) {
+        let (pin_group, pin_num_in_group) = self.group_idx();
+        self.pin.pin_number().int_proc().inte(pin_group).write_set(|w| {
+            w.set_level_high(pin_num_in_group, true);
+        });
+    }
+
+    /// Wait until no transfer is active, indicated by a high nCS.
+    pub async fn wait_for_inactive(&mut self) {
+        poll_fn(|cx| {
+            self.waker.register(cx.waker());
+
+            let cs_state = self.state();
+            if cs_state.level {
+                return Poll::Ready(());
+            }
+
+            // Configure IRQ that will wake us.
+            self.configure_level_irq();
+
+            Poll::Pending
+        })
+        .await
     }
 }
