@@ -1996,7 +1996,7 @@ where
             Direction::In => {
                 st.mutex.lock(|| {
                     // cancel transfer if active
-                    if !enabled && regs.diepctl(ep_addr.index()).read().epena() {
+                    if regs.diepctl(ep_addr.index()).read().epena() {
                         abort_in_endpoint(regs, ep_addr.index());
                     }
 
@@ -2675,7 +2675,13 @@ where
             for packet in transfer.chunks(max_packet_size) {
                 self.wait_fifo_space(packet.len()).await?;
                 // ERRATA: see `write_packet_inner`.
-                self.mutex.lock(|| self.write_fifo(packet));
+                self.mutex.lock(|| {
+                    if !self.regs.diepctl(self.info.addr.index()).read().epena() {
+                        return Err(EndpointDisabledError);
+                    }
+                    self.write_fifo(packet);
+                    Ok(())
+                })?;
             }
             // The core finishes sending what is now in the FIFO and clears EPENA on its own.
             guard.active = false;
