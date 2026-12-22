@@ -38,18 +38,26 @@ fn ms_to_ticks(timestamp_ms: u64) -> u64 {
 struct TimerDriver {
     alarms: Mutex<AlarmState>,
     queue: Mutex<RefCell<Queue>>,
+    aon: Mutex<RefCell<Option<AonTimer<'static>>>>,
 }
 
 embassy_time_driver::time_driver_impl!(static DRIVER: TimerDriver = TimerDriver {
     alarms: Mutex::new(AlarmState {
         timestamp: Cell::new(0),
     }),
-    queue: Mutex::new(RefCell::new(Queue::new()))
+    queue: Mutex::new(RefCell::new(Queue::new())),
+    aon: Mutex::new(RefCell::new(None)),
 });
 
 impl Driver for TimerDriver {
     fn now(&self) -> u64 {
-        ms_to_ticks(AonTimer::now_ms())
+        critical_section::with(|cs| {
+            let aon = self.aon.borrow(cs).borrow();
+            let Some(aon) = aon.as_ref() else {
+                return 0;
+            };
+            ms_to_ticks(aon.now())
+        })
     }
 
     fn schedule_wake(&self, at: u64, waker: &core::task::Waker) {
@@ -71,35 +79,46 @@ impl TimerDriver {
         let alarm = &self.alarms.borrow(cs);
         alarm.timestamp.set(timestamp);
 
-        AonTimer::static_disable_alarm();
-        AonTimer::set_alarm_ms(ticks_to_ms(timestamp));
-        AonTimer::static_clear_alarm();
-        AonTimer::static_enable_alarm();
+        let mut aon = self.aon.borrow(cs).borrow_mut();
+        let Some(aon) = aon.as_mut() else {
+            alarm.timestamp.set(u64::MAX);
+            return false;
+        };
+        let now = ms_to_ticks(aon.now());
 
-        if timestamp <= self.now() {
-            AonTimer::static_disable_alarm();
+        if timestamp <= now {
             alarm.timestamp.set(u64::MAX);
             false
-        } else {
+        } else if aon.set_alarm(ticks_to_ms(timestamp)).is_ok() {
             true
+        } else {
+            alarm.timestamp.set(u64::MAX);
+            false
         }
     }
 
-    #[allow(dead_code)]
     fn check_alarm(&self) {
-        AonTimer::static_clear_alarm();
         critical_section::with(|cs| {
             let alarm = &self.alarms.borrow(cs);
             let timestamp = alarm.timestamp.get();
-            if timestamp <= self.now() {
+            let now = {
+                let aon = self.aon.borrow(cs).borrow();
+                match aon.as_ref() {
+                    Some(aon) => ms_to_ticks(aon.now()),
+                    None => u64::MAX,
+                }
+            };
+            if timestamp <= now {
                 self.trigger_alarm(cs)
             } else {
-                AonTimer::set_alarm_ms(ticks_to_ms(timestamp));
+                let mut aon = self.aon.borrow(cs).borrow_mut();
+                if let Some(aon) = aon.as_mut() {
+                    let _ = aon.set_alarm(ticks_to_ms(timestamp));
+                }
             }
         });
     }
 
-    #[allow(dead_code)]
     fn trigger_alarm(&self, cs: CriticalSection) {
         let mut next = self.queue.borrow(cs).borrow_mut().next_expiration(self.now());
         while !self.set_alarm(cs, next) {
@@ -110,10 +129,20 @@ impl TimerDriver {
 
 /// safety: must be called exactly once at bootup
 pub(crate) unsafe fn init() {
-    unsafe { AonTimer::init_time_driver() };
+    let mut aon = AonTimer::new_for_time_driver();
+    aon.set_counter(0);
+    aon.start();
+
+    critical_section::with(|cs| {
+        *DRIVER.aon.borrow(cs).borrow_mut() = Some(aon);
+    });
 
     critical_section::with(|cs| {
         let alarm = DRIVER.alarms.borrow(cs);
         alarm.timestamp.set(u64::MAX);
     });
+}
+
+pub(crate) fn check_alarm() {
+    DRIVER.check_alarm();
 }
