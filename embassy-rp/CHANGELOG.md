@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## Unreleased - ReleaseDate
 - RP235x: add direct access to the 64-bit SIO machine timer through `m_timer`, and add `_mtimer-time-driver` for using it as the `embassy-time` time driver.
-- RP235x: add `_lp-time-driver` for using the always-on timer as the low-power `embassy-time` time driver.
+- RP235x: add `_lp-time-driver` for using the SIO machine timer as the low-power `embassy-time` time driver.
 - MTimer: support arbitrary `embassy_time_driver::TICK_HZ` values for microsecond conversions when `_mtimer-time-driver` is enabled.
 - Fix `InterruptExecutor::spawner()` returning a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
 - UART: remove `UartTx::into_buffered`, `UartRx::into_buffered` and `Uart::into_buffered`. Use `BufferedUart::new`, `BufferedUartTx::new` or `BufferedUartRx::new` instead.
