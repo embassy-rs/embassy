@@ -16,23 +16,23 @@ const fn gcd(a: u64, b: u64) -> u64 {
 }
 
 const GCD_TICK_HZ: u64 = gcd(embassy_time_driver::TICK_HZ, AON_TICK_HZ);
-const TICKS_TO_MS_NUMERATOR: u64 = AON_TICK_HZ / GCD_TICK_HZ;
-const TICKS_TO_MS_DENOMINATOR: u64 = embassy_time_driver::TICK_HZ / GCD_TICK_HZ;
-const MS_TO_TICKS_NUMERATOR: u64 = embassy_time_driver::TICK_HZ / GCD_TICK_HZ;
-const MS_TO_TICKS_DENOMINATOR: u64 = AON_TICK_HZ / GCD_TICK_HZ;
+const TICKS_TO_NATIVE_NUMERATOR: u64 = AON_TICK_HZ / GCD_TICK_HZ;
+const TICKS_TO_NATIVE_DENOMINATOR: u64 = embassy_time_driver::TICK_HZ / GCD_TICK_HZ;
+const NATIVE_TO_TICKS_NUMERATOR: u64 = embassy_time_driver::TICK_HZ / GCD_TICK_HZ;
+const NATIVE_TO_TICKS_DENOMINATOR: u64 = AON_TICK_HZ / GCD_TICK_HZ;
 
-fn ticks_to_ms(timestamp_ticks: u64) -> u64 {
-    let Some(value) = timestamp_ticks.checked_mul(TICKS_TO_MS_NUMERATOR) else {
+fn ticks_to_native(timestamp_ticks: u64) -> u64 {
+    let Some(value) = timestamp_ticks.checked_mul(TICKS_TO_NATIVE_NUMERATOR) else {
         return u64::MAX;
     };
-    u64::div_ceil(value, TICKS_TO_MS_DENOMINATOR)
+    u64::div_ceil(value, TICKS_TO_NATIVE_DENOMINATOR)
 }
 
-fn ms_to_ticks(timestamp_ms: u64) -> u64 {
-    let Some(value) = timestamp_ms.checked_mul(MS_TO_TICKS_NUMERATOR) else {
+fn native_to_ticks(timestamp_native: u64) -> u64 {
+    let Some(value) = timestamp_native.checked_mul(NATIVE_TO_TICKS_NUMERATOR) else {
         return u64::MAX;
     };
-    u64::div_ceil(value, MS_TO_TICKS_DENOMINATOR)
+    u64::div_ceil(value, NATIVE_TO_TICKS_DENOMINATOR)
 }
 
 struct TimerDriver {
@@ -56,7 +56,7 @@ impl Driver for TimerDriver {
             let Some(timer) = timer.as_ref() else {
                 return 0;
             };
-            ms_to_ticks(timer.now())
+            native_to_ticks(timer.now())
         })
     }
 
@@ -84,12 +84,12 @@ impl TimerDriver {
             alarm.timestamp.set(u64::MAX);
             return false;
         };
-        let now = ms_to_ticks(timer.now());
+        let now = native_to_ticks(timer.now());
 
         if timestamp <= now {
             alarm.timestamp.set(u64::MAX);
             false
-        } else if timer.set_alarm(ticks_to_ms(timestamp)).is_ok() {
+        } else if timer.set_alarm(ticks_to_native(timestamp)).is_ok() {
             true
         } else {
             alarm.timestamp.set(u64::MAX);
@@ -104,7 +104,7 @@ impl TimerDriver {
             let now = {
                 let timer = self.timer.borrow(cs).borrow();
                 match timer.as_ref() {
-                    Some(timer) => ms_to_ticks(timer.now()),
+                    Some(timer) => native_to_ticks(timer.now()),
                     None => u64::MAX,
                 }
             };
@@ -113,7 +113,7 @@ impl TimerDriver {
             } else {
                 let mut timer = self.timer.borrow(cs).borrow_mut();
                 if let Some(timer) = timer.as_mut() {
-                    let _ = timer.set_alarm(ticks_to_ms(timestamp));
+                    let _ = timer.set_alarm(ticks_to_native(timestamp));
                 }
             }
         });
