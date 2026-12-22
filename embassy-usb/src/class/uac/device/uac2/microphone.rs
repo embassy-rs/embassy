@@ -404,12 +404,20 @@ impl<'d, D: Driver<'d>, const N: usize> Microphone<'d, D, N> {
             interface::protocol::IP_VERSION_02_00,
             None,
         );
+        let mut opts = EndpointOptions::new();
+        #[cfg(feature = "high-speed")]
+        {
+            // Value advertised in the other-speed (full-speed) configuration descriptor.
+            // The FS fallback can only carry 1023 bytes per 1 ms frame; an HS stream that
+            // is larger simply won't work at FS, so clamp to the FS ceiling.
+            opts.full_speed_max_packet_size = Some(line_in_max_packet_size.min(1023));
+        }
         let in_ep = in_alt.alloc_endpoint_in(
             EndpointType::Isochronous,
             None,
             line_in_max_packet_size,
             EndpointInterval::NONE,
-            EndpointOptions::new(),
+            opts,
         );
         // Descriptors
         in_alt.descriptor(
