@@ -2581,6 +2581,27 @@ where
     /// Call with [`State::mutex`] held.
     fn write_fifo(&self, packet: &[u8]) {
         let fifo = self.regs.fifo(self.info.addr.index());
+        // The new loop checks at least 16 bytes and starts at an address that's a multiple of 4,
+        // if yes then reads 16 bytes at one time, it splits in 4 variable to be called in the loop
+        // else its send the packet normally.
+        let packet = {
+            let blocks = packet.len() / 16;
+            if blocks > 0 && (packet.as_ptr() as usize).is_multiple_of(4) {
+                let (head, tail) = packet.split_at(blocks * 16);
+                // SAFETY: checks at least 16 bytes and starts at an address that's a multiple of 4
+                let words: &[[u32; 4]] = unsafe { core::slice::from_raw_parts(head.as_ptr().cast(), blocks) };
+                for w in words {
+                    let [a, b, c, d] = *w;
+                    fifo.write_value(regs::Fifo(a));
+                    fifo.write_value(regs::Fifo(b));
+                    fifo.write_value(regs::Fifo(c));
+                    fifo.write_value(regs::Fifo(d));
+                }
+                tail
+            } else {
+                packet
+            }
+        };
         let mut chunks = packet.chunks_exact(4);
         for chunk in &mut chunks {
             let val = u32::from_ne_bytes(chunk.try_into().unwrap());
