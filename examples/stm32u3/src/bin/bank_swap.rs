@@ -31,7 +31,7 @@ use embassy_executor::Spawner;
 use embassy_futures::select::{Either, select};
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::{Level, Output, Pull, Speed};
-use embassy_stm32::{bind_interrupts, flash, pac, peripherals};
+use embassy_stm32::{bind_interrupts, flash, peripherals};
 use embassy_time::Timer;
 use panic_probe as _;
 
@@ -50,15 +50,6 @@ const IMAGE: &str = match option_env!("BANK_SWAP_IMAGE") {
 async fn main(_spawner: Spawner) {
     let p = embassy_stm32::init(Default::default());
 
-    // `banks_swapped()` is what the HAL reports. On U3 it reads `OPTR.SWAP_BANK`, so it's also
-    // logged raw, to check if the register ever disagrees with the image that is running.
-    info!(
-        "image {}: banks_swapped() = {}, OPTR.SWAP_BANK = {}",
-        IMAGE,
-        flash::banks_swapped(),
-        pac::FLASH.optr().read().swap_bank()
-    );
-
     let mut led = Output::new(p.PA5, Level::Low, Speed::Low);
     let mut button = ExtiInput::new_async(p.PC13, p.EXTI13, Pull::Down, Irqs);
     let blink_ms = if IMAGE == "B" { 100 } else { 500 };
@@ -71,7 +62,6 @@ async fn main(_spawner: Spawner) {
         }
     }
 
-    info!("swapping banks, the chip resets into the other bank");
     led.set_low();
     // Only returns if programming the option bytes failed.
     match flash::perform_bank_swap() {
