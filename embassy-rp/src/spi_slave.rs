@@ -506,7 +506,7 @@ impl<I: Instance, T: CsPin<I>> Handler<T::Interrupt> for InterruptHandler<I, T> 
             I::info().regs.cr1().modify(|w| w.set_sse(false));
         }
 
-        if edge_high || edge_low {
+        if edge_high || edge_low || level_high {
             I::waker().wake();
         }
     }
