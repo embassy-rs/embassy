@@ -15,7 +15,7 @@ use crate::peripherals::{SPI0, SPI1};
 use crate::spi::{Info, RxPin, TxPin, configure_pin_opt};
 use crate::{RegExt, dma, interrupt, mode, pac};
 
-// RP2040 exposes the entire transfer-count register as a u32.
+// RP2040 exposes the entire transfer-count register as a u32 (we use a conservative limit).
 #[cfg(feature = "rp2040")]
 const DMA_MAX_COUNT: usize = 0x0fff_ffff;
 // Derive the count field's maximum from the PAC without including the mode bits.
@@ -36,14 +36,13 @@ pub use crate::spi::{ClkPin, CsPin};
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 #[non_exhaustive]
 pub enum Error {
-    /// RX FIFO overflowed while requested data was still being received.
+    /// RX FIFO overflowed or more bytes arrived than fit in the non-empty RX buffer.
     ReceiveOverrun,
-    /// Buffer exceeds the DMA count limit.
+    /// A buffer exceeds the driver's DMA transfer count limit.
     BufferTooLong,
     /// CS was low or changed before buffers were armed.
     NotReady,
-    /// During handling of an in-progress transfer,
-    /// a new transfer was already started by the Master.
+    /// The master started a new transaction before the driver finished processing the previous one.
     ///
     /// The minimum time between transfers depends on the application running on this MCU.
     /// Getting this error means that the master should use a longer delay between transfers.
@@ -106,7 +105,7 @@ impl<'d> SpiSlave<'d> {
         // Disable before selecting SPI slave mode.
         p.cr1().modify(|w| w.set_sse(false));
 
-        // Clear the FIFO's.
+        // Clear the FIFOs.
         (T::info().reset_fn)();
 
         Self::apply_config(T::info(), &config);
@@ -243,9 +242,12 @@ impl<'d> SpiSlave<'d> {
 
     /// Simultaneously sends and receives.
     ///
-    /// Waits until CS rises and returns number of bytes read (if and only if we have a read buffer).
+    /// Waits until CS rises and returns the number of bytes received,
+    /// or zero if the RX buffer is empty.
     ///
     /// RX and TX buffers do not need to be the same size.
+    ///
+    /// Returns [Error::BufferTooLong] if a buffer exceeds the driver's DMA transfer count limit.
     ///
     /// Will return an [Error::ReceiveOverrun] if the RX buffer is exceeded (unless the RX buffer is empty).
     ///
@@ -473,8 +475,8 @@ impl_instance!(SPI1);
 ///
 /// Binds to the IO interrupt for the configured pin.
 ///
-/// The handler only services its own pin, so the same interrupt can also be bound to
-/// the [gpio::InterruptHandler] for other pins for example.
+/// The handler only services its own pin, so the same interrupt can also be
+/// bound to [`crate::gpio::InterruptHandler`] for other pins.
 ///
 /// Do not bind it to multiple handlers for the same pin.
 pub struct InterruptHandler<I: Instance, T: CsPin<I>> {
