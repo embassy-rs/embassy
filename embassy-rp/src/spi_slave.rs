@@ -366,8 +366,8 @@ impl<'d> SpiSlave<'d> {
 
                 if started {
                     let cs_state = self.cs.state(); // Fresh state
-                    if cs_state.falling {
-                        // Next transfer has already started.
+                    // If both falling edges shared one latch, CS low after a rise still reveals the next transfer.
+                    if cs_state.falling || (cs_state.rising && !cs_state.level) {
                         // It is unclear if our buffers now have been contaminated with bytes from the next transfer.
                         return Poll::Ready(Err(Error::Interrupted));
                     }
