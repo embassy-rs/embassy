@@ -187,7 +187,7 @@ pub(super) fn banks_swapped() -> bool {
 /// Swap flash banks 1 and 2 and reset into the swapped banks.
 ///
 /// `SWAP_BANK` is loaded with `OBL_LAUNCH`, which resets the chip. Returns only if programming
-/// the option bytes failed (`OPTWERR`).
+/// the option bytes (`OPTWERR`) or the programming write bytes (`PGSERR`) failed.
 ///
 /// PLEASE READ THE REFERENCE MANUAL - there are nuances to this feature.
 #[cfg(all(flash_dual_bank, any(flash_v4_u3, flash_v4_u5)))]
@@ -211,10 +211,11 @@ pub fn perform_bank_swap() -> Result<core::convert::Infallible, Error> {
     wait_idle();
 
     let sr = regs::sr().read();
-    if sr.optwerr() {
+    if sr.optwerr() || sr.pgserr() {
         regs::sr().write_value(sr);
         regs::cr().modify(|w| w.set_optlock(true));
         unsafe { lock() };
+        warn!("option byte programming failed: SR={:08x}", sr.0);
         return Err(Error::Hardware);
     }
 
