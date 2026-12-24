@@ -237,7 +237,7 @@ where
 {
     fn clone(&self) -> Self {
         self.rwlock.state.lock(|s| {
-            s.readers += 1;
+            s.readers = s.readers.checked_add(1).expect("too many RwLock readers");
         });
         Self { rwlock: self.rwlock }
     }
