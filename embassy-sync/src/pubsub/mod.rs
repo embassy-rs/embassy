@@ -374,28 +374,34 @@ impl<T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usize> PubSubSta
     fn unregister_subscriber(&mut self, subscriber_next_message_id: u64) {
         self.subscriber_count -= 1;
 
+        if self.queue.len() == 0 {
+            return;
+        }
+
         // All messages that haven't been read yet by this subscriber must have their counter decremented
         let start_id = self.next_message_id - self.queue.len() as u64;
+        let mut current_message_index: usize = 0;
         if subscriber_next_message_id >= start_id {
-            let current_message_index = (subscriber_next_message_id - start_id) as usize;
-            self.queue
-                .iter_mut()
-                .skip(current_message_index)
-                .for_each(|(_, counter)| *counter -= 1);
+            current_message_index = (subscriber_next_message_id - start_id) as usize;
+        }
+        
+        self.queue
+            .iter_mut()
+            .skip(current_message_index)
+            .for_each(|(_, counter)| *counter -= 1);
 
-            let mut wake_publishers = false;
-            while let Some((_, count)) = self.queue.front() {
-                if *count == 0 {
-                    self.queue.pop_front().unwrap();
-                    wake_publishers = true;
-                } else {
-                    break;
-                }
+        let mut wake_publishers = false;
+        while let Some((_, count)) = self.queue.front() {
+            if *count == 0 {
+                self.queue.pop_front().unwrap();
+                wake_publishers = true;
+            } else {
+                break;
             }
+        }
 
-            if wake_publishers {
-                self.publisher_wakers.wake();
-            }
+        if wake_publishers {
+            self.publisher_wakers.wake();
         }
     }
 
