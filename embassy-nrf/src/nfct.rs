@@ -10,6 +10,7 @@
 #![macro_use]
 
 use core::future::poll_fn;
+use core::mem::DropGuard;
 use core::sync::atomic::{Ordering, compiler_fence};
 use core::task::Poll;
 
@@ -231,6 +232,13 @@ impl<'d> NfcT<'d> {
         res
     }
 
+    fn disable(&mut self) {
+        let r = pac::NFCT;
+        r.inten().write(|w| w.0 = 0);
+        r.tasks_disable().write_value(1);
+        self.state = State::Off;
+    }
+
     fn anticollision_config() {
         let r = pac::NFCT;
 
@@ -260,8 +268,9 @@ impl<'d> NfcT<'d> {
     /// [`transmit`](Self::transmit).
     pub async fn activate(&mut self) {
         let r = pac::NFCT;
+        let mut this = DropGuard::new(self, |this| this.disable());
         loop {
-            if self.state == State::Off || r.events_fieldlost().read() != 0 {
+            if this.state == State::Off || r.events_fieldlost().read() != 0 {
                 r.events_fieldlost().write_value(0);
                 r.events_fielddetected().write_value(0);
                 r.tasks_sense().write_value(1);
@@ -289,7 +298,7 @@ impl<'d> NfcT<'d> {
 
                 r.events_selected().write_value(0);
                 r.tasks_activate().write_value(1);
-            } else if let State::Selected { from_halt } = self.state {
+            } else if let State::Selected { from_halt } = this.state {
                 Self::anticollision_config();
 
                 r.events_selected().write_value(0);
@@ -337,7 +346,8 @@ impl<'d> NfcT<'d> {
             #[cfg(feature = "nrf52832")]
             r.framedelaymax().write(|w| w.set_framedelaymax(0xFFFF));
 
-            self.state = State::Selected { from_halt };
+            this.state = State::Selected { from_halt };
+            DropGuard::dismiss(this);
             return;
         }
     }
@@ -400,11 +410,13 @@ impl<'d> NfcT<'d> {
         r.events_txframeend().write_value(0);
         r.errorstatus().write(|w| w.0 = 0xffff_ffff);
 
+        let guard = DropGuard::new(self, |this| this.disable());
+
         // Start starttx task
         compiler_fence(Ordering::SeqCst);
         r.tasks_starttx().write_value(1);
 
-        poll_fn(move |cx| {
+        let res = poll_fn(move |cx| {
             trace!("polling tx");
             let r = pac::NFCT;
             WAKER.register(cx.waker());
@@ -435,7 +447,9 @@ impl<'d> NfcT<'d> {
 
             Poll::Pending
         })
-        .await
+        .await;
+        DropGuard::dismiss(guard);
+        res
     }
 
     /// Receive an ISO14443-3 frame from the reader.
@@ -464,11 +478,13 @@ impl<'d> NfcT<'d> {
         r.events_rxframeend().write_value(0);
         r.events_rxerror().write_value(0);
 
+        let guard = DropGuard::new(self, |this| this.disable());
+
         // Start enablerxdata only after configs are finished writing
         compiler_fence(Ordering::SeqCst);
         r.tasks_enablerxdata().write_value(1);
 
-        poll_fn(move |cx| {
+        let res = poll_fn(move |cx| {
             trace!("polling rx");
             let r = pac::NFCT;
             WAKER.register(cx.waker());
@@ -500,11 +516,19 @@ impl<'d> NfcT<'d> {
 
             Poll::Pending
         })
-        .await?;
+        .await;
+        let this = DropGuard::dismiss(guard);
+        res?;
 
         let n = r.rxd().amount().read().rxdatabytes() as usize - 2;
-        buf[..n].copy_from_slice(&self.rx_buf[..n]);
+        buf[..n].copy_from_slice(&this.rx_buf[..n]);
         Ok(n)
+    }
+}
+
+impl<'d> Drop for NfcT<'d> {
+    fn drop(&mut self) {
+        self.disable();
     }
 }
 

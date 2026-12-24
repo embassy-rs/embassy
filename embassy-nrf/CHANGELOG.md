@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- changed: `nfct`: cancelling an `NfcT` future or dropping `NfcT` disables the peripheral.
 - changed: EGU: peripheral singletons replaced by EGUn_CHX allowing to pass individual EGU channels, and replace the `Trigger` type with `Egu` that operates on a single channel.
 - fixed: `radio::ieee802154`: `Radio::receive` returns the new `Error::InvalidLength` for a received PHR outside 2..=127 instead of `Ok`, so `Packet::len` can no longer underflow and panic on a false `CrcOk` (#7816).
 - added: `nfct::NfcT::halt()`, so the card stays reachable after a HLTA or S(DESELECT) without a field reset.
