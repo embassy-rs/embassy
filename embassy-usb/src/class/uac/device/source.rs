@@ -38,6 +38,8 @@ pub struct Config<'d> {
     /// [`Self::channels`] order. Use [`FeatureUnitControls::empty`] for no controls
     /// on a channel.
     pub feature_unit: heapless::Vec<FeatureUnitControls, MAX_AUDIO_CHANNEL_COUNT, u8>,
+    /// Packets the driver may queue on the stream endpoint; see [`EndpointOptions::buffers`].
+    pub buffers: u8,
 }
 
 impl<'d> Config<'d> {
@@ -49,13 +51,15 @@ impl<'d> Config<'d> {
             channels,
             input_terminal: TerminalType::InMicrophone,
             feature_unit: heapless::Vec::new(),
+            buffers: 1,
         }
     }
 }
 
 /// Implementation of the USB audio class 1.0, source side.
 pub struct AudioSource<'d, D: Driver<'d>> {
-    /// The audio stream toward the host.
+    /// The isochronous IN endpoint that streams audio to the host. Write one packet per
+    /// transfer: the samples captured since the previous one.
     pub stream: D::EndpointIn,
     /// Control Monitor
     pub control_monitor: ControlMonitor<'d>,
@@ -85,6 +89,7 @@ impl<'d, D: Driver<'d>> AudioSource<'d, D> {
             channels,
             input_terminal,
             feature_unit,
+            buffers,
         } = config;
 
         // Terminal topology:
@@ -117,7 +122,10 @@ impl<'d, D: Driver<'d>> AudioSource<'d, D> {
                     None,
                     max_packet_size,
                     EndpointInterval::from_ms(1),
-                    EndpointOptions::new(),
+                    EndpointOptions {
+                        buffers,
+                        ..EndpointOptions::new()
+                    },
                 )
             });
 

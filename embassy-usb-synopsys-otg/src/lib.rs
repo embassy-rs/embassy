@@ -15,20 +15,17 @@ use core::cell::UnsafeCell;
 use core::cmp::min;
 use core::future::{Future, poll_fn};
 use core::marker::PhantomData;
-use core::num::NonZeroU32;
 use core::pin::pin;
 use core::sync::atomic::{AtomicBool, AtomicU16, AtomicU32, Ordering};
 use core::task::{Context, Poll};
 
-use embassy_hal_internal::iso_helpers::{IsoSchedule, forward};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::waitqueue::AtomicWaker;
 #[cfg(feature = "embassy-time")]
 use embassy_time::{Duration, Instant};
 use embassy_usb_driver::{
-    Direction, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, EndpointIn,
-    EndpointInfo, EndpointInterval, EndpointOut, EndpointType, Event, IsoEndpointIn, IsoInSlot, IsoWriteError, Speed,
-    Unsupported,
+    Direction, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, EndpointInfo,
+    EndpointInterval, EndpointOut, EndpointType, Event, Speed, Unsupported,
 };
 
 use crate::fmt::Bytes;
@@ -52,14 +49,10 @@ where
     let ints = r.gintsts().read();
     if ints.wkupint() || ints.usbsusp() || ints.usbrst() || ints.enumdne() || ints.otgint() || ints.srqint() {
         // Mask interrupts and notify `Bus` to process them
-        let sof = iso_arm_waiting(state);
         r.gintmsk().write(|w| {
             w.set_iepint(true);
             w.set_oepint(true);
             w.set_rxflvlm(true);
-            if sof {
-                w.set_sofm(true);
-            }
         });
         state.bus_waker.wake();
 
@@ -164,6 +157,12 @@ where
                 // clear all
                 r.diepint(ep_num).write_value(ep_ints);
 
+                if ep_ints.xfrc() {
+                    state.ep_states[ep_num]
+                        .in_done_frame
+                        .store(r.dsts().read().fnsof(), Ordering::Release);
+                }
+
                 // TXFE is cleared in DIEPEMPMSK
                 if ep_ints.txfe() {
                     state.mutex.lock(|| {
@@ -171,17 +170,6 @@ where
                             w.set_ineptxfem(w.ineptxfem() & !(1 << ep_num));
                         });
                     });
-                }
-
-                // Lock host polling phase on the first completed isochronous IN transfer.
-                if ep_ints.xfrc() && r.diepctl(ep_num).read().eptyp() == vals::Eptyp::ISOCHRONOUS {
-                    let ep = &state.ep_states[ep_num];
-                    if ep.iso_phase.load(Ordering::Acquire) == ISO_PHASE_UNLOCKED {
-                        let interval = ep.iso_interval.load(Ordering::Acquire).max(1);
-                        let frame = ep.iso_armed_frame.load(Ordering::Acquire);
-                        ep.iso_phase.store(frame % interval, Ordering::Release);
-                    }
-                    ep.iso_probes_left.store(0, Ordering::Release);
                 }
 
                 state.ep_states[ep_num].in_waker.wake();
@@ -222,14 +210,18 @@ where
     // endpoint still held the packet meant for that frame, i.e. the host did not poll for it.
     if ints.iisoixfr() {
         r.gintsts().write(|w| w.set_iisoixfr(true));
-        let frame_number = r.dsts().read().fnsof();
+        let dsts = r.dsts().read();
+        let frame_number = dsts.fnsof();
         let frame_is_odd = frame_number & 0x01 == 1;
+        let frame_mask = frame_mask(dsts.enumspd() == vals::Dspd::HIGH_SPEED);
 
-        // Discard the packets of the endpoints that missed their frame. Isochronous data is only worth sending in its
-        // own frame, so there is nothing to gain from keeping the late packet. Keeping it in the FIFO and sending it
-        // again in a later frame left the FIFO and the core out of step: the next transfer completed without sending
-        // its packet, which stayed in the FIFO, so that the writer waited for room in the FIFO for ever. The writer
-        // queues the next packet, with the polarity of the frame it is written in.
+        // While `iso_in_rearms` is not zero, a packet that missed its frame stays in the FIFO and only its frame
+        // parity changes, so the core sends it in the next frame. The endpoint stays enabled: disabling it and
+        // enabling it again with the packet still in the FIFO left the FIFO and the core out of step on some cores.
+        // Otherwise the packet is discarded, as the reference manual describes: NAK and disable the endpoint, then
+        // flush its FIFO. The writer still has the packet, and arms it again for a later frame (see
+        // `write_iso_packet`), unless the host collected it while this ran: this interrupt comes at the periodic
+        // frame interval (80% of the frame), and the host can still poll after it.
         for ep_num in (0..ep_count).into_iter().filter(|ep_num| {
             let diepctl = r.diepctl(*ep_num).read();
             // Find iso endpoints
@@ -238,62 +230,105 @@ where
                 && diepctl.epena()
                 // Where the frame polarity matches the current frame
                 && diepctl.eonum_dpid() == frame_is_odd
+                // And the frame the packet was armed for has ended. Before that, the frames of this parity are
+                // ones in which the host may not poll this endpoint at all.
+                && {
+                    let deadline = state.ep_states[*ep_num].iso_in_deadline.load(Ordering::Acquire);
+                    // A packet is armed up to half the frame counter ahead.
+                    let ahead = deadline.wrapping_sub(frame_number) & frame_mask;
+                    ahead == 0 || ahead > frame_mask / 2 + 1
+                }
         }) {
             trace!("Unsent message at EOF for ep: {}, frame: {}", ep_num, frame_number);
 
-            // Set NAK and disable the endpoint, then discard the packet.
-            abort_in_endpoint(r, ep_num);
-            flush_tx_fifo(r, r.diepctl(ep_num).read().txfnum());
-
             let ep = &state.ep_states[ep_num];
-            let probes = ep.iso_probes_left.load(Ordering::Acquire);
-            if probes > 0
-                && ep.in_enabled.load(Ordering::Acquire)
-                && ep.iso_phase.load(Ordering::Acquire) == ISO_PHASE_UNLOCKED
-            {
-                // Phase is not yet locked for interval > 1: probe the remaining ticks of this
-                // service interval with a 0-byte ZLP so the host's first IN token locks the phase.
-                ep.iso_probes_left.store(probes - 1, Ordering::Release);
-                let span = u32::from(ep.iso_span.load(Ordering::Acquire)).max(1);
-                let next_frame = (u32::from(frame_number) + 1) % span;
-                ep.iso_armed_frame.store(next_frame as u16, Ordering::Release);
-                r.dieptsiz(ep_num).write(|w| {
-                    w.set_mcnt(1);
-                    w.set_pktcnt(1);
-                    w.set_xfrsiz(0);
-                });
-                r.diepctl(ep_num).modify(|w| {
-                    if next_frame & 1 == 1 {
-                        w.set_soddfrm_sd1pid(true);
-                    } else {
-                        w.set_sd0pid_sevnfrm(true);
+            let ctl = r.diepctl(ep_num);
+            // The writer reads `iso_in_missed` with the mutex held, so it can't see the endpoint
+            // disabled before this sets the flag.
+            let discarded = state.mutex.lock(|| {
+                let rearms = ep.iso_in_rearms.load(Ordering::Relaxed);
+                if rearms > 0 {
+                    ep.iso_in_rearms.store(rearms - 1, Ordering::Relaxed);
+                    let frame = frame_number.wrapping_add(1) & frame_mask;
+                    ep.iso_in_deadline.store(frame, Ordering::Release);
+                    let len = ep.iso_in_len.load(Ordering::Relaxed);
+                    r.dieptsiz(ep_num).write(|w| {
+                        w.set_mcnt(1);
+                        w.set_pktcnt(1);
+                        w.set_xfrsiz(u32::from(len));
+                    });
+                    set_in_frame_parity(r, ep_num, frame);
+                    // The host can still poll in the rest of the frame. If it collected the packet
+                    // meanwhile, it did so in this frame, which `write_iso_packet` takes as its poll
+                    // frame.
+                    if r.diepint(ep_num).read().xfrc() || !ctl.read().epena() {
+                        ep.iso_in_deadline.store(frame_number, Ordering::Release);
                     }
-                    w.set_cnak(true);
-                    w.set_epena(true);
+                    return false;
+                }
+
+                // The host can still poll in the rest of the frame, and the core can be sending the
+                // packet right now. Set NAK and wait until it is effective: then the core is done with
+                // the endpoint, and EPENA tells whether it sent the packet.
+                ctl.modify(|w| w.set_snak(true));
+                if !wait_for(|| r.diepint(ep_num).read().inepne()) {
+                    warn!("timeout during the wait for inepne on in ep={}", ep_num);
+                }
+                if !ctl.read().epena() {
+                    // Collected after all. The transfer complete interrupt reports it.
+                    return false;
+                }
+
+                // Disable the endpoint, then discard the packet.
+                ctl.modify(|w| {
+                    w.set_snak(true);
+                    w.set_epdis(true);
                 });
-            } else {
-                ep.iso_probes_left.store(0, Ordering::Release);
-                // The packet is gone. Wake the writer waiting in `ready`.
+                if !wait_for(|| r.diepint(ep_num).read().epdisd()) {
+                    warn!("timeout during the wait for epdisd on in ep={}", ep_num);
+                }
+                r.diepint(ep_num).write(|w| w.set_epdisd(true));
+                flush_tx_fifo(r, ctl.read().txfnum());
+                ep.iso_in_missed.store(true, Ordering::Release);
+                true
+            });
+
+            if discarded {
+                // Let the writer arm the packet again.
                 ep.in_waker.wake();
             }
         }
     }
 
-    // `IsoEndpointIn::ready` waits on this until the target slot is one tick away.
-    // The waiter manages SOFM itself; clearing it here would race with enabling it.
-    if ints.sof() {
-        r.gintsts().write(|w| w.set_sof(true));
-        for ep in state.ep_states {
-            if ep.iso_arm_wait.load(Ordering::Acquire) {
-                ep.in_waker.wake();
-            }
+    // Incomplete isochronous OUT transfer: raised at the end of a periodic frame in which an isochronous OUT
+    // endpoint was armed for that frame, but got no packet.
+    if ints.ipxfr_incompisoout() {
+        r.gintsts().write(|w| w.set_ipxfr_incompisoout(true));
+        let frame_is_odd = r.dsts().read().fnsof() & 0x01 == 1;
+
+        // The core only takes a packet in a frame of the parity the endpoint is armed for, and the host sends one
+        // every service interval, in frames of its choosing. Keep the endpoint armed for the next frame instead:
+        // otherwise, with a service interval of an even number of frames, the parity never matches again, and with
+        // one frame, the first packet is lost when the host starts in a frame of the other parity.
+        for ep_num in 0..ep_count {
+            state.mutex.lock(|| {
+                let doepctl = r.doepctl(ep_num).read();
+                if doepctl.eptyp() == vals::Eptyp::ISOCHRONOUS
+                    && doepctl.epena()
+                    && doepctl.eonum_dpid() == frame_is_odd
+                {
+                    trace!("No packet at EOF for iso OUT ep: {}", ep_num);
+                    r.doepctl(ep_num).modify(|w| {
+                        if frame_is_odd {
+                            w.set_sd0pid_sevnfrm(true);
+                        } else {
+                            w.set_soddfrm(true);
+                        }
+                    });
+                }
+            });
         }
     }
-}
-
-/// True while some IN endpoint is waiting for the tick on which it can arm an isochronous packet.
-fn iso_arm_waiting<M: SharedRawMutex>(state: &State<'_, M>) -> bool {
-    state.ep_states.iter().any(|ep| ep.iso_arm_wait.load(Ordering::Acquire))
 }
 
 /// Reads a received packet from the RX FIFO into `buf`.
@@ -356,8 +391,8 @@ impl PhyType {
 /// Indicates that [State::ep_out_buffers] is empty.
 const EP_OUT_BUFFER_EMPTY: u16 = u16::MAX;
 
-/// Sentinel value for [`EpState::iso_phase`] before the first completed IN transfer locks the phase.
-const ISO_PHASE_UNLOCKED: u16 = u16::MAX;
+/// Indicates that a frame number is not known. DSTS.FNSOF has 14 bits.
+const NO_FRAME: u16 = u16::MAX;
 
 struct EpState {
     in_waker: AtomicWaker,
@@ -374,32 +409,26 @@ struct EpState {
     /// unreadable without VBUS power — such a read hangs the whole chip.
     in_enabled: AtomicBool,
     out_enabled: AtomicBool,
+    /// The max packet size of the IN and OUT endpoints at the speed of the last bus reset.
+    in_max_packet_size: AtomicU16,
+    out_max_packet_size: AtomicU16,
+    /// Set by [`on_interrupt`] when it discards an isochronous IN packet that the host did not
+    /// collect in its frame.
+    iso_in_missed: AtomicBool,
+    /// The frame the isochronous IN packet is armed for. Until that frame, [`on_interrupt`] leaves
+    /// the packet armed.
+    iso_in_deadline: AtomicU16,
+    /// Remaining moves of the armed packet onto the next frame. No moves left discards the packet.
+    iso_in_rearms: AtomicU16,
+    /// `DIEPTSIZ.XFRSIZ` written back when the armed packet moves to the next frame.
+    iso_in_len: AtomicU16,
+    /// DSTS.FNSOF when an IN transfer last completed.
+    in_done_frame: AtomicU16,
+    /// A frame in which the host polls the isochronous IN endpoint, or [`NO_FRAME`].
+    iso_in_poll_frame: AtomicU16,
     /// The OUT transfer of [`EndpointOut::read_transfer`], if one is in progress. Accessed only
     /// with [`State::mutex`] held.
     out_xfer: UnsafeCell<Option<OutXfer>>,
-    /// Set while [`IsoEndpointIn::ready`] is waiting for the tick on which it can arm.
-    iso_arm_wait: AtomicBool,
-    /// Exact frame-counter value targeted by the currently armed isochronous IN packet or probe.
-    iso_armed_frame: AtomicU16,
-    /// Locked host polling phase in `0..interval`, or [`ISO_PHASE_UNLOCKED`] before the first XFRC.
-    iso_phase: AtomicU16,
-    /// Remaining 0-byte ZLP probes in this interval while phase is unlocked for `interval > 1`.
-    iso_probes_left: AtomicU16,
-    /// Service interval in ticks for the currently armed isochronous packet.
-    iso_interval: AtomicU16,
-    /// Frame-counter modulus (2048 at FS, 16384 at HS) for the currently armed isochronous packet.
-    iso_span: AtomicU16,
-    /// Set on endpoint disable/reset so [`IsoEndpointIn::ready`] resets its [`IsoSchedule`].
-    iso_reset: AtomicBool,
-}
-
-impl EpState {
-    fn reset_iso(&self) {
-        self.iso_arm_wait.store(false, Ordering::Release);
-        self.iso_probes_left.store(0, Ordering::Release);
-        self.iso_phase.store(ISO_PHASE_UNLOCKED, Ordering::Release);
-        self.iso_reset.store(true, Ordering::Release);
-    }
 }
 
 /// A multi-packet OUT transfer, which [`on_interrupt`] receives straight into `buf`.
@@ -460,8 +489,21 @@ struct ControlPipeSetupState {
 struct EndpointData {
     ep_type: EndpointType,
     max_packet_size: u16,
+    /// The max packet size while the bus runs at full speed.
+    full_speed_max_packet_size: u16,
     fifo_size_words: u16,
     tx_fifo: u8,
+}
+
+impl EndpointData {
+    /// The max packet size at full speed (`true`) or high speed.
+    fn max_packet_size_at(&self, full_speed: bool) -> u16 {
+        if full_speed {
+            self.full_speed_max_packet_size
+        } else {
+            self.max_packet_size
+        }
+    }
 }
 
 /// Type-erased borrow of [`State`] passed to [`OtgInstance`], [`Driver`](crate::Driver), [`Bus`](crate::Bus),
@@ -532,11 +574,47 @@ where
             .sum()
     }
 
-    pub(crate) fn ep_fifo_size_out(&self) -> u16 {
-        (0..self.endpoint_count())
+    /// Shared RX FIFO words for the OUT endpoints, with `new` (type, packet words) about to be allocated.
+    ///
+    /// Each packet takes a status word. The FIFO holds the largest packet, two back-to-back bulk or
+    /// periodic packets, and, at high speed, one packet of every periodic endpoint. Each OUT
+    /// endpoint also needs two words for its transfer complete and endpoint disabled entries.
+    pub(crate) fn rx_fifo_packet_words(&self, high_speed: bool, new: Option<(EndpointType, u16)>) -> u16 {
+        let mut count = 0;
+        let mut largest = 0;
+        let mut bulk = 0;
+        let mut periodic = [0u16; 2];
+        let mut periodic_sum = 0;
+        let eps = (0..self.endpoint_count())
             .filter_map(|i| self.ep_alloc_get(Direction::Out, i))
-            .map(|ep| ep.fifo_size_words)
-            .sum()
+            .map(|ep| (ep.ep_type, ep.fifo_size_words))
+            .chain(new);
+        for (ep_type, words) in eps {
+            count += 1;
+            largest = largest.max(words);
+            match ep_type {
+                EndpointType::Bulk => bulk = bulk.max(words),
+                EndpointType::Isochronous | EndpointType::Interrupt => {
+                    periodic_sum += words + 1;
+                    if words > periodic[0] {
+                        periodic = [words, periodic[0]];
+                    } else {
+                        periodic[1] = periodic[1].max(words);
+                    }
+                }
+                EndpointType::Control => {}
+            }
+        }
+
+        let (p1, p2) = if periodic[0] > bulk {
+            (periodic[0], bulk.max(periodic[1]))
+        } else {
+            (bulk, bulk)
+        };
+        let with_status = |words: u16| if words == 0 { 0 } else { words + 1 };
+        let words = with_status(largest).max(with_status(p1) + with_status(p2));
+        let words = if high_speed { words.max(periodic_sum) } else { words };
+        words + 2 * count
     }
 
     pub(crate) fn ep_irq_mask_in(&self) -> u16 {
@@ -570,7 +648,6 @@ where
             }
             ep.in_enabled.store(false, Ordering::Release);
             ep.out_enabled.store(false, Ordering::Release);
-            ep.reset_iso();
         }
         self.cp_state.setup_ready.store(false, Ordering::Release);
         self.cp_state.setup_pending.store(false, Ordering::Release);
@@ -620,14 +697,15 @@ where
                     out_alloc: UnsafeCell::new(None),
                     in_enabled: AtomicBool::new(false),
                     out_enabled: AtomicBool::new(false),
+                    in_max_packet_size: AtomicU16::new(0),
+                    out_max_packet_size: AtomicU16::new(0),
+                    iso_in_missed: AtomicBool::new(false),
+                    iso_in_deadline: AtomicU16::new(0),
+                    iso_in_rearms: AtomicU16::new(0),
+                    iso_in_len: AtomicU16::new(0),
+                    in_done_frame: AtomicU16::new(0),
+                    iso_in_poll_frame: AtomicU16::new(NO_FRAME),
                     out_xfer: UnsafeCell::new(None),
-                    iso_arm_wait: AtomicBool::new(false),
-                    iso_armed_frame: AtomicU16::new(0),
-                    iso_phase: AtomicU16::new(ISO_PHASE_UNLOCKED),
-                    iso_probes_left: AtomicU16::new(0),
-                    iso_interval: AtomicU16::new(1),
-                    iso_span: AtomicU16::new(2048),
-                    iso_reset: AtomicBool::new(true),
                 }
             }; EP_COUNT],
             bus_waker: AtomicWaker::new(),
@@ -731,10 +809,15 @@ where
         }
     }
 
-    /// Returns the total amount of words (u32) allocated in dedicated FIFO.
-    fn allocated_fifo_words(&self) -> u16 {
+    /// FIFO words for the allocated endpoints, and `new` (direction, type, FIFO words) about to be allocated.
+    fn needed_fifo_words(&self, new: Option<(Direction, EndpointType, u16)>) -> u16 {
         let st = &self.instance.state;
-        self.instance.extra_rx_fifo_words + st.ep_fifo_size_out() + st.ep_fifo_size_in()
+        let new_out = new.and_then(|(dir, ep_type, words)| (dir == Direction::Out).then_some((ep_type, words)));
+        let new_in = new.map_or(0, |(dir, _, words)| if dir == Direction::In { words } else { 0 });
+        self.instance.extra_rx_fifo_words
+            + st.rx_fifo_packet_words(self.instance.phy_type.high_speed(), new_out)
+            + st.ep_fifo_size_in()
+            + new_in
     }
 
     /// Creates an [`Endpoint`] with the given parameters.
@@ -743,30 +826,35 @@ where
         ep_type: EndpointType,
         ep_addr: Option<EndpointAddress>,
         max_packet_size: u16,
+        full_speed_max_packet_size: u16,
         interval: EndpointInterval,
     ) -> Result<Endpoint<'d, D, M>, EndpointAllocError> {
         trace!(
-            "allocating type={:?} mps={:?} interval={:?}, dir={:?}",
+            "allocating type={:?} mps={:?} fs mps={:?} interval={:?}, dir={:?}",
             ep_type,
             max_packet_size,
+            full_speed_max_packet_size,
             interval,
             D::dir()
         );
 
+        // The packet memory holds the largest packet at either speed.
+        let buffer_size = max_packet_size.max(full_speed_max_packet_size);
+
         if D::dir() == Direction::Out {
-            if self.ep_out_buffer_offset + max_packet_size as usize > self.ep_out_buffer.len() {
+            if self.ep_out_buffer_offset + buffer_size as usize > self.ep_out_buffer.len() {
                 error!("Not enough endpoint out buffer capacity");
                 return Err(EndpointAllocError);
             }
         };
 
         let fifo_size_words = match D::dir() {
-            Direction::Out => (max_packet_size + 3) / 4,
+            Direction::Out => (buffer_size + 3) / 4,
             // INEPTXFD requires minimum size of 16 words
-            Direction::In => u16::max((max_packet_size + 3) / 4, 16),
+            Direction::In => u16::max((buffer_size + 3) / 4, 16),
         };
 
-        if fifo_size_words + self.allocated_fifo_words() > self.instance.fifo_depth_words {
+        if self.needed_fifo_words(Some((D::dir(), ep_type, fifo_size_words))) > self.instance.fifo_depth_words {
             error!("Not enough FIFO capacity");
             return Err(EndpointAllocError);
         }
@@ -828,6 +916,7 @@ where
                 EndpointData {
                     ep_type,
                     max_packet_size,
+                    full_speed_max_packet_size,
                     fifo_size_words,
                     tx_fifo,
                 },
@@ -837,27 +926,29 @@ where
         trace!("  index={}", index);
 
         let ep_state = &self.instance.state.ep_states[index];
+        ep_state.set_max_packet_size(dir, max_packet_size);
         if D::dir() == Direction::Out {
             // Buffer capacity check was done above, now allocation cannot fail
             unsafe {
                 *ep_state.out_buffer.get() = self.ep_out_buffer.as_mut_ptr().offset(self.ep_out_buffer_offset as _);
             }
-            self.ep_out_buffer_offset += max_packet_size as usize;
+            self.ep_out_buffer_offset += buffer_size as usize;
         }
+
+        let mut info = EndpointInfo::new(
+            EndpointAddress::from_parts(index, D::dir()),
+            ep_type,
+            max_packet_size,
+            interval,
+        );
+        info.full_speed_max_packet_size = full_speed_max_packet_size;
 
         Ok(Endpoint {
             _phantom: PhantomData,
             regs: self.instance.regs,
             mutex: self.instance.state.mutex.share(),
             state: ep_state,
-            endpoints: self.instance.state.ep_states,
-            info: EndpointInfo::new(
-                EndpointAddress::from_parts(index, D::dir()),
-                ep_type,
-                max_packet_size,
-                interval,
-            ),
-            schedule: IsoSchedule::new(),
+            info,
         })
     }
 }
@@ -870,12 +961,32 @@ where
     type EndpointIn = Endpoint<'d, In, M>;
     type Bus = Bus<'d, M>;
 
+    fn max_speed(&self) -> Speed {
+        if self.instance.phy_type.high_speed() {
+            Speed::High
+        } else {
+            Speed::Full
+        }
+    }
+
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, EndpointAllocError> {
-        self.alloc_endpoint(config.ep_type, config.addr, config.max_packet_size, config.interval)
+        self.alloc_endpoint(
+            config.ep_type,
+            config.addr,
+            config.max_packet_size,
+            config.full_speed_max_packet_size,
+            config.interval,
+        )
     }
 
     fn alloc_endpoint_out(&mut self, config: &EndpointConfig) -> Result<Self::EndpointOut, EndpointAllocError> {
-        self.alloc_endpoint(config.ep_type, config.addr, config.max_packet_size, config.interval)
+        self.alloc_endpoint(
+            config.ep_type,
+            config.addr,
+            config.max_packet_size,
+            config.full_speed_max_packet_size,
+            config.interval,
+        )
     }
 
     fn start(mut self, control_max_packet_size: u16) -> Self::Bus {
@@ -884,6 +995,7 @@ where
                 EndpointType::Control,
                 None,
                 control_max_packet_size,
+                control_max_packet_size,
                 EndpointInterval::NONE,
             )
             .unwrap();
@@ -891,6 +1003,7 @@ where
             .alloc_endpoint(
                 EndpointType::Control,
                 None,
+                control_max_packet_size,
                 control_max_packet_size,
                 EndpointInterval::NONE,
             )
@@ -951,6 +1064,12 @@ fn wait_for(mut cond: impl FnMut() -> bool) -> bool {
     }
 }
 
+/// The mask of DSTS.FNSOF, which counts microframes at high speed (14 bits) and frames at full
+/// speed (11 bits).
+fn frame_mask(high_speed: bool) -> u16 {
+    if high_speed { (1 << 14) - 1 } else { (1 << 11) - 1 }
+}
+
 /// Flushes one transmit FIFO, or all of them if `txfnum` is [`TX_FIFO_ALL`].
 fn flush_tx_fifo(regs: Otg, txfnum: u8) {
     regs.grstctl().write(|w| {
@@ -995,6 +1114,19 @@ fn abort_in_endpoint(regs: Otg, index: usize) {
         warn!("timeout during the wait for epdisd on in ep={}", index);
     }
     int.write(|w| w.set_epdisd(true));
+}
+
+/// Sets `SODDFRM` when `frame` is odd, and `SD0PID` when `frame` is even.
+///
+/// Call with [`State::mutex`] held.
+fn set_in_frame_parity(regs: Otg, index: usize, frame: u16) {
+    regs.diepctl(index).modify(|w| {
+        if frame & 1 == 1 {
+            w.set_soddfrm_sd1pid(true);
+        } else {
+            w.set_sd0pid_sevnfrm(true);
+        }
+    });
 }
 
 /// Stops a transfer that is in progress on an OUT endpoint.
@@ -1050,6 +1182,21 @@ fn has_data_toggle(ep_type: EndpointType) -> bool {
 
 impl EpState {
     /// The allocation of this endpoint in the given direction, if any.
+    /// The max packet size of the endpoint in `dir` at the speed of the last bus reset.
+    fn max_packet_size(&self, dir: Direction) -> u16 {
+        match dir {
+            Direction::In => self.in_max_packet_size.load(Ordering::Relaxed),
+            Direction::Out => self.out_max_packet_size.load(Ordering::Relaxed),
+        }
+    }
+
+    fn set_max_packet_size(&self, dir: Direction, max_packet_size: u16) {
+        match dir {
+            Direction::In => self.in_max_packet_size.store(max_packet_size, Ordering::Relaxed),
+            Direction::Out => self.out_max_packet_size.store(max_packet_size, Ordering::Relaxed),
+        }
+    }
+
     fn alloc(&self, dir: Direction) -> Option<&EndpointData> {
         unsafe {
             match dir {
@@ -1221,6 +1368,7 @@ where
                 vals::Dspd::FULL_SPEED_EXTERNAL | vals::Dspd::FULL_SPEED_INTERNAL => Speed::Full,
                 vals::Dspd::LOW_SPEED => Speed::Low,
             };
+            self.set_endpoint_speed(usb_speed != Speed::High);
 
             // Clear a suspend that is no longer applicable here also. An earlier poll can
             // process the reset. The core can set USBSUSP again after that poll.
@@ -1264,9 +1412,7 @@ where
             w.set_srqim(true);
             w.set_otgint(true);
             w.set_iisoixfrm(true);
-            if iso_arm_waiting(&self.instance.state) {
-                w.set_sofm(true);
-            }
+            w.set_ipxfrm_iisooxfrm(true);
         });
     }
 
@@ -1422,7 +1568,7 @@ where
         }
     }
 
-    /// Gate or ungate the OTG PHY clock (and HCLK on high-speed cores) via `PCGCCTL`.
+    /// Gate or ungate the OTG PHY clock (and HCLK on high-speed cores with `hclk_gating`) via `PCGCCTL`.
     ///
     /// See RM0368 §22.8 / RM0515 §44.4 (`STPPCLK` and `GATEHCLK`).
     #[inline(never)]
@@ -1430,7 +1576,7 @@ where
         self.instance.regs.pcgcctl().modify(|w| {
             w.set_stppclk(gated);
             // GATEHCLK is only present on HS cores.
-            if self.instance.phy_type.high_speed() {
+            if self.instance.phy_type.high_speed() && (self.instance.hclk_gating || !gated) {
                 w.set_gatehclk(gated);
             }
         });
@@ -1487,7 +1633,8 @@ where
         // handler COULD interrupt us here and do FIFO operations, so ensure
         // the interrupt does not occur.
         st.mutex.lock(|| {
-            let rx_fifo_size_words = self.instance.extra_rx_fifo_words + st.ep_fifo_size_out();
+            let rx_fifo_size_words =
+                self.instance.extra_rx_fifo_words + st.rx_fifo_packet_words(self.instance.phy_type.high_speed(), None);
             trace!("configuring rx fifo size={}", rx_fifo_size_words);
 
             regs.grxfsiz().modify(|w| w.set_rxfd(rx_fifo_size_words));
@@ -1542,6 +1689,31 @@ where
         });
     }
 
+    /// Switches the endpoints to their max packet size at full speed (`true`) or high speed.
+    ///
+    /// A bus reset disables them, so they get the new size before they are enabled.
+    fn set_endpoint_speed(&mut self, full_speed: bool) {
+        let regs = self.instance.regs;
+        let st = &self.instance.state;
+        for index in 1..st.endpoint_count() {
+            let ep_state = &st.ep_states[index];
+            if let Some(ep) = st.ep_alloc_get(Direction::In, index) {
+                let max_packet_size = ep.max_packet_size_at(full_speed);
+                ep_state.set_max_packet_size(Direction::In, max_packet_size);
+                st.mutex
+                    .lock(|| regs.diepctl(index).modify(|w| w.set_mpsiz(max_packet_size)));
+            }
+            if let Some(ep) = st.ep_alloc_get(Direction::Out, index) {
+                let max_packet_size = ep.max_packet_size_at(full_speed);
+                ep_state.set_max_packet_size(Direction::Out, max_packet_size);
+                st.mutex.lock(|| {
+                    regs.doepctl(index).modify(|w| w.set_mpsiz(max_packet_size));
+                    regs.doeptsiz(index).modify(|w| w.set_xfrsiz(max_packet_size as _));
+                });
+            }
+        }
+    }
+
     fn configure_endpoints(&mut self) {
         trace!("configure_endpoints");
 
@@ -1574,7 +1746,7 @@ where
                         if index == 0 {
                             w.set_mpsiz(ep0_mpsiz(ep.max_packet_size));
                         } else {
-                            w.set_mpsiz(ep.max_packet_size);
+                            w.set_mpsiz(st.ep_states[index].max_packet_size(Direction::In));
                             w.set_eptyp(to_eptyp(ep.ep_type));
                             w.set_sd0pid_sevnfrm(true);
                             w.set_txfnum(ep.tx_fifo);
@@ -1591,18 +1763,19 @@ where
         for index in 0..st.endpoint_count() {
             if let Some(ep) = st.ep_alloc_get(Direction::Out, index) {
                 st.mutex.lock(|| {
+                    let max_packet_size = st.ep_states[index].max_packet_size(Direction::Out);
                     regs.doepctl(index).write(|w| {
                         if index == 0 {
                             w.set_mpsiz(ep0_mpsiz(ep.max_packet_size));
                         } else {
-                            w.set_mpsiz(ep.max_packet_size);
+                            w.set_mpsiz(max_packet_size);
                             w.set_eptyp(to_eptyp(ep.ep_type));
                             w.set_sd0pid_sevnfrm(true);
                         }
                     });
 
                     regs.doeptsiz(index).modify(|w| {
-                        w.set_xfrsiz(ep.max_packet_size as _);
+                        w.set_xfrsiz(max_packet_size as _);
                         if index == 0 {
                             w.set_rxdpid_stupcnt(3);
                         } else {
@@ -1660,7 +1833,6 @@ where
 
             st.ep_states[i].in_enabled.store(false, Ordering::Release);
             st.ep_states[i].out_enabled.store(false, Ordering::Release);
-            st.ep_states[i].reset_iso();
             // Wake the futures that wait on these endpoints, so that they report `Disabled`.
             st.ep_states[i].in_waker.wake();
             st.ep_states[i].out_waker.wake();
@@ -1680,10 +1852,12 @@ where
         if self.inited {
             self.inited = false;
             self.set_clock_gating(false);
+            // Soft disconnect, so the host sees the device go away. Without it, the pull-up stays
+            // on, and the host keeps talking to a device that no longer answers.
+            self.instance.regs.dctl().modify(|w| w.set_sdis(true));
             for ep in self.instance.state.ep_states {
                 ep.in_enabled.store(false, Ordering::Release);
                 ep.out_enabled.store(false, Ordering::Release);
-                ep.reset_iso();
                 // Wake the futures that wait on these endpoints, so that they report `Disabled`.
                 // If the software does not wake them, they wait for data that cannot come.
                 ep.in_waker.wake();
@@ -1799,9 +1973,10 @@ where
                     // When re-enabling a non-EP0 OUT endpoint, prime it to receive a packet.
                     // Without this, the endpoint stays idle after reconnect and silently drops data.
                     if enabled && ep_addr.index() != 0 {
-                        if let Some(ep) = st.ep_alloc_get(Direction::Out, ep_addr.index()) {
+                        if st.ep_alloc_get(Direction::Out, ep_addr.index()).is_some() {
+                            let max_packet_size = st.ep_states[ep_addr.index()].max_packet_size(Direction::Out);
                             regs.doeptsiz(ep_addr.index()).modify(|w| {
-                                w.set_xfrsiz(ep.max_packet_size as _);
+                                w.set_xfrsiz(max_packet_size as _);
                                 w.set_pktcnt(1);
                             });
                             regs.doepctl(ep_addr.index()).modify(|w| {
@@ -1848,7 +2023,6 @@ where
                 st.ep_states[ep_addr.index()]
                     .in_enabled
                     .store(enabled, Ordering::Release);
-                st.ep_states[ep_addr.index()].reset_iso();
                 // Wake `Endpoint::wait_enabled()`
                 st.ep_states[ep_addr.index()].in_waker.wake();
             }
@@ -1939,11 +2113,7 @@ where
     regs: Otg,
     info: EndpointInfo,
     state: &'d EpState,
-    /// Every endpoint of this device, so a finished arm-wait can see if another is still waiting.
-    endpoints: &'d [EpState],
     mutex: M,
-    /// Next isochronous IN slot.
-    schedule: IsoSchedule,
 }
 
 impl<'d, M> embassy_usb_driver::Endpoint for Endpoint<'d, In, M>
@@ -1951,7 +2121,9 @@ where
     M: SharedRawMutex,
 {
     fn info(&self) -> EndpointInfo {
-        self.info
+        let mut info = self.info;
+        info.max_packet_size = self.max_packet_size();
+        info
     }
 
     async fn wait_enabled(&mut self) {
@@ -1992,7 +2164,9 @@ where
     M: SharedRawMutex,
 {
     fn info(&self) -> EndpointInfo {
-        self.info
+        let mut info = self.info;
+        info.max_packet_size = self.max_packet_size();
+        info
     }
 
     async fn wait_enabled(&mut self) {
@@ -2032,9 +2206,14 @@ impl<'d, D, M> Endpoint<'d, D, M>
 where
     M: SharedRawMutex,
 {
+    /// The max packet size at the speed of the last bus reset.
+    fn max_packet_size(&self) -> u16 {
+        self.state.max_packet_size(self.info.addr.direction())
+    }
+
     /// Returns the largest transfer, in whole max-size packets, that the core can do at once.
     fn max_transfer_len(&self) -> usize {
-        let max_packet_size = usize::from(self.info.max_packet_size);
+        let max_packet_size = usize::from(self.max_packet_size());
         if self.info.ep_type == EndpointType::Isochronous {
             // One packet per transfer, so that each packet gets its own frame parity.
             return max_packet_size;
@@ -2099,7 +2278,7 @@ where
         let index = self.info.addr.index();
         self.mutex.lock(|| {
             self.regs.doeptsiz(index).modify(|w| {
-                w.set_xfrsiz(u32::from(self.info.max_packet_size) * u32::from(packets));
+                w.set_xfrsiz(u32::from(self.max_packet_size()) * u32::from(packets));
                 w.set_pktcnt(packets);
             });
 
@@ -2131,7 +2310,7 @@ where
     /// Receives `buf.len()` bytes, a whole number of max-size packets, straight into `buf`. A short
     /// packet ends the transfer early. The endpoint must be idle, and is idle afterwards.
     async fn read_packets(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        let max_packet_size = usize::from(self.info.max_packet_size);
+        let max_packet_size = usize::from(self.max_packet_size());
         let xfer = OutXfer {
             buf: buf.as_mut_ptr(),
             cap: buf.len(),
@@ -2199,10 +2378,17 @@ where
     M: SharedRawMutex,
 {
     async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        let max_packet_size = usize::from(self.info.max_packet_size);
+        let max_packet_size = usize::from(self.max_packet_size());
 
         // The endpoint is already armed for one packet, by `read_transfer` or when it was enabled.
         let mut n = self.read_packet_inner(buf).await?;
+
+        if self.info.ep_type == EndpointType::Isochronous {
+            // One packet per service interval, never merged with the next one.
+            self.arm_out(1);
+            return Ok(n);
+        }
+
         let mut ended = n < max_packet_size;
 
         // Receive the whole packets that fit in the rest of `buf` as multi-packet transfers.
@@ -2289,30 +2475,105 @@ where
 
     /// Sets up a transfer of `len` bytes and enables the endpoint.
     ///
-    /// `iso_frame` is the frame-counter value an isochronous packet is armed for. Other
-    /// callers pass `None`, which targets the next tick.
-    ///
     /// Call with [`State::mutex`] held.
-    fn start_in_transfer(&self, len: usize, iso_frame: Option<u32>) {
+    fn start_in_transfer(&self, len: usize) {
         let index = self.info.addr.index();
-        let packets = len.div_ceil(usize::from(self.info.max_packet_size)).max(1);
+        let packets = len.div_ceil(usize::from(self.max_packet_size())).max(1);
         self.regs.dieptsiz(index).write(|w| {
             w.set_mcnt(1);
             w.set_pktcnt(packets as u16);
             w.set_xfrsiz(len as _);
         });
 
-        if self.info.ep_type == EndpointType::Isochronous {
-            // The core transmits in the next frame whose parity matches this bit.
-            let frame = iso_frame.unwrap_or_else(|| self.fnsof().wrapping_add(1));
-            self.set_iso_frame(index, frame);
-        }
-
         // Enable endpoint
         self.regs.diepctl(index).modify(|w| {
             w.set_cnak(true);
             w.set_epena(true);
         });
+    }
+
+    /// Sends one isochronous IN packet at the host's next poll.
+    ///
+    /// The core sends an isochronous packet only in a frame of the parity that the even/odd frame
+    /// bit names, and the host polls an endpoint with an interval above one frame in one frame of
+    /// each interval. Once a packet has been collected, that frame is known, and the next packet is
+    /// armed for the next poll. Until then, the packet is armed for the next frame, and
+    /// [`on_interrupt`] moves it on to each next frame it is not collected in, for one interval.
+    /// A packet the host did not collect in any of these frames is dropped.
+    ///
+    /// Returns when the host collected the packet, or when it was dropped.
+    async fn write_iso_packet(&mut self, packet: &[u8]) -> Result<(), EndpointDisabledError> {
+        let index = self.info.addr.index();
+        let high_speed = self.regs.dsts().read().enumspd() == vals::Dspd::HIGH_SPEED;
+        let mask = frame_mask(high_speed);
+        let interval = if high_speed {
+            self.info.interval.microframes()
+        } else {
+            self.info.interval.frames()
+        }
+        .clamp(1, u32::from(mask / 2) + 1) as u16;
+
+        let mut searched = false;
+        loop {
+            self.wait_in_idle().await?;
+            if !packet.is_empty() {
+                self.wait_fifo_space(packet.len()).await?;
+            }
+
+            // ERRATA: see `write_packet_inner`.
+            let armed = self.mutex.lock(|| {
+                let now = self.regs.dsts().read().fnsof();
+                let poll = self.state.iso_in_poll_frame.load(Ordering::Relaxed);
+                let (frame, rearms) = if poll != NO_FRAME {
+                    let polls = (now.wrapping_sub(poll) & mask) / interval + 1;
+                    (poll.wrapping_add(polls * interval) & mask, 0)
+                } else if !searched {
+                    // `rearms` counts the frames after this one, so the tries cover one interval.
+                    searched = true;
+                    (now.wrapping_add(1) & mask, interval - 1)
+                } else {
+                    trace!("write_iso ep={:?}: not collected, dropped", self.info.addr);
+                    return false;
+                };
+
+                self.state.iso_in_missed.store(false, Ordering::Relaxed);
+                self.state.iso_in_rearms.store(rearms, Ordering::Relaxed);
+                self.state.iso_in_len.store(packet.len() as u16, Ordering::Relaxed);
+                self.state.iso_in_deadline.store(frame, Ordering::Release);
+                self.start_in_transfer(packet.len());
+                set_in_frame_parity(self.regs, index, frame);
+                self.write_fifo(packet);
+                true
+            });
+            if !armed {
+                return Ok(());
+            }
+
+            // Wait until the host collects it, or the interrupt discards it.
+            self.wait_in_idle().await?;
+            // See the IISOIXFR handler in `on_interrupt`: with the mutex held, a disabled endpoint
+            // without this flag was collected.
+            if !self.mutex.lock(|| self.state.iso_in_missed.load(Ordering::Acquire)) {
+                let frame = self.state.iso_in_deadline.load(Ordering::Acquire);
+                let poll = if searched {
+                    // XFRC runs in the poll frame or the next frame. A late IISOIXFR leaves the packet
+                    // armed for a later frame of the poll frame's parity.
+                    let done = self.state.in_done_frame.load(Ordering::Acquire);
+                    if done & 1 == frame & 1 {
+                        done
+                    } else {
+                        done.wrapping_sub(1) & mask
+                    }
+                } else {
+                    frame
+                };
+                self.state.iso_in_poll_frame.store(poll, Ordering::Relaxed);
+                return Ok(());
+            }
+
+            // The host did not poll where expected: find its frame again.
+            self.state.iso_in_poll_frame.store(NO_FRAME, Ordering::Relaxed);
+        }
     }
 
     /// Writes one packet to the transmit FIFO.
@@ -2370,19 +2631,38 @@ impl<'d, M> embassy_usb_driver::EndpointIn for Endpoint<'d, In, M>
 where
     M: SharedRawMutex,
 {
-    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
+    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
+        if self.info.ep_type == EndpointType::Isochronous {
+            // One packet per service interval, which `buf` must fit in. `needs_zlp` doesn't apply.
+            if buf.len() > usize::from(self.max_packet_size()) {
+                return Err(EndpointError::BufferOverflow);
+            }
+            return Ok(self.write_iso_packet(buf).await?);
+        }
+
+        Ok(self.write_non_iso_transfer(buf, needs_zlp).await?)
+    }
+}
+
+impl<'d, M> Endpoint<'d, In, M>
+where
+    M: SharedRawMutex,
+{
+    /// [`write_transfer`](embassy_usb_driver::EndpointIn::write_transfer) for control, bulk and
+    /// interrupt endpoints, which can't overflow.
+    async fn write_non_iso_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
         if buf.is_empty() {
             return self.write_packet_inner(&[]).await;
         }
 
-        let max_packet_size = usize::from(self.info.max_packet_size);
+        let max_packet_size = usize::from(self.max_packet_size());
 
         // The core sends each packet as soon as it is in the FIFO, so the next packets are written
         // while earlier ones go out.
         for transfer in buf.chunks(self.max_transfer_len()) {
             trace!("write_transfer ep={:?} len={}", self.info.addr, transfer.len());
             self.wait_in_idle().await?;
-            self.mutex.lock(|| self.start_in_transfer(transfer.len(), None));
+            self.mutex.lock(|| self.start_in_transfer(transfer.len()));
 
             // `start_in_transfer` enables the endpoint for every packet of `transfer`. If this
             // future is dropped before those packets are in the FIFO, stop the endpoint.
@@ -2408,255 +2688,10 @@ where
     }
 }
 
-/// Reserved isochronous IN slot returned by [`IsoEndpointIn::ready`].
-pub struct IsoSlot<'a, 'd, M = CriticalSectionRawMutex>
-where
-    M: SharedRawMutex,
-{
-    ep: &'a mut Endpoint<'d, In, M>,
-    frame: u32,
-}
-
-impl<M> IsoInSlot for IsoSlot<'_, '_, M>
-where
-    M: SharedRawMutex,
-{
-    fn write(self, data: &[u8]) -> Result<(), IsoWriteError> {
-        self.ep.schedule.accept();
-        if data.len() > usize::from(self.ep.info.max_packet_size) {
-            return Err(IsoWriteError::BufferOverflow);
-        }
-        if !self.ep.state.in_enabled.load(Ordering::Acquire) {
-            return Ok(());
-        }
-
-        let span = self.ep.frame_span();
-        let interval = self.ep.service_interval();
-        let armed = self.ep.mutex.lock(|| {
-            if !self.ep.state.in_enabled.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            let ahead = forward(self.ep.fnsof(), self.frame, span);
-            if ahead != 1 {
-                return Err(IsoWriteError::TooLate);
-            }
-            self.ep
-                .state
-                .iso_armed_frame
-                .store(self.frame as u16, Ordering::Release);
-            self.ep.state.iso_interval.store(interval as u16, Ordering::Release);
-            self.ep.state.iso_span.store(span as u16, Ordering::Release);
-            let probes = if interval > 1 && self.ep.state.iso_phase.load(Ordering::Acquire) == ISO_PHASE_UNLOCKED {
-                (interval - 1) as u16
-            } else {
-                0
-            };
-            self.ep.state.iso_probes_left.store(probes, Ordering::Release);
-            // ERRATA: a FIFO write must not be interrupted by accesses to certain OTG registers.
-            self.ep.start_in_transfer(data.len(), Some(self.frame));
-            self.ep.write_fifo(data);
-            Ok(())
-        });
-
-        armed
-    }
-}
-
-impl<'d, M> IsoEndpointIn for Endpoint<'d, In, M>
-where
-    M: SharedRawMutex,
-{
-    type Slot<'a>
-        = IsoSlot<'a, 'd, M>
-    where
-        Self: 'a;
-
-    async fn ready(&mut self) -> Result<(Option<NonZeroU32>, Self::Slot<'_>), EndpointDisabledError> {
-        assert_eq!(
-            self.info.ep_type,
-            EndpointType::Isochronous,
-            "IsoEndpointIn requires an isochronous endpoint"
-        );
-        if !self.state.in_enabled.load(Ordering::Acquire) {
-            return Err(EndpointDisabledError);
-        }
-
-        // Wait until the previous packet (and any unlocked-phase ZLP probes) finished or dropped.
-        self.wait_iso_idle().await?;
-        // Ensure the TX FIFO can hold a full packet so synchronous `IsoSlot::write` never waits.
-        let mps = usize::from(self.info.max_packet_size);
-        if mps > 0 {
-            self.wait_fifo_space(mps).await?;
-        }
-
-        let reset = self.mutex.lock(|| {
-            let r = self.state.iso_reset.load(Ordering::Acquire);
-            if r {
-                self.state.iso_reset.store(false, Ordering::Release);
-            }
-            r
-        });
-        if reset {
-            self.schedule.reset();
-        }
-
-        let span = self.frame_span();
-        let interval = self.service_interval();
-        let phase = self.state.iso_phase.load(Ordering::Acquire);
-        if phase != ISO_PHASE_UNLOCKED {
-            self.schedule.lock_phase(u32::from(phase), interval);
-        }
-
-        loop {
-            if !self.state.in_enabled.load(Ordering::Acquire) {
-                return Err(EndpointDisabledError);
-            }
-            let offer = self.schedule.offer(self.fnsof(), interval, span);
-            let skipped = offer.skipped;
-            // The even/odd bit can only name the next tick, so wait until `offer.frame` is that tick.
-            if self.wait_until_arm_point(offer.frame, interval, span).await? {
-                return Ok((
-                    skipped,
-                    IsoSlot {
-                        ep: self,
-                        frame: offer.frame,
-                    },
-                ));
-            }
-        }
-    }
-}
-
 impl<'d, M> Endpoint<'d, In, M>
 where
     M: SharedRawMutex,
 {
-    /// Modulus of `DSTS.FNSOF`: 14 bits at high speed (frame and microframe), 11 at full speed.
-    fn frame_span(&self) -> u32 {
-        if self.regs.dsts().read().enumspd() == vals::Dspd::HIGH_SPEED {
-            1 << 14
-        } else {
-            1 << 11
-        }
-    }
-
-    /// `DSTS.FNSOF` masked to [`Self::frame_span`].
-    fn fnsof(&self) -> u32 {
-        u32::from(self.regs.dsts().read().fnsof()) & (self.frame_span() - 1)
-    }
-
-    /// Service interval in frame-counter ticks. High speed counts microframes, full speed frames.
-    fn service_interval(&self) -> u32 {
-        let ticks = if self.regs.dsts().read().enumspd() == vals::Dspd::HIGH_SPEED {
-            self.info.interval.microframes().max(1)
-        } else {
-            self.info.interval.frames().max(1)
-        };
-        ticks.min(self.frame_span() / 2).max(1)
-    }
-
-    /// Even/odd frame bit for `frame`. Call with [`State::mutex`] held.
-    fn set_iso_frame(&self, index: usize, frame: u32) {
-        self.regs.diepctl(index).modify(|r| {
-            if frame & 1 == 1 {
-                r.set_soddfrm_sd1pid(true);
-            } else {
-                r.set_sd0pid_sevnfrm(true);
-            }
-        });
-    }
-
-    async fn wait_iso_idle(&mut self) -> Result<(), EndpointDisabledError> {
-        let index = self.info.addr.index();
-        poll_fn(|cx| {
-            self.state.in_waker.register(cx.waker());
-            if !self.state.in_enabled.load(Ordering::Acquire) {
-                return Poll::Ready(Err(EndpointDisabledError));
-            }
-            if !self.regs.diepctl(index).read().epena() && self.state.iso_probes_left.load(Ordering::Acquire) == 0 {
-                Poll::Ready(Ok(()))
-            } else {
-                Poll::Pending
-            }
-        })
-        .await
-    }
-
-    /// Wait until `frame` is the next frame-counter tick.
-    ///
-    /// Returns `Ok(true)` when `frame` is one tick ahead, `Ok(false)` if `frame` was already
-    /// reached or passed while waiting, or `Err(EndpointDisabledError)` if disabled.
-    /// Dropping this clears the SOF wait without arming the endpoint.
-    async fn wait_until_arm_point(
-        &mut self,
-        frame: u32,
-        interval: u32,
-        span: u32,
-    ) -> Result<bool, EndpointDisabledError> {
-        let ahead = forward(self.fnsof(), frame, span);
-        if ahead == 1 {
-            return Ok(true);
-        }
-        if !self.state.in_enabled.load(Ordering::Acquire) {
-            return Err(EndpointDisabledError);
-        }
-        if ahead == 0 || ahead > interval {
-            return Ok(false);
-        }
-
-        let flag = &self.state.iso_arm_wait as *const AtomicBool;
-        let endpoints = self.endpoints as *const [EpState];
-        let regs = self.regs;
-        let mutex = self.mutex.share();
-
-        struct ClearSof<M: SharedRawMutex> {
-            flag: *const AtomicBool,
-            endpoints: *const [EpState],
-            regs: Otg,
-            mutex: M,
-        }
-        impl<M: SharedRawMutex> Drop for ClearSof<M> {
-            fn drop(&mut self) {
-                // SAFETY: both pointers come from this device's `State`, which outlives the future.
-                unsafe { (*self.flag).store(false, Ordering::Release) };
-                let waiting = unsafe {
-                    (*self.endpoints)
-                        .iter()
-                        .any(|ep| ep.iso_arm_wait.load(Ordering::Acquire))
-                };
-                if !waiting {
-                    self.mutex.lock(|| self.regs.gintmsk().modify(|w| w.set_sofm(false)));
-                }
-            }
-        }
-        let _clear = ClearSof::<M> {
-            flag,
-            endpoints,
-            regs,
-            mutex,
-        };
-
-        poll_fn(|cx| {
-            self.state.in_waker.register(cx.waker());
-            if !self.state.in_enabled.load(Ordering::Acquire) {
-                return Poll::Ready(Err(EndpointDisabledError));
-            }
-
-            let ahead = forward(self.fnsof(), frame, span);
-            if ahead == 1 {
-                return Poll::Ready(Ok(true));
-            }
-            if ahead == 0 || ahead > interval {
-                return Poll::Ready(Ok(false));
-            }
-
-            self.state.iso_arm_wait.store(true, Ordering::Release);
-            self.mutex.lock(|| self.regs.gintmsk().modify(|w| w.set_sofm(true)));
-            Poll::Pending
-        })
-        .await
-    }
-
     async fn write_packet_inner(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
         trace!("write_packet ep={:?} data={:?}", self.info.addr, Bytes(buf));
 
@@ -2670,7 +2705,7 @@ where
         //
         // Prevent the interrupt (which might poke FIFOs) from executing while copying data to FIFOs.
         self.mutex.lock(|| {
-            self.start_in_transfer(buf.len(), None);
+            self.start_in_transfer(buf.len());
             self.write_fifo(buf);
         });
 
@@ -2728,6 +2763,14 @@ where
 
             // Discard a packet that an aborted stage of the previous transfer did not read.
             self.ep_out.state.out_size.store(EP_OUT_BUFFER_EMPTY, Ordering::Release);
+
+            // Discard the data of an IN stage that the host abandoned. The core only clears EPENA
+            // once the host collects it, so the next IN stage would wait for it forever.
+            let in_index = self.ep_in.info.addr.index();
+            if self.regs.diepctl(in_index).read().epena() {
+                abort_in_endpoint(self.regs, in_index);
+                flush_tx_fifo(self.regs, self.regs.diepctl(in_index).read().txfnum());
+            }
 
             // Clear NAK to indicate we are ready to receive more data. This is the only place
             // that arms EP0 OUT for the first packet of a transfer: the status stage does
@@ -2796,7 +2839,7 @@ where
             setup_state,
             ep0_out,
             power_events,
-            self.ep_in.write_transfer(data, needs_zlp),
+            self.ep_in.write_non_iso_transfer(data, needs_zlp),
         )
         .await?;
 
@@ -2847,7 +2890,7 @@ where
             setup_state,
             ep0_out,
             power_events,
-            self.ep_in.write_transfer(&[], false),
+            self.ep_in.write_non_iso_transfer(&[], false),
         )
         .await
         .ok();
@@ -2978,6 +3021,9 @@ where
     /// This value can be less than [`State::endpoint_count`].
     /// If there is no free TX FIFO, allocation of an IN endpoint fails.
     pub tx_fifo_count: u8,
+    /// Gate HCLK while the bus is suspended. Only for high-speed cores that can detect a resume or
+    /// a reset with HCLK gated.
+    pub hclk_gating: bool,
     /// Function to calculate TRDT value based on some internal clock speed.
     pub calculate_trdt_fn: fn(speed: vals::Dspd) -> u8,
 }
@@ -2994,6 +3040,7 @@ where
             phy_type: self.phy_type,
             extra_rx_fifo_words: self.extra_rx_fifo_words,
             tx_fifo_count: self.tx_fifo_count,
+            hclk_gating: self.hclk_gating,
             calculate_trdt_fn: self.calculate_trdt_fn,
         }
     }
@@ -3013,6 +3060,7 @@ mod tests {
             phy_type: PhyType::InternalFullSpeed,
             extra_rx_fifo_words: 30,
             tx_fifo_count: 4,
+            hclk_gating: false,
             calculate_trdt_fn: |_| 0,
         }
     }
@@ -3026,15 +3074,89 @@ mod tests {
             let mut buf = [0; 256];
             let mut driver = Driver::new(&mut buf, instance(storage.as_state()), Config::default());
             let ep_out = driver
-                .alloc_endpoint::<Out>(EndpointType::Control, None, max_packet_size, EndpointInterval::NONE)
+                .alloc_endpoint::<Out>(
+                    EndpointType::Control,
+                    None,
+                    max_packet_size,
+                    max_packet_size,
+                    EndpointInterval::NONE,
+                )
                 .unwrap();
             let ep_in = driver
-                .alloc_endpoint::<In>(EndpointType::Control, None, max_packet_size, EndpointInterval::NONE)
+                .alloc_endpoint::<In>(
+                    EndpointType::Control,
+                    None,
+                    max_packet_size,
+                    max_packet_size,
+                    EndpointInterval::NONE,
+                )
                 .unwrap();
             assert_eq!(ep_in.info.addr.index(), 0);
             assert_eq!(ep_in.max_transfer_len(), usize::from(max_packet_size));
             assert_eq!(ep_out.max_transfer_len(), usize::from(max_packet_size));
         }
+    }
+
+    #[test]
+    fn rx_fifo_is_shared_by_the_out_endpoints() {
+        let alloc_all = |phy_type| {
+            let storage = StateStorage::<4>::new(CriticalSectionRawMutex::new());
+            let state = storage.as_state();
+            let mut buf = [0; 512];
+            let mut driver = Driver::new(
+                &mut buf,
+                OtgInstance {
+                    fifo_depth_words: 200,
+                    phy_type,
+                    ..instance(state.clone())
+                },
+                Config::default(),
+            );
+            for (ep_type, mps) in [
+                (EndpointType::Bulk, 64),
+                (EndpointType::Interrupt, 64),
+                (EndpointType::Isochronous, 192),
+            ] {
+                let config = EndpointConfig::new(None, ep_type, mps, EndpointInterval::from_ms(1));
+                driver.alloc_endpoint_out(&config).unwrap();
+                driver.alloc_endpoint_in(&config).unwrap();
+            }
+            driver
+                .alloc_endpoint::<Out>(EndpointType::Control, None, 64, 64, EndpointInterval::NONE)
+                .unwrap();
+            driver
+                .alloc_endpoint::<In>(EndpointType::Control, None, 64, 64, EndpointInterval::NONE)
+                .unwrap();
+            state.rx_fifo_packet_words(phy_type.high_speed(), None)
+        };
+
+        // The isochronous packet and the interrupt packet, back to back, with their status words,
+        // and two words for each of the four OUT endpoints.
+        assert_eq!(alloc_all(PhyType::InternalFullSpeed), (48 + 1) + (16 + 1) + 2 * 4);
+        assert_eq!(alloc_all(PhyType::InternalHighSpeed), (48 + 1) + (16 + 1) + 2 * 4);
+
+        let storage = StateStorage::<4>::new(CriticalSectionRawMutex::new());
+        let state = storage.as_state();
+        // A bulk packet counts twice.
+        assert_eq!(
+            state.rx_fifo_packet_words(false, Some((EndpointType::Bulk, 16))),
+            2 * (16 + 1) + 2
+        );
+        // Only the largest control packet.
+        assert_eq!(
+            state.rx_fifo_packet_words(false, Some((EndpointType::Control, 16))),
+            16 + 1 + 2
+        );
+
+        let mut buf = [0; 512];
+        let mut driver = Driver::new(&mut buf, instance(state.clone()), Config::default());
+        for _ in 0..3 {
+            let config = EndpointConfig::new(None, EndpointType::Isochronous, 64, EndpointInterval::from_ms(1));
+            driver.alloc_endpoint_out(&config).unwrap();
+        }
+        // At high speed, a packet of every periodic endpoint.
+        assert_eq!(state.rx_fifo_packet_words(false, None), 2 * (16 + 1) + 2 * 3);
+        assert_eq!(state.rx_fifo_packet_words(true, None), 3 * (16 + 1) + 2 * 3);
     }
 
     #[test]
@@ -3065,9 +3187,6 @@ mod tests {
         state.ep_states[1].out_enabled.store(true, Ordering::Release);
         state.cp_state.setup_ready.store(true, Ordering::Release);
         state.cp_state.setup_pending.store(true, Ordering::Release);
-        state.ep_states[1].iso_arm_wait.store(true, Ordering::Release);
-        state.ep_states[1].iso_phase.store(3, Ordering::Release);
-        state.ep_states[1].iso_probes_left.store(5, Ordering::Release);
 
         let mut buf = [0; 256];
         let mut driver = Driver::new(&mut buf, instance(state.clone()), Config::default());
@@ -3084,9 +3203,6 @@ mod tests {
         assert!(!state.ep_states[1].out_enabled.load(Ordering::Acquire));
         assert!(!state.cp_state.setup_ready.load(Ordering::Acquire));
         assert!(!state.cp_state.setup_pending.load(Ordering::Acquire));
-        assert!(!state.ep_states[1].iso_arm_wait.load(Ordering::Acquire));
-        assert_eq!(state.ep_states[1].iso_phase.load(Ordering::Acquire), ISO_PHASE_UNLOCKED);
-        assert_eq!(state.ep_states[1].iso_probes_left.load(Ordering::Acquire), 0);
         let _ = driver.start(64);
     }
 }

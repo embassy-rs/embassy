@@ -69,8 +69,7 @@
 use embassy_usb_driver::host::{PipeError, UsbHostAllocator, UsbPipe, pipe};
 use embassy_usb_driver::{Direction as UsbDirection, EndpointAddress, EndpointInfo, EndpointInterval, EndpointType};
 
-use crate::host::class::{ClassError, HostClass};
-use crate::host::descriptor::{ClassCode, ClassMatch, ConfigurationDescriptorChain, InterfaceDescriptor};
+use crate::host::descriptor::ConfigurationDescriptorChain;
 use crate::host::handler::EnumerationInfo;
 
 // ── GIP USB interface identifiers ────────────────────────────────────────────
@@ -230,21 +229,6 @@ pub struct GipInterfaceInfo {
     pub interrupt_out_mps: u16,
     /// Interrupt OUT polling interval (from endpoint descriptor).
     pub interrupt_out_interval: u8,
-}
-
-/// Matcher for the GIP vendor-specific interface.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-pub struct GipMatcher;
-
-impl ClassMatch for GipMatcher {
-    const NAME: &'static str = "GIP";
-    const CODE: Option<ClassCode> = Some(ClassCode::new(GIP_IFACE_CLASS, GIP_IFACE_SUBCLASS, GIP_IFACE_PROTOCOL));
-
-    fn matches(iface: &InterfaceDescriptor) -> bool {
-        iface.interface_class == GIP_IFACE_CLASS
-            && iface.interface_subclass == GIP_IFACE_SUBCLASS
-            && iface.interface_protocol == GIP_IFACE_PROTOCOL
-    }
 }
 
 /// Locate the GIP data interface in a configuration descriptor.
@@ -750,33 +734,5 @@ impl<'d, A: UsbHostAllocator<'d>, DEV: GipDevice> GipHost<'d, A, DEV> {
         ];
         self.out_ch.request_out(&ack, true).await?;
         Ok(())
-    }
-}
-
-impl From<GipError> for ClassError {
-    fn from(e: GipError) -> Self {
-        match e {
-            GipError::Transfer(e) => Self::Transfer(e),
-            GipError::NoInterface => Self::NoMatch,
-            GipError::NoPipe => Self::NoPipe,
-            GipError::UnsupportedDevice => Self::Unsupported("GIP device"),
-        }
-    }
-}
-
-impl<'d, A, DEV> HostClass<'d, A> for GipHost<'d, A, DEV>
-where
-    A: UsbHostAllocator<'d>,
-    DEV: GipDevice,
-{
-    const NAME: &'static str = "GIP";
-    type Info = GipInterfaceInfo;
-
-    fn probe(_enum_info: &EnumerationInfo, cfg: &[u8]) -> Option<Self::Info> {
-        find_gip(cfg)
-    }
-
-    async fn open(alloc: &A, cfg: &[u8], _info: Self::Info, enum_info: &EnumerationInfo) -> Result<Self, ClassError> {
-        Self::try_register(alloc, cfg, enum_info).await.map_err(Into::into)
     }
 }

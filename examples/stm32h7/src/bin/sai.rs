@@ -9,6 +9,7 @@ use core::ptr::addr_of_mut;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32 as hal;
+use embassy_stm32::dma::RingBufferTableSlot;
 use hal::rcc::*;
 use hal::sai::*;
 use hal::time::Hertz;
@@ -94,6 +95,7 @@ async fn main(_spawner: Spawner) {
 
     // SAFETY: main runs once, so this is the only reference to the buffer.
     let tx_buffer: &mut [u32] = unsafe { (*addr_of_mut!(TX_BUFFER)).write([0; DMA_BUFFER_LENGTH]) };
+    let mut tx_slot = RingBufferTableSlot::new();
 
     let mut sai_transmitter = Sai::new_asynchronous_with_mclk(
         sub_block_tx,
@@ -104,13 +106,23 @@ async fn main(_spawner: Spawner) {
         p.DMA1_CH0,
         Irqs,
         tx_buffer,
+        &mut tx_slot,
         tx_config,
     );
 
     // SAFETY: main runs once, so this is the only reference to the buffer.
     let rx_buffer: &mut [u32] = unsafe { (*addr_of_mut!(RX_BUFFER)).write([0; DMA_BUFFER_LENGTH]) };
+    let mut rx_slot = RingBufferTableSlot::new();
 
-    let mut sai_receiver = Sai::new_synchronous(sub_block_rx, p.PE3, p.DMA1_CH1, Irqs, rx_buffer, rx_config);
+    let mut sai_receiver = Sai::new_synchronous(
+        sub_block_rx,
+        p.PE3,
+        p.DMA1_CH1,
+        Irqs,
+        rx_buffer,
+        &mut rx_slot,
+        rx_config,
+    );
 
     sai_receiver.start();
 

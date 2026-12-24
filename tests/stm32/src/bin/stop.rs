@@ -12,29 +12,23 @@ mod common;
 use common::*;
 use defmt::assert;
 use embassy_executor::Spawner;
-use embassy_stm32::rcc::{LsConfig, StopMode, get_stop_mode};
+use embassy_stm32::rcc::{LsConfig, PowerMode, allowed_power_mode};
 use embassy_stm32::rtc::{Rtc, RtcConfig, RtcReader};
 use embassy_time::{Duration, Instant, Timer, block_for};
 use jiff::civil::{DateTime, date};
 
 teleprobe_meta::timeout!(60);
 
-/// Get whether the core is ready to enter the given stop mode.
-///
-/// This will return false if some peripheral driver is in use that
-/// prevents entering the given stop mode.
-fn stop_ready(stop_mode: StopMode) -> bool {
-    critical_section::with(|cs| match get_stop_mode(cs) {
-        Some(mode) => mode.at_least(stop_mode),
-        None => false,
-    })
+/// Whether nothing keeps the chip from its deepest power mode.
+fn deepest_allowed() -> bool {
+    critical_section::with(|cs| allowed_power_mode(cs) == PowerMode::DEEPEST)
 }
 
 #[embassy_executor::task]
 async fn task_1() {
     for _ in 0..9 {
         info!("task 1: waiting for 500ms...");
-        assert!(stop_ready(StopMode::Stop2));
+        assert!(deepest_allowed());
         Timer::after_millis(500).await;
         // Run on the restored clocks for a while: if they're wrong, the timer drifts from the RTC.
         block_for(Duration::from_millis(20));
@@ -45,7 +39,7 @@ async fn task_1() {
 async fn task_2(reader: RtcReader<'static>, start_rtc: DateTime, start: Instant) {
     for _ in 0..5 {
         info!("task 2: waiting for 1000ms...");
-        assert!(stop_ready(StopMode::Stop2));
+        assert!(deepest_allowed());
         Timer::after_millis(1000).await;
         block_for(Duration::from_millis(20));
     }

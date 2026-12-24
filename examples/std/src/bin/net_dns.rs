@@ -1,5 +1,5 @@
 use embassy_executor::{Executor, Spawner};
-use embassy_net::dns::DnsQueryType;
+use embassy_net::wire::DnsType;
 use embassy_net::{StackStorage, StaticPool};
 use embassy_net_tuntap::TunTapDevice;
 use getrandom::SysRng;
@@ -39,7 +39,7 @@ async fn main_task(spawner: Spawner) {
 
     let host = "example.com";
     info!("querying host {:?}...", host);
-    match stack.dns_query(host, DnsQueryType::A).await {
+    match stack.dns_query(host, DnsType::A).await {
         Ok(r) => {
             info!("query response: {:?}", r);
         }

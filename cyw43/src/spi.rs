@@ -20,8 +20,8 @@ pub trait SpiBusCyw43 {
     /// Issues a read command on the bus
     /// `write` is expected to be a 32 bit cmd word
     /// `read` will contain the response of the device
-    /// Backplane reads have a response delay that produces one extra unspecified word at the beginning of `read`.
-    /// Callers that want to read `n` word from the backplane, have to provide a slice that is `n+1` words long.
+    /// Backplane reads have a 16-byte response delay that produces four unspecified words at the beginning of `read`.
+    /// Callers that want to read `n` words from the backplane have to provide a slice that is `n + 4` words long.
     async fn cmd_read(&mut self, write: u32, read: &mut [u32]) -> u32;
 
     /// Called immediately before the device is power-cycled, to setup bus/pins
@@ -128,14 +128,14 @@ where
 
     async fn readn(&mut self, func: u8, addr: u32, len: u32) -> u32 {
         let cmd = cmd_word(READ, INC_ADDR, func, addr, len);
-        let mut buf = [0; 2];
-        // if we are reading from the backplane, we need an extra word for the response delay
-        let len = if func == FUNC_BACKPLANE { 2 } else { 1 };
+        let mut buf = [0u32; 1 + F1_RESPONSE_DELAY_BYTES / 4];
+        // backplane reads start with the response delay words
+        let len = if func == FUNC_BACKPLANE { buf.len() } else { 1 };
 
         self.status = self.spi.cmd_read(cmd, &mut buf[..len]).await;
 
-        // if we read from the backplane, the result is in the second word, after the response delay
-        if func == FUNC_BACKPLANE { buf[1] } else { buf[0] }
+        // the result is in the last word, after any response delay
+        buf[len - 1]
     }
 
     async fn writen(&mut self, func: u8, addr: u32, val: u32, len: u32) {
@@ -242,7 +242,7 @@ where
         cmp(val, TEST_PATTERN).map_err(|_| crate::Error)?;
 
         trace!("write SPI_RESP_DELAY_F1 CYW43_BACKPLANE_READ_PAD_LEN_BYTES");
-        self.write8(FUNC_BUS, SPI_RESP_DELAY_F1, WHD_BUS_SPI_BACKPLANE_READ_PADD_SIZE)
+        self.write8(FUNC_BUS, SPI_RESP_DELAY_F1, F1_RESPONSE_DELAY_BYTES as u8)
             .await;
 
         // TODO: Make sure error interrupt bits are clear?
@@ -304,11 +304,12 @@ where
         assert!(addr.is_multiple_of(4));
 
         while !data.is_empty() {
-            // Ensure transfer doesn't cross a window boundary.
+            // Ensure transfer doesn't cross a 4 KiB page, which nests inside the window,
+            // as pico-sdk's cybt_mem_read does.
             let window_offs = addr & BACKPLANE_ADDRESS_MASK;
-            let window_remaining = BACKPLANE_WINDOW_SIZE - window_offs as usize;
+            let page_remaining = BACKPLANE_PAGE_SIZE - (addr as usize & (BACKPLANE_PAGE_SIZE - 1));
 
-            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(window_remaining);
+            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(page_remaining);
 
             self.backplane_set_window(addr).await;
 
@@ -320,14 +321,17 @@ where
                 len as u32,
             );
 
-            // round `buf` to word boundary, add one extra word for the response delay
+            // round `buf` to word boundary, add the response delay words
             self.status = self
                 .spi
-                .cmd_read(cmd, &mut slice32_mut(buf)[..len.div_ceil(4) + 1])
+                .cmd_read(
+                    cmd,
+                    &mut slice32_mut(buf)[..len.div_ceil(4) + F1_RESPONSE_DELAY_BYTES / 4],
+                )
                 .await;
 
-            // when writing out the data, we skip the response-delay byte
-            data[..len].copy_from_slice(&buf[4..][..len]);
+            // when writing out the data, we skip the response delay bytes
+            data[..len].copy_from_slice(&buf[F1_RESPONSE_DELAY_BYTES..][..len]);
 
             // Advance ptr.
             addr += len as u32;
@@ -347,11 +351,12 @@ where
         assert!(addr.is_multiple_of(4));
 
         while !data.is_empty() {
-            // Ensure transfer doesn't cross a window boundary.
+            // Ensure transfer doesn't cross a 4 KiB page, which nests inside the window,
+            // as pico-sdk's cybt_mem_write does.
             let window_offs = addr & BACKPLANE_ADDRESS_MASK;
-            let window_remaining = BACKPLANE_WINDOW_SIZE - window_offs as usize;
+            let page_remaining = BACKPLANE_PAGE_SIZE - (addr as usize & (BACKPLANE_PAGE_SIZE - 1));
 
-            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(window_remaining);
+            let len = data.len().min(BACKPLANE_MAX_TRANSFER_SIZE).min(page_remaining);
             buf[4..][..len].copy_from_slice(&data[..len]);
 
             self.backplane_set_window(addr).await;

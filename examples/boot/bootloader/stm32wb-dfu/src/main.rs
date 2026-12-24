@@ -7,8 +7,6 @@ use cortex_m_rt::{entry, exception};
 #[cfg(feature = "defmt")]
 use defmt_rtt as _;
 use embassy_boot_stm32::*;
-#[cfg(feature = "verify")]
-use embassy_crypto_stub as _;
 use embassy_stm32::flash::{BANK1_REGION, Flash, WRITE_SIZE};
 use embassy_stm32::rcc::Config as RccConfig;
 use embassy_stm32::usb::Driver;
@@ -26,12 +24,6 @@ bind_interrupts!(struct Irqs {
 //
 // N.B. update to a custom GUID for your own device!
 const DEVICE_INTERFACE_GUIDS: &[&str] = &["{EAA9A5DC-30BA-44BC-9232-606CDC875321}"];
-
-// This is a randomly generated example key.
-//
-// N.B. Please replace with your own!
-#[cfg(feature = "verify")]
-static PUBLIC_SIGNING_KEY: &[u8; 32] = include_bytes!("../secrets/key.pub.short");
 
 struct ResetImmediate;
 
@@ -74,11 +66,7 @@ fn main() -> ! {
         let mut bos_descriptor = [0; 256];
         let mut control_buf = [0; 4096];
 
-        #[cfg(not(feature = "verify"))]
         let mut state = new_state(updater, DfuAttributes::CAN_DOWNLOAD, ResetImmediate);
-
-        #[cfg(feature = "verify")]
-        let mut state = new_state(updater, DfuAttributes::CAN_DOWNLOAD, ResetImmediate, PUBLIC_SIGNING_KEY);
 
         let mut builder = Builder::new(
             driver,
@@ -102,7 +90,6 @@ fn main() -> ! {
             msos::PropertyData::RegMultiSz(DEVICE_INTERFACE_GUIDS),
         ));
 
-        #[cfg(not(feature = "verify"))]
         usb_dfu::<_, _, _, _, 4096>(&mut builder, &mut state, |func| {
             // You likely don't have to add these function level headers if your USB device is not composite
             // (i.e. if your device does not expose another interface in addition to DFU)
@@ -112,21 +99,6 @@ fn main() -> ! {
                 msos::PropertyData::RegMultiSz(DEVICE_INTERFACE_GUIDS),
             ));
         });
-
-        #[cfg(feature = "verify")]
-        usb_dfu::<_, _, _, _, embassy_crypto::Sha512, embassy_crypto::ed25519::VerifyingKey, 4096>(
-            &mut builder,
-            &mut state,
-            |func| {
-                // You likely don't have to add these function level headers if your USB device is not composite
-                // (i.e. if your device does not expose another interface in addition to DFU)
-                func.msos_feature(msos::CompatibleIdFeatureDescriptor::new("WINUSB", ""));
-                func.msos_feature(msos::RegistryPropertyFeatureDescriptor::new(
-                    "DeviceInterfaceGUIDs",
-                    msos::PropertyData::RegMultiSz(DEVICE_INTERFACE_GUIDS),
-                ));
-            },
-        );
 
         let mut dev = builder.build();
         embassy_futures::block_on(dev.run());

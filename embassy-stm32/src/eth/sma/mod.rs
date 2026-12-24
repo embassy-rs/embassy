@@ -31,10 +31,7 @@ pub trait Instance: SealedInstance + PeripheralType + Send + 'static {}
 
 impl SealedInstance for crate::peripherals::ETH_SMA {
     fn regs() -> (Reg<AddressRegister, RW>, Reg<DataRegister, RW>) {
-        #[cfg(not(any(eth_v2a, eth_v2b)))]
-        let mac = crate::pac::ETH.ethernet_mac();
-        #[cfg(any(eth_v2a, eth_v2b))]
-        let mac = crate::pac::ETH1.ethernet_mac();
+        let mac = crate::eth::ETH.ethernet_mac();
 
         #[cfg(any(eth_v1a, eth_v1b, eth_v1c))]
         return (mac.macmiiar(), mac.macmiidr());

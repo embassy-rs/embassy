@@ -8,15 +8,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 
 ## Unreleased - ReleaseDate
-- USB device: implement `IsoEndpointIn` with service-interval scheduling, phase locking for intervals > 1, and SOF-driven dropping of uncollected packets.
+- Fix `InterruptExecutor::spawner()` returning a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
+- UART: remove `UartTx::into_buffered`, `UartRx::into_buffered` and `Uart::into_buffered`. Use `BufferedUart::new`, `BufferedUartTx::new` or `BufferedUartRx::new` instead.
+- `SpinlockRawMutex` implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, for the new embassy-sync mutex trait.
+- UART: fix baud rates whose divisor fraction rounded up to 64, which does not fit in UARTFBRD and was written as 0.
 - PAC types no longer implement `Debug` by default.
 - Add `pac-defmt` and `pac-debug` Cargo features, which implement `defmt::Format` and `Debug` for PAC types.
+- USB host: isochronous pipes transfer one packet per request, once per service interval, instead of several packets per request as fast as possible. `request_out` no longer sends a zero-length packet on them.
+- USB host: a multi-packet bulk OUT transfer fails with `Disconnected` when the device is removed, instead of retrying forever.
+- USB host: `bus_reset` fails the transfers in progress on pipes to addressed devices, which waited forever.
+- USB host: an IN transfer fails with `BufferOverflow` when a packet doesn't fit in the buffer, instead of returning it truncated.
+- USB host: a bulk IN transfer of more than one packet fails with `Stall` when the device stalls it, instead of returning the data received so far.
+- USB host: a bulk transfer of more than one packet could fail with `BadResponse` when the task was slow to look at its progress.
 - USB device: a control transfer stage now ends when the bus is suspended, so the suspend is not missed.
+- USB device: honour `EndpointConfig::buffers >= 2` on bulk endpoints of up to 64 bytes with hardware double buffering.
+- USB device: fix control transfers with a control endpoint max packet size below 64.
+- USB device: isochronous IN packets are always sent with DATA0, instead of alternating DATA0 and DATA1.
+- USB device: on isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`, and ignores `needs_zlp`.
 - All drivers now use the shared `embassy_rp::mode::{Mode, Blocking, Async}` instead of per-module copies.
 - Add `embassy_rp::time::Hertz`.
 - GPIO: rename `get_level` to `level` and `get_output_level` to `output_level`.
 - GPIO: add `persist()` to `Flex`, `Input`, `Output` and `OutputOpenDrain`.
 - GPIO: add `Flex::set_as_disconnected`, `Flex::is_input` and `Flex::is_disconnected`.
+- GPIO: add `is_input_inverted` and `is_output_inverted` on `Flex` methods.
+- GPIO: `Flex` now considers the inversion state of input on `wait_for_*` methods.
 - GPIO: `Flex::new` leaves the pin disconnected, with the input buffer and output driver off. `set_as_input` and `set_as_output` turn the input buffer on; `set_pull` no longer does.
 - GPIO: `Input`, `OutputOpenDrain` and `Flex` are now generic over the driver mode, defaulting to `Blocking`. `new` creates a blocking driver; `new_async` creates an async one and takes an interrupt binding for the pin. The `wait_for_*` methods are only available in async mode.
 - GPIO: the HAL no longer defines the `IO_IRQ_BANK0`/`IO_IRQ_QSPI` handlers. Bind `gpio::InterruptHandler<PIN_x>` for each async pin with `bind_interrupts!`; the same interrupt can also be bound to your own handler.
@@ -50,6 +65,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Flash: remove the instance generic; `Flash<'d, T, M, FLASH_SIZE>` is now `Flash<'d, M, FLASH_SIZE>`.
 - TRNG: remove the instance generic and add a `Mode` generic with a `new_blocking` constructor.
 - Watchdog: add a lifetime parameter, and rename `get_scratch` to `scratch`.
+- Watchdog: fix `PSM.WDSEL` on RP235x, which used RP2040 bit positions; a watchdog reset now also resets the OTP block, as the bootrom's `reboot()` does.
 - PIO programs: the interrupt binding and DMA channel now come after the pins in `PioI2sIn::new`, `PioWs2812::new`, `PioWs2812::with_color_order`, `PioStepper::new` and `PioStepDir::new`.
 - TRNG: retry failed health checks instead of hanging or panicking, panic only after 1000 consecutive failures.
 - TRNG: wait for the soft reset to complete before applying the configuration.
@@ -62,6 +78,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - USB device: stalling an endpoint with a transfer in flight no longer lets that transfer complete, and the queued packet is no longer delivered once the halt is cleared.
 - USB device: a suspend latched before a bus reset no longer produces a spurious Suspend event that wedges enumeration.
 - USB device: `Driver::new` now resets the controller instead of zeroing its registers, so RP235x keeps the `LINESTATE_TUNING` controller fixes, among them the hardware fix for RP2040-E15, enabled.
+- USB device: writes on an isochronous IN endpoint now return once the host has collected the last packet, so a packet written after it goes out in the next frame instead of a frame later.
 - Fix i2c_slave respond_to_read for buffers larger than one chunk
 - Add `uid`, returns device's unique ID as bytes or hexadecimal, using either OTP chip ID on RP235x or SPI flash chip's unique ID on RP2040.
 - Update `fixed` dependency
@@ -80,6 +97,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Removed the `fixed` dependency. Clock dividers are now plain integers holding the fixed-point bits:
   - PWM: `pwm::Config::divider` is renamed to `divider_x16`, a `u16` with 8 integer and 4 fractional bits (the divider multiplied by 16).
   - PIO: `pio::Config::clock_divider`, `StateMachine::set_clock_divider`, `calculate_pio_clock_divider` and `calculate_pio_clock_divider_value` are renamed to `clock_divider_x256`, `set_clock_divider_x256`, `calculate_pio_clock_divider_x256` and `calculate_pio_clock_divider_value_x256`, and use a `u32` with 16 integer and 8 fractional bits (the divider multiplied by 256).
+- PIO: Bypass the input synchroniser on MISO when driving a WizNet W6300 IC.
 - RP235x: enable the RCP and initialize its salt at startup if the bootrom didn't. Fixes flash and multicore if a debugger starts the program directly after a reset.
 - RP235x: with the `run-from-ram` feature, the flash driver restores XIP with the bootrom's `flash_enter_cmd_xip` instead of the XIP setup function in boot RAM.
 - RTC: `DateTime` is replaced by `RawDateTime`, which has public fields that hold the RTC register values with no validation. The day of week is a `u8`, 0 is Sunday. `DayOfWeek` and `DateTimeError` are removed.
@@ -90,6 +108,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - AON timer: remove `set_datetime`, `now_as_datetime` and `set_alarm_at_datetime`, the `DateTime`, `DayOfWeek` and `DateTimeError` re-exports, and `Error::DateTime`.
 - Remove the `chrono` feature.
 - USB host: implement `UsbHostAllocator::device_removed` to fail pending transfers of removed devices.
+- RP235x: add `dcp-intrinsics` feature, which implements the `f64` compiler intrinsics with the double-precision coprocessor (DCP). The DCP is now enabled on both cores at startup.
 
 ## 0.10.0 - 2026-03-10
 - Add AON Timer driver for RP2350 with configurable clock sources and alarm wake modes

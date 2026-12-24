@@ -7,6 +7,7 @@
 mod common;
 use common::*;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::i2s::{Config, Format, I2S};
 use embassy_stm32::rcc::{Pll, PllMul, PllPreDiv, PllRDiv};
 use embassy_stm32::{bind_interrupts, dma, peripherals};
@@ -42,6 +43,8 @@ async fn main(_spawner: Spawner) {
     let mut i2s_config = Config::default();
     i2s_config.format = Format::Data16Channel32;
     i2s_config.master_clock = false;
+
+    let mut slot = RingBufferTableSlot::new();
     let mut i2s = I2S::new_txonly_nomck(
         p.SPI3,
         p.PB5,  // sd
@@ -50,6 +53,7 @@ async fn main(_spawner: Spawner) {
         p.DMA1_CH7,
         Irqs,
         &mut dma_buffer,
+        &mut slot,
         i2s_config,
     );
 

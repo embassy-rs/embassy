@@ -20,6 +20,7 @@ pub enum HseMode {
     /// crystal/ceramic oscillator (HSEBYP=0)
     Oscillator,
     /// external analog clock (low swing) (HSEBYP=1)
+    #[cfg(not(stm32wb))] // RM0434: WB has no HSE bypass, the HSE needs a 32 MHz crystal.
     Bypass,
 }
 
@@ -257,7 +258,7 @@ pub(crate) unsafe fn init(config: Config) {
         RCC.cr().modify(|w| {
             #[cfg(stm32wl)]
             w.set_hsebyppwr(hse.mode == HseMode::Bypass);
-            #[cfg(not(stm32wl))]
+            #[cfg(not(any(stm32wl, stm32wb)))]
             w.set_hsebyp(hse.mode == HseMode::Bypass);
             w.set_hseon(true);
         });
@@ -498,6 +499,10 @@ pub(crate) unsafe fn init(config: Config) {
         #[cfg(dsihost)]
         dsi_phy: config.dsi.map(|config| dsi::configure_pll(hse, config)),
 
+        // RTC from HSE / RTCPRE is not supported yet.
+        #[cfg(any(stm32l0, stm32l1))]
+        hse_div_rtcpre: None,
+
         rtc: rtc,
         lse: lse,
         lsi: lsi,
@@ -608,9 +613,7 @@ impl StopRestore {
     pub(crate) fn capture() -> Self {
         let cfgr = RCC.cfgr().read();
 
-        #[cfg(any(stm32wb, stm32wl, stm32u0))]
-        let wake_on_hsi = cfgr.stopwuck();
-        #[cfg(not(any(stm32wb, stm32wl, stm32u0, stm32l1)))]
+        #[cfg(not(stm32l1))]
         let wake_on_hsi = cfgr.stopwuck() == crate::pac::rcc::vals::Stopwuck::Hsi;
 
         #[cfg(stm32l0)]
@@ -949,21 +952,21 @@ mod pll {
             assert!(r.is_none(), "PLLSAI2_R is not available on L5");
         }
 
+        macro_rules! set_output {
+            ($w:ident, $div:expr, $set:ident, $set_en:ident) => {
+                if let Some(div) = $div {
+                    $w.$set(div);
+                    $w.$set_en(true);
+                }
+            };
+        }
+
         macro_rules! write_fields {
             ($w:ident) => {
                 $w.set_plln(pll.mul);
-                if let Some(divp) = pll.divp {
-                    $w.set_pllp(divp);
-                    $w.set_pllpen(true);
-                }
-                if let Some(divq) = pll.divq {
-                    $w.set_pllq(divq);
-                    $w.set_pllqen(true);
-                }
-                if let Some(divr) = pll.divr {
-                    $w.set_pllr(divr);
-                    $w.set_pllren(true);
-                }
+                set_output!($w, pll.divp, set_pllp, set_pllpen);
+                set_output!($w, pll.divq, set_pllq, set_pllqen);
+                set_output!($w, pll.divr, set_pllr, set_pllren);
             };
         }
 
@@ -987,7 +990,15 @@ mod pll {
                 w.set_pllm(pll.prediv);
                 #[cfg(stm32l5)]
                 w.set_pllsrc(pll.source);
-                write_fields!(w);
+                w.set_plln(pll.mul);
+                set_output!(w, pll.divp, set_pllp, set_pllpen);
+                // RM0351 PLLSAI2 has no Q output, RM0438 PLLSAI2 only has P.
+                #[cfg(rcc_l4plus)]
+                set_output!(w, pll.divq, set_pllq, set_pllqen);
+                #[cfg(not(rcc_l4plus))]
+                assert!(pll.divq.is_none());
+                #[cfg(not(stm32l5))]
+                set_output!(w, pll.divr, set_pllr, set_pllren);
             }),
         }
 

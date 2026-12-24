@@ -606,16 +606,6 @@ impl<'a> ConfigurationDescriptorChain<'a> {
         }
     }
 
-    /// Find the first interface matching `C`.
-    pub fn find_interface<C: ClassMatch>(&'a self) -> Option<InterfaceDescriptorChain<'a>> {
-        self.iter_interface().find(|iface| C::matches(&iface.descriptor))
-    }
-
-    /// Iterate over every interface matching `C`.
-    pub fn find_interfaces<C: ClassMatch>(&'a self) -> impl Iterator<Item = InterfaceDescriptorChain<'a>> + 'a {
-        self.iter_interface().filter(|iface| C::matches(&iface.descriptor))
-    }
-
     /// Find the Interface Association Descriptor whose interface group contains
     /// `interface`.
     ///
@@ -842,46 +832,6 @@ impl InterfaceAssociationDescriptor {
             function_name: bytes[7],
         })
     }
-}
-
-/// A class/subclass/protocol triple.
-#[derive(Copy, Clone, Eq, PartialEq, Debug)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub struct ClassCode {
-    /// Interface class code.
-    pub class: u8,
-    /// Interface subclass code.
-    pub subclass: u8,
-    /// Interface protocol code.
-    pub protocol: u8,
-}
-
-impl ClassCode {
-    /// Create a class code triple.
-    pub const fn new(class: u8, subclass: u8, protocol: u8) -> Self {
-        Self {
-            class,
-            subclass,
-            protocol,
-        }
-    }
-}
-
-/// Pure, synchronous interface matching for a host class.
-///
-/// Used by [`ConfigurationDescriptorChain::find_interface`] and
-/// [`ConfigurationDescriptorChain::find_interfaces`]. Vendor-specific classes
-/// can match on `interface_class == 0xff` here and check VID/PID in
-/// [`HostClass::probe`](crate::host::class::HostClass::probe).
-pub trait ClassMatch {
-    /// Human-readable class name.
-    const NAME: &'static str;
-
-    /// Standard class code, when the class has one.
-    const CODE: Option<ClassCode> = None;
-
-    /// Return true when `iface` belongs to this class.
-    fn matches(iface: &InterfaceDescriptor) -> bool;
 }
 
 /// The chain of descriptors of a [InterfaceDescriptor].

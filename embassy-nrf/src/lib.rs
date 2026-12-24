@@ -108,7 +108,6 @@ mod time_driver;
 pub mod buffered_uarte;
 #[cfg(feature = "_nrf54l")]
 pub mod domain;
-#[cfg(not(feature = "_nrf54l"))] // TODO
 #[cfg(not(feature = "_nrf51"))]
 pub mod egu;
 pub mod gpio;
@@ -654,6 +653,9 @@ pub mod config {
         /// FLPR (VPR coprocessor) startup behavior.
         #[cfg(all(feature = "_nrf54l", feature = "_s"))]
         pub flpr_reset: FlprReset,
+        /// Clear all GRTC compare interrupt enables and compare events at init.
+        #[cfg(all(feature = "_nrf54l", feature = "_s"))]
+        pub grtc_reset_interrupts: bool,
     }
 
     impl Default for Config {
@@ -696,6 +698,8 @@ pub mod config {
                 clock_speed: ClockSpeed::CK64,
                 #[cfg(all(feature = "_nrf54l", feature = "_s"))]
                 flpr_reset: FlprReset::Reset,
+                #[cfg(all(feature = "_nrf54l", feature = "_s"))]
+                grtc_reset_interrupts: true,
             }
         }
     }
@@ -802,6 +806,9 @@ pub unsafe fn uicr_write_masked(address: *mut u32, value: u32, mask: u32) -> Wri
 ///
 /// This returns the peripheral singletons that can be used for creating drivers.
 ///
+/// This disables GPIO `SENSE` on all pins and clears `LATCH`. If you are interested
+/// on which pin caused a wakeup from SYSTEM OFF, read it before calling this.
+///
 /// This should only be called once at startup, otherwise it panics.
 pub fn init(config: config::Config) -> Peripherals {
     // Do this first, so that it panics if user is calling `init` a second time
@@ -815,6 +822,9 @@ pub fn init(config: config::Config) -> Peripherals {
         vpr::make_secure();
         vpr::stop_reset(pac::VPR00);
     }
+
+    // Run after stopping FLPR.
+    gpiote::clear_latched_events();
 
     #[allow(unused_mut)]
     let mut needs_reset = false;
@@ -1338,6 +1348,16 @@ pub fn init(config: config::Config) -> Peripherals {
 
     #[cfg(all(feature = "_nrf54l", feature = "nfc-pins-as-gpio"))]
     pac::NFCT.padconfig().write(|w| w.set_enable(false));
+
+    #[cfg(all(feature = "_nrf54l", feature = "_s"))]
+    if config.grtc_reset_interrupts {
+        for i in 0..chip::GRTC_IRQ_COUNT {
+            pac::GRTC.intenclr(i).write(|w| w.0 = 0xFFFF_FFFF);
+        }
+        for n in 0..chip::GRTC_CC_COUNT {
+            pac::GRTC.events_compare(n).write_value(0);
+        }
+    }
 
     // init RTC time driver
     #[cfg(feature = "_time-driver")]

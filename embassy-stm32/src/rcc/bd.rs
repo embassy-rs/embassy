@@ -30,9 +30,10 @@ pub struct LseConfig {
 #[allow(dead_code)]
 #[derive(Default, Clone, Copy)]
 pub enum LseDrive {
-    #[cfg(not(any(stm32h5, stm32g5, stm32c5)))] // ES0565/ES0661/ES0676/ES0677: LSE low drive is not functional
+    #[cfg(not(any(stm32h5, stm32g5, stm32c5, stm32c0)))]
+    // ES0565/ES0661/ES0676/ES0677: LSE low drive is not functional
     Low = 0,
-    #[cfg(not(stm32g5))] // G5 only has medium-high and high drive.
+    #[cfg(not(any(stm32g5, stm32c0)))] // G5 and C0 only have medium-high and high drive.
     MediumLow = 0x01,
     #[default]
     MediumHigh = 0x02,
@@ -40,15 +41,26 @@ pub enum LseDrive {
 }
 
 // All families but these have the LSEDRV register
-#[cfg(not(any(rcc_f1, rcc_f1cl, rcc_f100, rcc_f2, rcc_f4, rcc_f410, rcc_l1)))]
+#[cfg(not(any(
+    rcc_f1,
+    rcc_f1cl,
+    rcc_f100,
+    rcc_f2,
+    rcc_f4_f407,
+    rcc_f4_f429,
+    rcc_f4_f446,
+    rcc_f4_f413,
+    rcc_f410,
+    rcc_l1
+)))]
 impl From<LseDrive> for crate::pac::rcc::vals::Lsedrv {
     fn from(value: LseDrive) -> Self {
         use crate::pac::rcc::vals::Lsedrv;
 
         match value {
-            #[cfg(not(any(stm32h5, stm32g5, stm32c5)))]
+            #[cfg(not(any(stm32h5, stm32g5, stm32c5, stm32c0)))]
             LseDrive::Low => Lsedrv::Low,
-            #[cfg(not(stm32g5))]
+            #[cfg(not(any(stm32g5, stm32c0)))]
             LseDrive::MediumLow => Lsedrv::MediumLow,
             LseDrive::MediumHigh => Lsedrv::MediumHigh,
             LseDrive::High => Lsedrv::High,
@@ -201,19 +213,19 @@ impl LsConfig {
             #[cfg(stm32c0)]
             let csr = crate::pac::RCC.csr2();
 
-            #[cfg(not(any(rcc_wb, rcc_wba, rcc_n6)))]
+            #[cfg(not(any(rcc_wb, rcc_wb1, rcc_wba, rcc_n6)))]
             csr.modify(|w| w.set_lsion(true));
 
             #[cfg(rcc_n6)]
             crate::pac::RCC.cr().modify(|w| w.set_lsion(true));
 
-            #[cfg(any(rcc_wb, rcc_wba))]
+            #[cfg(any(rcc_wb, rcc_wb1, rcc_wba))]
             csr.modify(|w| w.set_lsi1on(true));
 
-            #[cfg(not(any(rcc_wb, rcc_wba)))]
+            #[cfg(not(any(rcc_wb, rcc_wb1, rcc_wba)))]
             while !csr.read().lsirdy() {}
 
-            #[cfg(any(rcc_wb, rcc_wba))]
+            #[cfg(any(rcc_wb, rcc_wb1, rcc_wba))]
             while !csr.read().lsi1rdy() {}
         };
         if self.lsi {
@@ -326,7 +338,19 @@ impl LsConfig {
         {
             ok &= !reg.lsesysen();
         }
-        #[cfg(not(any(rcc_f1, rcc_f1cl, rcc_f100, rcc_f2, rcc_f4, rcc_f410, rcc_l1, rcc_n6)))]
+        #[cfg(not(any(
+            rcc_f1,
+            rcc_f1cl,
+            rcc_f100,
+            rcc_f2,
+            rcc_f4_f407,
+            rcc_f4_f429,
+            rcc_f4_f446,
+            rcc_f4_f413,
+            rcc_f410,
+            rcc_l1,
+            rcc_n6
+        )))]
         if let Some(lse_drv) = lse_drv {
             ok &= reg.lsedrv() == lse_drv.into();
         }
@@ -397,7 +421,18 @@ impl LsConfig {
             #[cfg(not(rcc_n6))]
             {
                 bdcr().modify(|w| {
-                    #[cfg(not(any(rcc_f1, rcc_f1cl, rcc_f100, rcc_f2, rcc_f4, rcc_f410, rcc_l1)))]
+                    #[cfg(not(any(
+                        rcc_f1,
+                        rcc_f1cl,
+                        rcc_f100,
+                        rcc_f2,
+                        rcc_f4_f407,
+                        rcc_f4_f429,
+                        rcc_f4_f446,
+                        rcc_f4_f413,
+                        rcc_f410,
+                        rcc_l1
+                    )))]
                     if let Some(lse_drv) = lse_drv {
                         w.set_lsedrv(lse_drv.into());
                     }

@@ -2,6 +2,14 @@
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 
+// The unit test binary links this crate's drivers, and they draw randomness
+// through `embassy_crypto::rng_fill_bytes`, which resolves against a
+// registration no Cargo feature provides. `embassy-crypto-test` registers one
+// (its `TestRng`); cargo passes it to this target as a dev-dependency, but
+// rustc links a crate only when something names it, so name it here.
+#[cfg(test)]
+use embassy_crypto_test as _;
+
 #[cfg(any(
     feature = "embassy-crypto-md5",
     feature = "embassy-crypto-sha1",
@@ -11,6 +19,10 @@
     feature = "embassy-crypto-sha512",
     feature = "embassy-crypto-sha512-224",
     feature = "embassy-crypto-sha512-256",
+    feature = "embassy-crypto-sha3-224",
+    feature = "embassy-crypto-sha3-256",
+    feature = "embassy-crypto-sha3-384",
+    feature = "embassy-crypto-sha3-512",
     feature = "embassy-crypto-hmac-sha1",
     feature = "embassy-crypto-hmac-sha224",
     feature = "embassy-crypto-hmac-sha256",
@@ -18,6 +30,12 @@
     feature = "embassy-crypto-hmac-sha512",
     feature = "embassy-crypto-hmac-sha512-224",
     feature = "embassy-crypto-hmac-sha512-256",
+    feature = "embassy-crypto-hmac-sha3-224",
+    feature = "embassy-crypto-hmac-sha3-256",
+    feature = "embassy-crypto-hmac-sha3-384",
+    feature = "embassy-crypto-hmac-sha3-512",
+    feature = "embassy-crypto-shake128",
+    feature = "embassy-crypto-shake256",
 ))]
 mod hash;
 
@@ -65,3 +83,6 @@ mod x25519;
 
 #[cfg(feature = "embassy-crypto-ed25519")]
 mod ed25519;
+
+#[cfg(feature = "embassy-crypto-ml-kem-768")]
+mod ml_kem;

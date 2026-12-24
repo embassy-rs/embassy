@@ -21,6 +21,7 @@ use crate::exti::{self, ExtiInput};
 use crate::gpio::{AfType, ExtiPin, Flex, OutputType, Pull, Speed};
 use crate::mode::{Async, Blocking, Mode as PeriMode};
 use crate::pac::spi::{Spi as Regs, regs, vals};
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 
 /// SPI configuration error.
@@ -592,7 +593,7 @@ impl<'d, M: PeriMode, CM: CommunicationMode> Spi<'d, M, CM> {
         #[cfg(any(spi_v4, spi_v5, spi_v6))]
         regs.cr1().modify(|w| w.set_spe(false));
 
-        #[cfg(any(spi_v2_i2s, spi_v3))]
+        #[cfg(spi_v3)]
         regs.cr1().modify(|w| {
             w.set_crcen(self.crc_enabled);
             if self.crc_enabled {
@@ -808,12 +809,13 @@ impl<'d, M: PeriMode, CM: CommunicationMode> Spi<'d, M, CM> {
                 (bits, poly as u16)
             };
 
-            #[cfg(all(any(spi_v1, spi_v2), not(spi_v2_i2s)))]
-            {
-                // spi_v1 and spi_v2 (non-I2S) have no CRCL field; CRC is always 8-bit.
-                CrcConfig::Crc8 { polynomial: poly as u8 }
+            // spi_v1 and spi_v2 have no CRCL field, the CRC length follows the data frame format.
+            #[cfg(any(spi_v1, spi_v2))]
+            match cfg.dff() {
+                vals::Dff::Bits8 => CrcConfig::Crc8 { polynomial: poly as u8 },
+                vals::Dff::Bits16 => CrcConfig::Crc16 { polynomial: poly },
             }
-            #[cfg(any(spi_v2_i2s, spi_v3))]
+            #[cfg(spi_v3)]
             match cfg.crcl() {
                 vals::Crcl::Bits8 => CrcConfig::Crc8 { polynomial: poly as u8 },
                 vals::Crcl::Bits16 => CrcConfig::Crc16 { polynomial: poly },
@@ -1395,7 +1397,7 @@ impl<'d> Spi<'d, Async, Master> {
 impl<'d> Spi<'d, Async, Master> {
     /// SPI write, using DMA.
     pub async fn write<W: Word>(&mut self, data: &[W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if data.is_empty() {
             return Ok(());
         }
@@ -1436,7 +1438,7 @@ impl<'d> Spi<'d, Async, Master> {
     /// SPI read, using DMA.
     #[cfg(any(spi_v4, spi_v5, spi_v6))]
     pub async fn read<W: Word>(&mut self, data: &mut [W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if data.is_empty() {
             return Ok(());
         }
@@ -1532,7 +1534,7 @@ impl<'d> Spi<'d, Async, Master> {
     /// SPI read, using DMA.
     #[cfg(any(spi_v1, spi_v2, spi_v3))]
     pub async fn read<W: Word>(&mut self, data: &mut [W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if data.is_empty() {
             return Ok(());
         }
@@ -1597,7 +1599,7 @@ impl<'d> Spi<'d, Async, Master> {
     }
 
     async fn transfer_inner<W: Word>(&mut self, read: *mut [W], write: *const [W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         assert_eq!(read.len(), write.len());
         if read.len() == 0 {
             return Ok(());
@@ -1658,7 +1660,7 @@ impl<'d> Spi<'d, Async, Master> {
     /// The transfer runs for `max(read.len(), write.len())` bytes. If `read` is shorter extra bytes are ignored.
     /// If `write` is shorter it is padded with zero bytes.
     pub async fn transfer<W: Word>(&mut self, read: &mut [W], write: &[W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         self.transfer_inner(read, write).await
     }
@@ -1667,7 +1669,7 @@ impl<'d> Spi<'d, Async, Master> {
     ///
     /// This writes the contents of `data` on MOSI, and puts the received data on MISO in `data`, at the same time.
     pub async fn transfer_in_place<W: Word>(&mut self, data: &mut [W]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         self.transfer_inner(data, data).await
     }
@@ -1692,7 +1694,7 @@ impl<'d> Spi<'d, Async, Slave> {
         read: *mut [W],
         write: *const [W],
     ) -> Result<(usize, usize), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         assert!(!read.is_empty() && !write.is_empty());
 
         let regs = self.info.regs;
@@ -1800,7 +1802,7 @@ impl<'d> Spi<'d, Async, Slave> {
     /// Without an EXTI channel on NSS the deselect can't be seen, so the read
     /// returns as soon as `data` is full.
     pub async fn read<W: Word>(&mut self, data: &mut [W]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if data.is_empty() {
             return Ok(0);
         }
@@ -1907,7 +1909,7 @@ impl<'d> Spi<'d, Async, Slave> {
     /// `data` is fully sent, the number of bytes sent so far is returned, like
     /// `embassy-nrf`'s `Spis`.
     pub async fn write<W: Word>(&mut self, data: &[W]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if data.is_empty() {
             return Ok(0);
         }
@@ -1995,7 +1997,7 @@ impl<'d> Spi<'d, Async, Slave> {
     /// an EXTI channel on NSS the deselect can't be seen, so the transfer returns
     /// as soon as the longest buffer is exhausted.
     pub async fn transfer<W: Word>(&mut self, read: &mut [W], write: &[W]) -> Result<(usize, usize), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         if write.is_empty() {
             return self.read(read).await.map(|n| (n, 0));
@@ -2015,7 +2017,7 @@ impl<'d> Spi<'d, Async, Slave> {
     /// like `embassy-nrf`'s `Spis`. Without an EXTI channel on NSS it returns as
     /// soon as `data` is exhausted.
     pub async fn transfer_in_place<W: Word>(&mut self, data: &mut [W]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         self.slave_transfer_inner(data, data).await.map(|n| n.0)
     }
@@ -2125,7 +2127,7 @@ fn reconfigure<CM: CommunicationMode>(info: &Info, kernel_clock: Hertz, config: 
             w.set_lsbfirst(lsbfirst);
             w.set_crcen(crc_enabled);
         });
-        #[cfg(any(spi_v2_i2s, spi_v3))]
+        #[cfg(spi_v3)]
         if crc_enabled {
             info.regs.cr1().modify(|w| {
                 match config.crc {
@@ -2259,7 +2261,7 @@ fn check_error_flags(sr: regs::Sr, ovr: bool) -> Result<(), Error> {
     if sr.ovr() && ovr {
         return Err(Error::Overrun);
     }
-    #[cfg(all(any(spi_v1, spi_v2, spi_v3), not(spi_v1_i2s)))]
+    #[cfg(any(spi_v2, spi_v3))]
     if sr.fre() {
         return Err(Error::Framing);
     }

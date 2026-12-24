@@ -25,9 +25,9 @@ pub use mco::*;
 #[cfg(dsihost)]
 pub(crate) mod dsi;
 
-#[cfg(all(crs, not(stm32c5), not(stm32g5)))]
+#[cfg(all(crs, not(stm32c5)))]
 mod hsi48;
-#[cfg(all(crs, not(stm32c5), not(stm32g5)))]
+#[cfg(all(crs, not(stm32c5)))]
 pub use hsi48::*;
 
 #[cfg_attr(any(stm32f0, stm32f1, stm32f3), path = "f013.rs")]
@@ -49,20 +49,15 @@ pub use _version::*;
 use stm32_metapac::RCC;
 
 use crate::_generated::RefcountIndex;
-pub use crate::_generated::{Clocks, mux};
+pub use crate::_generated::{Clocks, PowerMode, mux};
 use crate::time::Hertz;
 
-#[cfg(feature = "low-power")]
-/// Must be written within a critical section
+/// Number of live requirements per power mode. A requirement for mode X keeps the chip from
+/// sleeping deeper than X.
 ///
-/// May be read without a critical section
-pub(crate) static mut REFCOUNT_STOP1: u32 = 0;
-
+/// Must be accessed within a critical section.
 #[cfg(feature = "low-power")]
-/// Must be written within a critical section
-///
-/// May be read without a critical section
-pub(crate) static mut REFCOUNT_STOP2: u32 = 0;
+static mut POWER_MODE_REFCOUNT: [u32; PowerMode::ALL.len()] = [0; PowerMode::ALL.len()];
 
 /// The clocks to bring back after Stop, captured by `init_rcc`.
 #[cfg(all(feature = "low-power", not(feature = "_dual-core")))]
@@ -186,60 +181,34 @@ pub fn clocks<'a>(_rcc: &'a crate::Peri<'a, crate::peripherals::RCC>) -> &'a Clo
     unsafe { get_freqs() }
 }
 
+/// The deepest power mode the chip may sleep in right now.
 #[cfg(feature = "low-power")]
-/// Get the current stop mode
-pub fn get_stop_mode(_cs: CriticalSection) -> Option<StopMode> {
-    // If rcc is not initialized, then we're not ready to stop
-    unsafe { get_stop_restore()? };
-
-    // We cannot enter standby because we will lose program state.
-    if unsafe { REFCOUNT_STOP2 == 0 && REFCOUNT_STOP1 == 0 } {
-        Some(StopMode::Stop2)
-    } else if unsafe { REFCOUNT_STOP1 == 0 } {
-        Some(StopMode::Stop1)
-    } else {
-        //trace!("low power: not ready to stop (refcount_stop1: {})", unsafe {
-        //    REFCOUNT_STOP1
-        //});
-        None
+pub fn allowed_power_mode(_cs: CriticalSection) -> PowerMode {
+    // Stop turns off clocks that only an initialized RCC can bring back.
+    if unsafe { get_stop_restore() }.is_none() {
+        return PowerMode::Sleep;
     }
+
+    PowerMode::ALL
+        .into_iter()
+        .find(|&mode| unsafe { POWER_MODE_REFCOUNT[mode as usize] } != 0)
+        .unwrap_or(PowerMode::DEEPEST)
 }
 
 #[cfg(feature = "low-power")]
-pub(crate) fn increment_stop_refcount(_cs: CriticalSection, stop_mode: StopMode) {
-    match stop_mode {
-        StopMode::Standby => {}
-        StopMode::Stop2 => unsafe {
-            REFCOUNT_STOP2 += 1;
-        },
-        StopMode::Stop1 => unsafe {
-            REFCOUNT_STOP1 += 1;
-        },
-    }
+pub(crate) fn increment_power_mode_refcount(_cs: CriticalSection, mode: PowerMode) {
+    unsafe { POWER_MODE_REFCOUNT[mode as usize] += 1 };
 }
 
 #[cfg(feature = "low-power")]
-pub(crate) fn decrement_stop_refcount(_cs: CriticalSection, stop_mode: StopMode) {
-    match stop_mode {
-        StopMode::Standby => {}
-        StopMode::Stop2 => unsafe {
-            REFCOUNT_STOP2 -= 1;
-        },
-        StopMode::Stop1 => unsafe {
-            REFCOUNT_STOP1 -= 1;
-        },
-    }
+pub(crate) fn decrement_power_mode_refcount(_cs: CriticalSection, mode: PowerMode) {
+    unsafe { POWER_MODE_REFCOUNT[mode as usize] -= 1 };
 }
 
 pub(crate) trait SealedRccPeripheral {
     fn frequency() -> Hertz;
     #[allow(dead_code)]
     fn bus_frequency() -> Hertz;
-    #[cfg(feature = "low-power")]
-    #[allow(dead_code)]
-    fn kernel_clock_survives_stop() -> bool {
-        false
-    }
     const RCC_INFO: RccInfo;
 }
 
@@ -260,55 +229,24 @@ pub(crate) struct RccInfo {
     /// If this peripheral shares the same xxxRSTR bit and xxxEN bit with other peripherals, we
     /// maintain a refcount in `crate::_generated::REFCOUNTS` at this index.
     refcount_idx: Option<RefcountIndex>,
-    /// Stop mode of the peripheral, used to maintain `REFCOUNT_STOP1` and `REFCOUNT_STOP2`.
+    /// The deepest power mode the peripheral tolerates while enabled and idle.
     #[cfg(feature = "low-power")]
-    stop_mode: StopMode,
-}
-
-/// Specifies a limit for the stop mode of the peripheral or the stop mode to be entered.
-/// E.g. if `StopMode::Stop1` is selected, the peripheral prevents the chip from entering Stop1 mode.
-#[cfg(feature = "low-power")]
-#[allow(dead_code)]
-#[derive(Debug, Clone, Copy, PartialEq, Default)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum StopMode {
-    #[default]
-    /// Peripheral prevents chip from entering Stop1 or executor will enter Stop1
-    Stop1,
-    /// Peripheral prevents chip from entering Stop2 or executor will enter Stop2
-    Stop2,
-    /// Peripheral does not prevent chip from entering Stop
-    Standby,
-}
-
-#[cfg(feature = "low-power")]
-impl StopMode {
-    /// Return whether this stop mode is at least another stop mode.
-    pub const fn at_least(&self, other: StopMode) -> bool {
-        match other {
-            Self::Stop1 => true,
-            Self::Stop2 => match *self {
-                Self::Stop2 | Self::Standby => true,
-                _ => false,
-            },
-            Self::Standby => match *self {
-                Self::Standby => true,
-                _ => false,
-            },
-        }
-    }
+    idle_mode: PowerMode,
+    /// The deepest power mode the peripheral keeps working in with its current kernel clock.
+    #[cfg(feature = "low-power")]
+    active_mode: fn() -> PowerMode,
 }
 
 impl RccInfo {
     /// Safety:
     /// - `reset_offset_and_bit`, if set, must correspond to valid xxxRST bit
     /// - `enable_offset_and_bit` must correspond to valid xxxEN bit
-    /// - `stop_mode` must be valid
     pub(crate) const unsafe fn new(
         reset_offset_and_bit: Option<(u8, u8)>,
         enable_offset_and_bit: (u8, u8),
         refcount_idx: Option<RefcountIndex>,
-        #[cfg(feature = "low-power")] stop_mode: StopMode,
+        #[cfg(feature = "low-power")] idle_mode: PowerMode,
+        #[cfg(feature = "low-power")] active_mode: fn() -> PowerMode,
     ) -> Self {
         let (reset_offset_or_0xff, reset_bit) = match reset_offset_and_bit {
             Some((offset, bit)) => (offset, bit),
@@ -322,7 +260,9 @@ impl RccInfo {
             enable_bit,
             refcount_idx,
             #[cfg(feature = "low-power")]
-            stop_mode,
+            idle_mode,
+            #[cfg(feature = "low-power")]
+            active_mode,
         }
     }
 
@@ -407,13 +347,26 @@ impl RccInfo {
             }
         }
 
+        #[cfg(feature = "low-power")]
         if !already_enabled && !no_refcount {
-            self.increment_minimum_stop_refcount_with_cs(cs);
+            increment_power_mode_refcount(cs, self.idle_mode);
         }
+        #[cfg(not(feature = "low-power"))]
+        let _ = (cs, already_enabled, no_refcount);
     }
 
     // TODO: should this be `unsafe`?
     pub(crate) fn disable_with_cs(&self, cs: CriticalSection) {
+        self.disable_with_cs_inner(cs, false);
+    }
+
+    /// Clear the enable bit without releasing the Stop blocker.
+    #[allow(dead_code)]
+    pub(crate) fn disable_with_cs_no_refcount(&self, cs: CriticalSection) {
+        self.disable_with_cs_inner(cs, true);
+    }
+
+    fn disable_with_cs_inner(&self, cs: CriticalSection, no_refcount: bool) {
         if let Some(refcount_idx) = self.refcount_idx {
             let refcount_idx = refcount_idx as usize;
             let refcount = unsafe { &mut (*&raw mut crate::_generated::REFCOUNTS)[refcount_idx] };
@@ -432,27 +385,12 @@ impl RccInfo {
             (val & 1u32 << self.enable_bit) == 0
         };
 
-        if !already_disabled {
-            self.decrement_minimum_stop_refcount_with_cs(cs);
-        }
-    }
-
-    #[allow(dead_code)]
-    fn increment_minimum_stop_refcount_with_cs(&self, _cs: CriticalSection) {
         #[cfg(feature = "low-power")]
-        match self.stop_mode {
-            StopMode::Stop1 | StopMode::Stop2 => increment_stop_refcount(_cs, StopMode::Stop2),
-            _ => {}
+        if !already_disabled && !no_refcount {
+            decrement_power_mode_refcount(cs, self.idle_mode);
         }
-    }
-
-    #[allow(dead_code)]
-    fn decrement_minimum_stop_refcount_with_cs(&self, _cs: CriticalSection) {
-        #[cfg(feature = "low-power")]
-        match self.stop_mode {
-            StopMode::Stop1 | StopMode::Stop2 => decrement_stop_refcount(_cs, StopMode::Stop2),
-            _ => {}
-        }
+        #[cfg(not(feature = "low-power"))]
+        let _ = (cs, already_disabled, no_refcount);
     }
 
     // TODO: should this be `unsafe`?
@@ -466,11 +404,20 @@ impl RccInfo {
     }
 
     #[allow(dead_code)]
-    pub(crate) fn wake_guard(&self) -> WakeGuard {
-        WakeGuard::new(
-            #[cfg(feature = "low-power")]
-            self.stop_mode,
-        )
+    pub(crate) fn disable_no_refcount(&self) {
+        critical_section::with(|cs| self.disable_with_cs_no_refcount(cs))
+    }
+
+    /// The deepest power mode the peripheral keeps working in with its current kernel clock.
+    ///
+    /// Only drivers that set the peripheral up to work in Stop (wake-up on start bit or address
+    /// match, ...) may use this. Everything else needs `PowerMode::Sleep` while operating.
+    #[allow(dead_code)]
+    pub(crate) fn active_mode(&self) -> PowerMode {
+        #[cfg(feature = "low-power")]
+        return (self.active_mode)();
+        #[cfg(not(feature = "low-power"))]
+        PowerMode::Sleep
     }
 
     const fn reset_ptr(&self) -> Option<*mut u32> {
@@ -494,81 +441,84 @@ impl RccInfo {
     }
 }
 
+/// Keeps the chip from sleeping deeper than a power mode while alive.
+///
+/// HAL drivers take these as needed. Take one yourself for work the HAL doesn't know about, for
+/// example a peripheral used through the PAC.
+#[derive(Debug)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct WakeGuard {
     #[cfg(feature = "low-power")]
-    stop_mode: StopMode,
+    mode: PowerMode,
 }
 
 impl WakeGuard {
-    pub fn new(#[cfg(feature = "low-power")] stop_mode: StopMode) -> Self {
+    /// Keep the chip from sleeping deeper than `mode` until the guard is dropped.
+    pub fn new(mode: PowerMode) -> Self {
         #[cfg(feature = "low-power")]
-        critical_section::with(|cs| increment_stop_refcount(cs, stop_mode));
+        critical_section::with(|cs| increment_power_mode_refcount(cs, mode));
+        #[cfg(not(feature = "low-power"))]
+        let _ = mode;
 
         Self {
             #[cfg(feature = "low-power")]
-            stop_mode,
+            mode,
         }
     }
+}
 
-    /// Keeps the chip out of every Stop mode.
-    pub(crate) fn no_stop() -> Self {
-        Self::new(
-            #[cfg(feature = "low-power")]
-            StopMode::Stop1,
-        )
+impl Clone for WakeGuard {
+    fn clone(&self) -> Self {
+        #[cfg(feature = "low-power")]
+        return Self::new(self.mode);
+        #[cfg(not(feature = "low-power"))]
+        Self {}
     }
 }
 
 impl Drop for WakeGuard {
     fn drop(&mut self) {
         #[cfg(feature = "low-power")]
-        critical_section::with(|cs| decrement_stop_refcount(cs, self.stop_mode));
+        critical_section::with(|cs| decrement_power_mode_refcount(cs, self.mode));
     }
 }
 
-impl From<WakeGuard> for MaybeWakeGuard {
-    fn from(wake_guard: WakeGuard) -> Self {
-        #[cfg(not(feature = "low-power"))]
-        let _ = wake_guard;
-
-        MaybeWakeGuard {
-            #[cfg(feature = "low-power")]
-            stop_mode: wake_guard.stop_mode,
-            #[cfg(feature = "low-power")]
-            enabled: false,
-        }
-    }
-}
-
+/// A [`WakeGuard`] that can be switched on and off.
+#[doc(hidden)]
 pub struct MaybeWakeGuard {
     #[cfg(feature = "low-power")]
-    stop_mode: StopMode,
+    mode: PowerMode,
     #[cfg(feature = "low-power")]
     enabled: bool,
 }
 
 impl MaybeWakeGuard {
-    #[doc(hidden)]
-    pub const fn const_no_stop() -> Self {
+    /// Create a guard for `mode`, initially off.
+    pub const fn new(mode: PowerMode) -> Self {
+        #[cfg(not(feature = "low-power"))]
+        let _ = mode;
+
         Self {
             #[cfg(feature = "low-power")]
-            stop_mode: StopMode::Stop1,
+            mode,
             #[cfg(feature = "low-power")]
             enabled: false,
         }
     }
 
+    /// Keep the chip from sleeping deeper than the guard's mode.
     pub fn enable(&mut self) {
         #[cfg(feature = "low-power")]
         if !core::mem::replace(&mut self.enabled, true) {
-            critical_section::with(|cs| increment_stop_refcount(cs, self.stop_mode));
+            critical_section::with(|cs| increment_power_mode_refcount(cs, self.mode));
         }
     }
 
+    /// Release the requirement.
     pub fn disable(&mut self) {
         #[cfg(feature = "low-power")]
         if core::mem::replace(&mut self.enabled, false) {
-            critical_section::with(|cs| decrement_stop_refcount(cs, self.stop_mode));
+            critical_section::with(|cs| decrement_power_mode_refcount(cs, self.mode));
         }
     }
 }
@@ -699,6 +649,12 @@ pub fn enable_and_reset<T: RccPeripheral>() {
 // TODO: should this be `unsafe`?
 pub fn disable<T: RccPeripheral>() {
     T::RCC_INFO.disable();
+}
+
+/// Disables peripheral `T` without releasing its Stop blocker.
+#[allow(dead_code)]
+pub(crate) fn disable_no_refcount<T: RccPeripheral>() {
+    T::RCC_INFO.disable_no_refcount();
 }
 
 /// Re-initialize the `embassy-stm32` clock configuration with the provided configuration.

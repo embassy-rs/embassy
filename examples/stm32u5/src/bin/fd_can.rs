@@ -38,7 +38,7 @@ async fn main(_spawner: Spawner) {
         });
 
         config.rcc.sys = Sysclk::Pll1R;
-        config.rcc.mux.fdcan1sel = mux::Fdcansel::Pll1Q;
+        config.rcc.mux.fdcansel = mux::Fdcansel::Pll1Q;
     }
 
     let p = embassy_stm32::init(config);

@@ -159,7 +159,7 @@ impl Metadata {
             // NOTE: The deadline is set to zero to allow the initializer to reside in `.bss`. This
             // will be lazily initialized in `initialize_impl`
             #[cfg(feature = "scheduler-deadline")]
-            deadline: raw::Deadline::new_unset(),
+            deadline: raw::Deadline::new(0),
         }
     }
 

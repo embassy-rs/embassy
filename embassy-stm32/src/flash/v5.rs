@@ -34,14 +34,14 @@ macro_rules! reg {
         pac::FLASH.bank($set).$r()
     };
 }
-#[cfg(any(flash_v5_h7rs, flash_v5_c5, flash_v5_g5))]
+#[cfg(any(flash_v5_h7rs, flash_v5_c5))]
 macro_rules! reg {
     ($set:expr, $r:ident) => {{
         let _ = $set;
         pac::FLASH.$r()
     }};
 }
-#[cfg(any(flash_v5_h5, flash_v5_h50))]
+#[cfg(any(flash_v5_h5, flash_v5_h50, flash_v5_g5))]
 macro_rules! reg {
     ($set:expr, keyr) => {
         reg!(@ $set, nskeyr)
@@ -108,7 +108,7 @@ fn start_program(set: usize, interrupt: bool) {
     reg!(set, cr).modify(|w| {
         w.set_pg(true);
         #[cfg(flash_v5_h7)]
-        w.set_psize(2); // x32
+        w.set_psize(pac::flash::vals::Psize::Psize32);
     });
     set_interrupts(set, interrupt);
 }
@@ -146,10 +146,10 @@ pub(super) unsafe fn start_erase(sector: &FlashSector, config: &Config, interrup
         w.set_pnb(sector.index_in_bank as u8);
         #[cfg(flash_v5_h7)]
         w.set_psize(match config.erase_parallelism {
-            crate::flash::EraseParallelism::X8 => 0,
-            crate::flash::EraseParallelism::X16 => 1,
-            crate::flash::EraseParallelism::X32 => 2,
-            crate::flash::EraseParallelism::X64 => 3,
+            crate::flash::EraseParallelism::X8 => pac::flash::vals::Psize::Psize8,
+            crate::flash::EraseParallelism::X16 => pac::flash::vals::Psize::Psize16,
+            crate::flash::EraseParallelism::X32 => pac::flash::vals::Psize::Psize32,
+            crate::flash::EraseParallelism::X64 => pac::flash::vals::Psize::Psize64,
         });
         #[cfg(any(flash_v5_h5, flash_v5_h50, flash_v5_c5))]
         w.set_bksel(bksel(sector.bank));

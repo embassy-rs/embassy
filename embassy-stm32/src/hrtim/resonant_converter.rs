@@ -1,8 +1,8 @@
 //! Variable-frequency resonant converter driver.
 
-use core::marker::PhantomData;
-
-use super::{AdvancedChannel, Instance};
+use super::{Instance, TimingUnit};
+use crate::hrtim::timing_unit::{self, CountingMode, DeadtimeConfig, InterleavedMode, OperatingMode, UpdateSource};
+use crate::hrtim::{HrPin1, HrPin2, SubTimer, TimingUnitInstance};
 use crate::time::Hertz;
 
 /// Variable-frequency resonant converter driver.
@@ -10,43 +10,43 @@ use crate::time::Hertz;
 /// This implementation of a resonsant converter is appropriate for a half or full bridge,
 /// but does not include secondary rectification, which is appropriate for applications
 /// with a low-voltage on the secondary side.
-pub struct ResonantConverter<T: Instance, C: AdvancedChannel<T>> {
-    timer: PhantomData<T>,
-    channel: PhantomData<C>,
+pub struct ResonantConverter<'d, T: Instance> {
+    ch: TimingUnit<'d, T>,
     min_period: u16,
     max_period: u16,
 }
 
-impl<T: Instance, C: AdvancedChannel<T>> ResonantConverter<T, C> {
+impl<'d, H: Instance> ResonantConverter<'d, H> {
     /// Create a new variable-frequency resonant converter driver.
-    pub fn new(_channel: C, min_frequency: Hertz, max_frequency: Hertz) -> Self {
-        C::set_channel_frequency(C::index(), min_frequency);
-
-        // Always enable preload
-        T::regs().tim(C::index()).cr().modify(|w| {
-            w.set_preen(true);
-            w.set_repu(true);
-
-            w.set_cont(true);
-            w.set_half(true);
-        });
+    pub fn new<T: TimingUnitInstance>(
+        ch: SubTimer<'d, H, T>,
+        pin1: Option<HrPin1<'d, H, T>>,
+        pin2: Option<HrPin2<'d, H, T>>,
+        min_frequency: Hertz,
+        max_frequency: Hertz,
+    ) -> Self {
+        let config = {
+            let mut cfg = timing_unit::Config::default();
+            cfg.counting_mode = CountingMode::Up;
+            cfg.operating_mode = OperatingMode::Continuous;
+            cfg.interleaved_mode = InterleavedMode::Dual;
+            cfg.update_source = UpdateSource::RepetitionCounter;
+            // Dead-time generator can be used in this case because the primary fets
+            // of a resonant converter are always complementary
+            cfg.deadtime = Some(DeadtimeConfig { ticks: 0 });
+            cfg
+        };
+        let mut ch = TimingUnit::new(ch, pin1, pin2, config);
+        ch.set_frequency(min_frequency);
 
         // Enable timer outputs
-        T::regs().oenr().modify(|w| {
-            w.set_t1oen(C::index(), true);
-            w.set_t2oen(C::index(), true);
-        });
+        ch.enable_outputs();
 
-        // Dead-time generator can be used in this case because the primary fets
-        // of a resonant converter are always complementary
-        T::regs().tim(C::index()).outr().modify(|w| w.set_dten(true));
-
-        let max_period = T::regs().tim(C::index()).per().read().per();
+        let max_period = ch.get_max_compare_value();
         let min_period = max_period * (min_frequency.0 / max_frequency.0) as u16;
 
         Self {
-            timer: PhantomData,
-            channel: PhantomData,
+            ch,
             min_period: min_period,
             max_period: max_period,
         }
@@ -54,7 +54,7 @@ impl<T: Instance, C: AdvancedChannel<T>> ResonantConverter<T, C> {
 
     /// Set the dead time as a proportion of the maximum compare value
     pub fn set_dead_time(&mut self, value: u16) {
-        C::set_channel_dead_time(C::index(), value);
+        self.ch.set_dead_time(value);
     }
 
     /// Set the timer period.
@@ -62,7 +62,7 @@ impl<T: Instance, C: AdvancedChannel<T>> ResonantConverter<T, C> {
         assert!(period < self.max_period);
         assert!(period > self.min_period);
 
-        T::regs().tim(C::index()).per().modify(|w| w.set_per(period));
+        self.ch.set_period(period);
     }
 
     /// Get the minimum compare value of a duty cycle

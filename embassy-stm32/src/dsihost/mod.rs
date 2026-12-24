@@ -127,7 +127,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
             #[cfg(dsihost_v1)]
             {
                 w.set_idf(config.idf as u8);
-                w.set_odf(config.odf as u8);
+                w.set_odf(crate::pac::dsihost::vals::PllOutDiv::from_bits(config.odf as u8));
             }
 
             #[cfg(dsihost_u5)]
@@ -141,13 +141,13 @@ impl<'d, T: Instance> DsiHost<'d, T> {
             let status = T::regs().wisr().read();
 
             if status.plllif() || status.pllls() {
-                T::regs().wifcr().modify(|w| w.set_cplllif(true));
+                T::regs().wifcr().write(|w| w.set_cplllif(true));
                 Poll::Ready(())
             } else {
                 DSIHOST_WAKER.register(cx.waker());
 
-                T::regs().wifcr().modify(|w| w.set_cplllif(true));
-                T::regs().wifcr().modify(|w| w.set_cplluif(true));
+                T::regs().wifcr().write(|w| w.set_cplllif(true));
+                T::regs().wifcr().write(|w| w.set_cplluif(true));
                 T::regs().wier().modify(|w| w.set_plllie(true));
                 Self::enable_interrupts(true);
 
@@ -240,11 +240,11 @@ impl<'d, T: Instance> DsiHost<'d, T> {
 
         poll_fn(|cx| {
             if T::regs().wisr().read().rrif() {
-                T::regs().wifcr().modify(|w| w.set_crrif(true));
+                T::regs().wifcr().write(|w| w.set_crrif(true));
                 Poll::Ready(())
             } else {
                 DSIHOST_WAKER.register(cx.waker());
-                T::regs().wifcr().modify(|w| w.set_crrif(true));
+                T::regs().wifcr().write(|w| w.set_crrif(true));
                 T::regs().wier().modify(|w| w.set_rrie(true));
                 Self::enable_interrupts(true);
                 Poll::Pending
@@ -257,7 +257,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
     pub async fn wait_tear(&mut self) {
         poll_fn(|cx| {
             if T::regs().wisr().read().teif() {
-                T::regs().wifcr().modify(|w| w.set_cteif(true));
+                T::regs().wifcr().write(|w| w.set_cteif(true));
                 Self::enable_interrupts(true);
                 Poll::Ready(())
             } else {
@@ -274,7 +274,7 @@ impl<'d, T: Instance> DsiHost<'d, T> {
     pub async fn wait_refresh(&mut self) {
         poll_fn(|cx| {
             if T::regs().wisr().read().erif() {
-                T::regs().wifcr().modify(|w| w.set_cerif(true));
+                T::regs().wifcr().write(|w| w.set_cerif(true));
                 Self::enable_interrupts(true);
                 Poll::Ready(())
             } else {
@@ -348,14 +348,14 @@ impl<'d, T: Instance> DsiHost<'d, T> {
         T::regs().gpdr().write(|w| {
             // data[2] may or may not exist.
             if let Some(x) = data.get(2) {
-                w.set_data4(*x);
+                w.set_data(3, *x);
             }
             // data[0] and [1] have to exist if long_write is called.
-            w.set_data3(data[1]);
-            w.set_data2(data[0]);
+            w.set_data(2, data[1]);
+            w.set_data(1, data[0]);
 
             // DCS Code
-            w.set_data1(address);
+            w.set_data(0, address);
         });
 
         self.wait_command_fifo_empty()?;
@@ -371,10 +371,10 @@ impl<'d, T: Instance> DsiHost<'d, T> {
             for param in iter {
                 self.wait_command_fifo_not_full()?;
                 T::regs().gpdr().write(|w| {
-                    w.set_data4(param[3]);
-                    w.set_data3(param[2]);
-                    w.set_data2(param[1]);
-                    w.set_data1(param[0]);
+                    w.set_data(3, param[3]);
+                    w.set_data(2, param[2]);
+                    w.set_data(1, param[1]);
+                    w.set_data(0, param[0]);
                 });
 
                 self.wait_command_fifo_empty().unwrap();
@@ -385,12 +385,12 @@ impl<'d, T: Instance> DsiHost<'d, T> {
                 self.wait_command_fifo_not_full()?;
                 T::regs().gpdr().write(|w| {
                     if let Some(x) = remainder.get(2) {
-                        w.set_data3(*x);
+                        w.set_data(2, *x);
                     }
                     if let Some(x) = remainder.get(1) {
-                        w.set_data2(*x);
+                        w.set_data(1, *x);
                     }
-                    w.set_data1(remainder[0]);
+                    w.set_data(0, remainder[0]);
                 });
                 self.wait_command_fifo_empty().unwrap();
             }
@@ -450,10 +450,10 @@ impl<'d, T: Instance> DsiHost<'d, T> {
 
             // Only perform a single read on the entire register to avoid unintended side-effects
             let gpdr = T::regs().gpdr().read();
-            bytes[0] = gpdr.data1();
-            bytes[1] = gpdr.data2();
-            bytes[2] = gpdr.data3();
-            bytes[3] = gpdr.data4();
+            bytes[0] = gpdr.data(0);
+            bytes[1] = gpdr.data(1);
+            bytes[2] = gpdr.data(2);
+            bytes[3] = gpdr.data(3);
         }
 
         // Collect the remaining chunks and read the corresponding number of bytes from the FIFO
@@ -463,13 +463,13 @@ impl<'d, T: Instance> DsiHost<'d, T> {
             // Only perform a single read on the entire register to avoid unintended side-effects
             let gpdr = T::regs().gpdr().read();
             if let Some(x) = remainder.get_mut(0) {
-                *x = gpdr.data1()
+                *x = gpdr.data(0)
             }
             if let Some(x) = remainder.get_mut(1) {
-                *x = gpdr.data2()
+                *x = gpdr.data(1)
             }
             if let Some(x) = remainder.get_mut(2) {
-                *x = gpdr.data3()
+                *x = gpdr.data(2)
             }
         }
 

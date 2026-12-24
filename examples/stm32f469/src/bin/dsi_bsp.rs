@@ -8,7 +8,8 @@ use embassy_stm32::dsihost::{DsiHost, PacketType};
 use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_stm32::ltdc::Ltdc;
 use embassy_stm32::pac::dsihost::regs::{Ier0, Ier1};
-use embassy_stm32::pac::ltdc::vals::{Bf1, Bf2, Depol, Hspol, Imr, Pcpol, Pf, Vspol};
+use embassy_stm32::pac::dsihost::vals::{ColorCoding, ColorMux, NumberOfLanes, PllOutDiv, VideoModeType};
+use embassy_stm32::pac::ltdc::vals::{Bf1, Bf2, Depol, Hspol, Pcpol, Pf, Vspol};
 use embassy_stm32::pac::{DSIHOST, LTDC};
 use embassy_stm32::rcc::{
     AHBPrescaler, APBPrescaler, Hse, HseMode, Pll, PllMul, PllPDiv, PllPreDiv, PllQDiv, PllRDiv, PllSource, Sysclk,
@@ -126,7 +127,7 @@ async fn main(_spawner: Spawner) {
         w.set_pllen(true);
         w.set_ndiv(125); // PLL loop division factor set to 125
         w.set_idf(2); // PLL input divided by 2
-        w.set_odf(0); // PLL output divided by 1
+        w.set_odf(PllOutDiv::from_bits(0)); // PLL output divided by 1
     });
 
     /* 500 MHz / 8 = 62.5 MHz = 62500 kHz */
@@ -166,7 +167,7 @@ async fn main(_spawner: Spawner) {
     });
 
     // Set number of active data lanes to two (lanes 0 and 1)
-    DSIHOST.pconfr().modify(|w| w.set_nl(1));
+    DSIHOST.pconfr().modify(|w| w.set_nl(NumberOfLanes::from_bits(1)));
 
     // Set the DSI clock parameters
 
@@ -240,7 +241,7 @@ async fn main(_spawner: Spawner) {
     DSIHOST.wcfgr().modify(|w| w.set_dsim(false));
 
     /* Configure the video mode transmission type */
-    DSIHOST.vmcr().modify(|w| w.set_vmt(MODE));
+    DSIHOST.vmcr().modify(|w| w.set_vmt(VideoModeType::from_bits(MODE)));
 
     /* Configure the video packet size */
     DSIHOST.vpcr().modify(|w| w.set_vpsize(PACKET_SIZE));
@@ -262,10 +263,14 @@ async fn main(_spawner: Spawner) {
     });
 
     /* Select the color coding for the host */
-    DSIHOST.lcolcr().modify(|w| w.set_colc(COLOR_CODING));
+    DSIHOST
+        .lcolcr()
+        .modify(|w| w.set_colc(ColorCoding::from_bits(COLOR_CODING)));
 
     /* Select the color coding for the wrapper */
-    DSIHOST.wcfgr().modify(|w| w.set_colmux(COLOR_CODING));
+    DSIHOST
+        .wcfgr()
+        .modify(|w| w.set_colmux(ColorMux::from_bits(COLOR_CODING)));
 
     /* Set the Horizontal Synchronization Active (HSA) in lane byte clock cycles */
     DSIHOST.vhsacr().modify(|w| w.set_hsa(HORIZONTAL_SYNC_ACTIVE));
@@ -589,7 +594,7 @@ async fn main(_spawner: Spawner) {
     LTDC.layer(0).cr().modify(|w| w.set_len(true));
 
     //LTDC->SRCR = LTDC_SRCR_IMR;
-    LTDC.srcr().modify(|w| w.set_imr(Imr::Reload));
+    LTDC.srcr().modify(|w| w.set_imr(true));
 
     block_for(Duration::from_millis(5000));
 

@@ -66,10 +66,7 @@ async fn main(_spawner: Spawner) {
         wrap_size: WrapSize::None,
         clock_prescaler: 0,
         sample_shifting: false,
-        delay_hold_quarter_cycle: false,
         chip_select_boundary: 0,
-        delay_block_bypass: false,
-        max_transfer: 0,
         refresh: 0,
     };
 

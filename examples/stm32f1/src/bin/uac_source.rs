@@ -13,7 +13,7 @@ use embassy_usb::class::uac::device::source::{
     AudioSource, Config as SourceConfig, ControlMonitor, FeatureUnitControls, State,
 };
 use embassy_usb::class::uac::terminal_type::TerminalType;
-use embassy_usb::driver::{Endpoint as _, IsoEndpointIn as _, IsoInSlot as _};
+use embassy_usb::driver::{Endpoint as _, EndpointIn as _};
 use embassy_usb::{Builder, UsbVersion};
 use panic_probe as _;
 use static_cell::StaticCell;
@@ -54,16 +54,13 @@ async fn sine_wave_gen(
 
     loop {
         audio_ep_in.wait_enabled().await;
-        let Ok((_skipped, slot)) = audio_ep_in.ready().await else {
-            continue;
-        };
         // Honor the all-channels mute control.
         let packet = if control_monitor.muted() {
             &SILENCE
         } else {
             &SINE_16000HZ_1MS_16BIT_2CH
         };
-        let _ = slot.write(packet);
+        let _ = audio_ep_in.write_transfer(packet, false).await;
     }
 }
 

@@ -7,6 +7,7 @@ use cortex_m::singleton;
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::mode::Async;
 use embassy_stm32::usart::{
     BufferedUartRx, BufferedUartTx, Config, ConfigError, OutputConfig, RingBufferedUartRx, UartTx,
@@ -42,7 +43,9 @@ fn create_onewire(p: embassy_stm32::Peripherals) -> OneWire<UartTx<'static, Asyn
     const BUFFER_SIZE: usize = 16;
     let (tx, rx) = usart.split();
     let rx_buf: &mut [u8; BUFFER_SIZE] = singleton!(TX_BUF: [u8; BUFFER_SIZE] = [0; BUFFER_SIZE]).unwrap();
-    let rx = rx.into_ring_buffered(rx_buf);
+    let slot: &mut RingBufferTableSlot = singleton!(TX_SLOT: RingBufferTableSlot = RingBufferTableSlot::new()).unwrap();
+
+    let rx = rx.into_ring_buffered(rx_buf, slot);
     OneWire::new(tx, rx)
 }
 

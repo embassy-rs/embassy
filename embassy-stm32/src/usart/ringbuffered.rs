@@ -13,11 +13,11 @@ use super::{
     Config, ConfigError, Error, Info, State, UartRx, UsartWord, clear_interrupt_flags, flush, reconfigure,
     set_baudrate, sr,
 };
-use crate::dma::{ReadableRingBuffer, RingBufferError};
+use crate::dma::{ReadableRingBuffer, RingBufferError, RingBufferTableSlot};
 use crate::gpio::Flex;
 use crate::interrupt::InterruptExt;
 use crate::mode::Async;
-use crate::rcc::{MaybeWakeGuard, WakeGuard};
+use crate::rcc::{MaybeWakeGuard, PowerMode};
 use crate::time::Hertz;
 use crate::usart::Regs;
 
@@ -110,7 +110,11 @@ impl<'d> UartRx<'d, Async> {
     /// `[u16]` buffer for 9 data bits. A `[u16]` buffer requires
     /// [`DataBits::DataBits9`](crate::usart::DataBits::DataBits9) to be useful;
     /// with a narrower word size the high-order bits of each received word are zero.
-    pub fn into_ring_buffered<W: UsartWord>(mut self, dma_buf: &'d mut [W]) -> RingBufferedUartRx<'d, W> {
+    pub fn into_ring_buffered<W: UsartWord>(
+        mut self,
+        dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
+    ) -> RingBufferedUartRx<'d, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);
 
         let opts = Default::default();
@@ -123,11 +127,11 @@ impl<'d> UartRx<'d, Async> {
         let info = self.info;
         let state = self.state;
         let kernel_clock = self.kernel_clock;
-        let ring_buf = unsafe { ReadableRingBuffer::new(rx_dma, request, W::rdr_ptr(info.regs), dma_buf, opts) };
+        let ring_buf = unsafe { ReadableRingBuffer::new(rx_dma, request, W::rdr_ptr(info.regs), dma_buf, slot, opts) };
         let rx = unsafe { self.rx.as_ref().map(|x| x.clone_unchecked()) };
         let rts = unsafe { self.rts.as_ref().map(|x| x.clone_unchecked()) };
 
-        let wake_guard = WakeGuard::no_stop().into();
+        let wake_guard = MaybeWakeGuard::new(PowerMode::Sleep);
 
         // Don't disable the clock
         mem::forget(self);

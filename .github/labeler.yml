@@ -35,9 +35,9 @@ e-mcxa:
   - changed-files:
       - any-glob-to-any-file: "embassy-mcxa/**"
 
-e-mspm0:
+e-msp:
   - changed-files:
-      - any-glob-to-any-file: "embassy-mspm0/**"
+      - any-glob-to-any-file: "embassy-msp/**"
 
 e-net:
   - changed-files:
@@ -69,9 +69,7 @@ e-rp:
 
 e-stm32:
   - changed-files:
-      - any-glob-to-any-file:
-          - embassy-stm32/**
-          - embassy-stm32-neochrom/**
+      - any-glob-to-any-file: "embassy-stm32/**"
 
 e-wpan:
   - changed-files:

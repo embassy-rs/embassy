@@ -8,12 +8,46 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+Executor:
+- fix: stm32/executor: `InterruptExecutor::spawner()` no longer returns a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
+
+OPAMP:
+- fix: stm32/opamp (L4, L5, U0, U3, U5): `buffer_ext` and `pga_ext` set `OPAMODE` to follower and PGA mode. Before, the opamp stayed in standalone mode with its inverting input unconnected.
+
+H5:
+- feat: stm32/usb (H5E/F): support the OTG_HS embedded high-speed PHY. Its reference clock (`mux.otghssel`) must be 16, 19.2, 20, 24, 26 or 32 MHz.
+- feat: stm32/flash (H5E/F): support the EDATA area (16 sectors per bank) and the ECC-checked reads of EDATA and OTP.
+- feat: stm32/octospi (H5E/F): the OCTOSPI1 and OCTOSPI2 pins are routed through OCTOSPIM v2, which stays in direct mode.
+- feat: stm32/dma2d: support the STM32H5E/F DMA2D (`dma2d_v3`). Its interrupts are enabled in `DMA2D_IER`, `fill` converts the color to the ARGB8888 `DMA2D_OCOLR` format, and the background accepts YCbCr.
+- feat: stm32/jpeg: enable the JPEG codec on STM32H5E/F. Its GPDMA transfers use 8-beat bursts on all GPDMA chips, as ST Cube does: with single beats the H5F5 codec stalled after a few hundred bytes.
+- feat: stm32/adc: ADC3 of STM32H5E/F has `Temperature`, `VrefInt` and `Vbat` internal channels.
+
+LTDC / DMA2D:
+- fix: stm32/ltdc: `set_buffer` no longer panics (`unreachable!`) after `wait_line`. The line interrupt is now one-shot and `set_buffer` ignores the line flag.
+- fix: stm32/dma2d: `PixelFormat::Rgb888` is 3 bytes (6 nibbles) per pixel, so `Buffer2D::region` points at the right pixel.
+
 NPU:
 - feat: stm32/npu: run a network compiled to streaming-engine epochs (without `--enable-epoch-controller`). `EpochBlock::streaming` carries the generated pre-op, post-op, and the output-engine wait mask. `Npu::run_streaming_epoch` arms that mask, runs the pre-op, and sleeps until those engines complete. `Npu::run_network` dispatches streaming-engine blocks the same way. The driver still does not program the NPU units; that sequence stays in the generated pre-op.
 - change: stm32/npu: `EpochBlock` has a `streng_mask` field. `hw`, `hw_with`, and `sw` set it to 0. A struct literal must include it.
 
 Low-power:
+- change: stm32/low-power: `StopMode` is replaced by `rcc::PowerMode`, which has only the modes the chip has, ordered from shallowest to deepest and named as in the reference manual: `Sleep`, then `Stop0`..`Stop2`, `StopMr`/`StopLp` or `Stop`. `PowerMode::DEEPEST` is the deepest one. `low_power::StopMode` is removed.
+- change: stm32/low-power: `WakeGuard::new(mode)` keeps the chip from sleeping deeper than `mode`. It always takes `mode`, also without the `low-power` feature. `WakeGuard::new(StopMode::Stop1)` becomes `WakeGuard::new(PowerMode::Sleep)`.
+- change: stm32/low-power: `rcc::get_stop_mode` is replaced by `rcc::allowed_power_mode`, which returns `PowerMode::Sleep` instead of `None` when no Stop mode is allowed.
+- change: stm32/low-power: Stop 3 (U3, U5, WBA2) is never entered.
+- feat: stm32/low-power (L4, L5, U0, U3, U5, WB, WL, WBA): enabled peripherals that keep working in Stop 2 (for example LPUART1, LPTIM1, I2C3 and the comparators) no longer keep the chip out of Stop 2.
+- change: stm32/low-power: DMA transfers and driver operations keep the chip in Sleep. Only USART reception with wake-up from Stop, I2C `listen_low_power` and HSEM/IPCC waits let it enter Stop, as deep as the peripheral keeps working with its kernel clock.
+- fix: stm32/rng: async `fill_bytes` keeps the chip in Sleep while it waits. The RNG kernel clock (HSI48 or a PLL) is off in Stop, so a wait in Stop ended with a clock error.
+- fix: stm32/dma2d: a transfer keeps the chip in Sleep, like a DMA transfer. Entering Stop during transfers made a 64 KiB fill on STM32H5F5 take 0.8 ms instead of 0.1 ms.
+- fix: stm32/ltdc: an enabled LTDC keeps the chip in Sleep. In Stop the pixel clock stopped and the display froze.
 - fix: stm32/aes, stm32/hash, stm32/saes, stm32/cryp: the drivers now disable their RCC clock on `Drop`, releasing the low-power Stop blocker. Previously a constructed driver (and, for `aes`, `hash`, `saes` and `cryp`, even one that had been dropped) kept `REFCOUNT_STOP2` elevated for the rest of the program, so the chip stayed in Stop1 instead of Stop2. `suspend` now gates the clock, and `resume` re-enables it without resetting the peripheral.
+- fix: stm32/aes, stm32/hash, stm32/saes, stm32/cryp: a live driver no longer holds a Stop blocker; each operation's context holds a `WakeGuard` while work is in flight. PKA already resumes per operation.
+- change: stm32/low-power: DMA transfers and driver operations keep the chip in Sleep. Only USART reception with wake-up from Stop, I2C `listen_low_power` and HSEM/IPCC waits let it enter Stop, as deep as the peripheral keeps working with its kernel clock.
+- fix: stm32/aes, stm32/hash, stm32/saes, stm32/cryp: the drivers now disable their RCC clock on `Drop`, releasing the low-power Stop blocker. Previously a constructed driver (and, for `aes`, `hash`, `saes` and `cryp`, even one that had been dropped) kept `REFCOUNT_STOP2` elevated for the rest of the program, so the chip stayed in Stop1 instead of Stop2.
+- fix: stm32/aes, stm32/hash, stm32/saes, stm32/cryp: neither a live driver nor an unfinished operation keeps the chip out of Stop 2. The peripheral is disabled between calls, and async calls keep the chip in Sleep while they wait.
+- feat: stm32/low-power (WBA): add `Config::hsi_keron` to keep HSI running in Stop, and let the LPTIM time driver use HSI when it is set.
+- fix: stm32/usb: the USB device driver keeps the chip in Sleep while the device is enabled, and the OTG host driver keeps it in Sleep while it exists. Before, the chip entered Stop and USB stopped working.
+- fix: stm32/i2c: `listen_low_power` now requires a kernel clock that survives Stop, so it fails early instead of arming a wake source that cannot fire.
 - fix: stm32/rng: the `embassy-crypto-rng` shared driver enables the RNG clock without a Stop blocker, so an idle RNG no longer holds `REFCOUNT_STOP2` for the life of the program. The RNG stays clocked between draws; when Stop is actually entered it is marked invalid and reinitialized on the next draw. This also lets the STM32WBA BLE stack, whose link layer draws random numbers through `embassy_crypto::rng_fill_bytes`, enter Stop2 while idle.
 - change: stm32/low-power: `Config::min_stop_pause` defaults to `Duration::from_micros(0)` instead of 250 ms, so the executor enters Stop whenever the next alarm allows it, whatever the pause length. Raise it to bias towards lower power, and hold a `WakeGuard` around a region whose timing must be precise instead of tuning this value.
 - fix: stm32/low-power (TIM+RTC time driver): a pause shorter than one RTC subsecond tick is no longer spent in Stop, and a Stop that comes back without advancing the clock is not retried. Neither can be measured from the RTC calendar, and one such Stop was accounted as ~100 ms: a 100 ms sleep took 199 ms on STM32G4 and failed the `timer` HIL test.
@@ -55,17 +89,36 @@ UCPD:
 - fix: stm32/ucpd: `PdPhy::transmit_with_sop` and `PdPhy::transmit_hardreset` return `TxError::HardReset` without transmitting if a Hard Reset was received that hasn't been reported yet. They started the transmission first, so a message was cut short when its DMA was stopped, or a Hard Reset was sent back.
 - fix: stm32/ucpd: a transmission after a cancelled `PdPhy::transmit` no longer loses its first byte. The cancelled message ran out of data, which left the TX DMA request for its next byte pending, so the next transmission's DMA wrote its first byte before the message started. Every following message was sent corrupted.
 - fix: stm32/ucpd: `PdPhy::transmit` no longer hangs after a cancelled `PdPhy::transmit_hardreset`. The Hard Reset is still sent, and while it is, the UCPD ignores a transmission request without reporting it. `transmit` now waits for the Hard Reset first.
+- fix: stm32/ucpd: `PdPhy::transmit` no longer hangs after a Hard Reset aborted a message. The abort left TXMSGABT set, and while it is, the UCPD ignores TXSEND.
+- fix: stm32/ucpd: a received frame longer than the receive buffer no longer costs the next message. It left a byte in RXDR, which the DMA put in front of the next message, so that one was dropped as `RxError::Overrun` too.
+- change: stm32/ucpd: `PdPhy::transmit_with_sop` returns the new `TxError::InvalidLength` for a message shorter than 2 or longer than 264 bytes. A 0-byte message panicked in the DMA, a 1-byte message always ran out of data, and a length above 1023 was silently truncated by TX_PAYSZR (breaking change).
+
+DTS:
+- change: stm32/dts n6: the driver is no longer available on N6, whose DTS is a different peripheral (breaking change).
 
 VREFBUF:
-- feat: stm32/vrefbuf g0x1: enable the VREFBUF clock. On G0x1, including G0B1, it is `SYSCFGEN` in `RCC_APBENR2`, shared with SYSCFG and COMP (RM0444 5.4.16). Without it `VoltageReferenceBuffer::new` never sees `VRR` and waits forever.
+- feat: stm32/vrefbuf: enable the driver on STM32U0.
 
 USB:
+- fix: stm32/usb g5: set usb33sv when using the USB peripheral.
+- change: stm32/usb otg: a `Driver` with a high-speed PHY (`new_hs`, `new_hs_dedicated_pins`, `new_hs_ulpi`) makes a high-speed device. It needs the `high-speed` feature of embassy-usb; without it `embassy_usb::Builder::new` panics.
+- fix: stm32/usb-host: all host channels of the OTG peripheral can be used: 8, 12 or 16 depending on the chip. Before, at most as many pipes as device endpoints could be open at once.
+- fix: stm32/usb g0b0: enable the USB supply (`PWR_CR2.USV`); USB did not work without it.
+- fix: stm32/usb wba2: use the USB register and packet memory layout of this chip (32-bit buffer descriptors).
 - fix: stm32/usb-host: pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
-- feat: stm32/usb: implement `IsoEndpointIn` for both the non-OTG USB peripheral and OTG (via `embassy-usb-synopsys-otg`), with service-interval scheduling, phase locking for intervals > 1, and dropping of uncollected packets.
+- change: stm32/usb: on isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`, and ignores `needs_zlp`. Applies to the USB and OTG peripherals.
+- feat: stm32/usb: re-export `Endpoint`, `In` and `Out` for the OTG peripheral, so endpoint types can be named.
+- fix: stm32/usb: `UsbDevice::disable` now drops the D+ pull-up of the non-OTG USB peripheral so the host sees the device disconnect.
+- fix: stm32/usb: fix corrupted/repeated packets on in/out isochronous endpoints when the device is slow.
+- fix: stm32/usb: isochronous IN with one buffer sends each write at the host's next poll, as embassy-usb-driver documents; with two or more buffers, writes queue as in [#7722](https://github.com/embassy-rs/embassy/pull/7722)
 - change: stm32/usb: a control transfer stage now ends when the bus is suspended, or VBUS is removed (`exti`), so the event is not missed. The control pipe is part of `Bus`.
 - feat: stm32/usb: add optional VBUS detection for the non-OTG USB peripheral. `Driver::new_with_vbus` takes an `ExtiInput`; when VBUS goes low `Bus::poll` reports `Event::PowerRemoved`, disables the endpoints so pending transfers return `EndpointError::Disabled`, and drops the D+ pull-up where the peripheral exposes it. `Event::PowerDetected` is reported when VBUS returns.
+- fix: stm32/usb: bus suspend is no longer lost on the non-OTG USB peripheral (seen on L432 and G431). The interrupt handler set `LP_MODE` in the same write as `FSUSP`, which raises a wake-up at once, so `Bus::poll` reported `Event::Resume` and never `Event::Suspend`. `LP_MODE` is now set in a second step, once the suspend state is effective.
 
 RCC:
+- fix: stm32/rcc g5: timer kernel clocks are HCLK, prevents timer driver panicking on startup.
+- feat: stm32/rcc g5: add `Config::hsi48` to start the HSI48 (not g53x, g54x, which do not have it).
+- fix: stm32/rcc g53x, g54x: init does not attempt to configure a PLL2 that these variants do not have.
 - fix: stm32/rcc g0: enable the flash prefetch after setting the latency; with 2 wait states at 64 MHz and prefetch off code ran 8-16% slower.
 - fix: stm32/rcc g0: keep the flash prefetch off on G0B0/G0B1/G0C1 while the flash runs dual-bank (ES0547 2.2.8, ES0548/ES0549 2.2.10, prefetch fails on branches across the banks); `rcc::Config::flash_prefetch = FlashPrefetch::IfCodeInOneBank` turns it on for an application whose code stays in one bank.
 - feat: stm32/rcc u5: backup SRAM; `BackupMemory::new` enables its clock
@@ -74,9 +127,27 @@ RCC:
 - fix: stm32/rcc f2, f4, f7, g0, g4, h5, h7: report the LSE and LSI frequencies, so peripherals can use them as kernel clock
 - fix: stm32/rcc u3: `LseConfig::peripherals_clocked` sets `LSESYSEN`; it was ignored
 - feat: stm32/rcc g5: add `Config::ls` to configure the LSI, the LSE and the RTC clock.
+- fix: stm32/rcc f412, f413, f446: the USB, SDIO and SAI kernel clocks use the right clock mux; F446 programs the PLLSAI input divider.
+- fix: stm32/rcc f2, f401, f40x, f411: SDIO and RNG report the PLL48CK kernel clock instead of the bus clock.
+- fix: stm32/rcc l5, wl5, g4, h7a3, h7b0, h7b3: the USART, LPUART, I2C, SAI, DFSDM, OCTOSPI and QUADSPI kernel clocks follow their clock mux.
+- fix: stm32/rcc c0, c5, g5: the RTC kernel clock follows `RTCSEL`.
+- fix: stm32/rcc wb: `mux::Usart1sel::Lse` and `mux::Lpuartsel::Lse` select the LSE; they were called `Hse`.
+- fix: stm32/rcc n6: the HSE RTC clock divider is `(RTCPRE + 1)²`.
+- fix: stm32/rcc n6: the VDDIO2/VDDIO3/VDDIO4 I/O compensation cells are configured; the code wrote the registers of other supplies.
+- fix: stm32 h7a3, h7b0, h7b3: `Config::enable_analog_switch_booster` sets `PWR_CR1.BOOSTE`; it wrote a reserved SYSCFG bit.
+- change: stm32/rcc: the HSE options of `RtcClockSource` are named after their divider: `HseDiv32`, `HseDiv128` or `HseDivRtcpre` (breaking change).
+- change: stm32/rcc: the clock mux enums have the same name on all families: `mux::Lptimsel`, `mux::Lpuartsel`, `mux::I2csel`, `mux::Usartsel`, `mux::Timsel`, `mux::Clk48sel`, `mux::Fdcansel`. `config.rcc.mux.fdcan1sel` and `fdcan12sel` are now `fdcansel` (breaking change).
+- change: stm32/rcc h723, h725, h730, h733, h735, h7a3, h7b0, h7b3: `config.rcc.mux.octospisel` takes `mux::Octospisel` (breaking change).
+- change: stm32/rcc c0: `LseDrive::Low` and `LseDrive::MediumLow` are removed; C0 only has medium-high and high drive (breaking change).
+- change: stm32/rcc wb: `HseMode::Bypass` is removed; WB has no HSE bypass (breaking change).
+- change: stm32/rcc n6: `HsiCalibration` is removed, `Hsi::trim` is a `u8` (breaking change).
+- change: stm32/rcc f334: `mux::Timsw::Pll1P` is now `Pll1PMul2` (breaking change).
 
 LPTIM:
 - fix: stm32/lptim: a period whose tick count is at least 65536 no longer panics when rounding the divider up to a power of two still leaves the reload above 65535. The prescaler is the smallest of /1, /2, ..., /128 for which the reload fits in 16 bits. A period that does not fit even at /128 still panics.
+
+HRTIM:
+- remove the `stm32-hrtim` crate integration
 
 Time driver:
 - fix: stm32/time-driver-lptim: arm alarms that fall in the current counter cycle; they fired at the overflow, up to a quarter cycle late
@@ -94,20 +165,31 @@ Time driver:
 
 I2C:
 - fix: stm32/i2c v2: clamp SDADEL and SCLDEL to 15. They are 4-bit fields in TIMINGR and the computed values were often larger, so only their low 4 bits were written. With a 100 MHz I2C kernel clock, 400 kHz got a data setup time of 20 ns instead of at least 100 ns, and 100 kHz got 80 ns instead of at least 250 ns.
+- fix: stm32/i2c v2: raise PRESC when needed so SCLDEL covers the maximum rise time plus the data setup time (1250 ns in Standard-mode, 400 ns in Fast-mode, 170 ns in Fast-mode Plus, RM0440), as far as the 4-bit fields allow (in Standard-mode, up to a 204.8 MHz kernel clock). With a 150 MHz I2C kernel clock, 100 kHz got 320 ns and 400 kHz 107 ns. Rescaled SCLH and SCLL, and SDADEL, are rounded up so SCL never runs faster than before and the data hold time never gets shorter.
 - fix: stm32/i2c v2: disable own-address recognition before changing an enabled OA1/OA2 address, addressing mode, or OA2 mask.
 - fix: stm32/i2c v2: a blocking controller transfer that times out (e.g. SCL held low by the target) now resets the peripheral (PE toggle, as for BERR/ARLO) instead of requesting STOP and abandoning the transfer. The abandoned transfer's NACKF/STOPF arrived later and the next call returned them after it had started its own transfer, which then ran unserved, so every later blocking transfer timed out until PE was toggled by hand.
 - fix: stm32/i2c v2: an async slave `respond_to_write` that received more than its buffer holds timed out while discarding the extra bytes, because nothing woke it for them, and could leave the last one in RXDR. It now wakes on every byte and reads a byte that arrived with the STOP.
 - fix: stm32/i2c v2: the async master and slave transfers of a driver from `I2c::new_no_dma` panicked on `Option::unwrap()` for its missing DMA channel whenever they moved data. They now move each byte on the TXIS/RXNE interrupt.
 - fix: stm32/i2c v1: round CCR up instead of down, so SCL is never faster than the requested frequency. 400 kHz came out as 410 kHz with a 16 MHz APB1 clock and 444 kHz with 8 MHz. CCR is also limited to its 12-bit field instead of being truncated.
+- fix: stm32/i2c v2: an async DMA master read now waits (interrupt-driven) for STOPF and clears it before returning, like the IRQ and blocking reads, instead of polling the BUSY flag. A read that began with a repeated start (e.g. in `write_read`) previously did not wait at all, and the leftover STOPF could let a following DMA write return before its own STOP was sent.
 
 USART:
 - fix: stm32/usart: `BufferedUartTx::flush` could return before the last bytes left the UART when a write wrapped around the end of the TX buffer. The TC interrupt now reports done only when the TX buffer is empty, and every write pends the interrupt.
 - fix: stm32/usart v3/v4: a DMA `UartRx::read` or `read_until_idle` no longer clears TC along with its own flags, so a `UartTx::flush` running alongside it no longer hangs after the transmission completes.
 - fix: stm32/usart: a DMA `UartRx::read` or `read_until_idle` no longer drops a byte received before it started: it takes the bytes already waiting (the RX FIFO's on v3/v4) into the front of its buffer and DMAs the rest, and `read_until_idle` returns them at once when their frame already ended. On v3/v4 it also no longer reads RDR while its DMA runs, which could take a byte from the DMA.
+- fix: stm32/usart v4: `BufferedUart` programs `tx_fifo_threshold` and `rx_fifo_threshold` as the FIFO level at or below the given byte count. It wrote the byte count itself into the threshold field, so the default TX threshold of 6 selected a reserved value.
 
 SPI:
+- fix: stm32/spi f2, f4, l0, l1: enabling a 16-bit CRC no longer switches the data frame to 16 bits.
 - fix: stm32/spi: async slave `transfer`, `transfer_in_place` and `read` with an EXTI channel on NSS return when the master deselects, like `write`. Returning as soon as the buffers were full left that transaction's deselect edge to the next call, which then ended at once with nothing received, and the slave stayed one transaction behind.
 - fix: stm32/spi: async slave transfers no longer busy-wait for TXC/BSY once their DMA completes. The master owns the clock, so the wait never ended if it stopped with frames left in the TX FIFO, and it starved the executor.
+
+SAI:
+- fix: stm32/sai l4p5, l4q5, l4r5, l4s5: `MasterClockDivider::DivN` divides the master clock by N; it divided by N/2.
+- feat: stm32/sai l4p5, l4q5, l4r5, l4s5: add `SyncInput::External`.
+
+TSC:
+- fix: stm32/tsc: the available groups match the chip: 8 on F04x/F05x/F07x/F09x, F302/F303/F328/F358/F373/F378/F398, WBA6, U3B/U3C; 7 on L41x–L46x and U3; 6 on F301/F318/F334, WBA5 and U031.
 
 Ethernet:
 - change: constructors, `Phy::phy_reset` / `phy_init`, and `StationManagement::smi_read` / `smi_write` return `Result` with `eth::Error` when MAC reset, MDIO, or PHY initialization cannot complete. `GenericPhy::new_auto` returns `PhyNotFound` when no address completes a PHY reset; link polls report down on MDIO error.
@@ -117,6 +199,7 @@ Ethernet:
 - fix: stm32/eth v1: drop received frames whose descriptor has the error summary set or holds only part of a frame. An operator-precedence mistake made the check always pass.
 
 Flash:
+- fix: stm32/flash wl: writes to the secure flash area return `Error::Protected`; the secure-area check read a reserved bit and never triggered.
 - change: `Flash::new` and `Flash::new_blocking` take a `flash::Config`. On STM32F2/F4/F7/H7, `Config::erase_parallelism` selects the erase parallelism (default x32).
 - change: Use the `embassy_stm32::mode::{Blocking, Async}` markers, removed `flash::Blocking` and `flash::Async`.
 - add: async support on all families.
@@ -147,6 +230,7 @@ Flash:
 - fix: the caches are flushed after program and erase operations: the `FLASH_ACR` caches (F2/F4, L4, G0/G4, C0, U0, WB, WL), the F7 ART, the ICACHE (L5, U5, U3, WBA, H5, C5) and the Cortex-M7 caches (F7, H7). The `FLASH_ACR` data cache, the F7 ART and the ICACHE are also disabled while the operation runs.
 - fix: async operations prevent the low-power executor from entering Stop mode.
 - fix: programming zeros over a word with an uncorrectable ECC error, as left behind by an interrupted program or erase, no longer panics in the NMI handler on chips that report ECC errors with an NMI.
+- add: `flash::perform_bank_swap()` (U3), in dual-bank mode.
 
 Low power:
 - fix: stm32/low-power: fail to compile on chip families with no low-power implementation, instead of building a `sleep()` that set `SLEEPDEEP` and entered whatever `PWR` happened to default to, without clearing the wake-up flags or restoring the system clock on wake-up. Implemented families are F3, F4, F7, G0, G4, L0, L1, L4, L5, U0, U3, U5, H5, WB, WBA and WL.
@@ -164,7 +248,7 @@ Low power:
 - change: stm32/low-power: remove the `low-power-debug-with-sleep` feature.
 
 Align to API guidelines:
-- change: stm32/gpio: rename `get_level()` to `level()` and `get_output_level()` to `output_level()` on `Input`, `Output`, `OutputOpenDrain`, `Flex` and `ExtiInput`. `lpgpio::LpGpio::get_level()` is now `level()`.
+- change: stm32/gpio: rename `get_level()` to `level()` and `get_output_level()` to `output_level()` on `Input`, `Output`, `OutputOpenDrain`, `Flex` and `ExtiInput`.
 - add: stm32/gpio: `Flex::set_as_disconnected`, `Flex::is_input`, `Flex::is_output` and `Flex::is_disconnected`.
 - removal: stm32/gpio: `AnyPin` is no longer public. Hold a type-erased pin as a `Flex`, `Input` or `Output` instead. `gpio::Pin` no longer has an `Into<AnyPin>` bound.
 - removal: stm32/gpio: the `gpio::PinNumber` type alias. `Pin::pin()`, `Pin::port()` and `exti::Channel::number()` return `u8`.
@@ -187,14 +271,23 @@ Align to API guidelines:
 - change: stm32/adc: `setup_injected_conversions` and `into_ring_buffered_and_injected` take the interrupt binding first and a mode (`Async`/`Blocking`).
 - feat: stm32/adc: DMA sequences, ring buffers, triggers, injected conversions, watchdogs, oversampling, differential inputs and `clock()` on every chip that has the hardware.
 - fix: stm32/adc: G0/C0 DMA sequences kept the wrong sample time; F0/L0 multi-channel DMA sequences hung; H7 internal channels are on `ADC3` (`ADC2` on H7A3/B3); H5/L5/U5 ran the ADC above its maximum clock; U5 `ADC12_COMMON` was at the wrong address.
+- fix: stm32/adc: `VrefInt::calibrated_value()` and `Calibration::read()` panicked in debug builds on U3, U5 and WBA, where `VREFINT_CAL` is at an odd address. It is now read unaligned.
 - fix: stm32/adc: Add proper support for STM32H72x/H73x `ADC3` (it uses a different IP with different sample time and resolution choices)
 - change: stm32/spi: `set_config` returns `Result<(), spi::ConfigError>` instead of `Result<(), ()>`.
 - feat: stm32/i2c: implement `embedded_hal_02::blocking::i2c::Transactional` for `I2c`.
 - change: stm32: the interrupt binding argument now comes after all peripheral arguments in `eth`, `usb`, `sdmmc`, `ltdc`, `ucpd`, `dac`, `dcmi`, `adf`, `mdf`, `spdifrx`, `i2s`, `sai`, `spi` and `tsc` constructors.
 
 Crypto:
-- feat: stm32/hash, stm32/aes, stm32/cryp: the `embassy-crypto` drivers are now registered per operation behind `embassy-crypto-<operation>` features (`embassy-crypto-sha256`, `embassy-crypto-aes128-gcm`, ...) instead of unconditionally.
+- feat: stm32/aes (WB30, WB35, WB50, WB55): add the `AES1` and `AES2` peripherals (`AES2` only on WB30 and WB50). The `embassy-crypto` AES driver uses `AES1` where the chip has it, since the wireless stack on CPU2 can lock `AES2`.
+- feat: stm32/hash, stm32/aes, stm32/cryp: the `embassy-crypto` drivers are now registered per operation behind `embassy-crypto-<operation>` features (`embassy-crypto-sha256`, `embassy-crypto-aes128-gcm`, ...) instead of unconditionally. Enabling one for a chip whose peripheral cannot serve the operation is a compile error. `embassy-crypto` is a dependency only when one of these features is enabled, and each feature enlarges only the `embassy-crypto` context of its own operation, where the hardware driver needs it, instead of all of them.
 - feat: stm32/aes: enable the driver on STM32U3 and STM32U5
+- feat: stm32/aes f423, l4, l4+: support 256-bit keys, GCM, GMAC and CCM.
+- feat: stm32/hash: enable the driver on STM32C5 and STM32H7P.
+- feat: stm32/saes: enable the driver on STM32H7R/S.
+- change: stm32/cryp h7a3, h7b0, h7b3, n6: the DES and TDES ciphers are removed; this CRYP has no DES (breaking change).
+- change: stm32/aes, stm32/saes: an operation's state is kept in its `Context` between calls, and the peripheral is disabled between calls. Operations can be interleaved on one driver, and a `Context` can be cloned. The `Context` fields are private (breaking change).
+- change: stm32/saes: GCM and GMAC operations, and operations on a hardware key, run in one call with `Saes::run_blocking` and `Saes::run_with_hw_key_blocking`. `Saes::start` only takes ECB, CBC, CTR and CCM (breaking change).
+- change: stm32/saes: remove `Saes::start_with_hw_key`, `Saes::share_key_with`, `KeyMode` and `KeyShareTarget` (breaking change).
 
 CAN:
 - fix: stm32/fdcan: `set_bitrate` and `set_fd_data_bitrate` accepted prescalers up to 1024, the bxCAN limit, but NBRP holds 1 to 512 and DBRP 1 to 32, so a larger prescaler was cut to its low bits and the bus ran at a different bitrate (10 kbit/s nominal at a 100 MHz kernel clock became 55.3 kbit/s). They now fail like any other unreachable bitrate. The largest valid values of a `NominalBitTiming` or `DataBitTiming` (prescaler 512 or 32, and so on) no longer overflow when they are written.
@@ -221,13 +314,11 @@ USB:
 - fix: OTG_FS on STM32H7RS uses 6 endpoints and 320 FIFO words.
 - fix: OTG_HS on STM32U5 sets the PHY's disconnect and squelch thresholds to the values RM0456 recommends before enabling the PHY, as on WBA. Applies to both device and host mode.
 - fix: OTG_HS on STM32N6 no longer hangs the bus while bringing up the USB HS PHY: USBPHYC is now programmed with the OTG core clocked and the USBPHYC block out of reset, as in ST's own example.
-- feat: support double-buffered bulk endpoints on USB v1 (STM32F1, F3 and L1).
-- feat: support double-buffered bulk endpoints on USB v4 (STM32G0, C0, H5, U0, U3, U5 with the 32-bit packet memory); tested on an STM32G0B1.
-- feat: support double-buffered bulk endpoints on USB v3 (STM32F0, G4, L0, L4, L5 and WB with the 16-bit packet memory); tested on an STM32L552ZE.
+- feat: the `usb` driver (not OTG) supports double-buffered bulk endpoints, allocated with `EndpointConfig::buffers` of 2 or more.
+- change: the `usb` driver (not OTG) returns `EndpointAllocError` instead of panicking when an endpoint doesn't fit in the packet memory.
 - fix: `ClearFeature(ENDPOINT_HALT)` on an endpoint that was not halted looped forever and hung the device; on a halted endpoint it left the halt set, and setting a halt while a transfer completed could disable the endpoint. Halt requests now apply only to bulk and interrupt endpoints.
 - fix: reset the data toggle to DATA0 when a halt is cleared and when `SET_CONFIGURATION` or `SET_INTERFACE` enables an endpoint (USB 2.0 §9.4.5, §9.1.1.5).
-- fix: the USB errata delay before reading a received packet now waits at least 800 ns, counted in CPU cycles, covers EP0 SETUP and control OUT data, and also applies to STM32U3, which has the same erratum. On STM32H5 it could end after less than 800 ns with the `time` feature and busy-waited 800 µs on every packet without it.
-- fix: the USB errata delay before reading a received packet also applies to STM32C5 and STM32U535/U545, whose errata sheets list the same erratum.
+- fix: the USB errata delay before reading a received packet now waits at least 800 ns, counted in CPU cycles, covers EP0 SETUP and control OUT data, and applies to every chip with the erratum: STM32C0, C5, G0, H5, U0, U3, U535/U545 (also G5 and WBA2, which have the same USB peripheral). On STM32H5 it could end after less than 800 ns with the `time` feature and busy-waited 800 µs on every packet without it.
 - fix: a bus reset during a control transfer no longer wedges the device until power is removed. The EP0 data and status stages end on a bus reset as they do on a new SETUP, `SET_ADDRESS` keeps the old address when its status stage does not complete, and the reset discards a SETUP and a suspend received before it, so the device enumerates again.
 
 DMA:
@@ -268,11 +359,13 @@ ADC:
 - fix: stm32/adc: account for the fixed /2 in front of the H7 ADC1/ADC2/ADC3 converter in the automatic prescaler, `clock()`, the maximum-clock check and `BOOST`, and set the single `BOOST` bit of revision Y H742/H743/H750/H753 above 20 MHz.
 
 RNG:
+- fix: stm32/rng h7a3, h7b0, h7b3, l5: program the health test configuration value of the reference manual (`HTCR`).
+- fix: stm32/rng h5, u0, u5, wba5, h7rs, n6: program the health test configuration value `0xAAC7` of the reference manual; it wrote the L4+ value.
+- fix: stm32/rng wba6: the default configuration is configuration C of RM0515 (`RNG_CONFIG1` = 0x82).
 - fix: stm32/rng h7: recover from a seed error as RM0433 34.3.7 says: clear SEIS, discard 12 words, check SEIS. A reset discarded only one word, so the next words could be ones generated before or during the error.
 - fix: stm32/rng g4, wb: use that same seed-error recovery. RM0440 and the WB manuals (RM0434, RM0471, RM0473, RM0478) specify the same clear-SEIS, discard-12-words sequence.
 - fix: stm32/rng h7, g4, wb: the seed-error recovery waits for DRDY before each of the 12 discards (bounded). Plain back-to-back reads return zero once the 8-word output buffer is empty and take nothing out, so the last 4 pipeline words reached the caller.
 - fix: stm32/rng h7, g4, wb: the `embassy-crypto` RNG driver uses the seed-error recovery too. It still reset the RNG, which discards 1 word.
-- feat: stm32/rng: add configurable initialization policy (`RngConfig`) with `new_with_config` and health-test profile control
 - change: stm32/rng: `Rng` implements the `rand_core` 0.10 traits instead of the 0.6 and 0.9 ones.
 
 COMP:
@@ -304,6 +397,7 @@ PKA:
 - feat: stm32/pka: add `EcdsaCurveParams::nist_p384()`
 - feat: stm32/pka: add `Pka::is_limited()`, reporting a PKA that only verifies ECDSA signatures
 - feat: stm32/pka: enable the driver on STM32U3 and STM32U5
+- change: stm32/pka: the engine is only enabled during an operation, so an idle `Pka` no longer keeps the chip out of Stop 2. The RNG must be running during operations, not only when the driver is created.
 - fix: stm32/pka: `point_check` writes the Montgomery parameter the operation needs, and no longer reports points off the curve as on it
 
 CRYP:
@@ -313,10 +407,11 @@ CRYP:
 - perf: stm32/cryp: aad/payload async API takes a faster path when user buffers are 4-byte aligned
 
 SAES:
-- feat: stm32/saes: expose explicit key-mode starters (`start_with_mode`, `start_wrapped_key`, `start_shared_key`) and async `aad`/`payload`/`finish` parity methods
+- feat: stm32/saes: add async `aad`, `payload` and `finish` methods
 
 OSPI:
 - feat: stm32/ospi: add `Ospi::configure_hyperbus` + `HyperbusConfig`/`HyperbusLatencyMode` to program the HyperBus latency register (HLCR), enabling HyperBus/HyperRAM memory-mapped bring-up without reaching for `unstable-pac`
+- change: stm32/hspi: `Config::delay_block_bypass`, `Config::max_transfer` and `Config::delay_hold_quarter_cycle` are removed; the HSPI has no such bits (breaking change).
 
 RCC:
 - feat: stm32/rcc/c0: add `Config::sys_div` to configure the SYSDIV divider on chips that have it (C051, C071, C091/C092). It was previously never programmed and not accounted for in the reported SYSCLK
@@ -416,6 +511,7 @@ DAC:
 - feat: stm32/dac: type-erase DAC
 - feat: stm32/dac: add trigger trait impl
 - feat: stm32/dac: add DAC v9 (STM32C5) support
+- feat: stm32/dac: add DAC g5 (STM32G5) support
 
 OPAMP:
 - feat: stm32/opamp: allow VINM0 as bias input
@@ -479,7 +575,6 @@ STM32N6:
 - feat: stm32n6: add LTDC support
 - feat: stm32n6: rewrite RISAF access from raw pointer to PAC
 - feat: stm32n6: implement ClockCalculations for IC1 and IC2
-- feat: stm32/npu: add `npu::epoch` software epochs (softmax, dequantization, argmax) behind the new `npu-nn` feature, backed by `embedded-nn`
 
 STM32H7RS:
 - feat: stm32h7rs: add SYSCFG control for internal flash config

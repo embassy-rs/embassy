@@ -13,7 +13,7 @@ use super::{
     SyncDiv, WatchdogChannels,
 };
 use crate::pac::adc::Adc3 as Regs;
-use crate::pac::adc::vals::{Adc3Dmacfg, Adc3Ovsr, Adc3Res, Adc3SampleTime, Exten, Rovsm, Trovs};
+use crate::pac::adc::vals::{Adc3Res, Adc3SampleTime, Dmacfg, Exten, Ovsr, Rovsm, Trovs};
 use crate::pac::adccommon::AdcCommon;
 use crate::pac::adccommon::vals::{Ckmode, Presc};
 use crate::time::Hertz;
@@ -142,7 +142,7 @@ impl AdcRegs for Regs {
         self.cr().modify(|w| w.set_adcaldif(false));
         self.cr().modify(|w| w.set_adcal(true));
         while self.cr().read().adcal() {}
-        block_for_us(4_000_000u64.div_ceil(clock.0 as u64).max(1));
+        block_for_us(4_000_000u32.div_ceil(clock.0).max(1) as u64);
 
         self.enable();
 
@@ -273,29 +273,15 @@ impl AdcRegs for Regs {
         });
         self.cfgr().modify(|w| {
             w.set_discen(false);
-            #[cfg(dfsdm_adc)]
-            let dfsdm = matches!(mode, ConversionMode::Dfsdm(_));
-            #[cfg(not(dfsdm_adc))]
-            let dfsdm = false;
-            #[cfg(dfsdm_adc)]
-            let dfsdm_cont = matches!(mode, ConversionMode::Dfsdm(None));
-            #[cfg(not(dfsdm_adc))]
-            let dfsdm_cont = false;
-            w.set_dmaen(!matches!(mode, ConversionMode::NoDma) && !dfsdm);
+            w.set_dmaen(!matches!(mode, ConversionMode::NoDma));
             w.set_dmacfg(match mode {
-                ConversionMode::Repeated(_) => Adc3Dmacfg::Circular,
-                _ => Adc3Dmacfg::OneShot,
+                ConversionMode::Repeated(_) => Dmacfg::Circular,
+                _ => Dmacfg::OneShot,
             });
-            w.set_dfsdmcfg(dfsdm);
-            w.set_cont(matches!(mode, ConversionMode::Repeated(None)) || dfsdm_cont);
+            w.set_cont(matches!(mode, ConversionMode::Repeated(None)));
             w.set_ovrmod(matches!(mode, ConversionMode::Repeated(_)));
             match mode {
                 ConversionMode::Repeated(Some((trigger, edge))) => {
-                    w.set_extsel(trigger);
-                    w.set_exten(edge);
-                }
-                #[cfg(dfsdm_adc)]
-                ConversionMode::Dfsdm(Some((trigger, edge))) => {
                     w.set_extsel(trigger);
                     w.set_exten(edge);
                 }
@@ -506,7 +492,7 @@ fn set_oversampling(regs: Regs, oversampling: Option<Oversampling>) {
         Some(o) => {
             assert!(o.ratio.log2() <= 8, "this ADC oversamples by at most 256");
             assert!(o.shift <= 8, "oversampling shift must be at most 8");
-            w.set_ovsr(Adc3Ovsr::from_bits(o.ratio.log2() - 1));
+            w.set_ovsr(Ovsr::from_bits(o.ratio.log2() - 1));
             w.set_ovss(o.shift);
             w.set_trovs(if o.triggered {
                 Trovs::Triggered

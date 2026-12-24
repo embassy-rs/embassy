@@ -60,7 +60,7 @@ impl Flag {
     }
 }
 
-#[cfg(feature = "bt-hci")]
+#[cfg(all(feature = "bt-hci", any(feature = "wb-ble", feature = "wba")))]
 #[cfg_attr(feature = "direct", allow(dead_code))]
 pub fn to_err(e: bt_hci::FromHciBytesError) -> embedded_io::ErrorKind {
     use bt_hci::FromHciBytesError;
@@ -72,7 +72,7 @@ pub fn to_err(e: bt_hci::FromHciBytesError) -> embedded_io::ErrorKind {
     }
 }
 
-#[cfg(feature = "bt-hci")]
+#[cfg(all(feature = "bt-hci", any(feature = "wb-ble", feature = "wba")))]
 #[cfg_attr(feature = "direct", allow(dead_code))]
 pub fn make_cc_with_cs<'a>(
     buf: &'a [u8],

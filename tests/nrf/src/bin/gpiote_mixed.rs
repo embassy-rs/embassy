@@ -12,7 +12,7 @@ mod common;
 
 use core::sync::atomic::{AtomicU8, AtomicU32, Ordering};
 
-use defmt::{assert, assert_eq, info, unwrap};
+use defmt::{assert, assert_eq, assert_ne, info, unwrap};
 use embassy_executor::Spawner;
 use embassy_futures::join::join;
 use embassy_nrf::gpio::{self, Flex, Input, Level, OutputDrive, Pin as _, Pull};
@@ -62,9 +62,20 @@ async fn main(_spawner: Spawner) {
 
     // Async pin and user-handled pin, on the same edges.
     {
+        type GpioIrq = <common::peris::PIN_A as gpiote::GpiotePin>::Interrupt;
+        GpioIrq::disable();
+        arm_pin_b(Sense::Low);
+        Timer::after_millis(1).await;
+        let mask = 1 << PIN_B_NUM.load(Ordering::Relaxed);
+        assert_ne!(peri_pac!(PIN_B_PORT).latch().read().0 & mask, 0);
+        arm_pin_b(Sense::Disabled);
+
+        // Constructing another input must not consume this pending custom
+        // event. The constructor also enables the shared interrupt again.
         let mut a = Input::new_async(peri!(p, PIN_A).reborrow(), irqs, Pull::None);
         Timer::after_millis(1).await;
         assert!(a.is_low());
+        assert_eq!(PIN_B_EVENTS.load(Ordering::Relaxed), 1);
 
         for i in 1..=4 {
             let rising = i % 2 == 1;
@@ -82,7 +93,7 @@ async fn main(_spawner: Spawner) {
             };
             unwrap!(with_timeout(Duration::from_millis(100), join(wait, drive)).await);
             Timer::after_millis(1).await;
-            assert_eq!(PIN_B_EVENTS.load(Ordering::Relaxed), i);
+            assert_eq!(PIN_B_EVENTS.load(Ordering::Relaxed), i + 1);
         }
         info!("async Input + user handler OK");
 
@@ -90,7 +101,7 @@ async fn main(_spawner: Spawner) {
         arm_pin_b(Sense::High);
         b.set_high();
         Timer::after_millis(1).await;
-        assert_eq!(PIN_B_EVENTS.load(Ordering::Relaxed), 5);
+        assert_eq!(PIN_B_EVENTS.load(Ordering::Relaxed), 6);
         b.set_low();
         Timer::after_millis(1).await;
         info!("user handler alone OK");
@@ -113,7 +124,7 @@ async fn main(_spawner: Spawner) {
         };
         unwrap!(with_timeout(Duration::from_millis(100), join(wait, drive)).await);
         Timer::after_millis(1).await;
-        assert_eq!(PIN_B_EVENTS.load(Ordering::Relaxed), 6);
+        assert_eq!(PIN_B_EVENTS.load(Ordering::Relaxed), 7);
         info!("async InputChannel + user handler OK");
     }
 

@@ -10,7 +10,7 @@ use crate::Peri;
 use crate::gpio::{AfType, Pull};
 use crate::interrupt::typelevel::{Binding, Interrupt};
 use crate::pac::timer::vals::Urs;
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 
 /// PWM Input driver.
@@ -88,7 +88,7 @@ impl<'d, T: GeneralInstance4Channel> PwmInput<'d, T> {
         Self {
             channel: ch1,
             inner,
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         }
     }
 
@@ -204,9 +204,6 @@ impl<T: GeneralInstance4Channel> Future for PwmInputFuture<T> {
     type Output = u32;
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        #[cfg(stm32l0)]
-        use crate::pac::timer::TimGp16 as timer;
-        #[cfg(not(stm32l0))]
         use crate::pac::timer::TimGp32 as timer;
 
         T::state().cc_waker[self.channel.index()].register(cx.waker());
@@ -215,10 +212,7 @@ impl<T: GeneralInstance4Channel> Future for PwmInputFuture<T> {
 
         let dier = regs.dier().read();
         if !dier.ccie(self.channel.index()) {
-            #[cfg(not(stm32l0))]
             let val = regs.ccr(self.channel.index()).read();
-            #[cfg(stm32l0)]
-            let val = regs.ccr(self.channel.index()).read().ccr() as u32;
             Poll::Ready(val)
         } else {
             Poll::Pending

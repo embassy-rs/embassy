@@ -150,7 +150,7 @@ fn dma2d_r2m_fill_rgb565(fb_ptr: *mut u16, stride: u16, x: u16, y: u16, width: u
     use pac::dma2d::vals;
 
     let r = pac::DMA2D;
-    while r.cr().read().start() == vals::CrStart::Start {}
+    while r.cr().read().start() {}
 
     let offset_bytes = (y as usize * stride as usize + x as usize) * 2;
     let dst = (fb_ptr as usize + offset_bytes) as u32;
@@ -170,10 +170,10 @@ fn dma2d_r2m_fill_rgb565(fb_ptr: *mut u16, stride: u16, x: u16, y: u16, width: u
     // Kick off in register-to-memory mode.
     r.cr().write(|reg| {
         reg.set_mode(vals::Mode::RegisterToMemory);
-        reg.set_start(vals::CrStart::Start);
+        reg.set_start(true);
     });
     // Spin until START self-clears (hardware drops it on completion).
-    while r.cr().read().start() == vals::CrStart::Start {}
+    while r.cr().read().start() {}
 }
 
 #[embassy_executor::main]
@@ -229,9 +229,6 @@ async fn main(_spawner: Spawner) {
     config.rcc.mux.ltdcsel = Ltdcsel::Ic16;
 
     let p = embassy_stm32::init(config);
-    // The STM32N6 boot ROM can jump to SRAM applications with PRIMASK set.
-    // Timers and LTDC vblank waits need interrupts enabled explicitly.
-    unsafe { cortex_m::interrupt::enable() };
     info!("stm32n6 lcd example starting");
 
     enable_all_sram();
@@ -277,7 +274,7 @@ async fn main(_spawner: Spawner) {
 
     ltdc.init_layer(&layer_config, None);
     ltdc.init_buffer(LtdcLayer::Layer1, fb0.as_ptr());
-    pac::LTDC.srcr().write(|w| w.set_imr(pac::ltdc::vals::Imr::Reload));
+    pac::LTDC.srcr().write(|w| w.set_imr(true));
 
     // LTDC is showing fb0 after the IMR reload; we always draw into fbs[back_idx].
     let mut fbs = [fb0, fb1];

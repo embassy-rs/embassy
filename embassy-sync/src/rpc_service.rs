@@ -56,7 +56,7 @@
 //
 // Coordination uses a SlotState behind a blocking mutex and three signals:
 //
-//   - state (`Mutex<RefCell<SlotState>>`): a boolean `free` flag and a
+//   - state (`Mutex<SlotState>`): a boolean `free` flag and a
 //     WakerRegistration. When a caller tries to acquire the slot and it
 //     is not free, the caller registers its waker here and returns
 //     Pending. When the runner finishes a job and marks the slot free,
@@ -138,7 +138,7 @@
 // `wait_ack_and_finish` ensures the slot is still freed and `needs_recovery` is cleared.
 // The destructor's side effects will be lost but the service remains usable.
 
-use core::cell::{Cell, RefCell, UnsafeCell};
+use core::cell::UnsafeCell;
 use core::future::Future;
 use core::marker::PhantomData;
 use core::mem::{self, MaybeUninit};
@@ -264,7 +264,7 @@ struct RunnerState {
 
 struct JobSlot<M: RawMutex, T, const S: usize> {
     storage: Storage<S>,
-    state: Mutex<M, RefCell<SlotState>>,
+    state: Mutex<M, SlotState>,
     job: Signal<M, RunFn<T, S>>,
     done: Signal<M, ()>,
     ack: Signal<M, ()>,
@@ -274,7 +274,7 @@ impl<M: RawMutex, T, const S: usize> JobSlot<M, T, S> {
     const fn new() -> Self {
         Self {
             storage: Storage::new(),
-            state: Mutex::new(RefCell::new(SlotState::EMPTY)),
+            state: Mutex::new(SlotState::EMPTY),
             job: Signal::new(),
             done: Signal::new(),
             ack: Signal::new(),
@@ -282,7 +282,7 @@ impl<M: RawMutex, T, const S: usize> JobSlot<M, T, S> {
     }
 
     fn with_slot_state<R>(&self, f: impl FnOnce(&mut SlotState) -> R) -> R {
-        self.state.lock(|rc| f(&mut *unwrap!(rc.try_borrow_mut())))
+        self.state.lock(f)
     }
 
     fn debug_assert_held(&self) {
@@ -347,7 +347,6 @@ impl<M: RawMutex, T, const S: usize> JobSlot<M, T, S> {
                 self.debug_assert_held();
                 // SAFETY: done was signaled, so the runner wrote R into the slot.
                 let result = unsafe { self.storage.take::<R>() };
-                self.ack.signal(());
                 Poll::Ready(result)
             }
         }
@@ -357,17 +356,15 @@ impl<M: RawMutex, T, const S: usize> JobSlot<M, T, S> {
     ///
     /// If the stored value's destructor panics under unwinding, the slot
     /// is still reset and freed.
-    async fn wait_ack_and_finish(&self, runner_state: &Mutex<M, Cell<RunnerState>>) {
+    async fn wait_ack_and_finish(&self, runner_state: &Mutex<M, RunnerState>) {
         struct FinishGuard<'a, M: RawMutex, T, const S: usize> {
             slot: &'a JobSlot<M, T, S>,
-            runner_state: &'a Mutex<M, Cell<RunnerState>>,
+            runner_state: &'a Mutex<M, RunnerState>,
         }
         impl<M: RawMutex, T, const S: usize> Drop for FinishGuard<'_, M, T, S> {
             fn drop(&mut self) {
-                self.runner_state.lock(|cell| {
-                    let mut s = cell.get();
+                self.runner_state.lock(|s| {
                     s.needs_recovery = false;
-                    cell.set(s);
                 });
                 self.slot.done.reset();
                 self.slot.mark_free();
@@ -412,27 +409,22 @@ impl<M: RawMutex, T, const S: usize> JobSlot<M, T, S> {
 /// ```
 pub struct RpcService<M: RawMutex, T, const S: usize> {
     slot: JobSlot<M, T, S>,
-    runner_state: Mutex<M, Cell<RunnerState>>,
+    runner_state: Mutex<M, RunnerState>,
 }
 
 impl<M: RawMutex, T, const S: usize> RpcService<M, T, S> {
     fn with_runner_state<R>(&self, f: impl FnOnce(&mut RunnerState) -> R) -> R {
-        self.runner_state.lock(|cell| {
-            let mut s = cell.get();
-            let r = f(&mut s);
-            cell.set(s);
-            r
-        })
+        self.runner_state.lock(f)
     }
 
     /// Create a new `RpcService`.
     pub const fn new() -> Self {
         Self {
             slot: JobSlot::new(),
-            runner_state: Mutex::new(Cell::new(RunnerState {
+            runner_state: Mutex::new(RunnerState {
                 running: false,
                 needs_recovery: false,
-            })),
+            }),
         }
     }
 
@@ -502,14 +494,12 @@ impl<M: RawMutex, T, const S: usize> RpcService<M, T, S> {
     /// previous state and resume processing any in-flight call.
     pub async fn run(&self, state: &mut T) -> ! {
         struct RunGuard<'a, M: RawMutex> {
-            runner_state: &'a Mutex<M, Cell<RunnerState>>,
+            runner_state: &'a Mutex<M, RunnerState>,
         }
         impl<M: RawMutex> Drop for RunGuard<'_, M> {
             fn drop(&mut self) {
-                self.runner_state.lock(|cell| {
-                    let mut s = cell.get();
+                self.runner_state.lock(|s| {
                     s.running = false;
-                    cell.set(s);
                 });
             }
         }
@@ -561,8 +551,8 @@ impl<M: RawMutex, T, const S: usize> RpcService<M, T, S> {
 // SAFETY: access to Storage is serialized by the call/run handshake protocol
 unsafe impl<M: RawMutex, T, const S: usize> Sync for RpcService<M, T, S>
 where
-    Mutex<M, RefCell<SlotState>>: Sync,
-    Mutex<M, Cell<RunnerState>>: Sync,
+    Mutex<M, SlotState>: Sync,
+    Mutex<M, RunnerState>: Sync,
     Signal<M, RunFn<T, S>>: Sync,
     Signal<M, ()>: Sync,
 {
@@ -612,7 +602,10 @@ where
                     return match self.svc.slot.poll_result::<R>(cx) {
                         Poll::Pending => Poll::Pending,
                         Poll::Ready(result) => {
+                            // Move to Done before acking: if `signal` panics (a waker can), `Drop`
+                            // must not ack again, or the runner would take it as the next job's ack.
                             self.phase = Phase::Done;
+                            self.svc.slot.ack.signal(());
                             Poll::Ready(result)
                         }
                     };
@@ -631,7 +624,7 @@ impl<M: RawMutex, T, R, F, const S: usize> Drop for CallFuture<'_, M, T, R, F, S
             // touch the slot (because the runner may still be using it). We also must not
             // block, so we signal ack so the runner can cleanup and accept new work.
             // The two ack paths are mutually exclusive. Either the poll completes,
-            // so ack is sent in poll_result and phase moves to Done synchronously – or we're
+            // so phase moves to Done and ack is sent synchronously – or we're
             // dropped while still in Submitted and the ack is sent here. Never both.
             self.svc.slot.ack.signal(());
         }
@@ -914,7 +907,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "std")]
     fn destructor_panic_recovery() {
         // Destructor of return value panics during cleanup after caller was dropped.
         // FinishGuard should recover the service
@@ -955,7 +947,6 @@ mod tests {
     }
 
     #[test]
-    #[cfg(feature = "std")]
     fn closure_panic_recovery() {
         // The closure panics during execution. Caller is dropped during
         // unwind, should send ack, and the service recovers

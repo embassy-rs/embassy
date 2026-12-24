@@ -207,6 +207,7 @@ pub struct GtsCharacteristics {
 
 /// MAC PAN Descriptor which contains the network details of the device from
 /// which the beacon is received
+#[repr(C)]
 #[derive(Default, Clone, Copy, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct PanDescriptor {
@@ -230,7 +231,12 @@ pub struct PanDescriptor {
     pub link_quality: u8,
     /// Security level purportedly used by the received beacon frame
     pub security_level: u8,
+    /// byte stuffing to keep 32 bit alignment
+    a_stuffing: [u8; 2],
 }
+
+// Must match the coprocessor's layout, as it is read in place from `ScanConfirm::pan_descriptor_list`.
+const _: () = core::assert!(core::mem::size_of::<PanDescriptor>() == 24);
 
 impl TryFrom<&[u8]> for PanDescriptor {
     type Error = ();
@@ -263,7 +269,7 @@ impl TryFrom<&[u8]> for PanDescriptor {
             time_stamp: [buf[16], buf[17], buf[18], buf[19]],
             link_quality: buf[20],
             security_level: buf[21],
-            // 2 byte stuffing
+            a_stuffing: [0; 2],
         })
     }
 }

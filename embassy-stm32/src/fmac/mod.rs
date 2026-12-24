@@ -167,7 +167,7 @@ impl<'d, T: Instance> Fmac<'d, T> {
         let y_len = y.capacity() as u8 + 1;
 
         T::regs().x1bufcfg().write(|w| {
-            w.set_full_wm(0); // 0: Threshold = 1 // Must be 0 when using DMA to write X1
+            w.set_full_wm(crate::pac::fmac::vals::Watermark::Threshold1); // Must be 0 when using DMA to write X1
             w.set_x1_base(0);
             w.set_x1_buf_size(x1_len);
         });
@@ -178,7 +178,7 @@ impl<'d, T: Instance> Fmac<'d, T> {
         });
 
         T::regs().ybufcfg().write(|w| {
-            w.set_empty_wm(0); // 0: Threshold = 1 // Must be 0 when using DMA to read Y
+            w.set_empty_wm(crate::pac::fmac::vals::Watermark::Threshold1); // Must be 0 when using DMA to read Y
             w.set_y_base(x1_len + x2_len);
             w.set_y_buf_size(y_len);
         });
@@ -283,7 +283,7 @@ impl<'d, T: Instance> Fmac<'d, T> {
     fn func(&mut self, func: Func, p: u8, q: u8, r: u8) {
         debug_assert!(!T::regs().param().read().start());
         T::regs().param().write(|w| {
-            w.set_func(func as u8);
+            w.set_func(crate::pac::fmac::vals::Func::from_bits(func as u8));
             w.set_p(p);
             w.set_q(q);
             w.set_r(r);

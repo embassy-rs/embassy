@@ -5,7 +5,6 @@ use core::marker::PhantomData;
 use embassy_hal_internal::PeripheralType;
 use embassy_sync::waitqueue::AtomicWaker;
 
-#[cfg(not(stm32l0))]
 pub mod complementary_pwm;
 pub mod hall;
 pub mod input_capture;
@@ -136,7 +135,6 @@ pub enum TimerBits {
     /// 16 bits.
     Bits16,
     /// 32 bits.
-    #[cfg(not(stm32l0))]
     Bits32,
 }
 

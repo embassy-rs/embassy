@@ -201,9 +201,9 @@ impl<'d, T: Instance> Csi<'d, T> {
 
         // Lane merger: 1 or 2 lanes, straight D0/D1 mapping.
         r.lmcfgr().modify(|w| {
-            w.set_lanenb(config.lanes.as_u8());
-            w.set_dl0map(1);
-            w.set_dl1map(2);
+            w.set_lanenb(crate::pac::csi::vals::Lanenb::from_bits(config.lanes.as_u8()));
+            w.set_dl0map(crate::pac::csi::vals::Dlmap::LogicalLane0);
+            w.set_dl1map(crate::pac::csi::vals::Dlmap::LogicalLane1);
         });
 
         // Re-enable CSI so the D-PHY config sequence below can drive
@@ -216,10 +216,10 @@ impl<'d, T: Instance> Csi<'d, T> {
 
         // Disable lanes during config.
         r.pcr().write(|w| {
-            w.set_pwrdown(false);
+            w.set_npwrdown(false);
             w.set_clen(false);
-            w.set_dl0en(false);
-            w.set_dl1en(false);
+            w.set_dlen(0, false);
+            w.set_dlen(1, false);
         });
 
         // 15 ns testclk pulse before any test-interface write. We pulse
@@ -257,10 +257,10 @@ impl<'d, T: Instance> Csi<'d, T> {
         // shutdownz active-high enable — leaving it cleared keeps the PHY
         // in shutdown).
         r.pcr().write(|w| {
-            w.set_pwrdown(true);
+            w.set_npwrdown(true);
             w.set_clen(true);
-            w.set_dl0en(true);
-            w.set_dl1en(matches!(config.lanes, LaneCount::Two));
+            w.set_dlen(0, true);
+            w.set_dlen(1, matches!(config.lanes, LaneCount::Two));
         });
 
         // Per-VC: ALLDT=true and CDTFT=data_type_format for each enabled
@@ -270,21 +270,21 @@ impl<'d, T: Instance> Csi<'d, T> {
         for bit in 0..4u8 {
             if config.virtual_channels & (1 << bit) != 0 {
                 match bit {
-                    0 => r.vc0cfgr1().write(|w| {
+                    0 => r.vc(0).cfgr1().write(|w| {
                         w.set_alldt(true);
-                        w.set_cdtft(cdtft);
+                        w.set_cdtft(crate::pac::csi::vals::Dtft::from_bits(cdtft));
                     }),
-                    1 => r.vc1cfgr1().write(|w| {
+                    1 => r.vc(1).cfgr1().write(|w| {
                         w.set_alldt(true);
-                        w.set_cdtft(cdtft);
+                        w.set_cdtft(crate::pac::csi::vals::Dtft::from_bits(cdtft));
                     }),
-                    2 => r.vc2cfgr1().write(|w| {
+                    2 => r.vc(2).cfgr1().write(|w| {
                         w.set_alldt(true);
-                        w.set_cdtft(cdtft);
+                        w.set_cdtft(crate::pac::csi::vals::Dtft::from_bits(cdtft));
                     }),
-                    3 => r.vc3cfgr1().write(|w| {
+                    3 => r.vc(3).cfgr1().write(|w| {
                         w.set_alldt(true);
-                        w.set_cdtft(cdtft);
+                        w.set_cdtft(crate::pac::csi::vals::Dtft::from_bits(cdtft));
                     }),
                     _ => {}
                 }
@@ -314,16 +314,16 @@ impl<'d, T: Instance> Csi<'d, T> {
         T::regs().cr().modify(|w| {
             w.set_csien(true);
             if vcs & 0b0001 != 0 {
-                w.set_vc0start(true);
+                w.set_vcstart(0, true);
             }
             if vcs & 0b0010 != 0 {
-                w.set_vc1start(true);
+                w.set_vcstart(1, true);
             }
             if vcs & 0b0100 != 0 {
-                w.set_vc2start(true);
+                w.set_vcstart(2, true);
             }
             if vcs & 0b1000 != 0 {
-                w.set_vc3start(true);
+                w.set_vcstart(3, true);
             }
         });
     }
@@ -334,16 +334,16 @@ impl<'d, T: Instance> Csi<'d, T> {
         let vcs = self.virtual_channels;
         T::regs().cr().modify(|w| {
             if vcs & 0b0001 != 0 {
-                w.set_vc0stop(true);
+                w.set_vcstop(0, true);
             }
             if vcs & 0b0010 != 0 {
-                w.set_vc1stop(true);
+                w.set_vcstop(1, true);
             }
             if vcs & 0b0100 != 0 {
-                w.set_vc2stop(true);
+                w.set_vcstop(2, true);
             }
             if vcs & 0b1000 != 0 {
-                w.set_vc3stop(true);
+                w.set_vcstop(3, true);
             }
             w.set_csien(false);
         });
@@ -539,17 +539,17 @@ impl<'d, T: Instance> Drop for Csi<'d, T> {
     fn drop(&mut self) {
         let r = T::regs();
         r.cr().modify(|w| {
-            w.set_vc0stop(true);
-            w.set_vc1stop(true);
-            w.set_vc2stop(true);
-            w.set_vc3stop(true);
+            w.set_vcstop(0, true);
+            w.set_vcstop(1, true);
+            w.set_vcstop(2, true);
+            w.set_vcstop(3, true);
             w.set_csien(false);
         });
         r.pcr().modify(|w| {
-            w.set_pwrdown(true);
+            w.set_npwrdown(true);
             w.set_clen(false);
-            w.set_dl0en(false);
-            w.set_dl1en(false);
+            w.set_dlen(0, false);
+            w.set_dlen(1, false);
         });
         r.prcr().modify(|w| w.set_pen(false));
         T::Interrupt::disable();

@@ -158,8 +158,8 @@ pub struct UartTx<'d, M: Mode> {
     info: &'static Info,
     tx_dma: Option<dma::Channel<'d, mode::Async>>,
     /// `None` in handles from `split_ref`, which don't own the pins.
-    tx: Option<Flex<'d>>,
-    cts: Option<Flex<'d>>,
+    _tx: Option<Flex<'d>>,
+    _cts: Option<Flex<'d>>,
     phantom: PhantomData<M>,
 }
 
@@ -168,8 +168,8 @@ impl<'d, M: Mode> UartTx<'d, M> {
         UartTx {
             info: self.info,
             tx_dma: self.tx_dma.as_mut().map(|dma| dma.reborrow()),
-            tx: None,
-            cts: None,
+            _tx: None,
+            _cts: None,
             phantom: PhantomData,
         }
     }
@@ -182,7 +182,7 @@ pub struct UartRx<'d, M: Mode> {
     rx_dma: Option<dma::Channel<'d, mode::Async>>,
     /// `None` in handles from `split_ref`, which don't own the pins.
     rx: Option<Flex<'d>>,
-    rts: Option<Flex<'d>>,
+    _rts: Option<Flex<'d>>,
     /// True for a handle produced by `split_ref`, which borrows the peripheral rather than
     /// owning it and so must not tear it down when it goes out of scope.
     is_borrowed: bool,
@@ -196,7 +196,7 @@ impl<'d, M: Mode> UartRx<'d, M> {
             dma_state: self.dma_state,
             rx_dma: self.rx_dma.as_mut().map(|dma| dma.reborrow()),
             rx: None,
-            rts: None,
+            _rts: None,
             is_borrowed: true,
             phantom: PhantomData,
         }
@@ -213,8 +213,8 @@ impl<'d, M: Mode> UartTx<'d, M> {
         Self {
             info,
             tx_dma,
-            tx,
-            cts,
+            _tx: tx,
+            _cts: cts,
             phantom: PhantomData,
         }
     }
@@ -276,25 +276,6 @@ impl<'d> UartTx<'d, Blocking> {
         Uart::<Blocking>::init(T::info(), Some(&mut tx), None, None, None, config);
         Self::new_inner(T::info(), Some(tx), None, None)
     }
-
-    /// Convert this uart TX instance into a buffered uart using the provided
-    /// irq and transmit buffer.
-    pub fn into_buffered<T: Instance>(
-        self,
-        _irq: impl Binding<T::Interrupt, BufferedInterruptHandler<T>>,
-        tx_buffer: &'d mut [u8],
-    ) -> BufferedUartTx<'d> {
-        buffered::init_buffers(T::info(), T::buffered_state(), Some(tx_buffer), None);
-
-        BufferedUartTx {
-            info: T::info(),
-            state: T::buffered_state(),
-            _tx: self.tx,
-            _cts: self.cts,
-            is_borrowed: false,
-            _phantom: PhantomData,
-        }
-    }
 }
 
 impl<'d> UartTx<'d, Async> {
@@ -352,7 +333,7 @@ impl<'d, M: Mode> UartRx<'d, M> {
             dma_state,
             rx_dma,
             rx,
-            rts,
+            _rts: rts,
             is_borrowed: false,
             phantom: PhantomData,
         }
@@ -407,8 +388,7 @@ impl<'d, M: Mode> Drop for UartRx<'d, M> {
         }
 
         // The RX pin is disconnected when `self.rx` drops, and a disconnected UART input reads
-        // low, so stop the receiver before it fills the FIFO with breaks. `into_buffered` takes
-        // the pin and leaves the receiver running.
+        // low, so stop the receiver before it fills the FIFO with breaks.
         if self.rx.is_some() {
             self.info.regs.uartcr().modify(|w| w.set_rxe(false));
         }
@@ -431,25 +411,6 @@ impl<'d> UartRx<'d, Blocking> {
         let mut rx = Flex::new_unconfigured(rx);
         Uart::<Blocking>::init(T::info(), None, Some(&mut rx), None, None, config);
         Self::new_inner(T::info(), T::dma_state(), Some(rx), None, false, None)
-    }
-
-    /// Convert this uart RX instance into a buffered uart using the provided
-    /// irq and receive buffer.
-    pub fn into_buffered<T: Instance>(
-        mut self,
-        _irq: impl Binding<T::Interrupt, BufferedInterruptHandler<T>>,
-        rx_buffer: &'d mut [u8],
-    ) -> BufferedUartRx<'d> {
-        buffered::init_buffers(T::info(), T::buffered_state(), None, Some(rx_buffer));
-
-        BufferedUartRx {
-            info: T::info(),
-            state: T::buffered_state(),
-            rx: self.rx.take(),
-            _rts: self.rts.take(),
-            is_borrowed: false,
-            _phantom: PhantomData,
-        }
     }
 }
 
@@ -874,36 +835,6 @@ impl<'d> Uart<'d, Blocking> {
             config,
         )
     }
-
-    /// Convert this uart instance into a buffered uart using the provided
-    /// irq, transmit and receive buffers.
-    pub fn into_buffered<T: Instance>(
-        mut self,
-        _irq: impl Binding<T::Interrupt, BufferedInterruptHandler<T>>,
-        tx_buffer: &'d mut [u8],
-        rx_buffer: &'d mut [u8],
-    ) -> BufferedUart<'d> {
-        buffered::init_buffers(T::info(), T::buffered_state(), Some(tx_buffer), Some(rx_buffer));
-
-        BufferedUart {
-            rx: BufferedUartRx {
-                info: T::info(),
-                state: T::buffered_state(),
-                rx: self.rx.rx.take(),
-                _rts: self.rx.rts.take(),
-                is_borrowed: false,
-                _phantom: PhantomData,
-            },
-            tx: BufferedUartTx {
-                info: T::info(),
-                state: T::buffered_state(),
-                _tx: self.tx.tx.take(),
-                _cts: self.tx.cts.take(),
-                is_borrowed: false,
-                _phantom: PhantomData,
-            },
-        }
-    }
 }
 
 impl<'d> Uart<'d, Async> {
@@ -1128,19 +1059,7 @@ impl<'d, M: Mode> Uart<'d, M> {
     fn set_baudrate_nowait(info: &Info, baudrate: u32) {
         let r = info.regs;
 
-        let clk_base = crate::clocks::clk_peri_freq();
-
-        let baud_rate_div = (8 * clk_base) / baudrate;
-        let mut baud_ibrd = baud_rate_div >> 7;
-        let mut baud_fbrd = (baud_rate_div & 0x7f).div_ceil(2);
-
-        if baud_ibrd == 0 {
-            baud_ibrd = 1;
-            baud_fbrd = 0;
-        } else if baud_ibrd >= 65535 {
-            baud_ibrd = 65535;
-            baud_fbrd = 0;
-        }
+        let (baud_ibrd, baud_fbrd) = baud_divisors(crate::clocks::clk_peri_freq(), baudrate);
 
         // Load PL011's baud divisor registers
         r.uartibrd().write_value(pac::uart::regs::Uartibrd(baud_ibrd));
@@ -1498,3 +1417,45 @@ impl_pin!(PIN_43, UART1, RxPin);
 impl_pin!(PIN_46, UART0, TxPin);
 #[cfg(feature = "rp235xb")]
 impl_pin!(PIN_47, UART0, RxPin);
+
+/// PL011 integer and fractional (1/64) baud rate divisors, rounded to nearest.
+fn baud_divisors(clk_base: u32, baudrate: u32) -> (u32, u32) {
+    // Divisor in 1/128 steps plus one, so that dropping the last bit rounds to nearest.
+    // Rounding the half up instead gives 64 when the low 7 bits are all set, which does
+    // not fit in the 6-bit UARTFBRD and leaves the fraction at 0.
+    let baud_rate_div = (8 * clk_base) / baudrate + 1;
+    let mut baud_ibrd = baud_rate_div >> 7;
+    let mut baud_fbrd = (baud_rate_div & 0x7f) >> 1;
+
+    if baud_ibrd == 0 {
+        baud_ibrd = 1;
+        baud_fbrd = 0;
+    } else if baud_ibrd >= 65535 {
+        baud_ibrd = 65535;
+        baud_fbrd = 0;
+    }
+
+    (baud_ibrd, baud_fbrd)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::baud_divisors;
+
+    #[test]
+    fn baud_divisor_math() {
+        // 125 MHz / (16 * 115200) = 67.817
+        assert_eq!(baud_divisors(125_000_000, 115_200), (67, 52));
+        // 125 MHz / (16 * 977000) = 7.996, used to give a fraction of 64
+        assert_eq!(baud_divisors(125_000_000, 977_000), (8, 0));
+
+        for clk_base in [48_000_000, 125_000_000, 150_000_000] {
+            for baudrate in (clk_base / 65535 / 16 + 1)..=(clk_base / 16) {
+                let (ibrd, fbrd) = baud_divisors(clk_base, baudrate);
+                assert!(fbrd < 64);
+                let actual = clk_base as f64 / (16.0 * (ibrd as f64 + fbrd as f64 / 64.0));
+                assert!((actual / baudrate as f64 - 1.0).abs() < 0.01, "{clk_base} {baudrate}");
+            }
+        }
+    }
+}

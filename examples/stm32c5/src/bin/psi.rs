@@ -23,7 +23,7 @@ async fn main(_spawner: Spawner) {
         kernel_div: Some(PsiKernelDivider::Div1_5),
     });
     config.rcc.sys = Sysclk::Psi;
-    config.rcc.mux.clk48sel = mux::Clksel::Psidiv3;
+    config.rcc.mux.clk48sel = mux::Clk48sel::Psidiv3;
     config.rcc.mux.adcdacsel = mux::Adcdacsel::Psik;
     config.rcc.mux.usart2sel = mux::Usartsel::Psik;
     // PSIK = 96 MHz; ADC/DAC clock = 96 / 4 = 24 MHz.

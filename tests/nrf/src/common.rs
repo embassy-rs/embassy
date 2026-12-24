@@ -209,6 +209,7 @@ macro_rules! buffered_uarte_new {
             $rx_buffer,
             $config,
         )
+        .unwrap()
     };
 }
 
@@ -225,6 +226,7 @@ macro_rules! buffered_uarte_new {
             $rx_buffer,
             $config,
         )
+        .unwrap()
     };
 }
 
@@ -243,6 +245,7 @@ macro_rules! buffered_uarte_rx_new {
             $rx_buffer,
             $config,
         )
+        .unwrap()
     };
 }
 
@@ -257,5 +260,6 @@ macro_rules! buffered_uarte_rx_new {
             $rx_buffer,
             $config,
         )
+        .unwrap()
     };
 }

@@ -39,6 +39,7 @@ fn main() -> Result<(), Box<dyn Error>> {
         feature = "stm32h7s3l8",
         feature = "stm32h563zi",
         feature = "stm32h503rb",
+        feature = "stm32h5f5j-dk",
     ));
     // The flash controller rejects overwrites, so the test resets the chip in the middle of an
     // erase. To survive the reset, the test runs from flash, or from RAM with a stub in flash
@@ -58,6 +59,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         feature = "stm32wba65ri",
         feature = "stm32wl55jc",
     ));
+    // Every test of these chips is linked to flash. Cargo has no per-bin cfg, so tests that
+    // are linked to flash only on other chips (`stop`, `flash`, the crypto suites) don't get it.
+    println!("cargo::rustc-check-cfg=cfg(from_flash)");
+    if from_flash {
+        println!("cargo:rustc-cfg=from_flash");
+    }
+
     println!("cargo::rustc-check-cfg=cfg(ecc_double_write, ecc_reset)");
     if ecc_double_write {
         println!("cargo:rustc-cfg=ecc_double_write");

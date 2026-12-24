@@ -769,12 +769,8 @@ fn init_pll(instance: PllInstance, config: Option<Pll>, input: &PllInput, voltag
         }
     }
 
-    let divr = match instance {
-        PllInstance::Pll1 => RCC.pll1divr(),
-        PllInstance::Pll2 => RCC.pll2divr(),
-        PllInstance::Pll3 => RCC.pll3divr(),
-    };
-    divr.write(|w| {
+    let n = instance as usize;
+    RCC.plldivr(n).write(|w| {
         w.set_plln(pll.mul);
         w.set_pllp(pll.divp.unwrap_or(PllDiv::Div1));
         w.set_pllq(pll.divq.unwrap_or(PllDiv::Div1));
@@ -788,32 +784,19 @@ fn init_pll(instance: PllInstance, config: Option<Pll>, input: &PllInput, voltag
 
     // RM0456 §11.4.6: PLLxFRACN must only be updated while PLLxFRACEN = 0,
     // and latching requires a 0 -> 1 transition on PLLxFRACEN.
-    match instance {
-        PllInstance::Pll1 => RCC.pll1cfgr().modify(|w| w.set_pllfracen(false)),
-        PllInstance::Pll2 => RCC.pll2cfgr().modify(|w| w.set_pllfracen(false)),
-        PllInstance::Pll3 => RCC.pll3cfgr().modify(|w| w.set_pllfracen(false)),
-    }
-    let fracr = match instance {
-        PllInstance::Pll1 => RCC.pll1fracr(),
-        PllInstance::Pll2 => RCC.pll2fracr(),
-        PllInstance::Pll3 => RCC.pll3fracr(),
-    };
-    fracr.modify(|w| w.set_pllfracn(pll.fracn.unwrap_or(0)));
+    RCC.pllcfgr(n).modify(|w| w.set_pllfracen(false));
+    RCC.pllfracr(n).modify(|w| w.set_pllfracn(pll.fracn.unwrap_or(0)));
 
-    macro_rules! write_fields {
-        ($w:ident) => {
-            $w.set_pllpen(pll.divp.is_some());
-            $w.set_pllqen(pll.divq.is_some());
-            $w.set_pllren(pll.divr.is_some());
-            $w.set_pllfracen(pll.fracn.is_some());
-            $w.set_pllm(pll.prediv);
-            $w.set_pllsrc(pll.source);
-            $w.set_pllrge(input_range);
-        };
-    }
+    RCC.pllcfgr(n).write(|w| {
+        w.set_pllpen(pll.divp.is_some());
+        w.set_pllqen(pll.divq.is_some());
+        w.set_pllren(pll.divr.is_some());
+        w.set_pllfracen(pll.fracn.is_some());
+        w.set_pllm(pll.prediv);
+        w.set_pllsrc(pll.source);
+        w.set_pllrge(input_range);
 
-    match instance {
-        PllInstance::Pll1 => RCC.pll1cfgr().write(|w| {
+        if instance == PllInstance::Pll1 {
             // § 10.5.4: if we're targeting >= 55 MHz, we must configure PLL1MBOOST to a prescaler
             // value that results in an output between 4 and 16 MHz for the PWR EPOD boost
             if r.unwrap() >= Hertz::mhz(55) {
@@ -825,15 +808,8 @@ fn init_pll(instance: PllInstance, config: Option<Pll>, input: &PllInput, voltag
                 };
                 w.set_pllmboost(mboost);
             }
-            write_fields!(w);
-        }),
-        PllInstance::Pll2 => RCC.pll2cfgr().write(|w| {
-            write_fields!(w);
-        }),
-        PllInstance::Pll3 => RCC.pll3cfgr().write(|w| {
-            write_fields!(w);
-        }),
-    }
+        }
+    });
 
     // Enable PLL
     pll_enable(instance, true);

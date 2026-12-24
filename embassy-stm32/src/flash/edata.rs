@@ -13,9 +13,9 @@ use crate::peripherals::FLASH;
 pub(super) const BASE: u32 = 0x0900_0000;
 
 /// Number of EDATA sectors of a bank.
-#[cfg(flash_v5_c5)]
+#[cfg(any(flash_v5_c5, flash_v5_h5_ef))]
 const SECTORS: u32 = 16;
-#[cfg(flash_v5_h5)]
+#[cfg(all(flash_v5_h5, not(flash_v5_h5_ef)))]
 const SECTORS: u32 = 8;
 
 /// Size of an EDATA erase unit in bytes: a 1.5 KB page on C5, a 6 KB sector on H5.
@@ -247,11 +247,11 @@ fn enabled_sectors(bank: FlashBank) -> u32 {
     let (enabled, start) = match bank {
         FlashBank::Bank1 => {
             let r = pac::FLASH.edata1r_cur().read();
-            (r.edata1_en(), r.edata1_strt())
+            (r.en(), r.strt())
         }
         _ => {
             let r = pac::FLASH.edata2r_cur().read();
-            (r.edata2_en(), r.edata2_strt())
+            (r.en(), r.strt())
         }
     };
     if enabled { start as u32 + 1 } else { 0 }

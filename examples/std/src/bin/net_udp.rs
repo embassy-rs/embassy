@@ -39,19 +39,18 @@ async fn main_task(spawner: Spawner) {
     spawner.spawn(net_task(runner).unwrap());
 
     // Then we can use it!
-    let mut buf = [0; 4096];
-
     let mut socket = UdpSocket::new(stack).unwrap();
     socket.bind(9400, ListenSocketAddr::UNSPECIFIED).unwrap();
 
     loop {
-        let (n, ep) = socket.recv_from(&mut buf).await.unwrap();
-        if let Ok(s) = core::str::from_utf8(&buf[..n]) {
+        let (buf, ep) = socket.recv().await.unwrap();
+        if let Ok(s) = core::str::from_utf8(&buf) {
             info!("ECHO (to {}): {}", ep, s);
         } else {
-            info!("ECHO (to {}): bytearray len {}", ep, n);
+            info!("ECHO (to {}): bytearray len {}", ep, buf.len());
         }
-        socket.send_to(&buf[..n], ep).await.unwrap();
+        // Send the received buffer back, without copying it.
+        socket.send(buf, ep).await.map_err(|(e, _)| e).unwrap();
     }
 }
 

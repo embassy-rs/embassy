@@ -4,9 +4,9 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::gpio::{Input, Level, Output, Pull};
-use embassy_mspm0::peripherals::PB8;
-use embassy_mspm0::{Config, bind_interrupts, gpio};
+use embassy_msp::gpio::{Input, Level, Output, Pull};
+use embassy_msp::peripherals::PB8;
+use embassy_msp::{Config, bind_interrupts, gpio};
 use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
@@ -17,7 +17,7 @@ bind_interrupts!(struct Irqs {
 async fn main(_spawner: Spawner) -> ! {
     info!("Hello world!");
 
-    let p = embassy_mspm0::init(Config::default());
+    let p = embassy_msp::init(Config::default());
 
     let led1 = p.PA0;
     let s2 = p.PB8;

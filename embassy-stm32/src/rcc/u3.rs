@@ -226,7 +226,7 @@ impl StopRestore {
     pub(crate) fn capture() -> Self {
         let cfgr1 = RCC.cfgr1().read();
         let wake_hz = match cfgr1.stopwuck() {
-            crate::pac::rcc::vals::Stopwuck::Hsi16 => HSI_FREQ.0,
+            crate::pac::rcc::vals::Stopwuck::Hsi => HSI_FREQ.0,
             crate::pac::rcc::vals::Stopwuck::Msis => {
                 let icscr1 = RCC.icscr1().read();
                 let base: u32 = match icscr1.msissel() {
@@ -399,7 +399,7 @@ pub(crate) unsafe fn init(config: Config) {
         RCC.icscr1().modify(|w| {
             w.set_msissel(msissel);
             w.set_msisdiv(range.into());
-            w.set_msirgsel(Msirgsel::RccIcscr1);
+            w.set_msirgsel(Msirgsel::Icscr1);
         });
         RCC.cr().write(|w| {
             // Out of reset MSIPLLxEN and MSIPLLSEL are 0
@@ -446,7 +446,7 @@ pub(crate) unsafe fn init(config: Config) {
 
         RCC.icscr1().modify(|w| {
             w.set_msikdiv(range.into());
-            w.set_msirgsel(Msirgsel::RccIcscr1);
+            w.set_msirgsel(Msirgsel::Icscr1);
         });
         RCC.cr().modify(|w| {
             w.set_msikon(true);
@@ -486,7 +486,7 @@ pub(crate) unsafe fn init(config: Config) {
         if config.auto_calibration.is_fast() {
             RCC.cr().modify(|w| {
                 // TODO clean this up to select the correct MSIPLLxFAST bit
-                w.set_msipll0fast(true);
+                w.set_msipll0fast(crate::pac::rcc::vals::Msipllfast::Fast);
                 // w.set_msipllfast(Msipllfast::FAST);
             });
         }
@@ -533,7 +533,7 @@ pub(crate) unsafe fn init(config: Config) {
 
     let sys_clk = match config.sys {
         Sysclk::Hse => hse.unwrap(),
-        Sysclk::Hsi16 => hsi.unwrap(),
+        Sysclk::Hsi => hsi.unwrap(),
         Sysclk::Msis => msis.unwrap(),
         Sysclk::_RESERVED_3 => unreachable!(),
         // Sysclk:: => pll1.r.unwrap(),

@@ -5,7 +5,8 @@
 //! not using `embedded-nal-async`.
 
 pub(crate) use xarxa::dns::{GetQueryResultError, StartQueryError};
-pub use xarxa::wire::{DnsType as DnsQueryType, IpAddr};
+#[cfg(feature = "embedded-nal")]
+use xarxa::wire::{DnsType, IpAddr};
 
 /// Errors returned by DnsClient.
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
@@ -58,7 +59,7 @@ impl<'d> DnsClient<'d> {
     pub async fn query(
         &self,
         name: &str,
-        qtype: DnsQueryType,
+        qtype: DnsType,
     ) -> Result<heapless::Vec<IpAddr, { xarxa::config::DNS_MAX_RESULT_COUNT }>, Error> {
         self.stack.dns_query(name, qtype).await
     }
@@ -76,16 +77,16 @@ impl<'d> embedded_nal_async::Dns for DnsClient<'d> {
         use embedded_nal_async::AddrType;
 
         let (qtype, secondary_qtype) = match addr_type {
-            AddrType::IPv4 => (DnsQueryType::A, None),
-            AddrType::IPv6 => (DnsQueryType::Aaaa, None),
+            AddrType::IPv4 => (DnsType::A, None),
+            AddrType::IPv6 => (DnsType::Aaaa, None),
             AddrType::Either => {
                 #[cfg(not(feature = "ipv6"))]
                 let v6_first = false;
                 #[cfg(feature = "ipv6")]
                 let v6_first = self.stack.any_ipv6();
                 match v6_first {
-                    true => (DnsQueryType::Aaaa, Some(DnsQueryType::A)),
-                    false => (DnsQueryType::A, Some(DnsQueryType::Aaaa)),
+                    true => (DnsType::Aaaa, Some(DnsType::A)),
+                    false => (DnsType::A, Some(DnsType::Aaaa)),
                 }
             }
         };

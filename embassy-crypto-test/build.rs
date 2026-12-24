@@ -1,10 +1,11 @@
 //! Generates the vector tables in `$OUT_DIR/vectors.rs` and the byte blobs
 //! they point into, one per suite, `$OUT_DIR/blob<n>.bin`.
 //!
-//! Two sources: a Wycheproof checkout (cloned at a pinned commit), and vectors computed here
+//! Two sources: a Wycheproof checkout (fetched at a pinned commit), and vectors computed here
 //! with the RustCrypto crates for the algorithms Wycheproof has no file for:
 //!
 //! - plain digests
+//! - SHAKE128/SHAKE256 extendable output
 //! - AES-ECB
 //! - AES-CTR
 //! - ChaCha
@@ -131,8 +132,8 @@ struct Wycheproof {
 impl Wycheproof {
     /// The `testvectors_v1` directory of a checkout at [`WYCHEPROOF_COMMIT`].
     ///
-    /// Cloned into `OUT_DIR` on first use. Set `WYCHEPROOF_DIR` to the root of
-    /// an existing checkout to build offline.
+    /// Shallow-cloned into `OUT_DIR` on first use. Set `WYCHEPROOF_DIR` to the
+    /// root of an existing checkout to build offline.
     fn checkout(out_dir: &Path) -> Self {
         println!("cargo:rerun-if-env-changed=WYCHEPROOF_DIR");
         let root = match env::var_os("WYCHEPROOF_DIR") {
@@ -143,17 +144,7 @@ impl Wycheproof {
                 if fs::read_to_string(&stamp).ok().as_deref() != Some(WYCHEPROOF_COMMIT) {
                     let _ = fs::remove_dir_all(&root);
                     fs::create_dir_all(&root).unwrap();
-                    let git = |args: &[&str]| {
-                        let status = std::process::Command::new("git")
-                            .current_dir(&root)
-                            .args(args)
-                            .status()
-                            .expect("failed to run git; set WYCHEPROOF_DIR to a checkout of C2SP/wycheproof");
-                        assert!(status.success(), "git {} failed", args.join(" "));
-                    };
-                    git(&["init", "-q"]);
-                    git(&["fetch", "-q", "--depth=1", WYCHEPROOF_URL, WYCHEPROOF_COMMIT]);
-                    git(&["checkout", "-q", "FETCH_HEAD"]);
+                    git_clone(&root);
                     fs::write(&stamp, WYCHEPROOF_COMMIT).unwrap();
                 }
                 root
@@ -166,7 +157,9 @@ impl Wycheproof {
 
     fn load(&self, name: &str) -> Value {
         let path = self.dir.join(format!("{name}_test.json"));
-        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap()
+        let text = fs::read_to_string(&path)
+            .unwrap_or_else(|e| panic!("cannot read the vectors of {name} from {}: {e}", path.display()));
+        serde_json::from_str(&text).unwrap_or_else(|e| panic!("cannot parse {}: {e}", path.display()))
     }
 
     /// Every (group, test) pair of the file.
@@ -182,8 +175,32 @@ impl Wycheproof {
     }
 }
 
+/// A shallow clone of [`WYCHEPROOF_COMMIT`].
+fn git_clone(root: &Path) {
+    let git = |args: &[&str]| {
+        let status = std::process::Command::new("git")
+            .current_dir(root)
+            .args(args)
+            .status()
+            .expect("failed to run git; set WYCHEPROOF_DIR to a checkout of C2SP/wycheproof");
+        assert!(status.success(), "git {} failed", args.join(" "));
+    };
+    git(&["init", "-q"]);
+    git(&["fetch", "-q", "--depth=1", WYCHEPROOF_URL, WYCHEPROOF_COMMIT]);
+    git(&["checkout", "-q", "FETCH_HEAD"]);
+}
+
 fn field(v: &Value, name: &str) -> Vec<u8> {
     hex(v[name].as_str().unwrap_or_else(|| panic!("missing field {name}")))
+}
+
+/// A byte string field that a test may not carry at all: the invalid cases of
+/// a file often drop the fields they got wrong, or leave them empty.
+fn opt_field(v: &Value, name: &str) -> Vec<u8> {
+    match v[name].as_str() {
+        Some(s) => hex(s),
+        None => Vec::new(),
+    }
 }
 
 fn tc_id(t: &Value) -> u64 {
@@ -356,6 +373,66 @@ fn eddsa(out: &mut Out, w: &Wycheproof, file: &str, suite: &str) {
     out.suite(suite, "Eddsa", cases);
 }
 
+/// ML-KEM-768 key generation from a seed (Wycheproof `mlkem_768_keygen_seed_test`).
+fn kem_keygen(out: &mut Out, w: &Wycheproof) {
+    let cases: Vec<String> = w
+        .tests("mlkem_768_keygen_seed")
+        .iter()
+        .map(|(_, t)| {
+            let mut f = |n| out.bytes(&field(t, n));
+            let (seed, ek, dk) = (f("seed"), f("ek"), f("dk"));
+            format!(
+                "KemKeyGen {{ tc_id: {}, seed: {seed}, ek: {ek}, dk: {dk}, result: {} }}",
+                tc_id(t),
+                expected(t["result"].as_str().unwrap())
+            )
+        })
+        .collect();
+    out.suite("mlkem_768_keygen", "KemKeyGen", cases);
+}
+
+/// ML-KEM-768 encapsulation (Wycheproof `mlkem_768_encaps_test`): `c` and `K`
+/// are absent when `ek` must be rejected, and `ek` itself has the wrong length
+/// in some of those cases.
+fn kem_encaps(out: &mut Out, w: &Wycheproof) {
+    let cases: Vec<String> = w
+        .tests("mlkem_768_encaps")
+        .iter()
+        .map(|(_, t)| {
+            let mut f = |n| out.bytes(&opt_field(t, n));
+            let (m, ek, c, k) = (f("m"), f("ek"), f("c"), f("K"));
+            format!(
+                "KemEncaps {{ tc_id: {}, m: {m}, ek: {ek}, c: {c}, k: {k}, result: {} }}",
+                tc_id(t),
+                expected(t["result"].as_str().unwrap())
+            )
+        })
+        .collect();
+    out.suite("mlkem_768_encaps", "KemEncaps", cases);
+}
+
+/// ML-KEM-768 decapsulation (Wycheproof `mlkem_768_test` and
+/// `mlkem_768_semi_expanded_decaps_test`): the key is derived from `seed` in
+/// one file and given expanded as `dk` in the other, so one of the two fields
+/// is empty in every case. Malformed seeds, keys and ciphertexts must be
+/// rejected.
+fn kem_decaps(out: &mut Out, w: &Wycheproof, file: &str, suite: &str) {
+    let cases: Vec<String> = w
+        .tests(file)
+        .iter()
+        .map(|(_, t)| {
+            let mut f = |n| out.bytes(&opt_field(t, n));
+            let (seed, dk, ek, c, k) = (f("seed"), f("dk"), f("ek"), f("c"), f("K"));
+            format!(
+                "KemDecaps {{ tc_id: {}, seed: {seed}, dk: {dk}, ek: {ek}, c: {c}, k: {k}, result: {} }}",
+                tc_id(t),
+                expected(t["result"].as_str().unwrap())
+            )
+        })
+        .collect();
+    out.suite(suite, "KemDecaps", cases);
+}
+
 // =============================================================================
 // Generated vectors
 // =============================================================================
@@ -412,6 +489,34 @@ fn digests(out: &mut Out, msg: &[u8]) {
     suite!("sha512", sha2::Sha512);
     suite!("sha512_224", sha2::Sha512_224);
     suite!("sha512_256", sha2::Sha512_256);
+    suite!("sha3_224", sha3::Sha3_224);
+    suite!("sha3_256", sha3::Sha3_256);
+    suite!("sha3_384", sha3::Sha3_384);
+    suite!("sha3_512", sha3::Sha3_512);
+}
+
+/// SHAKE128 and SHAKE256: the output of each prefix of the message, squeezed
+/// to 256 bytes so that it crosses the sponge rate of both (168 and 136).
+fn shake(out: &mut Out, msg: &[u8]) {
+    use sha3::digest::{ExtendableOutput, Update};
+    const OUT_LEN: usize = 256;
+    macro_rules! suite {
+        ($name:literal, $ty:ty) => {{
+            let cases: Vec<String> = DIGEST_LENS
+                .iter()
+                .map(|&len| {
+                    let mut x = <$ty>::default();
+                    x.update(&msg[..len]);
+                    let mut buf = vec![0u8; OUT_LEN];
+                    x.finalize_xof_into(&mut buf);
+                    format!("Digest {{ len: {len}, digest: {} }}", out.bytes(&buf))
+                })
+                .collect();
+            out.suite($name, "Digest", cases);
+        }};
+    }
+    suite!("shake128", sha3::Shake128);
+    suite!("shake256", sha3::Shake256);
 }
 
 fn aes_ecb_ctr(out: &mut Out, msg: &[u8]) {
@@ -773,7 +878,7 @@ struct BigUint(BoxedUint);
 
 impl BigUint {
     fn new(x: BoxedUint) -> Self {
-        let bits = x.bits_vartime().max(1);
+        let bits = x.bit_width_vartime().max(1);
         Self(x.resize(bits))
     }
 
@@ -786,7 +891,7 @@ impl BigUint {
     }
 
     fn bits(&self) -> usize {
-        self.0.bits_vartime() as usize
+        self.0.bit_width_vartime() as usize
     }
 
     fn bit(&self, i: usize) -> bool {
@@ -1312,6 +1417,7 @@ fn main() {
     .unwrap();
 
     digests(&mut out, &msg);
+    shake(&mut out, &msg);
     for (file, suite) in [
         ("hmac_sha1", "hmac_sha1"),
         ("hmac_sha224", "hmac_sha224"),
@@ -1320,6 +1426,10 @@ fn main() {
         ("hmac_sha512", "hmac_sha512"),
         ("hmac_sha512_224", "hmac_sha512_224"),
         ("hmac_sha512_256", "hmac_sha512_256"),
+        ("hmac_sha3_224", "hmac_sha3_224"),
+        ("hmac_sha3_256", "hmac_sha3_256"),
+        ("hmac_sha3_384", "hmac_sha3_384"),
+        ("hmac_sha3_512", "hmac_sha3_512"),
     ] {
         mac(&mut out, &w, file, suite, |_| true);
     }
@@ -1371,6 +1481,16 @@ fn main() {
     x25519_keygen(&mut out);
     eddsa(&mut out, &w, "ed25519", "ed25519");
     ed25519_sign(&mut out, &msg);
+
+    kem_keygen(&mut out, &w);
+    kem_encaps(&mut out, &w);
+    kem_decaps(&mut out, &w, "mlkem_768", "mlkem_768_decaps");
+    kem_decaps(
+        &mut out,
+        &w,
+        "mlkem_768_semi_expanded_decaps",
+        "mlkem_768_decaps_expanded",
+    );
 
     let mut src = String::new();
     writeln!(

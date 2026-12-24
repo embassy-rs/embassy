@@ -13,6 +13,7 @@ use super::{
     CDC_PROTOCOL_NONE, CDC_SUBCLASS_ACM, LineCoding, REQ_GET_LINE_CODING, REQ_SEND_BREAK, REQ_SET_CONTROL_LINE_STATE,
     REQ_SET_LINE_CODING, USB_CLASS_CDC, USB_CLASS_CDC_DATA,
 };
+use crate::class::NoOverflow;
 use crate::control::{self, InResponse, OutResponse, Recipient, Request, RequestType};
 use crate::driver::{Driver, Endpoint, EndpointDisabledError, EndpointError, EndpointIn, EndpointOut};
 use crate::types::InterfaceNumber;
@@ -63,6 +64,7 @@ impl core::fmt::Display for CdcAcmError {
 }
 
 impl core::error::Error for CdcAcmError {}
+
 impl embedded_io_async::Error for CdcAcmError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match *self {
@@ -225,7 +227,7 @@ impl ControlShared {
     }
 
     fn take_break(&self) -> Option<Break> {
-        self.pending_break.lock(Cell::take)
+        self.pending_break.lock(|c| c.take())
     }
 
     fn changed(&self) -> impl Future<Output = ()> + '_ {
@@ -345,7 +347,7 @@ impl<'d> Handler for Control<'d> {
             // REQ_GET_ENCAPSULATED_COMMAND is not really supported - it will be rejected below.
             REQ_GET_LINE_CODING if req.length == 7 => {
                 debug!("Sending line coding");
-                let coding = self.shared().line_coding.lock(Cell::get).unwrap_or_default();
+                let coding = self.shared().line_coding.lock(|c| c.get()).unwrap_or_default();
                 assert!(buf.len() >= 7);
                 buf[0..7].copy_from_slice(&coding.to_bytes());
                 Some(InResponse::Accepted(&buf[0..7]))
@@ -440,7 +442,7 @@ impl<'d, D: Driver<'d>> CdcAcmClass<'d, D> {
     ///
     /// Returns `None` until the host sends `SET_LINE_CODING`, and again after a bus reset.
     pub fn line_coding(&self) -> Option<LineCoding> {
-        self.control.line_coding.lock(Cell::get)
+        self.control.line_coding.lock(|c| c.get())
     }
 
     /// Gets the DTR (data terminal ready) state
@@ -669,7 +671,7 @@ impl<E: EndpointIn> SerialStateWriter<E> {
             lo,                  // UART state bitmap
             hi,                  // |
         ];
-        self.ep.write_transfer(&notification, false).await
+        self.ep.write_transfer(&notification, false).await.no_overflow()
     }
 }
 
@@ -701,7 +703,7 @@ impl<'d> ControlChanged<'d> {
     ///
     /// Returns `None` until the host sends `SET_LINE_CODING`, and again after a bus reset.
     pub fn line_coding(&self) -> Option<LineCoding> {
-        self.control.line_coding.lock(Cell::get)
+        self.control.line_coding.lock(|c| c.get())
     }
 
     /// Returns the host's latest `SEND_BREAK` request, if it hasn't been taken yet.
@@ -738,7 +740,7 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
     ///
     /// Returns `None` until the host sends `SET_LINE_CODING`, and again after a bus reset.
     pub fn line_coding(&self) -> Option<LineCoding> {
-        self.control.line_coding.lock(Cell::get)
+        self.control.line_coding.lock(|c| c.get())
     }
 
     /// Gets the DTR (data terminal ready) state
@@ -755,7 +757,7 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
     ///
     /// The transfer can be larger than max_packet_size; the driver handles packetization.
     pub async fn write_transfer(&mut self, data: &[u8]) -> Result<(), EndpointDisabledError> {
-        let _ = self.write_ep.write_transfer(data, false).await?;
+        self.write_ep.write_transfer(data, false).await.no_overflow()?;
         let max_packet_size = self.max_packet_size() as usize;
         self.needs_zlp = !data.is_empty() && (data.len() % max_packet_size == 0);
         Ok(())
@@ -765,6 +767,16 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
     pub async fn write_packet(&mut self, data: &[u8]) -> Result<(), EndpointError> {
         crate::class::write_packet(&mut self.write_ep, data).await?;
         self.needs_zlp = data.len() == self.max_packet_size() as usize;
+        Ok(())
+    }
+
+    /// Sends the zero-length packet that ends a transfer whose length is a multiple of the max
+    /// packet size, if [`write_transfer`](Self::write_transfer) left one pending.
+    pub async fn flush(&mut self) -> Result<(), EndpointDisabledError> {
+        if self.needs_zlp {
+            self.write_ep.write_transfer(&[], false).await.no_overflow()?;
+            self.needs_zlp = false;
+        }
         Ok(())
     }
 
@@ -780,7 +792,7 @@ impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for Sender<'d, D> {
 
 impl<'d, D: Driver<'d>> embedded_io_async::Write for Sender<'d, D> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
-        match self.write_ep.write_transfer(buf, false).await {
+        match self.write_ep.write_transfer(buf, false).await.no_overflow() {
             Ok(()) => {
                 let max_packet_size = self.max_packet_size() as usize;
                 self.needs_zlp = !buf.is_empty() && (buf.len() % max_packet_size == 0);
@@ -791,14 +803,9 @@ impl<'d, D: Driver<'d>> embedded_io_async::Write for Sender<'d, D> {
     }
 
     async fn flush(&mut self) -> Result<(), Self::Error> {
-        if self.needs_zlp {
-            self.write_ep
-                .write_transfer(&[], false)
-                .await
-                .map_err(|EndpointDisabledError| CdcAcmError::NotConnected)?;
-            self.needs_zlp = false;
-        }
-        Ok(())
+        Sender::flush(self)
+            .await
+            .map_err(|EndpointDisabledError| CdcAcmError::NotConnected)
     }
 }
 
@@ -822,7 +829,7 @@ impl<'d, D: Driver<'d>> Receiver<'d, D> {
     ///
     /// Returns `None` until the host sends `SET_LINE_CODING`, and again after a bus reset.
     pub fn line_coding(&self) -> Option<LineCoding> {
-        self.control.line_coding.lock(Cell::get)
+        self.control.line_coding.lock(|c| c.get())
     }
 
     /// Gets the DTR (data terminal ready) state
@@ -877,8 +884,6 @@ impl<'d, D: Driver<'d>> Receiver<'d, D> {
 /// less than the packet length, then it is more efficient to use the [`Receiver`] directly.
 ///
 /// You can obtain a `BufferedReceiver` with [`Receiver::into_buffered`].
-///
-/// [`embedded_io_async::Read`]: https://docs.rs/embedded-io-async/latest/embedded_io_async/trait.Read.html
 pub struct BufferedReceiver<'d, D: Driver<'d>> {
     receiver: Receiver<'d, D>,
     buffer: &'d mut [u8],
@@ -917,14 +922,9 @@ impl<'d, D: Driver<'d>> BufferedReceiver<'d, D> {
     pub async fn wait_connection(&mut self) {
         self.receiver.wait_connection().await;
     }
-}
 
-impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for BufferedReceiver<'d, D> {
-    type Error = CdcAcmError;
-}
-
-impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+    /// Reads data into the provided buffer
+    pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, CdcAcmError> {
         // If there is a buffered packet, return data from that first
         if self.start != self.end {
             return Ok(self.read_from_buffer(buf));
@@ -953,6 +953,16 @@ impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
         }
         self.start = 0;
         Ok(self.read_from_buffer(buf))
+    }
+}
+
+impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for BufferedReceiver<'d, D> {
+    type Error = CdcAcmError;
+}
+
+impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        self.read(buf).await
     }
 }
 

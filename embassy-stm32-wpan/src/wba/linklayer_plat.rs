@@ -87,7 +87,7 @@ use embassy_stm32::NVIC_PRIO_BITS;
 use embassy_stm32::pac::{FLASH, PWR, RCC};
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::zerocopy_channel;
-use embassy_time::{Duration, Instant, block_for};
+use embassy_time::{Duration, Instant};
 #[cfg(not(feature = "ble-stack-llo"))]
 use stm32_bindings::ble::BLEPLATCB_TimerExpiry;
 
@@ -144,8 +144,12 @@ static RADIO_SW_LOW_ISR_RUNNING_HIGH_PRIO: AtomicBool = AtomicBool::new(false);
 static AHB5_SWITCHED_OFF: AtomicBool = AtomicBool::new(false);
 static RADIO_SLEEP_TIMER_VAL: AtomicU32 = AtomicU32::new(0);
 
-static mut RADIO_EVT_GUARD: embassy_stm32::rcc::MaybeWakeGuard = embassy_stm32::rcc::MaybeWakeGuard::const_no_stop();
-static mut RCO_CLBR_GUARD: embassy_stm32::rcc::MaybeWakeGuard = embassy_stm32::rcc::MaybeWakeGuard::const_no_stop();
+static mut RADIO_EVT_GUARD: embassy_stm32::rcc::MaybeWakeGuard =
+    embassy_stm32::rcc::MaybeWakeGuard::new(embassy_stm32::rcc::PowerMode::Sleep);
+static mut RCO_CLBR_GUARD: embassy_stm32::rcc::MaybeWakeGuard =
+    embassy_stm32::rcc::MaybeWakeGuard::new(embassy_stm32::rcc::PowerMode::Sleep);
+static mut SLPTMR_HSE_GUARD: embassy_stm32::rcc::MaybeWakeGuard =
+    embassy_stm32::rcc::MaybeWakeGuard::new(embassy_stm32::rcc::PowerMode::Sleep);
 
 // ============================================================================
 // Event flow control (BLECB_Indication back-pressure)
@@ -661,6 +665,10 @@ pub(crate) unsafe fn run_radio_high_isr() {
     if let Some(cb) = load_callback(&RADIO_CALLBACK) {
         cb();
     }
+
+    RCC.radioenr().modify(|w| w.set_stradioclkon(false));
+    cortex_m::asm::isb();
+
     // Wake the BLE runner task to process any resulting events
     util_seq::seq_pend();
 }
@@ -700,66 +708,6 @@ pub unsafe extern "C" fn LINKLAYER_PLAT_ClockInit() {
     compiler_fence(Ordering::SeqCst);
 
     trace!("LINKLAYER_PLAT_ClockInit: radio clock enabled");
-}
-
-// /**
-//   * @brief  Link Layer active waiting loop.
-//   * @param  delay: delay in us
-//   * @retval None
-//   */
-#[unsafe(no_mangle)]
-pub unsafe extern "C" fn LINKLAYER_PLAT_DelayUs(delay: u32) {
-    //   static uint8_t lock = 0;
-    //   uint32_t t0;
-    //   uint32_t primask_bit;
-    //
-    //   /* Enter critical section */
-    //   primask_bit= __get_PRIMASK();
-    //   __disable_irq();
-    //
-    //   if (lock == 0U)
-    //   {
-    //     /* Initialize counter */
-    //     /* Reset cycle counter to prevent overflow
-    //        As a us counter, it is assumed than even with re-entrancy,
-    //        overflow will never happen before re-initializing this counter */
-    //     DWT->CYCCNT = 0U;
-    //     /* Enable DWT by safety but should be useless (as already set) */
-    //     SET_BIT(DCB->DEMCR, DCB_DEMCR_TRCENA_Msk);
-    //     /* Enable counter */
-    //     SET_BIT(DWT->CTRL, DWT_CTRL_CYCCNTENA_Msk);
-    //   }
-    //   /* Increment 're-entrance' counter */
-    //   lock++;
-    //   /* Get starting time stamp */
-    //   t0 = DWT->CYCCNT;
-    //   /* Exit critical section */
-    //  __set_PRIMASK(primask_bit);
-    //
-    //   /* Turn us into cycles */
-    //   delay = delay * (SystemCoreClock / 1000000U);
-    //   delay += t0;
-    //
-    //   /* Busy waiting loop */
-    //   while (DWT->CYCCNT < delay)
-    //   {
-    //   };
-    //
-    //   /* Enter critical section */
-    //   primask_bit= __get_PRIMASK();
-    //   __disable_irq();
-    //   if (lock == 1U)
-    //   {
-    //     /* Disable counter */
-    //     CLEAR_BIT(DWT->CTRL, DWT_CTRL_CYCCNTENA_Msk);
-    //   }
-    //   /* Decrement 're-entrance' counter */
-    //   lock--;
-    //   /* Exit critical section */
-    //  __set_PRIMASK(primask_bit);
-    //
-    trace!("LINKLAYER_PLAT_DelayUs: delay={}", delay);
-    block_for(Duration::from_micros(u64::from(delay)));
 }
 
 // /**
@@ -1892,41 +1840,11 @@ fn next_radio_event_us() -> Option<u64> {
     earliest
 }
 
-fn wba_check_stop() -> Option<bool> {
-    use embassy_stm32::pac::rcc::vals::Radiostsel;
-
-    if unsafe { link_layer::emngr_can_mcu_sleep() } == 0 {
-        return None;
-    }
-
-    if unsafe { link_layer::os_timer_is_any_near_sw_timer_hg_prio() } != 0 {
-        return None;
-    }
-
-    // Only LSE and LSI2 keep the 2.4 GHz RADIO sleep timer running in Stop1/Stop2.
-    if matches!(RCC.bdcr().read().radiostsel(), Radiostsel::Hse | Radiostsel::Disable) {
-        return None;
-    }
-
-    // RM0515 Table 80: active RADIO (MODE >= 2) only operates down to Stop0 Range 1.
-    if PWR.radioscr().read().mode().to_bits() >= 2 {
-        return None;
-    }
-
-    if let Some(rem_us) = next_radio_event_us() {
-        if rem_us <= u64::from(mac::CFG_LPM_STDBY_WAKEUP_TIME) {
-            return None;
-        }
-    }
-
-    Some(true)
-}
-
-fn wba_before_stop(deep_stop: bool) -> Result<(), ()> {
+fn wba_before_stop() -> Result<(), ()> {
     use super::ll_sys::ll_sys_dp_slp::{ll_sys_dp_slp_enter, ll_sys_dp_slp_get_state};
 
-    if !deep_stop {
-        return Ok(());
+    if unsafe { link_layer::os_timer_is_any_near_sw_timer_hg_prio() } != 0 {
+        return Err(());
     }
 
     if unsafe { ll_sys_dp_slp_get_state() } == link_layer::ll_sys_dp_slp_state_t_LL_SYS_DP_SLP_ENABLED {
@@ -1957,7 +1875,7 @@ fn wba_before_wfi() {
     unsafe { LINKLAYER_PLAT_NotifyWFIEnter() };
 }
 
-fn wba_after_wfi(_exited_stop: bool) {
+fn wba_after_wfi() {
     use super::ll_sys::ll_sys_dp_slp::{ll_sys_dp_slp_exit, ll_sys_dp_slp_get_state};
 
     unsafe { LINKLAYER_PLAT_NotifyWFIExit() };
@@ -1968,8 +1886,16 @@ fn wba_after_wfi(_exited_stop: bool) {
 }
 
 pub(crate) fn enable_low_power_hooks() {
+    use embassy_stm32::pac::rcc::vals::Radiostsel;
+
+    // The radio sleep timer runs from LSE or LSI in Stop. HSE/1000 stops with HSE.
+    if RCC.bdcr().read().radiostsel() == Radiostsel::HseDiv1000 {
+        critical_section::with(|_| unsafe {
+            SLPTMR_HSE_GUARD.enable();
+        });
+    }
+
     embassy_stm32::rcc::set_radio_sleep_hooks(Some(embassy_stm32::rcc::RadioSleepHooks {
-        check_stop: wba_check_stop,
         before_stop: wba_before_stop,
         before_wfi: wba_before_wfi,
         after_wfi: wba_after_wfi,
@@ -1982,5 +1908,6 @@ pub(crate) fn disable_low_power_hooks() {
     critical_section::with(|_| unsafe {
         RADIO_EVT_GUARD.disable();
         RCO_CLBR_GUARD.disable();
+        SLPTMR_HSE_GUARD.disable();
     });
 }

@@ -5,6 +5,7 @@ use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::adc::{Adc, AdcChannel, Config, RingBufferedAdc, SampleTime};
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::{Peripherals, bind_interrupts, dma, peripherals};
 use embassy_time::Instant;
 use panic_probe as _;
@@ -25,6 +26,8 @@ async fn adc_task(mut p: Peripherals) {
     const ADC_BUF_SIZE: usize = 1024;
     let adc_data: &mut [u16; ADC_BUF_SIZE] = singleton!(ADCDAT : [u16; ADC_BUF_SIZE] = [0u16; ADC_BUF_SIZE]).unwrap();
     let adc_data2: &mut [u16; ADC_BUF_SIZE] = singleton!(ADCDAT2 : [u16; ADC_BUF_SIZE] = [0u16; ADC_BUF_SIZE]).unwrap();
+    let slot: &mut RingBufferTableSlot = singleton!(SLOT : RingBufferTableSlot = RingBufferTableSlot::new()).unwrap();
+    let slot2: &mut RingBufferTableSlot = singleton!(SLOT2 : RingBufferTableSlot = RingBufferTableSlot::new()).unwrap();
 
     let adc = Adc::new_blocking(p.ADC1, Config::default());
     let adc2 = Adc::new_blocking(p.ADC2, Config::default());
@@ -32,6 +35,7 @@ async fn adc_task(mut p: Peripherals) {
     let mut adc: RingBufferedAdc<_> = adc.into_ring_buffered(
         p.DMA2_CH0,
         adc_data,
+        slot,
         Irqs,
         [
             (p.PA0.reborrow_adc(), SampleTime::Cycles112),
@@ -43,6 +47,7 @@ async fn adc_task(mut p: Peripherals) {
     let mut adc2: RingBufferedAdc<_> = adc2.into_ring_buffered(
         p.DMA2_CH2,
         adc_data2,
+        slot2,
         Irqs,
         [
             (p.PA1.reborrow_adc(), SampleTime::Cycles112),

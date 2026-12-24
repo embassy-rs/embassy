@@ -187,10 +187,10 @@ pub(super) fn banks_swapped() -> bool {
 /// Swap flash banks 1 and 2 and reset into the swapped banks.
 ///
 /// `SWAP_BANK` is loaded with `OBL_LAUNCH`, which resets the chip. Returns only if programming
-/// the option bytes failed (`OPTWERR`).
+/// the option bytes (`OPTWERR`) or the programming write bytes (`PGSERR`) failed.
 ///
 /// PLEASE READ THE REFERENCE MANUAL - there are nuances to this feature.
-#[cfg(all(flash_dual_bank, flash_v4_u5))]
+#[cfg(all(flash_dual_bank, any(flash_v4_u3, flash_v4_u5)))]
 pub fn perform_bank_swap() -> Result<core::convert::Infallible, Error> {
     const OPTKEY1: u32 = 0x0819_2A3B;
     const OPTKEY2: u32 = 0x4C5D_6E7F;
@@ -200,26 +200,27 @@ pub fn perform_bank_swap() -> Result<core::convert::Infallible, Error> {
 
     // Writing a key to an unlocked register locks it until reset.
     unsafe { unlock() };
-    if pac::FLASH.nscr().read().optlock() {
+    if regs::cr().read().optlock() {
         pac::FLASH.optkeyr().write_value(OPTKEY1);
         pac::FLASH.optkeyr().write_value(OPTKEY2);
     }
 
     let swapped = banks_swapped();
     pac::FLASH.optr().modify(|w| w.set_swap_bank(!swapped));
-    pac::FLASH.nscr().modify(|w| w.set_optstrt(true));
+    regs::cr().modify(|w| w.set_optstrt(true));
     wait_idle();
 
-    let sr = pac::FLASH.nssr().read();
-    if sr.optwerr() {
-        pac::FLASH.nssr().write_value(sr);
-        pac::FLASH.nscr().modify(|w| w.set_optlock(true));
+    let sr = regs::sr().read();
+    if sr.optwerr() || sr.pgserr() {
+        regs::sr().write_value(sr);
+        regs::cr().modify(|w| w.set_optlock(true));
         unsafe { lock() };
+        warn!("option byte programming failed: SR={:08x}", sr.0);
         return Err(Error::Hardware);
     }
 
     // OBL_LAUNCH is ignored unless both LOCK and OPTLOCK are clear.
-    pac::FLASH.nscr().modify(|w| w.set_obl_launch(true));
+    regs::cr().modify(|w| w.set_obl_launch(true));
     loop {
         cortex_m::asm::nop();
     }
@@ -264,9 +265,9 @@ pub(super) fn ecc_double_error() -> bool {
     {
         let eccr = pac::FLASH.eccr().read();
         // ECCD2: double error in the upper double-word of a 128-bit read (single-bank mode).
-        #[cfg(any(flash_v4_l4p, flash_v4_l5, flash_v4_g4c2, flash_v4_g4c3, flash_v4_g4c4))]
+        #[cfg(any(flash_v4_l4p, flash_v4_l5, flash_v4_g4c3))]
         let eccd2 = eccr.eccd2();
-        #[cfg(not(any(flash_v4_l4p, flash_v4_l5, flash_v4_g4c2, flash_v4_g4c3, flash_v4_g4c4)))]
+        #[cfg(not(any(flash_v4_l4p, flash_v4_l5, flash_v4_g4c3)))]
         let eccd2 = false;
         // G0 reports bank 2 errors in ECCR2.
         #[cfg(all(any(flash_v4_g0x0, flash_v4_g0x1), flash_dual_bank))]

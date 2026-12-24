@@ -106,19 +106,20 @@ impl<'d, T: Instance> Gfxmmu<'d, T> {
         regs.cr().modify(|w| {
             #[cfg(gfxmmu_v2)]
             {
-                w.set_bm(
-                    0,
-                    if config.block_mode_192 {
-                        Bm192::_192blocksPerLine
-                    } else {
-                        Bm192::_256blocksPerLine
-                    },
-                );
+                w.set_bm(if config.block_mode_192 {
+                    Bm192::Blocks192
+                } else {
+                    Bm192::Blocks256
+                });
                 w.set_ce(config.cache_enable);
             }
             #[cfg(gfxmmu_n6)]
             {
-                w.set_bs(config.block_mode_192);
+                w.set_bs(if config.block_mode_192 {
+                    crate::pac::gfxmmu::vals::Bs::Bytes12
+                } else {
+                    crate::pac::gfxmmu::vals::Bs::Bytes16
+                });
                 w.set_ate(true);
             }
         });

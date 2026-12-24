@@ -15,7 +15,7 @@ use crate::gpio::{AfType, Flex, OutputType, Pull, Speed};
 use crate::interrupt::typelevel::{Binding, Interrupt};
 use crate::mode::{Async, Blocking, Mode as PeriMode};
 use crate::pac::quadspi::Quadspi as Regs;
-use crate::rcc::{self, RccPeripheral};
+use crate::rcc::{self, PowerMode, RccPeripheral, WakeGuard};
 use crate::{Peri, interrupt};
 
 /// QSPI transfer configuration.
@@ -216,7 +216,7 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
         self.setup_command(transaction);
 
         while !T::REGS.sr().read().tcf() {}
-        T::REGS.fcr().modify(|v| v.set_ctcf(true));
+        T::REGS.fcr().write(|v| v.set_ctcf(true));
     }
 
     /// Blocking read data.
@@ -239,7 +239,7 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
         }
 
         while !T::REGS.sr().read().tcf() {}
-        T::REGS.fcr().modify(|v| v.set_ctcf(true));
+        T::REGS.fcr().write(|v| v.set_ctcf(true));
     }
 
     /// Blocking write data.
@@ -260,14 +260,14 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
         }
 
         while !T::REGS.sr().read().tcf() {}
-        T::REGS.fcr().modify(|v| v.set_ctcf(true));
+        T::REGS.fcr().write(|v| v.set_ctcf(true));
     }
 
     /// Enable memory map mode
     pub fn enable_memory_map(&mut self, transaction: &TransferConfig) {
         self.assert_transfer_widths(transaction);
 
-        T::REGS.fcr().modify(|v| {
+        T::REGS.fcr().write(|v| {
             v.set_csmf(true);
             v.set_ctcf(true);
             v.set_ctef(true);
@@ -335,7 +335,7 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
 
         while T::REGS.sr().read().busy() {}
 
-        T::REGS.fcr().modify(|v| {
+        T::REGS.fcr().write(|v| {
             v.set_csmf(true);
             v.set_ctcf(true);
             v.set_ctef(true);
@@ -387,7 +387,7 @@ impl<'d, T: Instance, M: PeriMode> Qspi<'d, T, M> {
             (None, _) => panic!("QSPI data is empty, so the data width should be NONE"),
         }
 
-        T::REGS.fcr().modify(|v| {
+        T::REGS.fcr().write(|v| {
             v.set_csmf(true);
             v.set_ctcf(true);
             v.set_ctef(true);
@@ -766,7 +766,7 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
 
     /// Async read data, using DMA.
     pub async fn read_dma(&mut self, buf: &mut [u8], transaction: TransferConfig) {
-        let _scoped_wake_guard = T::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let transfer = self.start_read_transfer(transaction, buf);
         transfer.await;
     }
@@ -802,7 +802,7 @@ impl<'d, T: Instance> Qspi<'d, T, Async> {
 
     /// Async write data, using DMA.
     pub async fn write_dma(&mut self, buf: &[u8], transaction: TransferConfig) {
-        let _scoped_wake_guard = T::RCC_INFO.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let transfer = self.start_write_transfer(transaction, buf);
         transfer.await;
     }
@@ -968,11 +968,11 @@ pub enum MatchMode {
     AND,
 }
 
-impl From<MatchMode> for bool {
+impl From<MatchMode> for crate::pac::quadspi::vals::MatchMode {
     fn from(mode: MatchMode) -> Self {
         match mode {
-            MatchMode::OR => true,
-            MatchMode::AND => false,
+            MatchMode::OR => Self::MatchOr,
+            MatchMode::AND => Self::MatchAnd,
         }
     }
 }
@@ -1017,13 +1017,13 @@ impl<T: Instance> crate::interrupt::typelevel::Handler<T::Interrupt> for Interru
     unsafe fn on_interrupt() {
         if T::REGS.sr().read().smf() {
             // clear status match flag
-            T::REGS.fcr().modify(|m| m.set_csmf(true));
+            T::REGS.fcr().write(|m| m.set_csmf(true));
             AUTOPOLL_WAKER.wake();
         }
 
         if T::REGS.sr().read().tcf() {
             // clear transfer complete flag
-            T::REGS.fcr().modify(|m| m.set_ctcf(true));
+            T::REGS.fcr().write(|m| m.set_ctcf(true));
             COMMAND_WAKER.wake();
         }
     }

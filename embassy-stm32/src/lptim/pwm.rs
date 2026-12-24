@@ -4,11 +4,11 @@ use core::marker::PhantomData;
 
 use embassy_hal_internal::Peri;
 
-#[cfg(not(any(lptim_v2a, lptim_v2b, lptim_n6)))]
+#[cfg(not(any(lptim_v2a, lptim_v2b)))]
 use super::OutputPin;
 use super::timer::Timer;
 use super::{BasicInstance, Instance};
-#[cfg(any(lptim_v2a, lptim_v2b, lptim_n6))]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 use super::{Channel1Pin, Channel2Pin, channel::Channel, timer::ChannelDirection};
 #[cfg(gpio_v2)]
 use crate::gpio::Pull;
@@ -76,25 +76,25 @@ macro_rules! channel_impl {
     };
 }
 
-#[cfg(not(any(lptim_v2a, lptim_v2b, lptim_n6)))]
+#[cfg(not(any(lptim_v2a, lptim_v2b)))]
 channel_impl!(new, new_with_config, Output, OutputPin);
-#[cfg(any(lptim_v2a, lptim_v2b, lptim_n6))]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 channel_impl!(new_ch1, new_ch1_with_config, Ch1, Channel1Pin);
-#[cfg(any(lptim_v2a, lptim_v2b, lptim_n6))]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 channel_impl!(new_ch2, new_ch2_with_config, Ch2, Channel2Pin);
 
 /// PWM driver.
 pub struct Pwm<'d, T: Instance> {
     inner: Timer<'d, T>,
-    #[cfg(not(any(lptim_v2a, lptim_v2b, lptim_n6)))]
+    #[cfg(not(any(lptim_v2a, lptim_v2b)))]
     _output_pin: Flex<'d>,
-    #[cfg(any(lptim_v2a, lptim_v2b, lptim_n6))]
+    #[cfg(any(lptim_v2a, lptim_v2b))]
     _ch1_pin: Option<Flex<'d>>,
-    #[cfg(any(lptim_v2a, lptim_v2b, lptim_n6))]
+    #[cfg(any(lptim_v2a, lptim_v2b))]
     _ch2_pin: Option<Flex<'d>>,
 }
 
-#[cfg(not(any(lptim_v2a, lptim_v2b, lptim_n6)))]
+#[cfg(not(any(lptim_v2a, lptim_v2b)))]
 impl<'d, T: Instance> Pwm<'d, T> {
     /// Create a new PWM driver.
     pub fn new(tim: Peri<'d, T>, output_pin: PwmPin<'d, T, Output>, freq: Hertz) -> Self {
@@ -126,7 +126,7 @@ impl<'d, T: Instance> Pwm<'d, T> {
     fn post_init(&mut self) {}
 }
 
-#[cfg(any(lptim_v2a, lptim_v2b, lptim_n6))]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 impl<'d, T: Instance> Pwm<'d, T> {
     /// Create a new PWM driver.
     pub fn new(

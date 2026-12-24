@@ -8,6 +8,7 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_stm32::mode::Async;
 use embassy_stm32::spi::mode::Master;
@@ -63,7 +64,11 @@ async fn main(spawner: Spawner) {
     static mut BUF: [u8; 64] = [0; 64];
     let buf = unsafe { &mut BUF[..] };
 
-    let rx_spi = rx_spi.into_ring_buffered(buf);
+    #[unsafe(link_section = ".sram1")]
+    static mut SLOT: RingBufferTableSlot = RingBufferTableSlot::new();
+    let slot = unsafe { &mut *&raw mut SLOT };
+
+    let rx_spi = rx_spi.into_ring_buffered(buf, slot);
     spawner.spawn(rx_task(rx_spi).unwrap());
 }
 

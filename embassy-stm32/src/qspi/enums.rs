@@ -366,3 +366,33 @@ impl From<SampleShifting> for bool {
         }
     }
 }
+
+impl From<QspiMode> for crate::pac::quadspi::vals::FunctionalMode {
+    fn from(val: QspiMode) -> Self {
+        Self::from_bits(u8::from(val))
+    }
+}
+
+impl From<QspiWidth> for crate::pac::quadspi::vals::PhaseMode {
+    fn from(val: QspiWidth) -> Self {
+        Self::from_bits(u8::from(val))
+    }
+}
+
+impl From<AddressSize> for crate::pac::quadspi::vals::SizeInBits {
+    fn from(val: AddressSize) -> Self {
+        Self::from_bits(u8::from(val))
+    }
+}
+
+impl From<SampleShifting> for crate::pac::quadspi::vals::SampleShift {
+    fn from(val: SampleShifting) -> Self {
+        Self::from_bits(bool::from(val) as u8)
+    }
+}
+
+impl From<FlashSelection> for crate::pac::quadspi::vals::FlashSelect {
+    fn from(val: FlashSelection) -> Self {
+        Self::from_bits(bool::from(val) as u8)
+    }
+}

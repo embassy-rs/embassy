@@ -42,10 +42,12 @@ pub use crate::runner::Runner;
 pub use crate::sdio::SdioBus;
 pub use crate::spi::{SpiBus, SpiBusCyw43};
 pub use crate::structs::BssInfo;
+#[doc(hidden)]
+pub use crate::util::{nvram_output_len, nvram_render};
 
 const MTU: usize = 1514;
 
-/// Packet pool buffer size for a full received frame: 22 header bytes + 1514, word-rounded.
+/// Packet pool buffer size for a full received frame: up to 50 header bytes + 1514, word-rounded.
 ///
 /// ```ignore
 /// static POOL: ConstStaticCell<StaticPool<{ cyw43::RX_BUF_SIZE }, 16, { cyw43::RX_BUF_ALIGN }>> = ConstStaticCell::new(StaticPool::new());
@@ -57,8 +59,11 @@ pub const RX_BUF_SIZE: usize =
 /// Padding after the 12-byte SDPCM header of a received frame.
 const RX_SDPCM_PADDING: usize = 2;
 
-/// BDC data offset in front of a received frame: one 32-bit word.
-const RX_BDC_DATA_OFFSET: usize = 4;
+/// Room for the BDC data offset in front of a received frame, which the
+/// firmware sets per frame in 32-bit words: up to 8. One word is common, but
+/// the BCM43430's firmware sends some full-size frames with three, which
+/// overflowed a one-word buffer and were dropped.
+const RX_BDC_DATA_OFFSET: usize = 8 * 4;
 
 /// Packet pool buffer alignment: the bus reads frames as 32-bit words.
 pub const RX_BUF_ALIGN: usize = 4;
@@ -773,7 +778,21 @@ where
 macro_rules! aligned_bytes {
     ($path:expr) => {{
         {
-            static BYTES: &::cyw43::Aligned<cyw43::A4, [u8]> = &::cyw43::Aligned(*include_bytes!($path));
+            static BYTES: &$crate::Aligned<$crate::A4, [u8]> = &$crate::Aligned(*include_bytes!($path));
+
+            BYTES
+        }
+    }};
+}
+
+/// Include an nvram text file, converted at compile time to the blob the chip takes.
+#[macro_export]
+macro_rules! nvram_bytes {
+    ($path:expr) => {{
+        {
+            const INPUT: &[u8] = include_bytes!($path);
+            const OUTPUT: [u8; $crate::nvram_output_len(INPUT)] = $crate::nvram_render(INPUT);
+            static BYTES: &$crate::Aligned<$crate::A4, [u8]> = &$crate::Aligned(OUTPUT);
 
             BYTES
         }

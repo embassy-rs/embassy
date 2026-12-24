@@ -203,10 +203,7 @@ impl<T: Instance> PtpClock<T> {
 
     fn configure(&self) {
         // Disable timestamp interrupt (v1b uses MACIMR.TSTIM, 1 = masked)
-        T::regs()
-            .ethernet_mac()
-            .macimr()
-            .modify(|w| w.set_tstim(crate::pac::eth::vals::Tstim::Masked));
+        T::regs().ethernet_mac().macimr().modify(|w| w.set_tstim(true));
 
         let ptp = T::regs().ethernet_ptp();
         ptp.ptptscr().modify(|w| w.set_tse(false));
@@ -220,7 +217,7 @@ impl<T: Instance> PtpClock<T> {
             w.set_tssipv4fe(true);
             w.set_tssipv6fe(true);
             w.set_tsseme(true);
-            w.set_tscnt(0b01);
+            w.set_tscnt(crate::pac::eth::vals::Tscnt::BoundaryClock);
         });
     }
 }

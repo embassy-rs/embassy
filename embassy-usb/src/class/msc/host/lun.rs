@@ -1,6 +1,5 @@
 //! Per-LUN SCSI commands and block I/O.
 
-#[cfg(feature = "block-device-driver")]
 use core::marker::PhantomData;
 
 use embassy_sync::blocking_mutex::raw::{NoopRawMutex, RawMutex};
@@ -230,7 +229,6 @@ where
     /// impl is the block size in bytes; it is checked against the
     /// LUN's reported block size on every call and
     /// [`MscError::BlockSizeMismatch`] is returned on mismatch.
-    #[cfg(feature = "block-device-driver")]
     pub fn as_block_device<ALIGN>(&mut self) -> MscBlockDevice<'_, 'dev, 'd, A, M, ALIGN>
     where
         ALIGN: aligned::Alignment,
@@ -253,7 +251,6 @@ where
 /// example the DMA alignment of the downstream consumer). The
 /// `BlockDevice` trait is implemented for every `SIZE` — the LUN's
 /// reported block size is validated on every call.
-#[cfg(feature = "block-device-driver")]
 pub struct MscBlockDevice<'lun, 'dev, 'd, A, M, ALIGN>
 where
     A: UsbHostAllocator<'d>,
@@ -264,7 +261,6 @@ where
     _align: PhantomData<fn() -> ALIGN>,
 }
 
-#[cfg(feature = "block-device-driver")]
 impl<'lun, 'dev, 'd, A, M, ALIGN, const SIZE: usize> block_device_driver::BlockDevice<SIZE>
     for MscBlockDevice<'lun, 'dev, 'd, A, M, ALIGN>
 where

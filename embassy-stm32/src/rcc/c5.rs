@@ -219,7 +219,7 @@ pub(crate) unsafe fn init(config: Config) {
             let (source, reference) = match psi.source {
                 PsiSource::Hsi => {
                     assert!(hsi.is_some(), "PSI HSI reference requires config.rcc.hsi");
-                    (Psirefsrc::Hsi, Psiref::F8mHz)
+                    (Psirefsrc::HsiDiv18, Psiref::F8mHz)
                 }
                 PsiSource::Hse => (
                     Psirefsrc::Hse,
@@ -331,6 +331,8 @@ pub(crate) unsafe fn init(config: Config) {
 
     set_clocks!(
         sys: Some(sys),
+        // RTC from HSE / RTCPRE is not supported yet.
+        hse_div_rtcpre: None,
         hclk1: Some(hclk),
         hclk2: Some(hclk),
         hclk4: Some(hclk),

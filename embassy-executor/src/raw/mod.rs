@@ -100,7 +100,7 @@ embassy_executor_timer_queue::timer_queue_item_provider_impl!(TimerQueueItemProv
 ///
 /// Transitions:
 /// - 1: Task is spawned - `AvailableTask::claim -> Executor::spawn`
-/// - 2: During poll - `RunQueue::dequeue_all -> State::run_dequeue`
+/// - 2: During poll - `SyncExecutor::poll -> State::run_dequeue`
 /// - 3: Task wakes itself, waker wakes task, or task exits - `Waker::wake -> wake_task -> State::run_enqueue`
 /// - 4: A run-queued task exits - `TaskStorage::poll -> Poll::Ready`
 /// - 5: Task is dequeued. The task's future is not polled, because exiting the task replaces its `poll_fn`.
@@ -277,13 +277,15 @@ impl<F: Future + 'static> TaskStorage<F> {
                 #[cfg(feature = "trace")]
                 let exec_ptr: *const SyncExecutor = this.raw.executor.load(Ordering::Relaxed);
 
+                // We replace the poll_fn with a despawn function, so that the task is cleaned up
+                // when the executor polls it next.
+                // We do it before dropping the future, so it is never polled or dropped again if drop panics.
+                // If that happens we just leak the task for now.
+                this.raw.poll_fn.set(Some(poll_exited));
+
                 // As the future has finished and this function will not be called
                 // again, we can safely drop the future here.
                 this.future.drop_in_place();
-
-                // We replace the poll_fn with a despawn function, so that the task is cleaned up
-                // when the executor polls it next.
-                this.raw.poll_fn.set(Some(poll_exited));
 
                 // Make sure we despawn last, so that other threads can only spawn the task
                 // after we're done with it.
@@ -514,8 +516,14 @@ impl SyncExecutor {
             #[cfg(feature = "trace")]
             trace::TraceImpl::task_exec_begin(self.id(), p);
 
+            // Read `poll_fn` before clearing RUN_QUEUED. If the task has exited, clearing
+            // RUN_QUEUED makes it free, and another context can spawn it again and write
+            // `poll_fn` immediately.
+            let poll_fn = task.poll_fn.get().unwrap_unchecked();
+            run_queue::run_dequeue(&p);
+
             // Run the task
-            task.poll_fn.get().unwrap_unchecked()(p);
+            poll_fn(p);
 
             #[cfg(feature = "trace")]
             trace::TraceImpl::task_exec_end(self.id(), p);

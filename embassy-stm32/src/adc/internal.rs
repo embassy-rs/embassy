@@ -213,6 +213,9 @@ internal!(ADC1: Temperature = 16, VrefInt = 17);
 internal!(ADC1: Vbat = 2);
 #[cfg(all(adc_v3_g4, any(stm32h5, stm32h7rs), peri_adc2))]
 internal!(ADC2: Vbat = 16, VddCore = 17);
+// ADC3 VDDCORE (15) is switched by ADC2's OP0, so it is only exposed on ADC2.
+#[cfg(all(adc_v3_g4, stm32h5, peri_adc3))]
+internal!(ADC3: Vbat = 14, Temperature = 16, VrefInt = 17);
 // H7
 #[cfg(all(adc_v3_h7, any(stm32h72x, stm32h73x)))]
 internal!(ADC3: Vbat = 16, Temperature = 17, VrefInt = 18);
@@ -259,7 +262,12 @@ impl Temperature {
 #[cfg(adc_vrefint_cal)]
 #[inline]
 fn read_vrefint_cal() -> u16 {
-    crate::pac::VREFINTCAL.data().read() & cal_mask(crate::_generated::ADC_VREF_CAL_BITS)
+    // `VREFINT_CAL` is not 2-byte aligned on every chip: on U3, U5 and WBA it sits at an odd
+    // address, where the PAC's aligned read is undefined behaviour and panics in debug builds.
+    let reg: crate::pac::common::Reg<u16, crate::pac::common::R> = crate::pac::VREFINTCAL.data();
+    // SAFETY: the PAC gives the address of a readable, factory-programmed 16-bit word.
+    let raw = unsafe { reg.as_ptr().read_unaligned() };
+    raw & cal_mask(crate::_generated::ADC_VREF_CAL_BITS)
 }
 
 #[cfg(adc_temp_cal)]

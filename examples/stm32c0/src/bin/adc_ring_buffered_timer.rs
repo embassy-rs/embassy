@@ -15,6 +15,7 @@ use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::adc::{Adc, AdcChannel as _, Config, Exten, RegularAdcTrigger, Resolution, SampleTime};
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::peripherals::DMA1_CH1;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::complementary_pwm::{ComplementaryPwm, Mms2};
@@ -73,11 +74,13 @@ async fn main(_spawner: Spawner) {
     // DMA buffer - using double size allows reading one half while DMA fills the other
     // Buffer holds continuous samples
     let mut dma_buf = [0u16; 12]; // 4 complete samples (3 channels each)
+    let mut slot = RingBufferTableSlot::new();
 
     // Create ring-buffered ADC with timer trigger
     let mut ring_buffered_adc = adc.into_ring_buffered(
         p.DMA1_CH1,
         &mut dma_buf,
+        &mut slot,
         Irqs,
         sequence,
         Some(RegularAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge)), // Timer 1 TRGO2 as trigger source and trigger on rising edge (can also use FallingEdge or BothEdges)

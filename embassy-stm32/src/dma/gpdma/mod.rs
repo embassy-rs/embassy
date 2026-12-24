@@ -1,26 +1,25 @@
 #![macro_use]
 
-use core::cell::UnsafeCell;
 use core::future::Future;
-use core::mem::MaybeUninit;
 use core::pin::Pin;
 use core::sync::atomic::{AtomicUsize, Ordering, compiler_fence, fence};
 use core::task::{Context, Poll};
 
 use embassy_sync::waitqueue::AtomicWaker;
 use linked_list::{LinkedListItem, Table};
-#[cfg(not(lpdma))]
+// The GPDMA registers are a superset of the LPDMA ones, so chips with both use the GPDMA types
+// for every channel and skip the GPDMA-only fields on LPDMA channels.
+#[cfg(gpdma)]
 use pac::gpdma::{Channel as BaseChannel, Gpdma as BaseRegs, vals};
-#[cfg(lpdma)]
+#[cfg(not(gpdma))]
 use pac::lpdma::{Channel as BaseChannel, Lpdma as BaseRegs, vals};
 
 use super::word::{Word, WordSize};
 use super::{Channel, Dir, Request, STATE};
 use crate::_generated::DmaChannel;
-use crate::dma::LinearItem;
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac;
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 
 pub mod linked_list;
 pub mod ringbuffered;
@@ -28,29 +27,6 @@ pub mod ringbuffered;
 pub mod two_d;
 
 pub use vals::Pam as Packing;
-
-/// Per-channel static storage for the GPDMA linked-list descriptor used by
-/// ringbuffers.  `Table<LinearItem, 1>` is 24 bytes.
-pub(crate) struct RingbufferTableSlot {
-    inner: UnsafeCell<MaybeUninit<Table<LinearItem, 1>>>,
-}
-
-unsafe impl Sync for RingbufferTableSlot {}
-
-impl RingbufferTableSlot {
-    pub const fn new() -> Self {
-        Self {
-            inner: UnsafeCell::new(MaybeUninit::uninit()),
-        }
-    }
-
-    /// # Safety
-    /// The caller must ensure this is the only live mutable access.
-    #[inline]
-    pub unsafe fn get_mut(&self) -> &'static mut MaybeUninit<Table<LinearItem, 1>> {
-        &mut *self.inner.get()
-    }
-}
 
 pub(crate) enum DmaInfo {
     #[cfg(gpdma)]
@@ -68,6 +44,17 @@ impl DmaInfo {
                 #[cfg(lpdma)]
                 Self::Lpdma(regs) => BaseRegs::from_ptr(regs.as_ptr()),
             }
+        }
+    }
+
+    /// Whether this is a GPDMA (or HPDMA), with the DREQ, TR3 and BR2 fields and 2D support.
+    #[cfg(gpdma)]
+    const fn is_gpdma(&self) -> bool {
+        match self {
+            #[cfg(gpdma)]
+            Self::Gpdma(_) => true,
+            #[cfg(lpdma)]
+            Self::Lpdma(_) => false,
         }
     }
 
@@ -90,17 +77,6 @@ pub(crate) struct ChannelInfo {
     pub(crate) supports_2d: bool,
     #[cfg(any(feature = "_dual-core", feature = "low-power"))]
     pub(crate) irq: pac::Interrupt,
-    #[cfg(feature = "low-power")]
-    pub(crate) stop_mode: crate::rcc::StopMode,
-}
-
-impl ChannelInfo {
-    fn wake_guard(&self) -> WakeGuard {
-        WakeGuard::new(
-            #[cfg(feature = "low-power")]
-            self.stop_mode,
-        )
-    }
 }
 
 /// DMA request priority
@@ -120,7 +96,7 @@ pub enum Priority {
 impl From<Priority> for vals::Prio {
     fn from(value: Priority) -> Self {
         match value {
-            Priority::Low => vals::Prio::LowWithLowhWeight,
+            Priority::Low => vals::Prio::LowWithLowWeight,
             Priority::Medium => vals::Prio::LowWithMidWeight,
             Priority::High => vals::Prio::LowWithHighWeight,
             Priority::VeryHigh => vals::Prio::High,
@@ -478,7 +454,10 @@ impl Default for TransferOptions {
             complete_transfer_ir: true,
             #[cfg(stm32n6)]
             secure: true,
+            #[cfg(gpdma)]
             packing: vals::Pam::Pack,
+            #[cfg(not(gpdma))]
+            packing: vals::Pam::ZeroExtendOrLeftTruncate,
 
             #[cfg(not(stm32c5))]
             burst_length: Burst::_1Beats,
@@ -573,6 +552,14 @@ pub(crate) unsafe fn init(cs: critical_section::CriticalSection, irq_priority: c
     #[cfg(gpdma)]
     foreach_interrupt! {
         ($peri:ident, gpdma, $block:ident, $signal_name:ident, $irq:ident) => {
+            crate::interrupt::typelevel::$irq::set_priority_with_cs(cs, irq_priority);
+            #[cfg(not(feature = "_dual-core"))]
+            crate::interrupt::typelevel::$irq::enable();
+        };
+        // Chips with both controllers (e.g. STM32U5): LPDMA channels must get
+        // their interrupt enabled too, or LPDMA transfers never notify the
+        // ring buffers waiting on them.
+        ($peri:ident, lpdma, $block:ident, $signal_name:ident, $irq:ident) => {
             crate::interrupt::typelevel::$irq::set_priority_with_cs(cs, irq_priority);
             #[cfg(not(feature = "_dual-core"))]
             crate::interrupt::typelevel::$irq::enable();
@@ -780,19 +767,29 @@ impl<'d> Channel<'d> {
                     // widths differ. The default (zero-extend / left-truncate) sends
                     // one source beat per destination beat, which silently corrupts
                     // mixed-width transfers.
+                    // The LPDMA cannot pack: only the extend/truncate bit exists.
                     if src_size != dst_size {
-                        w.set_pam(options.packing);
+                        w.set_pam(pac::lpdma::vals::Pam::from_bits(options.packing.to_bits() & 1));
                     }
                 });
             }
         }
 
         ch.tr2().write(|w| {
-            w.set_dreq(match dir {
-                Dir::MemoryToPeripheral => vals::Dreq::DestinationPeripheral,
-                Dir::PeripheralToMemory => vals::Dreq::SourcePeripheral,
+            let dreq = match dir {
+                Dir::MemoryToPeripheral => true,
+                Dir::PeripheralToMemory => false,
                 Dir::MemoryToMemory => panic!("memory-to-memory transfers not implemented for GPDMA"),
-            });
+            };
+            #[cfg(gpdma)]
+            if info.dma.is_gpdma() {
+                w.set_dreq(if dreq {
+                    vals::Dreq::DestinationPeripheral
+                } else {
+                    vals::Dreq::SourcePeripheral
+                });
+            }
+            let _ = dreq;
             w.set_breq(options.request_mode.into());
             w.set_reqsel(request);
             w.set_tcem(options.transfer_complete_mode.into());
@@ -802,7 +799,10 @@ impl<'d> Channel<'d> {
                 w.set_trigm(trigger.mode.into());
             }
         });
-        ch.tr3().write(|_| {}); // no address offsets.
+        #[cfg(gpdma)]
+        if info.dma.is_gpdma() {
+            ch.tr3().write(|_| {}); // no address offsets.
+        }
         ch.br1().write(|w| w.set_bndt(bndt));
 
         ch.sar().write_value(src_addr as _);
@@ -877,17 +877,23 @@ impl<'d> Channel<'d> {
             w.set_ub1(true);
             w.set_usa(true);
             w.set_uda(true);
+            #[cfg(gpdma)]
             if is_2d {
                 w.set_ut3(true);
                 w.set_ub2(true);
             }
+            #[cfg(not(gpdma))]
+            let _ = is_2d;
             w.set_ull(true);
 
             // Lower two bits are ignored: 32 bit aligned.
             w.set_la(first_offset >> 2);
         });
 
-        ch.tr3().write(|_| {}); // no address offsets.
+        #[cfg(gpdma)]
+        if info.dma.is_gpdma() {
+            ch.tr3().write(|_| {}); // no address offsets.
+        }
 
         ch.cr().write(|w| {
             w.set_prio(options.priority.into());
@@ -1035,7 +1041,7 @@ impl<'d> Channel<'d> {
         self.start();
 
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1065,7 +1071,7 @@ impl<'d> Channel<'d> {
         );
         self.start();
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1107,7 +1113,7 @@ impl<'d> Channel<'d> {
         self.start();
 
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1138,7 +1144,7 @@ impl<'d> Channel<'d> {
         self.start();
 
         Transfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }
@@ -1172,7 +1178,7 @@ impl<'d> Channel<'d> {
         self.start();
 
         LinkedListTransfer {
-            _wake_guard: self.info().wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
         }
     }

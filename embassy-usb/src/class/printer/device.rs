@@ -13,6 +13,7 @@ use super::{
     PRINTER_SUBCLASS_PRINTER, PROTOCOL_BIDIRECTIONAL, PortStatus, REQ_GET_DEVICE_ID, REQ_GET_PORT_STATUS,
     REQ_SOFT_RESET, USB_CLASS_PRINTER,
 };
+use crate::class::NoOverflow;
 use crate::control::{InResponse, OutResponse, Recipient, Request, RequestType};
 use crate::types::InterfaceNumber;
 use crate::{Builder, EndpointOptions, Handler, InterfaceHandler};
@@ -196,7 +197,7 @@ impl<'d, D: Driver<'d>> PrinterClass<'d, D> {
 
     /// Write status or response data back to the USB host.
     pub async fn write(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
-        self.write_ep.write_transfer(buf, true).await
+        self.write_ep.write_transfer(buf, true).await.no_overflow()
     }
 
     /// Update the printer port status returned by `GET_PORT_STATUS`.
@@ -247,7 +248,7 @@ pub struct PrinterWriter<'d, D: Driver<'d>> {
 impl<'d, D: Driver<'d>> PrinterWriter<'d, D> {
     /// Write status or response data back to the USB host.
     pub async fn write(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
-        self.write_ep.write_transfer(buf, true).await
+        self.write_ep.write_transfer(buf, true).await.no_overflow()
     }
 }
 
@@ -272,7 +273,6 @@ impl core::fmt::Display for PrinterError {
 
 impl core::error::Error for PrinterError {}
 
-#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for PrinterError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match self {
@@ -297,19 +297,16 @@ impl From<EndpointError> for PrinterError {
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for PrinterClass<'d, D> {
     type Error = PrinterError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Read for PrinterClass<'d, D> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         PrinterClass::read(self, buf).await.map_err(Into::into)
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Write for PrinterClass<'d, D> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         PrinterClass::write(self, buf).await?;
@@ -321,24 +318,20 @@ impl<'d, D: Driver<'d>> embedded_io_async::Write for PrinterClass<'d, D> {
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for PrinterReader<'d, D> {
     type Error = PrinterError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Read for PrinterReader<'d, D> {
     async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
         PrinterReader::read(self, buf).await.map_err(Into::into)
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for PrinterWriter<'d, D> {
     type Error = PrinterError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Write for PrinterWriter<'d, D> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         PrinterWriter::write(self, buf).await?;

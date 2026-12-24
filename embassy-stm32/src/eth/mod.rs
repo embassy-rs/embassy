@@ -26,6 +26,12 @@ pub use crate::eth::generic_phy::*;
 pub use crate::eth::sma::{Instance as SmaInstance, Sma, StationManagement};
 use crate::pac::eth::Eth as Regs;
 
+foreach_peripheral!(
+    (eth, $inst:ident) => {
+        pub(self) use crate::pac::$inst as ETH;
+    };
+);
+
 /// Failure to initialize or access the Ethernet MAC or PHY.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]

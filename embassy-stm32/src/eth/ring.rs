@@ -12,18 +12,14 @@ use core::sync::atomic::{Ordering, fence};
 #[cfg(feature = "ptp")]
 use heapless::deque::DequeView;
 #[cfg(any(eth_v1a, eth_v1b, eth_v1c))]
-use stm32_metapac::eth::vals::{Rpd, Rps};
+use stm32_metapac::eth::vals::Rps;
 #[cfg(feature = "ptp")]
 use xarxa_driver::Timestamp;
 #[cfg(feature = "ptp")]
 use xarxa_driver::TxTimestamp;
 use xarxa_driver::{DriverBuf, RxWanted};
 
-use crate::eth::{RDes, RDesInfo, TDes};
-#[cfg(any(eth_v1a, eth_v1b, eth_v1c, eth_v2))]
-use crate::pac::ETH;
-#[cfg(any(eth_v2a, eth_v2b))]
-use crate::pac::ETH1 as ETH;
+use crate::eth::{ETH, RDes, RDesInfo, TDes};
 
 /// Access a per-channel DMA register at channel 0.
 ///
@@ -193,7 +189,7 @@ impl<'a> RDesRing<'a> {
         fence(Ordering::Release);
 
         #[cfg(any(eth_v1a, eth_v1b, eth_v1c))]
-        ETH.ethernet_dma().dmarpdr().write(|w| w.set_rpd(Rpd::Poll));
+        ETH.ethernet_dma().dmarpdr().write(|w| w.set_rpd(0));
 
         #[cfg(any(eth_v2, eth_v2a, eth_v2b))]
         // The DMA stops fetching at the tail pointer. Keep the rearmed
@@ -218,7 +214,7 @@ impl<'a> RDesRing<'a> {
             //  Receive descriptor unavailable
             Rps::Suspended => RunningState::Stopped,
             //  Closing receive descriptor
-            Rps::_RESERVED_5 => RunningState::Running,
+            Rps::RunningClosing => RunningState::Running,
             //  Transferring the receive packet data from receive buffer to host memory
             Rps::RunningWriting => RunningState::Running,
             _ => RunningState::Unknown,
@@ -232,7 +228,7 @@ impl<'a> RDesRing<'a> {
     pub(crate) fn receive(&mut self) -> Option<DriverBuf> {
         #[cfg(any(eth_v1a, eth_v1b, eth_v1c))]
         if self.running_state() != RunningState::Running {
-            ETH.ethernet_dma().dmarpdr().write(|w| w.set_rpd(Rpd::Poll));
+            ETH.ethernet_dma().dmarpdr().write(|w| w.set_rpd(0));
         }
 
         // Not sure if the contents of the write buffer on the M7 can affects reads, so we are using

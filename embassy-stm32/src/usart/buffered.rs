@@ -14,11 +14,14 @@ use super::DePin;
 use super::{
     Config, ConfigError, CtsPin, Duplex, Error, HalfDuplexReadback, Info, Instance, Regs, RtsPin, RxPin, TxPin,
     clear_interrupt_flags, configure, half_duplex_set_rx_tx_before_write, rdr, reconfigure, send_break, set_baudrate,
-    sr, tdr,
+    sr, stop_wake_mode, tdr,
 };
 use crate::atomic::AtomicModify;
 use crate::gpio::{AfType, Flex, Pull};
 use crate::interrupt::{self, InterruptExt};
+#[cfg(usart_v4)]
+use crate::pac::usart::vals;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
 
 /// Interrupt handler.
@@ -203,18 +206,6 @@ fn commit_tx(state: &State, tx_writer: &mut Writer<'_>, n: usize) {
     });
 }
 
-fn can_stop(info: &Info) -> bool {
-    #[cfg(all(feature = "low-power", any(usart_v3, usart_v4)))]
-    {
-        (info.kernel_clock_survives_stop)()
-    }
-    #[cfg(not(all(feature = "low-power", any(usart_v3, usart_v4))))]
-    {
-        let _ = info;
-        false
-    }
-}
-
 fn reenable_rx_interrupts(info: &Info, state: &State) {
     let _stop_wake = state.stop_wake_enabled();
     #[cfg(not(usart_v4))]
@@ -315,7 +306,7 @@ impl State {
         #[cfg(feature = "low-power")]
         if !self.tx_no_stop.load(Ordering::Relaxed) {
             self.tx_no_stop.store(true, Ordering::Relaxed);
-            crate::rcc::increment_stop_refcount(cs, crate::rcc::StopMode::Stop1);
+            crate::rcc::increment_power_mode_refcount(cs, PowerMode::Sleep);
         }
         #[cfg(not(feature = "low-power"))]
         let _ = cs;
@@ -326,7 +317,7 @@ impl State {
         critical_section::with(|cs| {
             if self.tx_no_stop.load(Ordering::Relaxed) {
                 self.tx_no_stop.store(false, Ordering::Relaxed);
-                crate::rcc::decrement_stop_refcount(cs, crate::rcc::StopMode::Stop1);
+                crate::rcc::decrement_power_mode_refcount(cs, PowerMode::Sleep);
             }
         });
     }
@@ -336,7 +327,7 @@ impl State {
         critical_section::with(|cs| {
             if self.stop_wake.load(Ordering::Relaxed) && !self.rx_no_stop.load(Ordering::Relaxed) {
                 self.rx_no_stop.store(true, Ordering::Relaxed);
-                crate::rcc::increment_stop_refcount(cs, crate::rcc::StopMode::Stop1);
+                crate::rcc::increment_power_mode_refcount(cs, PowerMode::Sleep);
             }
         });
     }
@@ -346,7 +337,7 @@ impl State {
         critical_section::with(|cs| {
             if self.rx_no_stop.load(Ordering::Relaxed) {
                 self.rx_no_stop.store(false, Ordering::Relaxed);
-                crate::rcc::decrement_stop_refcount(cs, crate::rcc::StopMode::Stop1);
+                crate::rcc::decrement_power_mode_refcount(cs, PowerMode::Sleep);
             }
         });
     }
@@ -381,7 +372,7 @@ pub struct BufferedUartRx<'d> {
     rx: Option<Flex<'d>>,
     rts: Option<Flex<'d>>,
     is_borrowed: bool,
-    _wake_guard: Option<crate::rcc::WakeGuard>,
+    _wake_guard: Option<WakeGuard>,
 }
 
 impl<'d> SetConfig for BufferedUart<'d> {
@@ -632,8 +623,8 @@ impl<'d> BufferedUart<'d> {
             Ordering::Relaxed,
         );
 
-        let can_stop = can_stop(info);
-        state.set_stop_wake(can_stop);
+        let stop_wake_mode = stop_wake_mode(info);
+        state.set_stop_wake(stop_wake_mode != PowerMode::Sleep);
 
         let mut this = Self {
             rx: BufferedUartRx {
@@ -643,7 +634,7 @@ impl<'d> BufferedUart<'d> {
                 rx,
                 rts,
                 is_borrowed: false,
-                _wake_guard: (!can_stop).then(crate::rcc::WakeGuard::no_stop),
+                _wake_guard: Some(WakeGuard::new(stop_wake_mode)),
             },
             tx: BufferedUartTx {
                 info,
@@ -690,15 +681,15 @@ impl<'d> BufferedUart<'d> {
             #[cfg(usart_v4)]
             w.set_rxftie(true);
             #[cfg(usart_v4)]
-            w.set_txftcfg(config.tx_fifo_threshold);
+            w.set_txftcfg(vals::Txftcfg::from_bits(fifo_threshold(config.tx_fifo_threshold)));
             #[cfg(usart_v4)]
-            w.set_rxftcfg(
+            w.set_rxftcfg(vals::Rxftcfg::from_bits(fifo_threshold(
                 match config.eager_reads {
                     None | Some(0) => u8::MAX,
-                    Some(x) => x as u8,
+                    Some(x) => x.min(u8::MAX as usize) as u8,
                 }
                 .min(config.rx_fifo_threshold),
-            );
+            )));
         });
 
         // TODO support synchronous USART
@@ -1318,5 +1309,19 @@ impl<'d> embedded_hal_02::blocking::serial::Write<u8> for BufferedUart<'d> {
 
     fn bflush(&mut self) -> Result<(), Self::Error> {
         self.tx.blocking_flush()
+    }
+}
+
+/// Encode a FIFO threshold given in bytes as a `TXFTCFG`/`RXFTCFG` value: the largest of the
+/// 1/8, 1/4, 1/2, 3/4, 7/8 and 8/8 thresholds of the 8-byte FIFO that is at most `bytes`.
+#[cfg(usart_v4)]
+fn fifo_threshold(bytes: u8) -> u8 {
+    match bytes {
+        0..=1 => 0,
+        2..=3 => 1,
+        4..=5 => 2,
+        6 => 3,
+        7 => 4,
+        _ => 5,
     }
 }

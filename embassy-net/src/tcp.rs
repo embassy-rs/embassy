@@ -8,7 +8,7 @@ use core::task::{Context, Poll};
 use embassy_time::Duration;
 use xarxa::error::{Full, InvalidHopLimit};
 #[cfg(feature = "iface-bind")]
-pub use xarxa::iface::IfaceHandle;
+use xarxa::iface::IfaceHandle;
 #[cfg(feature = "tcp-listener")]
 pub use xarxa::tcp::AcceptToken;
 pub use xarxa::tcp::State;
@@ -152,20 +152,32 @@ impl<'a, 'd> TcpReader<'a, 'd> {
     }
 
     /// Call `f` with the largest contiguous slice of octets in the receive buffer,
-    /// and dequeue the amount of elements returned by `f`.
+    /// dequeue the number of octets `f` returns, and return that number.
     ///
     /// If no data is available, it waits until there is at least one byte available.
-    pub async fn read_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, Error> {
+    ///
+    /// Like [`read`](Self::read), at EOF (all data has been read and the remote side
+    /// has closed our receive half of the socket) this calls `f` with an empty slice
+    /// and returns `Ok(0)`.
+    ///
+    /// # Panics
+    /// Panics if `f` returns more than the length of the slice.
+    pub async fn read_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, Error> {
         self.io.read_with(f).await
     }
 
     /// Call `f` with the largest contiguous slice of octets in the receive buffer,
-    /// and dequeue the amount of elements returned by `f`.
+    /// dequeue the number of octets `f` returns, and return that number.
     ///
     /// This method will not wait for data to be received.
     ///
     /// If no data is available, this method will return `Err(TryError::WouldBlock)`.
-    pub fn try_read_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, TryError<Error>> {
+    /// At EOF it calls `f` with an empty slice and returns `Ok(0)`, like
+    /// [`read_with`](Self::read_with).
+    ///
+    /// # Panics
+    /// Panics if `f` returns more than the length of the slice.
+    pub fn try_read_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, TryError<Error>> {
         self.io.try_read_with(f)
     }
 
@@ -188,24 +200,6 @@ impl<'a, 'd> TcpReader<'a, 'd> {
     /// If no data is available, this method will return `Err(TryError::WouldBlock)`.
     pub fn try_peek(&mut self, buf: &mut [u8]) -> Result<usize, TryError<Error>> {
         self.io.try_peek(buf)
-    }
-
-    /// Call `f` with the largest contiguous slice of octets in the receive buffer,
-    /// without removing them from it.
-    ///
-    /// If no data is available, it waits until there is at least one byte available.
-    pub async fn peek_with<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Result<R, Error> {
-        self.io.peek_with(f).await
-    }
-
-    /// Call `f` with the largest contiguous slice of octets in the receive buffer,
-    /// without removing them from it.
-    ///
-    /// This method will not wait for data to be received.
-    ///
-    /// If no data is available, this method will return `Err(TryError::WouldBlock)`.
-    pub fn try_peek_with<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Result<R, TryError<Error>> {
-        self.io.try_peek_with(f)
     }
 
     /// Return the maximum number of bytes inside the recv buffer.
@@ -283,21 +277,27 @@ impl<'a, 'd> TcpWriter<'a, 'd> {
         self.io.try_flush()
     }
 
-    /// Call `f` with the largest contiguous slice of octets in the transmit buffer,
-    /// and enqueue the amount of elements returned by `f`.
+    /// Call `f` with the largest contiguous slice of free space in the transmit
+    /// buffer, enqueue the number of octets `f` returns, and return that number.
     ///
     /// If the socket is not ready to accept data, it waits until it is.
-    pub async fn write_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, Error> {
+    ///
+    /// # Panics
+    /// Panics if `f` returns more than the length of the slice.
+    pub async fn write_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, Error> {
         self.io.write_with(f).await
     }
 
-    /// Call `f` with the largest contiguous slice of octets in the transmit buffer,
-    /// and enqueue the amount of elements returned by `f`.
+    /// Call `f` with the largest contiguous slice of free space in the transmit
+    /// buffer, enqueue the number of octets `f` returns, and return that number.
     ///
     /// This method will not wait for the buffer to become free.
     ///
     /// If the socket's send buffer is full, this method will return `Err(TryError::WouldBlock)`.
-    pub fn try_write_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, TryError<Error>> {
+    ///
+    /// # Panics
+    /// Panics if `f` returns more than the length of the slice.
+    pub fn try_write_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, TryError<Error>> {
         self.io.try_write_with(f)
     }
 
@@ -392,39 +392,57 @@ impl<'a, 'd> TcpSocket<'a, 'd> {
         self.io.recv_queue()
     }
 
-    /// Call `f` with the largest contiguous slice of octets in the transmit buffer,
-    /// and enqueue the amount of elements returned by `f`.
+    /// Call `f` with the largest contiguous slice of free space in the transmit
+    /// buffer, enqueue the number of octets `f` returns, and return that number.
     ///
     /// If the socket is not ready to accept data, it waits until it is.
-    pub async fn write_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, Error> {
+    ///
+    /// # Panics
+    /// Panics if `f` returns more than the length of the slice.
+    pub async fn write_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, Error> {
         self.io.write_with(f).await
     }
 
-    /// Call `f` with the largest contiguous slice of octets in the transmit buffer,
-    /// and enqueue the amount of elements returned by `f`.
+    /// Call `f` with the largest contiguous slice of free space in the transmit
+    /// buffer, enqueue the number of octets `f` returns, and return that number.
     ///
     /// This method will not wait for the buffer to become free.
     ///
     /// If the socket's send buffer is full, this method will return `Err(TryError::WouldBlock)`.
-    pub fn try_write_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, TryError<Error>> {
+    ///
+    /// # Panics
+    /// Panics if `f` returns more than the length of the slice.
+    pub fn try_write_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, TryError<Error>> {
         self.io.try_write_with(f)
     }
 
     /// Call `f` with the largest contiguous slice of octets in the receive buffer,
-    /// and dequeue the amount of elements returned by `f`.
+    /// dequeue the number of octets `f` returns, and return that number.
     ///
     /// If no data is available, it waits until there is at least one byte available.
-    pub async fn read_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, Error> {
+    ///
+    /// Like [`read`](Self::read), at EOF (all data has been read and the remote side
+    /// has closed our receive half of the socket) this calls `f` with an empty slice
+    /// and returns `Ok(0)`.
+    ///
+    /// # Panics
+    /// Panics if `f` returns more than the length of the slice.
+    pub async fn read_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, Error> {
         self.io.read_with(f).await
     }
 
     /// Call `f` with the largest contiguous slice of octets in the receive buffer,
-    /// and dequeue the amount of elements returned by `f`.
+    /// dequeue the number of octets `f` returns, and return that number.
     ///
     /// This method will not wait for data to be received.
     ///
     /// If no data is available, this method will return `Err(TryError::WouldBlock)`.
-    pub fn try_read_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, TryError<Error>> {
+    /// At EOF it calls `f` with an empty slice and returns `Ok(0)`, like
+    /// [`read_with`](Self::read_with).
+    ///
+    /// # Panics
+    /// Panics if `f` returns more than the length of the slice.
+    pub fn try_read_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, TryError<Error>> {
         self.io.try_read_with(f)
     }
 
@@ -447,24 +465,6 @@ impl<'a, 'd> TcpSocket<'a, 'd> {
     /// If no data is available, this method will return `Err(TryError::WouldBlock)`.
     pub fn try_peek(&mut self, buf: &mut [u8]) -> Result<usize, TryError<Error>> {
         self.io.try_peek(buf)
-    }
-
-    /// Call `f` with the largest contiguous slice of octets in the receive buffer,
-    /// without removing them from it.
-    ///
-    /// If no data is available, it waits until there is at least one byte available.
-    pub async fn peek_with<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Result<R, Error> {
-        self.io.peek_with(f).await
-    }
-
-    /// Call `f` with the largest contiguous slice of octets in the receive buffer,
-    /// without removing them from it.
-    ///
-    /// This method will not wait for data to be received.
-    ///
-    /// If no data is available, this method will return `Err(TryError::WouldBlock)`.
-    pub fn try_peek_with<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Result<R, TryError<Error>> {
-        self.io.try_peek_with(f)
     }
 
     /// Split the socket into reader and a writer halves.
@@ -514,11 +514,38 @@ impl<'a, 'd> TcpSocket<'a, 'd> {
         self.io.with(|s| (s.bound_iface(), NoWake))
     }
 
-    fn start_connect(&mut self, remote: impl Into<SocketAddr>) -> Result<(), ConnectError> {
-        match self
-            .io
-            .with(|s| wake_if_ok(s.connect(remote, ListenSocketAddr::UNSPECIFIED)))
-        {
+    /// Start connecting to a remote address, without waiting for the connection to be
+    /// established.
+    ///
+    /// This is [`connect`](Self::connect) without the waiting: see it for the
+    /// details and the errors. A connection reset or aborted during the handshake
+    /// is reported when you check for it.
+    ///
+    /// To find out when the connection is established, use one of:
+    /// - [`connected`](Self::connected), to wait for it.
+    /// - [`poll_connected`](Self::poll_connected), to poll for it.
+    /// - [`try_connected`](Self::try_connected), to check it without waiting.
+    pub fn start_connect(&mut self, remote: impl Into<SocketAddr>) -> Result<(), ConnectError> {
+        self.start_connect_from(remote, ListenSocketAddr::UNSPECIFIED)
+    }
+
+    /// Start connecting to a remote address from a local address, without waiting for
+    /// the connection to be established.
+    ///
+    /// This is [`connect_from`](Self::connect_from) without the waiting: see it for
+    /// the details and the errors. A connection reset or aborted during the
+    /// handshake is reported when you check for it.
+    ///
+    /// To find out when the connection is established, use one of:
+    /// - [`connected`](Self::connected), to wait for it.
+    /// - [`poll_connected`](Self::poll_connected), to poll for it.
+    /// - [`try_connected`](Self::try_connected), to check it without waiting.
+    pub fn start_connect_from(
+        &mut self,
+        remote: impl Into<SocketAddr>,
+        local: impl Into<ListenSocketAddr>,
+    ) -> Result<(), ConnectError> {
+        match self.io.with(|s| wake_if_ok(s.connect(remote, local))) {
             Ok(()) => Ok(()),
             Err(tcp::ConnectError::InvalidState) => Err(ConnectError::InvalidState),
             Err(tcp::ConnectError::Unaddressable) => Err(ConnectError::Unaddressable),
@@ -527,39 +554,146 @@ impl<'a, 'd> TcpSocket<'a, 'd> {
         }
     }
 
-    /// Connect to a given remote address, and wait until the connection is established.
+    /// Connect to a remote address, and wait until the connection is established.
     ///
-    /// The local port is an ephemeral port (a free port in the 49152..=65535
-    /// range, picked at a random starting point), and the local address is
-    /// selected by the stack from the remote address.
+    /// The stack chooses the local end of the connection:
+    /// - Local address: selected from the remote address.
+    /// - Local port: an ephemeral port, a free port in the 49152..=65535 range picked
+    ///   at a random starting point. You can retrieve it with
+    ///   [`local_addr`](Self::local_addr).
+    ///
+    /// To choose them, use [`connect_from`](Self::connect_from). To start connecting
+    /// without waiting, use [`start_connect`](Self::start_connect).
     ///
     /// # Errors
     /// - `InvalidState`: if the socket is open.
-    /// - `Unaddressable`: if the remote port is zero, the remote address is
-    ///   unspecified, there is no route to the remote address, or the interface
-    ///   the route goes out of has no address to send from.
+    /// - `Unaddressable`: if:
+    ///   - the remote port is zero.
+    ///   - the remote address is not a host's: unspecified, multicast, broadcast, a
+    ///     loopback address or one of ours.
+    ///   - there is no route to the remote address.
+    ///   - the interface the route goes out of has no address to send from.
     /// - `NoFreePorts`: if the ephemeral range is exhausted.
     /// - `InUse`: if another TCP socket already holds the identical 4-tuple.
     /// - `ConnectionReset`: if the connection is reset or aborted during the handshake.
     pub async fn connect(&mut self, remote: impl Into<SocketAddr>) -> Result<(), ConnectError> {
         self.start_connect(remote)?;
+        self.connected().await
+    }
 
-        poll_fn(|cx| {
-            self.io.with(|s| {
-                (
-                    match s.state() {
-                        tcp::State::Closed | tcp::State::TimeWait => Poll::Ready(Err(ConnectError::ConnectionReset)),
-                        tcp::State::SynSent | tcp::State::SynReceived => {
+    /// Connect to a remote address from a local address, and wait until the
+    /// connection is established.
+    ///
+    /// If the returned future is dropped before it completes, the connection attempt
+    /// goes on: [`connected`](Self::connected) waits for it.
+    ///
+    /// To start connecting without waiting, use
+    /// [`start_connect_from`](Self::start_connect_from).
+    ///
+    /// # Local address
+    ///
+    /// - `None`: the stack selects the local address from the remote address.
+    /// - `Some(V4(UNSPECIFIED))`: same as `None`, but IPv4 only. Connecting to an IPv6
+    ///   remote address fails with `Unaddressable`.
+    /// - `Some(V6(UNSPECIFIED))`: same as `None`, but IPv6 only. Connecting to an IPv4
+    ///   remote address fails with `Unaddressable`.
+    /// - `Some(_)`: the connection uses the given local address.
+    ///
+    /// # Local port
+    ///
+    /// - `0`: the stack allocates an ephemeral port, a free port in the 49152..=65535
+    ///   range picked at a random starting point. You can retrieve it with
+    ///   [`local_addr`](Self::local_addr).
+    /// - non-zero: the given port is used.
+    ///
+    /// # Errors
+    /// - `InvalidState`: if the socket is open.
+    /// - `Unaddressable`: if:
+    ///   - the remote port is zero.
+    ///   - the remote address is not a host's: unspecified, multicast, broadcast, a
+    ///     loopback address or one of ours.
+    ///   - there is no route to the remote address.
+    ///   - the interface the route goes out of has no address to send from.
+    ///   - `local` is an unspecified address of the other IP version.
+    /// - `NoFreePorts`: if the local port is zero and the ephemeral range is
+    ///   exhausted.
+    /// - `InUse`: if another TCP socket already holds the identical 4-tuple.
+    /// - `ConnectionReset`: if the connection is reset or aborted during the handshake.
+    pub async fn connect_from(
+        &mut self,
+        remote: impl Into<SocketAddr>,
+        local: impl Into<ListenSocketAddr>,
+    ) -> Result<(), ConnectError> {
+        self.start_connect_from(remote, local)?;
+        self.connected().await
+    }
+
+    /// Wait until the connection is established.
+    ///
+    /// Returns `Ok(())` once the handshake started by
+    /// [`start_connect`](Self::start_connect) has completed, or right away if the
+    /// socket is already connected.
+    ///
+    /// # Errors
+    /// - `ConnectionReset`: if the socket is closed:
+    ///   - the connection was reset or aborted during the handshake.
+    ///   - no connection was started.
+    pub fn connected(&self) -> impl Future<Output = Result<(), ConnectError>> + '_ {
+        poll_fn(move |cx| self.poll_connected(cx))
+    }
+
+    /// Wait until the connection is established.
+    ///
+    /// Returns `Poll::Ready(Ok(()))` once the handshake started by
+    /// [`start_connect`](Self::start_connect) has completed, or if the socket is
+    /// already connected. While the handshake is in progress, returns `Poll::Pending`
+    /// and registers the current task to be notified when it ends.
+    ///
+    /// # Errors
+    /// - `ConnectionReset`: if the socket is closed:
+    ///   - the connection was reset or aborted during the handshake.
+    ///   - no connection was started.
+    pub fn poll_connected(&self, cx: &mut Context<'_>) -> Poll<Result<(), ConnectError>> {
+        self.connected_inner(Some(cx))
+    }
+
+    /// Check whether the connection is established.
+    ///
+    /// This method will not wait for the handshake to complete.
+    ///
+    /// Returns `Ok(())` once the handshake started by
+    /// [`start_connect`](Self::start_connect) has completed, or if the socket is
+    /// already connected.
+    ///
+    /// # Errors
+    /// - `WouldBlock`: if the handshake is in progress.
+    /// - `Other(ConnectionReset)`: if the socket is closed:
+    ///   - the connection was reset or aborted during the handshake.
+    ///   - no connection was started.
+    pub fn try_connected(&self) -> Result<(), TryError<ConnectError>> {
+        match self.connected_inner(None) {
+            Poll::Ready(r) => r.map_err(TryError::Other),
+            Poll::Pending => Err(TryError::WouldBlock),
+        }
+    }
+
+    /// Check the handshake. With `cx`, register its waker while it is in progress.
+    fn connected_inner(&self, cx: Option<&mut Context<'_>>) -> Poll<Result<(), ConnectError>> {
+        self.io.with(|s| {
+            (
+                match s.state() {
+                    tcp::State::Closed | tcp::State::TimeWait => Poll::Ready(Err(ConnectError::ConnectionReset)),
+                    tcp::State::SynSent | tcp::State::SynReceived => {
+                        if let Some(cx) = cx {
                             s.register_send_waker(cx.waker());
-                            Poll::Pending
                         }
-                        _ => Poll::Ready(Ok(())),
-                    },
-                    NoWake,
-                )
-            })
+                        Poll::Pending
+                    }
+                    _ => Poll::Ready(Ok(())),
+                },
+                NoWake,
+            )
         })
-        .await
     }
 
     /// Accept a connection attempt into this socket, and wait until its handshake completes.
@@ -597,27 +731,6 @@ impl<'a, 'd> TcpSocket<'a, 'd> {
             })
         })
         .await
-    }
-
-    /// Connect to a remote host.
-    ///
-    /// This method will not wait for the connection to be established.
-    ///
-    /// If the socket is not already connecting, this method will initiate the connection
-    /// and return `Err(TryError::WouldBlock)`. While the connection is being established,
-    /// it will continue to return `Err(TryError::WouldBlock)`.
-    ///
-    /// Once the connection is successfully established and ready to send/receive data,
-    /// this method will return `Ok(())`.
-    pub fn try_connect(&mut self, remote: impl Into<SocketAddr>) -> Result<(), TryError<ConnectError>> {
-        match self.state() {
-            tcp::State::Closed | tcp::State::TimeWait => match self.start_connect(remote) {
-                Ok(()) => Err(TryError::WouldBlock),
-                Err(e) => Err(TryError::Other(e)),
-            },
-            tcp::State::SynSent | tcp::State::SynReceived => Err(TryError::WouldBlock),
-            _ => Ok(()),
-        }
     }
 
     /// Wait until the socket becomes readable.
@@ -1247,36 +1360,42 @@ impl<'d> TcpIo<'d> {
     }
 
     /// Run `f` on the send buffer, waking the runner if it queued anything.
-    fn send_with<R>(
+    fn send_with(
         s: &mut tcp::TcpSocket<'_, 'd>,
-        f: impl FnOnce(&mut [u8]) -> (usize, R),
-    ) -> (Result<R, Error>, WakeRunner) {
+        f: impl FnOnce(&mut [u8]) -> usize,
+    ) -> (Result<usize, Error>, WakeRunner) {
         match s.send(|buf| {
-            let (n, r) = f(buf);
-            (n, (n, r))
+            let n = f(buf);
+            (n, n)
         }) {
-            Ok((0, r)) => (Ok(r), NoWake),
-            Ok((_, r)) => (Ok(r), Wake),
+            Ok(n) => (Ok(n), wake_if(n > 0)),
             Err(tcp::SendError::InvalidState) => (Err(Error::ConnectionReset), NoWake),
         }
     }
 
     /// Run `f` on the receive buffer, waking the runner if it took anything.
-    fn recv_with<R>(
+    ///
+    /// Call it once [`peek_state`](Self::peek_state) says there is data.
+    fn recv_with(
         s: &mut tcp::TcpSocket<'_, 'd>,
-        f: impl FnOnce(&mut [u8]) -> (usize, R),
-    ) -> (Result<R, Error>, WakeRunner) {
+        f: impl FnOnce(&mut [u8]) -> usize,
+    ) -> (Result<usize, Error>, WakeRunner) {
         match s.recv(|buf| {
-            let (n, r) = f(buf);
-            (n, (n, r))
+            let n = f(buf);
+            (n, n)
         }) {
-            Ok((0, r)) => (Ok(r), NoWake),
-            Ok((_, r)) => (Ok(r), Wake),
+            Ok(n) => (Ok(n), wake_if(n > 0)),
             Err(tcp::RecvError::Finished) | Err(tcp::RecvError::InvalidState) => (Err(Error::ConnectionReset), NoWake),
         }
     }
 
-    fn try_write_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, TryError<Error>> {
+    /// Call `f` with the empty slice that stands for EOF.
+    fn eof_with(f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, Error> {
+        assert!(f(&mut []) == 0);
+        Ok(0)
+    }
+
+    fn try_write_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, TryError<Error>> {
         self.with(|s| {
             if !s.can_send() {
                 if s.may_send() {
@@ -1291,7 +1410,7 @@ impl<'d> TcpIo<'d> {
         })
     }
 
-    async fn write_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, Error> {
+    async fn write_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, Error> {
         let mut f = Some(f);
         poll_fn(move |cx| {
             self.with(|s| {
@@ -1305,7 +1424,6 @@ impl<'d> TcpIo<'d> {
                         (Poll::Ready(Err(Error::ConnectionReset)), NoWake)
                     }
                 } else {
-                    // Connection reset. TODO: this can also be timeouts etc, investigate.
                     let (r, wake) = Self::send_with(s, unwrap!(f.take()));
                     (Poll::Ready(r), wake)
                 }
@@ -1314,39 +1432,33 @@ impl<'d> TcpIo<'d> {
         .await
     }
 
-    fn try_read_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, TryError<Error>> {
-        self.with(|s| {
-            if !s.can_recv() {
-                if s.may_recv() {
-                    (Err(TryError::WouldBlock), NoWake)
-                } else {
-                    (Err(TryError::Other(Error::ConnectionReset)), NoWake)
-                }
-            } else {
+    fn try_read_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, TryError<Error>> {
+        self.with(|s| match Self::peek_state(s) {
+            Ok(true) => {
                 let (r, wake) = Self::recv_with(s, f);
                 (r.map_err(TryError::Other), wake)
             }
+            Ok(false) => (Err(TryError::WouldBlock), NoWake),
+            Err(Ok(())) => (Self::eof_with(f).map_err(TryError::Other), NoWake),
+            Err(Err(e)) => (Err(TryError::Other(e)), NoWake),
         })
     }
 
-    async fn read_with<R>(&mut self, f: impl FnOnce(&mut [u8]) -> (usize, R)) -> Result<R, Error> {
+    async fn read_with(&mut self, f: impl FnOnce(&mut [u8]) -> usize) -> Result<usize, Error> {
         let mut f = Some(f);
         poll_fn(move |cx| {
-            self.with(|s| {
-                if !s.can_recv() {
-                    if s.may_recv() {
-                        // socket buffer is empty wait until at least one byte has arrived
-                        s.register_recv_waker(cx.waker());
-                        (Poll::Pending, NoWake)
-                    } else {
-                        // if we can't receive because the receive half of the duplex connection is closed then return an error
-                        (Poll::Ready(Err(Error::ConnectionReset)), NoWake)
-                    }
-                } else {
-                    // Connection reset. TODO: this can also be timeouts etc, investigate.
+            self.with(|s| match Self::peek_state(s) {
+                Ok(true) => {
                     let (r, wake) = Self::recv_with(s, unwrap!(f.take()));
                     (Poll::Ready(r), wake)
                 }
+                Ok(false) => {
+                    // socket buffer is empty wait until at least one byte has arrived
+                    s.register_recv_waker(cx.waker());
+                    (Poll::Pending, NoWake)
+                }
+                Err(Ok(())) => (Poll::Ready(Self::eof_with(unwrap!(f.take()))), NoWake),
+                Err(Err(e)) => (Poll::Ready(Err(e)), NoWake),
             })
         })
         .await
@@ -1396,39 +1508,6 @@ impl<'d> TcpIo<'d> {
                 )
             })
         })
-    }
-
-    fn try_peek_with<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Result<R, TryError<Error>> {
-        self.with(|s| {
-            (
-                match Self::peek_state(s) {
-                    Err(_) => Err(TryError::Other(Error::ConnectionReset)),
-                    Ok(false) => Err(TryError::WouldBlock),
-                    Ok(true) => Ok(f(unwrap!(s.peek(usize::MAX)))),
-                },
-                NoWake,
-            )
-        })
-    }
-
-    async fn peek_with<R>(&mut self, f: impl FnOnce(&[u8]) -> R) -> Result<R, Error> {
-        let mut f = Some(f);
-        poll_fn(move |cx| {
-            self.with(|s| {
-                (
-                    match Self::peek_state(s) {
-                        Err(_) => Poll::Ready(Err(Error::ConnectionReset)),
-                        Ok(false) => {
-                            s.register_recv_waker(cx.waker());
-                            Poll::Pending
-                        }
-                        Ok(true) => Poll::Ready(Ok(unwrap!(f.take())(unwrap!(s.peek(usize::MAX))))),
-                    },
-                    NoWake,
-                )
-            })
-        })
-        .await
     }
 
     fn try_flush(&mut self) -> Result<(), TryError<Error>> {

@@ -6,7 +6,7 @@ use super::AdcRegs;
 use crate::adc::{Instance, RxDma};
 use crate::dma::ChannelAndRequest;
 use crate::mode::Mode;
-use crate::rcc::RccInfo;
+use crate::rcc::{PowerMode, WakeGuard};
 
 /// An ADC with a pre-configured channel sequence for repeated DMA reads.
 ///
@@ -19,7 +19,6 @@ use crate::rcc::RccInfo;
 #[allow(private_bounds)]
 pub struct ConfiguredSequence<'adc, R: AdcRegs> {
     regs: R,
-    info: RccInfo,
     len: usize,
     dma: ChannelAndRequest<'adc>,
 }
@@ -34,7 +33,6 @@ impl<'adc, R: AdcRegs> ConfiguredSequence<'adc, R> {
     ) -> Self {
         Self {
             regs: T::regs(),
-            info: T::RCC_INFO,
             len,
             dma: new_dma!(rx_dma, irq).unwrap(),
         }
@@ -51,7 +49,7 @@ impl<'adc, R: AdcRegs> ConfiguredSequence<'adc, R> {
     /// DMA stays armed between calls while the ADC runs only one sequence per
     /// [`start`](AdcRegs::start) call.
     pub async fn read(&mut self, buf: &mut [u16]) {
-        let _scoped_wake_guard = self.info.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
 
         assert!(
             buf.len() == self.len,

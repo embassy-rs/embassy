@@ -11,6 +11,7 @@ use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::adc::{Adc, AdcChannel as _, Config, Exten, RegularAdcTrigger, SampleTime};
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::peripherals::DMA1_CH1;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::{MasterMode, RoundTo, Timer as LowLevelTimer};
@@ -59,10 +60,12 @@ async fn main(_spawner: Spawner) {
 
     // Double-sized so the CPU can drain one half while DMA fills the other.
     let mut dma_buf = [0u16; SEQUENCE_LEN * SCANS_PER_HALF * 2];
+    let mut slot = RingBufferTableSlot::new();
 
     let mut ring_buffered_adc = adc.into_ring_buffered(
         p.DMA1_CH1,
         &mut dma_buf,
+        &mut slot,
         Irqs,
         sequence,
         Some(RegularAdcTrigger::from(TIM3_TRGO, Exten::RisingEdge)),

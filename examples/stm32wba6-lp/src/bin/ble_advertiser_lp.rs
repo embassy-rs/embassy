@@ -22,7 +22,7 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_stm32::rcc::{Config as RccConfig, LseDrive, LseMode};
+use embassy_stm32::rcc::{AHB5Prescaler, Config as RccConfig, LseDrive, LseMode, Sai1sel, Sysclk};
 use embassy_stm32::{Config, bind_interrupts};
 use embassy_stm32_wpan::bluetooth::gap::types::OwnAddressType;
 use embassy_stm32_wpan::bluetooth::gap::{AdvData, AdvParams, AdvType};
@@ -38,6 +38,9 @@ use stm32wb_hci::adv_data::AdvFlags;
 // ---- Test configuration ----
 const ADDR_TYPE: OwnAddressType = OwnAddressType::StaticRandom;
 const MEASURE_POWER: bool = true;
+const USE_SMPS: bool = true;
+const USE_VDD11_RADIO_PA: bool = true;
+const USE_HSE_SYSCLK: bool = true;
 const ULTRA_LOW_POWER_PRESET: bool = false;
 const AGGRESSIVE_SRAM_POWERDOWN: bool = false;
 const TUNE_LSE_DRIVE: bool = false;
@@ -73,8 +76,18 @@ async fn ble_runner_task(platform: &'static Platform) {
 async fn main(spawner: Spawner) {
     let mut config = Config::default();
 
-    // Enable HSE/LSE clocks and configure system at 96 MHz via PLL1
+    // Enable HSE/LSE clocks; SYSCLK is 96 MHz from PLL1 unless USE_HSE_SYSCLK is set
     config.rcc = RccConfig::new_wpan();
+
+    if USE_HSE_SYSCLK {
+        config.rcc.pll1 = None;
+        config.rcc.sys = Sysclk::Hse;
+        config.rcc.ahb5_pre = AHB5Prescaler::Div1;
+        config.rcc.mux.sai1sel = Sai1sel::Hsi;
+    }
+
+    config.enable_smps = USE_SMPS;
+    config.radio_pa_from_vdd11 = USE_VDD11_RADIO_PA;
 
     // Optional board-specific LSE drive tuning.
     // RM guidance: lower drive can reduce current after startup, but may hurt startup margin.
@@ -119,6 +132,10 @@ async fn main(spawner: Spawner) {
     }
 
     let _p = embassy_stm32::init(config);
+
+    if USE_VDD11_RADIO_PA {
+        embassy_stm32_wpan::set_tx_power_table_id(1);
+    }
 
     info!("Embassy STM32WBA6 Low-Power BLE Advertiser Example");
 

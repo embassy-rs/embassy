@@ -7,10 +7,8 @@
 //! one receiver is not received by any other.
 //!
 //! This queue takes a Mutex type so that various
-//! targets can be attained. For example, a ThreadModeMutex can be used
-//! for single-core Cortex-M targets where messages are only passed
-//! between tasks running in thread mode. Similarly, a CriticalSectionMutex
-//! can also be used for single-core targets where messages are to be
+//! targets can be attained. For example, a CriticalSectionMutex
+//! can be used for single-core targets where messages are to be
 //! passed from exception mode e.g. out of an interrupt handler.
 //!
 //! This module provides a bounded channel that has a limit on the number of
@@ -43,7 +41,6 @@
 //! }
 //! ```
 
-use core::cell::RefCell;
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
@@ -828,7 +825,7 @@ pub struct Channel<M, T, const N: usize>
 where
     M: RawMutex,
 {
-    inner: Mutex<M, RefCell<ChannelState<T, N>>>,
+    inner: Mutex<M, ChannelState<T, N>>,
 }
 
 impl<M, T, const N: usize> Channel<M, T, N>
@@ -846,12 +843,12 @@ where
     /// ```
     pub const fn new() -> Self {
         Self {
-            inner: Mutex::new(RefCell::new(ChannelState::new())),
+            inner: Mutex::new(ChannelState::new()),
         }
     }
 
     fn lock<R>(&self, f: impl FnOnce(&mut ChannelState<T, N>) -> R) -> R {
-        self.inner.lock(|rc| f(&mut *unwrap!(rc.try_borrow_mut())))
+        self.inner.lock(f)
     }
 
     fn try_receive_with_context(&self, cx: Option<&mut Context<'_>>) -> Result<T, TryReceiveError> {

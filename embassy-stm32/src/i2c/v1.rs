@@ -16,6 +16,7 @@ use mode::Master;
 use super::*;
 use crate::mode::Mode as PeriMode;
 use crate::pac::i2c;
+use crate::rcc::{PowerMode, WakeGuard};
 
 // /!\                      /!\
 // /!\ Implementation note! /!\
@@ -703,7 +704,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
     /// Write.
     pub async fn write(&mut self, address: impl Into<Address>, write_buffer: &[u8]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         self.write_frame(address.into(), write_buffer, FrameOptions::FirstAndLastFrame)
             .await?;
 
@@ -712,7 +713,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
 
     /// Read.
     pub async fn read(&mut self, address: impl Into<Address>, read_buffer: &mut [u8]) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         self.read_frame(address.into(), read_buffer, FrameOptions::FirstAndLastFrame)
             .await?;
 
@@ -975,7 +976,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         write_buffer: &[u8],
         read_buffer: &mut [u8],
     ) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         if read_buffer.is_empty() {
             return Err(Error::Overrun);
         }
@@ -996,7 +997,7 @@ impl<'d, IM: MasterMode> I2c<'d, Async, IM> {
         address: impl Into<Address>,
         operations: &mut [Operation<'_>],
     ) -> Result<(), Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         let address: Address = address.into();
         for (op, frame) in operation_frames(operations)? {
             match op {
@@ -1164,7 +1165,7 @@ impl<'d, M: PeriMode, IM: MasterMode> I2c<'d, M, IM> {
     fn configure_secondary_address(&mut self, addr: u8) {
         self.info.regs.oar2().write(|reg| {
             reg.set_add2(addr);
-            reg.set_endual(i2c::vals::Endual::Dual);
+            reg.set_endual(true);
         });
     }
 
@@ -1180,7 +1181,7 @@ impl<'d, M: PeriMode, IM: MasterMode> I2c<'d, M, IM> {
     /// Disable secondary address when not needed
     fn disable_secondary_address(&mut self) {
         self.info.regs.oar2().write(|reg| {
-            reg.set_endual(i2c::vals::Endual::Single);
+            reg.set_endual(false);
         });
     }
 }
@@ -1505,7 +1506,7 @@ impl<'d, M: PeriMode> I2c<'d, M, MultiMaster> {
         } else if sr2.dualf() {
             // OA2 (secondary address) was matched
             let oar2 = info.regs.oar2().read();
-            if oar2.endual() != i2c::vals::Endual::Dual {
+            if !oar2.endual() {
                 return Err(Error::Bus); // Hardware inconsistency
             }
             Ok(Address::SevenBit(oar2.add2()))
@@ -1636,7 +1637,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     /// (Read/Write) and the matched address. This method will suspend until
     /// an address match occurs.
     pub async fn listen(&mut self) -> Result<SlaveCommand, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         trace!("I2C slave: starting async listen for address match");
         let state = self.state;
         let info = self.info;
@@ -1701,7 +1702,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     ///
     /// Returns the number of bytes stored in the buffer (not total received).
     pub async fn respond_to_write(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         trace!("I2C slave: starting respond_to_write, buffer_len={}", buffer.len());
 
         if buffer.is_empty() {
@@ -1735,7 +1736,7 @@ impl<'d> I2c<'d, Async, MultiMaster> {
     ///
     /// Returns the total number of bytes transmitted (data + padding).
     pub async fn respond_to_read(&mut self, data: &[u8]) -> Result<usize, Error> {
-        let _scoped_wake_guard = self.info.rcc.wake_guard();
+        let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
         trace!("I2C slave: starting respond_to_read, data_len={}", data.len());
 
         if data.is_empty() {

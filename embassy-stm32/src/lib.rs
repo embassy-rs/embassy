@@ -22,8 +22,6 @@ include!(concat!(env!("OUT_DIR"), "/_macros.rs"));
 mod atomic;
 mod macros;
 pub mod time;
-#[cfg(feature = "trustzone-secure")]
-pub mod trustzone;
 mod wait;
 /// Operating modes for peripherals.
 pub mod mode {
@@ -115,42 +113,161 @@ pub mod comp;
 pub mod cordic;
 #[cfg(any(aes, saes, cryp))]
 mod crypto;
-#[cfg(any(
-    all(
-        aes,
-        any(
-            feature = "embassy-crypto-aes128-ecb",
-            feature = "embassy-crypto-aes128-cbc",
-            feature = "embassy-crypto-aes128-ctr",
-            feature = "embassy-crypto-aes128-gcm",
-            feature = "embassy-crypto-aes128-ccm",
-            feature = "embassy-crypto-aes128-cmac",
-            feature = "embassy-crypto-aes256-ecb",
-            feature = "embassy-crypto-aes256-cbc",
-            feature = "embassy-crypto-aes256-ctr",
-            feature = "embassy-crypto-aes256-gcm",
-            feature = "embassy-crypto-aes256-ccm",
-        )
-    ),
-    all(
-        cryp,
-        any(
-            feature = "embassy-crypto-aes128-ecb",
-            feature = "embassy-crypto-aes128-cbc",
-            feature = "embassy-crypto-aes128-ctr",
-            feature = "embassy-crypto-aes128-gcm",
-            feature = "embassy-crypto-aes128-ccm",
-            feature = "embassy-crypto-aes128-cmac",
-            feature = "embassy-crypto-aes256-ecb",
-            feature = "embassy-crypto-aes256-cbc",
-            feature = "embassy-crypto-aes256-ctr",
-            feature = "embassy-crypto-aes256-gcm",
-            feature = "embassy-crypto-aes256-ccm",
-            feature = "embassy-crypto-aes256-cmac",
-        )
-    ),
+#[cfg(all(
+    any(aes, cryp),
+    any(
+        feature = "embassy-crypto-aes128-ecb",
+        feature = "embassy-crypto-aes128-cbc",
+        feature = "embassy-crypto-aes128-ctr",
+        feature = "embassy-crypto-aes128-gcm",
+        feature = "embassy-crypto-aes128-ccm",
+        feature = "embassy-crypto-aes128-cmac",
+        feature = "embassy-crypto-aes256-ecb",
+        feature = "embassy-crypto-aes256-cbc",
+        feature = "embassy-crypto-aes256-ctr",
+        feature = "embassy-crypto-aes256-gcm",
+        feature = "embassy-crypto-aes256-ccm",
+        feature = "embassy-crypto-aes256-cmac",
+    )
 ))]
 mod crypto_driver;
+
+// Each `embassy-crypto-*` feature registers a hardware driver for one
+// `embassy-crypto` operation. Enabling one the chip cannot serve is an error,
+// not a silent fallback to nothing.
+macro_rules! require_crypto_feature {
+    ([$($feature:literal),* $(,)?], $cfg:meta, $msg:literal) => {
+        $(
+            #[cfg(all(feature = $feature, not($cfg)))]
+            compile_error!(concat!("the `", $feature, "` feature is enabled, but ", $msg));
+        )*
+    };
+}
+
+// HASH. `hash_v1` (F2, F415, F417) has SHA-1 and MD5 only, `hash_v3` has no MD5.
+require_crypto_feature!(
+    ["embassy-crypto-md5"],
+    any(hash_v1, hash_v2, hash_v4),
+    "this chip has no HASH peripheral with MD5"
+);
+require_crypto_feature!(
+    ["embassy-crypto-sha1", "embassy-crypto-hmac-sha1"],
+    hash,
+    "this chip has no HASH peripheral"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-sha224",
+        "embassy-crypto-sha256",
+        "embassy-crypto-hmac-sha224",
+        "embassy-crypto-hmac-sha256",
+    ],
+    any(hash_v2, hash_v3, hash_v4),
+    "this chip has no HASH peripheral with SHA-224 and SHA-256"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-sha384",
+        "embassy-crypto-sha512",
+        "embassy-crypto-sha512-224",
+        "embassy-crypto-sha512-256",
+        "embassy-crypto-hmac-sha384",
+        "embassy-crypto-hmac-sha512",
+        "embassy-crypto-hmac-sha512-224",
+        "embassy-crypto-hmac-sha512-256",
+    ],
+    hash_v3,
+    "this chip has no HASH peripheral with SHA-512"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-sha3-224",
+        "embassy-crypto-sha3-256",
+        "embassy-crypto-sha3-384",
+        "embassy-crypto-sha3-512",
+        "embassy-crypto-hmac-sha3-224",
+        "embassy-crypto-hmac-sha3-256",
+        "embassy-crypto-hmac-sha3-384",
+        "embassy-crypto-hmac-sha3-512",
+        "embassy-crypto-shake128",
+        "embassy-crypto-shake256",
+    ],
+    stm32h5ef,
+    "this chip has no HASH peripheral with SHA-3"
+);
+
+require_crypto_feature!(
+    ["embassy-crypto-saes"],
+    all(aes, saes),
+    "this chip does not have both an AES and a SAES peripheral"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-aes128-ecb",
+        "embassy-crypto-aes128-cbc",
+        "embassy-crypto-aes128-ctr",
+        "embassy-crypto-aes128-gcm",
+        "embassy-crypto-aes128-ccm",
+        "embassy-crypto-aes128-cmac",
+        "embassy-crypto-aes256-ecb",
+        "embassy-crypto-aes256-cbc",
+        "embassy-crypto-aes256-ctr",
+        "embassy-crypto-aes256-gcm",
+        "embassy-crypto-aes256-ccm",
+        "embassy-crypto-aes256-cmac",
+    ],
+    any(aes, cryp),
+    "this chip has no AES or CRYP peripheral"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-aes256-ecb",
+        "embassy-crypto-aes256-cbc",
+        "embassy-crypto-aes256-ctr",
+        "embassy-crypto-aes256-gcm",
+        "embassy-crypto-aes256-ccm",
+        "embassy-crypto-aes256-cmac",
+    ],
+    not(aes_v1),
+    "the AES peripheral of this chip has no 256-bit keys"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-aes128-gcm",
+        "embassy-crypto-aes128-ccm",
+        "embassy-crypto-aes256-gcm",
+        "embassy-crypto-aes256-ccm",
+    ],
+    not(any(aes_v1, cryp_v1)),
+    "the AES or CRYP peripheral of this chip has no GCM or CCM"
+);
+require_crypto_feature!(
+    [
+        "embassy-crypto-aes128-gcm",
+        "embassy-crypto-aes128-ccm",
+        "embassy-crypto-aes256-gcm",
+        "embassy-crypto-aes256-ccm",
+        "embassy-crypto-aes128-ctr",
+        "embassy-crypto-aes256-ctr",
+    ],
+    not(all(feature = "embassy-crypto-saes", saes_v1b)),
+    "the SAES peripheral of this chip has no GCM, CCM or CTR (without `embassy-crypto-saes` the AES peripheral serves them)"
+);
+
+// RNG and PKA.
+require_crypto_feature!(["embassy-crypto-rng"], rng, "this chip has no RNG peripheral");
+require_crypto_feature!(
+    [
+        "embassy-crypto-p256-arith",
+        "embassy-crypto-p256-ecdh",
+        "embassy-crypto-p256-ecdsa",
+        "embassy-crypto-p384-arith",
+        "embassy-crypto-p384-ecdh",
+        "embassy-crypto-p384-ecdsa",
+    ],
+    pka,
+    "this chip has no PKA peripheral"
+);
 
 #[cfg(not(any(comp_u5, comp_v1, comp_v2, comp_u0)))]
 pub mod comp {
@@ -176,8 +293,6 @@ macro_rules! impl_comp_inp_pin {
 macro_rules! impl_comp_inm_pin {
     ($inst:ident, $pin:ident, $ch:expr) => {};
 }
-#[cfg(cacheaxi)]
-pub mod cacheaxi;
 #[cfg(any(ipcc, hsem))]
 pub mod cpu;
 #[cfg(crc)]
@@ -192,8 +307,6 @@ pub mod dac;
 pub mod dcmi;
 #[cfg(dcmipp)]
 pub mod dcmipp;
-#[cfg(dfsdm)]
-pub mod dfsdm;
 #[cfg(dlybsd)]
 pub mod dlyb;
 #[cfg(dma2d)]
@@ -213,11 +326,7 @@ pub mod fmac;
 pub mod fmc;
 #[cfg(any(gfxmmu_v2, gfxmmu_n6))]
 pub mod gfxmmu;
-#[cfg(gfxtim)]
-pub mod gfxtim;
-#[cfg(gpu2d)]
-pub mod gpu2d;
-#[cfg(all(hash, not(stm32c5)))]
+#[cfg(hash)]
 pub mod hash;
 #[cfg(hrtim)]
 pub mod hrtim;
@@ -229,32 +338,23 @@ pub mod hspi;
 pub mod i2c;
 #[cfg(any(spi_v1_i2s, spi_v2_i2s, spi_v3_i2s, spi_v4_i2s, spi_v5_i2s))]
 pub mod i2s;
-#[cfg(all(i3c, any(stm32n6, stm32h5, stm32u3, stm32c5, stm32h7rs)))]
-pub mod i3c;
 #[cfg(all(icache, not(stm32c5)))]
 pub mod icache;
 #[cfg(any(stm32wb, stm32wl5x))]
 pub mod ipcc;
-pub mod suspend;
 // JPEG is unavailable on some families (e.g. H7 uses different DMA signal names).
-#[cfg(all(jpeg, any(stm32n6, stm32u5f9, stm32u5g9)))]
+#[cfg(all(jpeg, any(stm32h5, stm32n6, stm32u5f9, stm32u5g9)))]
 pub mod jpeg;
 #[cfg(lcd)]
 pub mod lcd;
 #[cfg(feature = "low-power")]
 pub mod low_power;
-#[cfg(lpgpio)]
-pub mod lpgpio;
 #[cfg(lptim)]
 pub mod lptim;
 #[cfg(ltdc)]
 pub mod ltdc;
-#[cfg(mce)]
-pub mod mce;
 #[cfg(mdf)]
 pub mod mdf;
-#[cfg(mdios)]
-pub mod mdios;
 #[cfg(npu)]
 pub mod npu;
 #[cfg(opamp)]
@@ -263,12 +363,8 @@ pub mod opamp;
 pub mod ospi;
 #[cfg(pka)]
 pub mod pka;
-#[cfg(pssi)]
-pub mod pssi;
 #[cfg(quadspi)]
 pub mod qspi;
-#[cfg(ramcfg_wba)]
-pub mod ramcfg;
 #[cfg(rifsc)]
 pub mod rif;
 #[cfg(rng)]
@@ -286,9 +382,11 @@ pub mod sdmmc;
 pub mod spdifrx;
 #[cfg(spi)]
 pub mod spi;
-#[cfg(all(stm32wl, not(feature = "_core-cm0p")))]
+#[cfg(all(stm32wl, not(feature = "_core-cm0p"), feature = "time"))]
 pub mod subghz;
-#[cfg(any(tamp_g0, tamp_g4, tamp_h5, tamp_l5, tamp_u5, tamp_wba, tamp_wl, tamp_n6))]
+#[cfg(any(
+    tamp_g0, tamp_g4, tamp_g5, tamp_h5, tamp_l5, tamp_u3, tamp_u5, tamp_wba, tamp_wl, tamp_n6
+))]
 pub mod tamp;
 #[cfg(tsc)]
 pub mod tsc;
@@ -485,6 +583,14 @@ pub struct Config {
     #[cfg(stm32wba)]
     pub enable_ulpmen: bool,
 
+    /// Supply Vcore from the SMPS instead of the LDO.
+    #[cfg(stm32wba)]
+    pub enable_smps: bool,
+
+    /// Supply the radio PA regulator from VDD11 and bypass it (requires `enable_smps`).
+    #[cfg(stm32wba)]
+    pub radio_pa_from_vdd11: bool,
+
     /// Enable flash fast wakeup from Stop 0/1 modes.
     ///
     /// When `true`, flash stays in normal mode during stop (faster wakeup,
@@ -596,6 +702,10 @@ impl Default for Config {
             enable_io_compensation: false,
             #[cfg(stm32wba)]
             enable_ulpmen: false,
+            #[cfg(stm32wba)]
+            enable_smps: false,
+            #[cfg(stm32wba)]
+            radio_pa_from_vdd11: false,
             #[cfg(stm32wba)]
             flash_fast_wakeup: false,
             #[cfg(stm32wba)]
@@ -877,32 +987,23 @@ fn init_hw(config: Config) -> Peripherals {
 
         // The DBGMCU registers are on APB and need their bus clock (RM0091 6.4.7, RM0490 6.4.14,
         // RM0444 5.4.15, RM0377 7.3.13).
-        #[cfg(any(dbgmcu_f0, dbgmcu_c0, dbgmcu_g0, dbgmcu_l0))]
+        #[cfg(any(dbgmcu_f0, dbgmcu_g0, dbgmcu_l0))]
         rcc::enable_with_cs_no_refcount::<peripherals::DBGMCU>(cs);
 
         #[cfg(dbgmcu)]
         crate::pac::DBGMCU.cr().modify(|cr| {
-            #[cfg(any(dbgmcu_h5, dbgmcu_c5, dbgmcu_g5))]
+            #[cfg(not(any(dbgmcu_h7, dbgmcu_h7rm0399)))]
             {
-                cr.set_stop(config.enable_debug_during_sleep);
-                cr.set_standby(config.enable_debug_during_sleep);
-            }
-            #[cfg(any(
-                dbgmcu_f0, dbgmcu_c0, dbgmcu_g0, dbgmcu_u0, dbgmcu_u3, dbgmcu_u5, dbgmcu_wba, dbgmcu_l5
-            ))]
-            {
-                cr.set_dbg_stop(config.enable_debug_during_sleep);
-                cr.set_dbg_standby(config.enable_debug_during_sleep);
-            }
-            #[cfg(any(
-                dbgmcu_f1, dbgmcu_f2, dbgmcu_f3, dbgmcu_f4, dbgmcu_f7, dbgmcu_g4, dbgmcu_f7, dbgmcu_l0, dbgmcu_l1,
-                dbgmcu_l4, dbgmcu_wb, dbgmcu_wl, dbgmcu_n6
-            ))]
-            {
+                // These families can't stop the debug clock in Sleep, there is no DBG_SLEEP.
+                #[cfg(not(any(
+                    dbgmcu_f0, dbgmcu_g0, dbgmcu_g5, dbgmcu_h5, dbgmcu_l5, dbgmcu_u0, dbgmcu_u3, dbgmcu_u5, dbgmcu_wba
+                )))]
                 cr.set_dbg_sleep(config.enable_debug_during_sleep);
                 cr.set_dbg_stop(config.enable_debug_during_sleep);
                 cr.set_dbg_standby(config.enable_debug_during_sleep);
             }
+            #[cfg(dbgmcu_h7rs)]
+            cr.set_dbgcken(config.enable_debug_during_sleep);
             #[cfg(any(dbgmcu_h7, dbgmcu_h7rm0399))]
             {
                 cr.set_d1dbgcken(config.enable_debug_during_sleep);
@@ -916,30 +1017,20 @@ fn init_hw(config: Config) -> Peripherals {
         // Only ever set, so a freeze set by a debugger is kept.
         #[cfg(dbgmcu)]
         if config.freeze_iwdg_when_halted {
-            #[cfg(any(dbgmcu_c0, dbgmcu_f3, dbgmcu_f4, dbgmcu_f7, dbgmcu_g0, dbgmcu_l0))]
+            #[cfg(any(
+                dbgmcu_f0, dbgmcu_f3, dbgmcu_f4, dbgmcu_f7, dbgmcu_g0, dbgmcu_g5, dbgmcu_l0, dbgmcu_l1, dbgmcu_u0
+            ))]
             crate::pac::DBGMCU.apb1fzr().modify(|w| w.set_iwdg(true));
-            #[cfg(any(dbgmcu_f0, dbgmcu_f2))]
-            crate::pac::DBGMCU.apb1_fz().modify(|w| w.set_iwdg(true));
+            #[cfg(any(dbgmcu_c5, dbgmcu_g4, dbgmcu_h5, dbgmcu_u3, dbgmcu_u5, dbgmcu_wba, dbgmcu_wba2))]
+            crate::pac::DBGMCU.apb1lfzr().modify(|w| w.set_iwdg(true));
+            #[cfg(any(dbgmcu_l4, dbgmcu_l5, dbgmcu_wb))]
+            crate::pac::DBGMCU.apb1fzr1().modify(|w| w.set_iwdg(true));
             #[cfg(dbgmcu_f1)]
             crate::pac::DBGMCU.cr().modify(|w| w.set_iwdg(true));
-            #[cfg(dbgmcu_g4)]
-            crate::pac::DBGMCU.apb1lfzr().modify(|w| w.set_iwdg(true));
-            #[cfg(dbgmcu_h5)]
-            crate::pac::DBGMCU.apb1lfzr().modify(|w| w.set_iwdg_stop(true));
-            #[cfg(dbgmcu_c5)]
-            crate::pac::DBGMCU.dbgmcu_apb1lfzr().modify(|w| w.set_iwdg_stop(true));
             #[cfg(any(dbgmcu_h7, dbgmcu_h7rm0399))]
             crate::pac::DBGMCU.apb4fzr1().modify(|w| w.set_iwdg1(true));
-            #[cfg(dbgmcu_l1)]
-            crate::pac::DBGMCU.apb1_fz().modify(|w| w.set_dbg_iwdg_stop(true));
-            #[cfg(any(dbgmcu_l4, dbgmcu_l5, dbgmcu_wb, dbgmcu_wl))]
-            crate::pac::DBGMCU.apb1fzr1().modify(|w| w.set_iwdg(true));
-            #[cfg(dbgmcu_n6)]
-            crate::pac::DBGMCU.apb4fz1().modify(|w| w.set_dbg_iwdg_stop(true));
-            #[cfg(dbgmcu_u0)]
-            crate::pac::DBGMCU.apb1fzr().modify(|w| w.set_dbg_iwdg_stop(true));
-            #[cfg(any(dbgmcu_u3, dbgmcu_u5, dbgmcu_wba))]
-            crate::pac::DBGMCU.apb1lfzr().modify(|w| w.set_dbg_iwdg_stop(true));
+            #[cfg(any(dbgmcu_h7rs, dbgmcu_n6))]
+            crate::pac::DBGMCU.apb4fzr().modify(|w| w.set_iwdg(true));
         }
 
         #[cfg(any(stm32h7rs))]
@@ -973,6 +1064,29 @@ fn init_hw(config: Config) -> Peripherals {
                 w.set_io2sv(config.enable_independent_io_supply);
             });
 
+            if config.enable_smps {
+                crate::pac::PWR.cr3().modify(|w| w.set_regsel(vals::Regsel::Smps));
+                let mut timeout = 20_000u32;
+                while crate::pac::PWR.svmsr().read().regs() != vals::Regsel::Smps && timeout != 0 {
+                    timeout -= 1;
+                }
+                if crate::pac::PWR.svmsr().read().regs() != vals::Regsel::Smps {
+                    crate::pac::PWR.cr3().modify(|w| w.set_regsel(vals::Regsel::Ldo));
+                    warn!("SMPS did not become the Vcore supply in time, staying on the LDO");
+                }
+            }
+
+            if config.radio_pa_from_vdd11 {
+                if crate::pac::PWR.svmsr().read().regs() == vals::Regsel::Smps {
+                    crate::pac::PWR
+                        .radioscr()
+                        .modify(|w| w.set_regpasel(vals::Regpasel::Auto));
+                    crate::pac::PWR.radioscr().modify(|w| w.set_regpabypen(true));
+                } else {
+                    warn!("radio_pa_from_vdd11 ignored: the SMPS is not the Vcore supply");
+                }
+            }
+
             // Ultra-low-power BOR0 mode for lowest Stop 1 / Standby consumption.
             crate::pac::PWR.cr1().modify(|w| w.set_ulpmen(config.enable_ulpmen));
 
@@ -988,59 +1102,59 @@ fn init_hw(config: Config) -> Peripherals {
                 w.set_sram1pds(
                     0,
                     if sram.sram1_page0 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram1pds(
                     1,
                     if sram.sram1_page1 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram1pds(
                     2,
                     if sram.sram1_page2 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram1pds(
                     3,
                     if sram.sram1_page3 {
-                        vals::Srampds::PoweredOff
+                        vals::Pds::Lost
                     } else {
-                        vals::Srampds::PoweredOn
+                        vals::Pds::Retained
                     },
                 );
                 w.set_sram2pds1(if sram.sram2 {
-                    vals::Srampds::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Srampds::PoweredOn
+                    vals::Pds::Retained
                 });
                 w.set_sram1pds567(if sram.sram1_pages567 {
-                    vals::Sram1pds567::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Sram1pds567::PoweredOn
+                    vals::Pds::Retained
                 });
                 w.set_icrampds(if sram.icache_sram {
-                    vals::Icrampds::NotRetained
+                    vals::Pds::Lost
                 } else {
-                    vals::Icrampds::Retained
+                    vals::Pds::Retained
                 });
                 w.set_prampds(if sram.otg_sram {
-                    vals::Srampds::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Srampds::PoweredOn
+                    vals::Pds::Retained
                 });
                 w.set_pkarampds(if sram.pka_sram {
-                    vals::Srampds::PoweredOff
+                    vals::Pds::Lost
                 } else {
-                    vals::Srampds::PoweredOn
+                    vals::Pds::Retained
                 });
             });
         }
@@ -1093,14 +1207,16 @@ fn init_hw(config: Config) -> Peripherals {
         crate::pac::SYSCFG
             .cfgr1()
             .modify(|w| w.set_boosten(config.enable_analog_switch_booster));
-        #[cfg(stm32h7rs)]
+        #[cfg(any(stm32h7rs, all(stm32h7, not(pwr_h7rm0455))))]
         crate::pac::SYSCFG
             .pmcr()
             .modify(|w| w.set_boosten(config.enable_analog_switch_booster));
-        #[cfg(stm32h7)]
-        crate::pac::SYSCFG
-            .pmcr()
-            .modify(|w| w.set_booste(config.enable_analog_switch_booster));
+        // H7A3/B3/B0 have the booster in PWR, like H5 (RM0455 PWR_CR1).
+        #[cfg(pwr_h7rm0455)]
+        crate::pac::PWR.cr1().modify(|w| {
+            w.set_avd_ready(config.enable_analog_switch_booster);
+            w.set_booste(config.enable_analog_switch_booster);
+        });
         #[cfg(stm32h5)]
         crate::pac::PWR.pmcr().modify(|w| {
             w.set_avd_ready(config.enable_analog_switch_booster);

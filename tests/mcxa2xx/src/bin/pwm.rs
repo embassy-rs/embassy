@@ -53,6 +53,11 @@ async fn main(_spawner: Spawner) {
 
     pin_pwm.set_duty_cycle_percent(75).unwrap();
 
+    // The period the duty change lands in has one rising edge at the old position and the
+    // next at the new one, so it measures longer. Skip an edge so we only measure a full
+    // period at the new duty cycle.
+    capture.capture().await.unwrap();
+
     let one = capture.capture().await.unwrap();
     let two = capture.capture().await.unwrap();
     let diff = two - one;

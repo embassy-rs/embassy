@@ -18,6 +18,9 @@ embassy-crypto-rustcrypto = { version = "0.1", features = ["embassy-crypto-sha25
 To make sure Rust links this crate, add a dummy `use` like this:
 
 ```rust
+# // The drivers draw randomness, which resolves against a registration only
+# // a test crate provides; naming it here keeps the example linkable.
+# use embassy_crypto_test as _;
 use embassy_crypto_rustcrypto as _;
 ```
 

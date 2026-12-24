@@ -15,8 +15,20 @@ fn common_init<T: Instance>() {
     let freq = T::frequency();
 
     // On the H7RS, the USBPHYC embeds a PLL accepting one of the input frequencies listed below and providing 48MHz to OTG_FS and 60MHz to OTG_HS internally
+    // On the H5E/F, this is only true for OTG_HS: OTG_FS has its own PHY, clocked at 48MHz.
+    #[cfg(all(stm32h5ef, peri_usb_otg_hs))]
+    let otghs_phy = T::HIGH_SPEED;
     #[cfg(any(stm32h7rs, all(stm32u5, peri_usb_otg_hs), all(stm32wba, peri_usb_otg_hs)))]
-    if ![16_000_000, 19_200_000, 20_000_000, 24_000_000, 26_000_000, 32_000_000].contains(&freq.0) {
+    let otghs_phy = true;
+    #[cfg(not(any(
+        stm32h7rs,
+        all(stm32h5ef, peri_usb_otg_hs),
+        all(stm32u5, peri_usb_otg_hs),
+        all(stm32wba, peri_usb_otg_hs)
+    )))]
+    let otghs_phy = false;
+
+    if otghs_phy && ![16_000_000, 19_200_000, 20_000_000, 24_000_000, 26_000_000, 32_000_000].contains(&freq.0) {
         panic!(
             "USB clock should be one of 16, 19.2, 20, 24, 26, 32Mhz but is {} Hz. Please double-check your RCC settings.",
             freq.0
@@ -32,18 +44,19 @@ fn common_init<T: Instance>() {
     // Check frequency is within the 0.25% tolerance allowed by the spec.
     // Clock might not be exact 48Mhz due to rounding errors in PLL calculation, or if the user
     // has tight clock restrictions due to something else (like audio).
-    #[cfg(not(any(stm32h7rs, stm32n6, all(stm32u5, peri_usb_otg_hs), all(stm32wba, peri_usb_otg_hs))))]
-    if freq.0.abs_diff(48_000_000) > 120_000 {
+    #[cfg(not(stm32n6))]
+    if !otghs_phy && freq.0.abs_diff(48_000_000) > 120_000 {
         panic!(
             "USB clock should be 48Mhz but is {} Hz. Please double-check your RCC settings.",
             freq.0
         )
     }
 
-    #[cfg(any(stm32l4, stm32l5, stm32wb, stm32u0))]
+    // G0B1/G0C1 enable the USB supply at reset, G0B0 doesn't (RM0454 PWR_CR2).
+    #[cfg(any(stm32l4, stm32l5, stm32wb, stm32u0, stm32g0b0))]
     critical_section::with(|_| crate::pac::PWR.cr2().modify(|w| w.set_usv(true)));
 
-    #[cfg(pwr_h5)]
+    #[cfg(any(all(stm32h5, not(pwr_h50)), stm32g5))]
     critical_section::with(|_| crate::pac::PWR.usbscr().modify(|w| w.set_usb33sv(true)));
 
     #[cfg(stm32h7)]
@@ -142,8 +155,6 @@ fn common_init<T: Instance>() {
 
     #[cfg(stm32n6)]
     {
-        use crate::pac::pwr::vals::{Usb33rdy, Usb33sv};
-
         // "The following sequence must be done before using the USB HS PHYs: 1. If VDD33USB
         // is independent from VDD: a) Enable the USB33VM by setting USB33VMEN in PWR_SVMCR3.
         // b) Wait until USB33RDY is set [...] 2. Set USB33SV in PWR_SVMCR3 to remove the
@@ -152,9 +163,9 @@ fn common_init<T: Instance>() {
         critical_section::with(|_| crate::pac::PWR.svmcr3().modify(|w| w.set_usb33vmen(true)));
 
         // Wait for USB power to stabilize
-        while crate::pac::PWR.svmcr3().read().usb33rdy() != Usb33rdy::Ready {}
+        while !crate::pac::PWR.svmcr3().read().usb33rdy() {}
 
-        critical_section::with(|_| crate::pac::PWR.svmcr3().modify(|w| w.set_usb33sv(Usb33sv::Valid)));
+        critical_section::with(|_| crate::pac::PWR.svmcr3().modify(|w| w.set_usb33sv(true)));
     }
 
     // Bring the PHY up before the core. On the N6 this selects the reference clock
@@ -189,8 +200,7 @@ fn crs_sync_from<T: Instance>() {
     use crate::pac::CRS;
     use crate::pac::crs::vals::Syncsrc;
 
-    // 0b11 is not in the SVD, so the PAC calls it `_RESERVED_3`.
-    let other_port = Syncsrc::_RESERVED_3;
+    let other_port = Syncsrc::SyncIn3;
     // On H7 0b10 is the OTG_HS port, on H7RS it is the OTG_FS one.
     let hs_is_default = !cfg!(stm32h7rs);
     let src = if T::HIGH_SPEED == hs_is_default {

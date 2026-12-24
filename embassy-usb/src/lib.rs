@@ -4,6 +4,9 @@
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 
+//! ## Feature flags
+#![doc = document_features::document_features!(feature_label = r#"<span class="stab portability"><code>{feature}</code></span>"#)]
+
 // This mod MUST go first, so that the others see its macros.
 pub(crate) mod fmt;
 
@@ -23,6 +26,7 @@ macro_rules! const_max {
 
 pub use embassy_usb_driver as driver;
 
+#[cfg(any(feature = "device", feature = "host"))]
 pub mod class;
 pub mod control;
 #[cfg(feature = "device")]

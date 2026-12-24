@@ -87,12 +87,13 @@ impl Timeout {
     }
 }
 
-/// Performs a busy-wait delay for at least specified number of microseconds.
+/// Performs a busy-wait delay for at least the specified number of microseconds, under one second.
 #[allow(dead_code)]
 pub fn block_for_us(micros: u64) {
-    cortex_m::asm::delay(
-        unsafe { crate::rcc::get_freqs().sys.to_hertz().unwrap().0 as u64 * micros / 1_000_000 } as u32,
-    );
+    debug_assert!(micros < 1_000_000, "block_for_us: delay must be less than one second");
+    let sys_hz = unsafe { crate::rcc::get_freqs().sys.to_hertz().unwrap().0 as u64 };
+    let cycles = (sys_hz * micros * 4_295) >> 32;
+    cortex_m::asm::delay(cycles as u32);
 }
 
 /// Performs a busy-wait delay for a specified number of microseconds that is async if possible

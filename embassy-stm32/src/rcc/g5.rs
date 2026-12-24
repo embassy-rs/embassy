@@ -2,9 +2,9 @@ use core::ops::RangeInclusive;
 
 use crate::pac::rcc::vals::{Hseext, Pllrge, Pllvcosel};
 pub use crate::pac::rcc::vals::{
-    Hsidiv as HSIPrescaler, Plldiv as PllDiv, Pllm as PllPreDiv, Plln as PllMul, Pllsrc as PllSource, Syssw as Sysclk,
+    Hsidiv as HSIPrescaler, Plldiv as PllDiv, Pllm as PllPreDiv, Plln as PllMul, Pllsrc as PllSource, Sw as Sysclk,
 };
-use crate::pac::{PWR, RCC};
+use crate::pac::{FLASH, PWR, RCC};
 use crate::time::Hertz;
 
 /// HSI speed
@@ -60,9 +60,12 @@ pub struct Pll {
 pub struct Config {
     pub hsi: Option<HSIPrescaler>,
     pub hse: Option<Hse>,
+    #[cfg(crs)]
+    pub hsi48: Option<super::Hsi48Config>,
     pub sys: Sysclk,
 
     pub pll1: Option<Pll>,
+    #[cfg(not(any(stm32g53x, stm32g54x)))]
     pub pll2: Option<Pll>,
 
     pub ahb_pre: AHBPrescaler,
@@ -83,8 +86,11 @@ impl Config {
         Self {
             hsi: Some(HSIPrescaler::Div1),
             hse: None,
+            #[cfg(crs)]
+            hsi48: Some(crate::rcc::Hsi48Config::new()),
             sys: Sysclk::Hsi,
             pll1: None,
+            #[cfg(not(any(stm32g53x, stm32g54x)))]
             pll2: None,
 
             ahb_pre: AHBPrescaler::Div2,
@@ -121,8 +127,8 @@ pub(crate) unsafe fn init(config: Config) {
     while !RCC.cr().read().hsirdy() {}
 
     // Use the HSI clock as system clock during the actual clock setup
-    RCC.cfgr1().modify(|w| w.set_syssw(Sysclk::Hsi));
-    while RCC.cfgr1().read().syssws() != Sysclk::Hsi {}
+    RCC.cfgr1().modify(|w| w.set_sw(Sysclk::Hsi));
+    while RCC.cfgr1().read().sws() != Sysclk::Hsi {}
 
     // Configure HSI
     let hsi = config.hsi.map(|hsidiv| HSI_FREQ / hsidiv);
@@ -147,16 +153,26 @@ pub(crate) unsafe fn init(config: Config) {
         }
     };
 
+    // Configure HSI48.
+    #[cfg(crs)]
+    let hsi48 = config.hsi48.map(super::init_hsi48);
+    #[cfg(not(crs))]
+    let hsi48 = None;
+
     // Configure PLLs.
     let pll_input = PllInput { hse, hsi };
     disable_pll(0);
     let pll1 = config
         .pll1
         .map_or_else(PllOutput::default, |c| init_pll(0, c, &pll_input));
+    #[cfg(not(any(stm32g53x, stm32g54x)))]
     disable_pll(1);
+    #[cfg(not(any(stm32g53x, stm32g54x)))]
     let pll2 = config
         .pll2
         .map_or_else(PllOutput::default, |c| init_pll(1, c, &pll_input));
+    #[cfg(any(stm32g53x, stm32g54x))]
+    let pll2 = PllOutput::default();
 
     // Configure sysclk
     let sys = match config.sys {
@@ -184,7 +200,9 @@ pub(crate) unsafe fn init(config: Config) {
     let apb3 = hclk / config.apb3_pre;
     assert!(apb3 <= hclk_pclk_max);
 
-    flash_setup(hclk, config.voltage_scale);
+    // Ensure we do not adjust the flash settings for a lower
+    // clock until we have actually reduced the clock
+    flash_setup(hclk.max(HSI_FREQ), config.voltage_scale);
 
     let rtc = config.ls.init();
 
@@ -201,18 +219,32 @@ pub(crate) unsafe fn init(config: Config) {
         });
     }
 
-    RCC.cfgr1().modify(|w| w.set_syssw(config.sys));
-    while RCC.cfgr1().read().syssws() != config.sys {}
+    // Change to the user selected clock source
+    RCC.cfgr1().modify(|w| w.set_sw(config.sys));
+    while RCC.cfgr1().read().sws() != config.sys {}
+
+    if hclk < HSI_FREQ {
+        // Clock was reduced, time to adjust flash settings
+        flash_setup(hclk, config.voltage_scale);
+    }
 
     // Disable HSI if not used
     if config.hsi.is_none() {
         RCC.cr().modify(|w| w.set_hsion(false));
     }
 
+    // Disable HSI48 if not used
+    #[cfg(crs)]
+    if config.hsi48.is_none() {
+        super::disable_hsi48();
+    }
+
     config.mux.init();
 
     set_clocks!(
         sys: Some(sys),
+        // RTC from HSE / RTCPRE is not supported yet.
+        hse_div_rtcpre: None,
         hclk1: Some(hclk),
         hclk2: Some(hclk),
         hclk3: Some(hclk),
@@ -222,12 +254,14 @@ pub(crate) unsafe fn init(config: Config) {
         pclk2: Some(apb2),
         pclk3: Some(apb3),
 
-        pclk1_tim: None,
-        pclk2_tim: None,
-        pclk3_tim: None,
+        // The timer kernel clock (rcc_tim_ker_ck) is HCLK, whatever the APB prescalers
+        // (RM0514, page 512, §Clock distribution for TIMs, HRTIM1 and LPTIM1).
+        pclk1_tim: Some(hclk),
+        pclk2_tim: Some(hclk),
+        pclk3_tim: Some(hclk),
 
         hsi: hsi,
-        hsi48: None,
+        hsi48: hsi48,
         hse: hse,
 
         ic1: None,
@@ -344,8 +378,8 @@ fn flash_setup(clk: Hertz, vos: VoltageScale) {
     //      0           0   0 to 20 MHz    0 to 30 MHz     0 to 34 MHz     0 to 42 MHz
     //      1           0   20 to 40 MHz   30 to 60 MHz    34 to 68 MHz    42 to 84 MHz
     //      2           1   40 to 60 MHz   60 to 90 MHz    68 to 102 MHz   84 to 126 MHz
-    //      3           1   60 to 80 MHz   90 to 120 MHz   102 to 136 MHz  126 to 168 MHz
-    //      4           2   80 to 100 MHz  120 to 150 MHz  136 to 171 MHz  168 to 210 MHz
+    //      3           1   60 to 80 MHz   90 to 120 MHz   102 to 137 MHz  126 to 168 MHz
+    //      4           2   80 to 100 MHz  120 to 150 MHz  137 to 171 MHz  168 to 210 MHz
     //      5           2                                  171 to 205 MHz  210 to 252 MHz
     //      6           3                                  205 to 240 MHz  252 to 280 MHz
     let (latency, wrhighfreq) = match (vos, clk.0) {
@@ -360,7 +394,7 @@ fn flash_setup(clk: Hertz, vos: VoltageScale) {
         (VoltageScale::Scale1, ..=34_000_000) => (0, 0),
         (VoltageScale::Scale1, ..=68_000_000) => (1, 0),
         (VoltageScale::Scale1, ..=102_000_000) => (2, 1),
-        (VoltageScale::Scale1, ..=136_000_000) => (3, 1),
+        (VoltageScale::Scale1, ..=137_000_000) => (3, 1),
         (VoltageScale::Scale1, ..=171_000_000) => (4, 2),
         (VoltageScale::Scale1, ..=205_000_000) => (5, 2),
         (VoltageScale::Scale1, ..=240_000_000) => (6, 3),
@@ -377,9 +411,9 @@ fn flash_setup(clk: Hertz, vos: VoltageScale) {
 
     debug!("flash: latency={} wrhighfreq={}", latency, wrhighfreq);
 
-    /*FLASH.acr().write(|w| {
+    FLASH.acr().modify(|w| {
         w.set_wrhighfreq(wrhighfreq);
         w.set_latency(latency);
     });
-    while FLASH.acr().read().latency() != latency {}*/
+    while FLASH.acr().read().latency() != latency {}
 }

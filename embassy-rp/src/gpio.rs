@@ -319,6 +319,9 @@ impl InputFuture {
             w.set_edge_low(pin_group, true);
         });
 
+        //Check if the input is inverted. If it is, we need to invert the trigger level.
+        let inverted = pin.gpio().ctrl().read().inover() == pac::io::vals::Inover::Invert;
+
         // Each INTR register is divided into 8 groups, one group for each
         // pin, and each group consists of LEVEL_LOW, LEVEL_HIGH, EDGE_LOW,
         // and EDGE_HIGH.
@@ -326,16 +329,32 @@ impl InputFuture {
             .inte((pin.pin() / 8) as usize)
             .write_set(|w| match level {
                 InterruptTrigger::LevelHigh => {
-                    w.set_level_high(pin_group, true);
+                    if inverted {
+                        w.set_level_low(pin_group, true);
+                    } else {
+                        w.set_level_high(pin_group, true);
+                    }
                 }
                 InterruptTrigger::LevelLow => {
-                    w.set_level_low(pin_group, true);
+                    if inverted {
+                        w.set_level_high(pin_group, true);
+                    } else {
+                        w.set_level_low(pin_group, true);
+                    }
                 }
                 InterruptTrigger::EdgeHigh => {
-                    w.set_edge_high(pin_group, true);
+                    if inverted {
+                        w.set_edge_low(pin_group, true);
+                    } else {
+                        w.set_edge_high(pin_group, true);
+                    }
                 }
                 InterruptTrigger::EdgeLow => {
-                    w.set_edge_low(pin_group, true);
+                    if inverted {
+                        w.set_edge_high(pin_group, true);
+                    } else {
+                        w.set_edge_low(pin_group, true);
+                    }
                 }
                 InterruptTrigger::AnyEdge => {
                     w.set_edge_high(pin_group, true);
@@ -914,6 +933,12 @@ impl<'d, M: Mode> Flex<'d, M> {
         });
     }
 
+    /// Get whether the input logic of this pin is inverted.
+    #[inline]
+    pub fn is_input_inverted(&self) -> bool {
+        self.pin.gpio().ctrl().read().inover() == pac::io::vals::Inover::Invert
+    }
+
     /// Configure the output enable inversion of this pin
     #[inline]
     pub fn set_output_enable_inversion(&mut self, invert: bool) {
@@ -936,6 +961,12 @@ impl<'d, M: Mode> Flex<'d, M> {
                 pac::io::vals::Outover::Normal
             })
         });
+    }
+
+    /// Get whether the output logic of this pin is inverted.
+    #[inline]
+    pub fn is_output_inverted(&self) -> bool {
+        self.pin.gpio().ctrl().read().outover() == pac::io::vals::Outover::Invert
     }
 
     /// Get whether the pin input level is high.

@@ -132,7 +132,7 @@ pub enum PixelFormat {
     /// 4-bit alpha
     A4 = 0b1010,
     /// YCbCr YUV
-    #[cfg(dma2d_v2)]
+    #[cfg(any(dma2d_v2, dma2d_v3))]
     YCbCr = 0b1011,
 }
 
@@ -141,7 +141,7 @@ impl PixelFormat {
     pub const fn nibbles_per_pixel(&self) -> usize {
         match self {
             PixelFormat::Argb8888 => 8,
-            PixelFormat::Rgb888 => 8,
+            PixelFormat::Rgb888 => 6,
             PixelFormat::Rgb565 => 4,
             PixelFormat::Argb1555 => 4,
             PixelFormat::Argb4444 => 4,
@@ -151,7 +151,7 @@ impl PixelFormat {
             PixelFormat::L4 => 1,
             PixelFormat::A8 => 2,
             PixelFormat::A4 => 1,
-            #[cfg(dma2d_v2)]
+            #[cfg(any(dma2d_v2, dma2d_v3))]
             PixelFormat::YCbCr => 4,
         }
     }
@@ -160,7 +160,7 @@ impl PixelFormat {
     pub const fn bytes_per_pixel(&self) -> Option<usize> {
         match self {
             PixelFormat::Argb8888 => Some(4),
-            PixelFormat::Rgb888 => Some(4),
+            PixelFormat::Rgb888 => Some(3),
             PixelFormat::Rgb565 => Some(2),
             PixelFormat::Argb1555 => Some(2),
             PixelFormat::Argb4444 => Some(2),
@@ -168,9 +168,25 @@ impl PixelFormat {
             PixelFormat::AL44 => Some(1),
             PixelFormat::AL88 => Some(2),
             PixelFormat::A8 => Some(1),
-            #[cfg(dma2d_v2)]
+            #[cfg(any(dma2d_v2, dma2d_v3))]
             PixelFormat::YCbCr => Some(2),
             _ => None,
+        }
+    }
+
+    /// Convert a color given in this format to ARGB8888.
+    #[cfg(dma2d_v3)]
+    const fn to_argb8888(&self, c: u32) -> u32 {
+        match self {
+            PixelFormat::Rgb565 => 0xff00_0000 | (c & 0xf800) << 8 | (c & 0x07e0) << 5 | (c & 0x001f) << 3,
+            PixelFormat::Argb1555 => {
+                (if c & 0x8000 != 0 { 0xff00_0000 } else { 0 })
+                    | (c & 0x7c00) << 9
+                    | (c & 0x03e0) << 6
+                    | (c & 0x001f) << 3
+            }
+            PixelFormat::Argb4444 => (c & 0xf000) << 16 | (c & 0x0f00) << 12 | (c & 0x00f0) << 8 | (c & 0x000f) << 4,
+            _ => c,
         }
     }
 }
@@ -189,7 +205,7 @@ impl Into<vals::FgpfccrCm> for PixelFormat {
             PixelFormat::L4 => vals::FgpfccrCm::L4,
             PixelFormat::A8 => vals::FgpfccrCm::A8,
             PixelFormat::A4 => vals::FgpfccrCm::A4,
-            #[cfg(dma2d_v2)]
+            #[cfg(any(dma2d_v2, dma2d_v3))]
             PixelFormat::YCbCr => vals::FgpfccrCm::YCbCr,
         }
     }
@@ -211,6 +227,8 @@ impl Into<vals::BgpfccrCm> for PixelFormat {
             PixelFormat::A4 => vals::BgpfccrCm::A4,
             #[cfg(dma2d_v2)]
             _ => panic!("YCbCr pixel format not supported for background buffer"),
+            #[cfg(dma2d_v3)]
+            PixelFormat::YCbCr => vals::BgpfccrCm::YCbCr,
         }
     }
 }
@@ -240,22 +258,12 @@ pub enum AlphaMode {
     Multiply(u8),
 }
 
-impl Into<vals::FgpfccrAm> for AlphaMode {
-    fn into(self) -> vals::FgpfccrAm {
+impl Into<vals::Am> for AlphaMode {
+    fn into(self) -> vals::Am {
         match self {
-            AlphaMode::NoModify => vals::FgpfccrAm::NoModify,
-            AlphaMode::Replace(_) => vals::FgpfccrAm::Replace,
-            AlphaMode::Multiply(_) => vals::FgpfccrAm::Multiply,
-        }
-    }
-}
-
-impl Into<vals::BgpfccrAm> for AlphaMode {
-    fn into(self) -> vals::BgpfccrAm {
-        match self {
-            AlphaMode::NoModify => vals::BgpfccrAm::NoModify,
-            AlphaMode::Replace(_) => vals::BgpfccrAm::Replace,
-            AlphaMode::Multiply(_) => vals::BgpfccrAm::Multiply,
+            AlphaMode::NoModify => vals::Am::NoModify,
+            AlphaMode::Replace(_) => vals::Am::Replace,
+            AlphaMode::Multiply(_) => vals::Am::Multiply,
         }
     }
 }
@@ -267,13 +275,13 @@ pub struct ColorConfig {
     /// Alpha mode
     pub alpha_mode: AlphaMode,
     /// Invert alpha
-    #[cfg(dma2d_v2)]
+    #[cfg(any(dma2d_v2, dma2d_v3))]
     pub alpha_invert: bool,
     /// Swap red and blue channels
-    #[cfg(dma2d_v2)]
+    #[cfg(any(dma2d_v2, dma2d_v3))]
     pub swap_red_blue: bool,
     /// Swap output bytes
-    #[cfg(dma2d_v2)]
+    #[cfg(any(dma2d_v2, dma2d_v3))]
     pub swap_bytes: bool,
 }
 
@@ -282,11 +290,11 @@ impl Default for ColorConfig {
         Self {
             pixel_format: PixelFormat::Argb8888,
             alpha_mode: AlphaMode::NoModify,
-            #[cfg(dma2d_v2)]
+            #[cfg(any(dma2d_v2, dma2d_v3))]
             alpha_invert: false,
-            #[cfg(dma2d_v2)]
+            #[cfg(any(dma2d_v2, dma2d_v3))]
             swap_red_blue: false,
-            #[cfg(dma2d_v2)]
+            #[cfg(any(dma2d_v2, dma2d_v3))]
             swap_bytes: false,
         }
     }
@@ -358,15 +366,15 @@ impl<'d, T: Instance> Dma2d<'d, T> {
             BufferKind::Foreground => {
                 T::regs().fgpfccr().modify(|w| {
                     w.set_cm(config.pixel_format.into());
-                    #[cfg(dma2d_v2)]
+                    #[cfg(any(dma2d_v2, dma2d_v3))]
                     w.set_ai(match config.alpha_invert {
-                        true => vals::FgpfccrAi::InvertedAlpha,
-                        false => vals::FgpfccrAi::RegularAlpha,
+                        true => vals::Ai::InvertedAlpha,
+                        false => vals::Ai::RegularAlpha,
                     });
-                    #[cfg(dma2d_v2)]
+                    #[cfg(any(dma2d_v2, dma2d_v3))]
                     w.set_rbs(match config.swap_red_blue {
-                        true => vals::FgpfccrRbs::Swap,
-                        false => vals::FgpfccrRbs::Regular,
+                        true => vals::Rbs::Swap,
+                        false => vals::Rbs::Regular,
                     });
                     w.set_am(config.alpha_mode.into());
 
@@ -379,15 +387,15 @@ impl<'d, T: Instance> Dma2d<'d, T> {
             BufferKind::Background => {
                 T::regs().bgpfccr().modify(|w| {
                     w.set_cm(config.pixel_format.into());
-                    #[cfg(dma2d_v2)]
+                    #[cfg(any(dma2d_v2, dma2d_v3))]
                     w.set_ai(match config.alpha_invert {
-                        true => vals::BgpfccrAi::InvertedAlpha,
-                        false => vals::BgpfccrAi::RegularAlpha,
+                        true => vals::Ai::InvertedAlpha,
+                        false => vals::Ai::RegularAlpha,
                     });
-                    #[cfg(dma2d_v2)]
+                    #[cfg(any(dma2d_v2, dma2d_v3))]
                     w.set_rbs(match config.swap_red_blue {
-                        true => vals::BgpfccrRbs::Swap,
-                        false => vals::BgpfccrRbs::Regular,
+                        true => vals::Rbs::Swap,
+                        false => vals::Rbs::Regular,
                     });
                     w.set_am(config.alpha_mode.into());
 
@@ -400,17 +408,17 @@ impl<'d, T: Instance> Dma2d<'d, T> {
             BufferKind::Output => {
                 T::regs().opfccr().modify(|w| {
                     w.set_cm(config.pixel_format.into());
-                    #[cfg(dma2d_v2)]
+                    #[cfg(any(dma2d_v2, dma2d_v3))]
                     w.set_ai(match config.alpha_invert {
-                        true => vals::OpfccrAi::InvertedAlpha,
-                        false => vals::OpfccrAi::RegularAlpha,
+                        true => vals::Ai::InvertedAlpha,
+                        false => vals::Ai::RegularAlpha,
                     });
-                    #[cfg(dma2d_v2)]
+                    #[cfg(any(dma2d_v2, dma2d_v3))]
                     w.set_rbs(match config.swap_red_blue {
-                        true => vals::OpfccrRbs::Swap,
-                        false => vals::OpfccrRbs::Regular,
+                        true => vals::Rbs::Swap,
+                        false => vals::Rbs::Regular,
                     });
-                    #[cfg(dma2d_v2)]
+                    #[cfg(any(dma2d_v2, dma2d_v3))]
                     w.set_sb(match config.swap_bytes {
                         true => vals::Sb::SwapBytes,
                         false => vals::Sb::Regular,
@@ -431,6 +439,9 @@ impl<'d, T: Instance> Dma2d<'d, T> {
         T::regs().ocolr().modify(|w| w.set_color(color));
         #[cfg(dma2d_v1)]
         T::regs().ocolr().modify(|w| w.0 = color);
+        // OCOLR is always ARGB8888 on dma2d_v3.
+        #[cfg(dma2d_v3)]
+        T::regs().ocolr().modify(|w| w.0 = dest.format.to_argb8888(color));
         T::regs().cr().modify(|w| w.set_mode(vals::Mode::RegisterToMemory));
         Self::transfer().await
     }
@@ -458,7 +469,7 @@ impl<'d, T: Instance> Dma2d<'d, T> {
     /// will set the foreground RGB channels from the FGCOLR register.
     ///
     /// If None is provided as `bg_color`, the background defaults to black.
-    #[cfg(dma2d_v2)]
+    #[cfg(any(dma2d_v2, dma2d_v3))]
     pub async fn blit(
         &mut self,
         fg: &Region2D,
@@ -519,44 +530,50 @@ impl<'d, T: Instance> Dma2d<'d, T> {
 
     /// Start a transfer and wait for the completion interrupt
     async fn transfer() -> Result<(), Error> {
+        // The DMA2D is not clocked in Stop mode.
+        let _wake_guard = rcc::WakeGuard::new(rcc::PowerMode::Sleep);
         poll_fn(|cx| {
             let isr = T::regs().isr().read();
 
             if isr.teif() {
-                T::regs().ifcr().modify(|w| w.set_cteif(vals::Cteif::Clear));
+                T::regs().ifcr().write(|w| w.set_cteif(true));
                 return Poll::Ready(Err(Error::TransferError));
             }
 
             if isr.ceif() {
-                T::regs().ifcr().modify(|w| w.set_cceif(vals::Cceif::Clear));
+                T::regs().ifcr().write(|w| w.set_cceif(true));
                 return Poll::Ready(Err(Error::ConfigError));
             }
 
             if isr.tcif() {
-                T::regs().cr().modify(|w| {
-                    w.set_tcie(false);
-                    w.set_teie(false);
-                    w.set_ceie(false);
-                });
+                Self::set_transfer_interrupts(false);
 
-                T::regs().ifcr().modify(|w| w.set_ctcif(vals::Ctcif::Clear));
+                T::regs().ifcr().write(|w| w.set_ctcif(true));
 
                 Poll::Ready(Ok(()))
             } else {
                 DMA2D_WAKER.register(cx.waker());
                 Self::enable_interrupts(true);
-                T::regs().cr().modify(|w| {
-                    // Enable transfer complete interrupt
-                    w.set_tcie(true);
-                    // Enable transfer error interrupt
-                    w.set_teie(true);
-                    w.set_ceie(true);
-                    w.set_start(stm32_metapac::dma2d::vals::CrStart::Start);
-                });
+                Self::set_transfer_interrupts(true);
+                T::regs().cr().modify(|w| w.set_start(true));
                 Poll::Pending
             }
         })
         .await
+    }
+
+    /// Enable or disable the transfer complete, transfer error and configuration error interrupts
+    fn set_transfer_interrupts(enable: bool) {
+        // dma2d_v3 moved the interrupt enables from CR to IER.
+        #[cfg(not(dma2d_v3))]
+        let r = T::regs().cr();
+        #[cfg(dma2d_v3)]
+        let r = T::regs().ier();
+        r.modify(|w| {
+            w.set_tcie(enable);
+            w.set_teie(enable);
+            w.set_ceie(enable);
+        });
     }
 
     /// Enable interrupts

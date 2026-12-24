@@ -99,7 +99,8 @@ async fn main(_spawner: Spawner) {
     let mut midi_config = MidiClassConfig::default();
     midi_config.n_in_jacks = 1;
     midi_config.n_out_jacks = 1;
-    midi_config.max_packet_size = 64;
+    // USB_OTG_HS makes this a high-speed device, whose bulk endpoints are 512 bytes.
+    midi_config.max_packet_size = 512;
     midi_config.interface_name = Some("MIDI 2.0 Interface");
     midi_config.midi2 = Some(Midi2Config {
         group_terminal_blocks: GTBS,

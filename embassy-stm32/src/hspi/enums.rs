@@ -420,3 +420,33 @@ impl Into<u8> for FunctionalMode {
         }
     }
 }
+
+impl From<HspiWidth> for crate::pac::hspi::vals::PhaseMode {
+    fn from(val: HspiWidth) -> Self {
+        Self::from_bits(Into::<u8>::into(val))
+    }
+}
+
+impl From<AddressSize> for crate::pac::hspi::vals::SizeInBits {
+    fn from(val: AddressSize) -> Self {
+        Self::from_bits(Into::<u8>::into(val))
+    }
+}
+
+impl From<FunctionalMode> for crate::pac::hspi::vals::FunctionalMode {
+    fn from(val: FunctionalMode) -> Self {
+        Self::from_bits(Into::<u8>::into(val))
+    }
+}
+
+impl From<MemoryType> for crate::pac::hspi::vals::MemType {
+    fn from(val: MemoryType) -> Self {
+        Self::from_bits(Into::<u8>::into(val))
+    }
+}
+
+impl From<WrapSize> for crate::pac::hspi::vals::WrapSize {
+    fn from(val: WrapSize) -> Self {
+        Self::from_bits(Into::<u8>::into(val))
+    }
+}

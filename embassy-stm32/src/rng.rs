@@ -29,98 +29,6 @@ const MAX_RESET_RETRIES: u32 = 3;
 #[cfg(all(rng_v1, any(stm32h7, stm32g4, stm32wb)))]
 const SEED_ERROR_DISCARD_POLLS: u32 = 1 << 16;
 
-#[cfg(not(rng_v1))]
-/// Health-test programming profile used during RNG conditioning reset.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-pub enum HealthTestConfig {
-    /// Program the recommended threshold values from the reference manual.
-    Recommended,
-    /// Keep current HTCR values untouched.
-    KeepCurrent,
-}
-
-#[cfg(not(rng_v1))]
-/// RNG configuration knobs for reset/initialization policy.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub struct RngConfig {
-    /// NIST/custom conditioning mode selection.
-    pub nistc: pac::rng::vals::Nistc,
-    /// RNG clock divider before sampling.
-    pub clkdiv: pac::rng::vals::Clkdiv,
-    /// RNG configuration 1 profile.
-    pub rng_config1: pac::rng::vals::RngConfig1,
-    /// RNG configuration 2 profile.
-    pub rng_config2: pac::rng::vals::RngConfig2,
-    /// RNG configuration 3 profile.
-    pub rng_config3: pac::rng::vals::RngConfig3,
-    /// Enable clock error detector (CED bit, active-low semantics in HW).
-    pub clock_error_detector: bool,
-    /// Disable automatic reset on seed error when supported (ARDIS bit).
-    #[cfg(any(rng_v3, rng_wba6, rng_v4))]
-    pub auto_reset_disable: bool,
-    /// Lock RNG configuration after setup.
-    pub config_lock: bool,
-    /// Health-test threshold programming behavior.
-    pub health_test_config: HealthTestConfig,
-}
-
-#[cfg(not(rng_v1))]
-impl Default for RngConfig {
-    fn default() -> Self {
-        let rng_config1;
-        let rng_config2;
-        let rng_config3;
-        let clkdiv;
-
-        #[cfg(rng_v4)]
-        {
-            rng_config1 = pac::rng::vals::RngConfig1::ConfigAC;
-            rng_config2 = pac::rng::vals::RngConfig2::Recommended;
-            rng_config3 = pac::rng::vals::RngConfig3::Recommended;
-            clkdiv = pac::rng::vals::Clkdiv::Div32;
-        }
-
-        #[cfg(not(rng_v4))]
-        {
-            rng_config1 = pac::rng::vals::RngConfig1::ConfigA;
-            rng_config2 = pac::rng::vals::RngConfig2::ConfigAB;
-            rng_config3 = pac::rng::vals::RngConfig3::ConfigA;
-            clkdiv = pac::rng::vals::Clkdiv::NoDiv;
-        }
-
-        Self {
-            nistc: pac::rng::vals::Nistc::Custom,
-            clkdiv,
-            rng_config1,
-            rng_config2,
-            rng_config3,
-            clock_error_detector: true,
-            #[cfg(any(rng_v3, rng_wba6, rng_v4))]
-            auto_reset_disable: false,
-            config_lock: false,
-            health_test_config: HealthTestConfig::Recommended,
-        }
-    }
-}
-
-/// WBA-specific health test configuration values for RNG
-#[derive(Clone, Copy)]
-#[allow(dead_code)]
-enum Htcfg {
-    /// WBA-specific health test configuration (0x0000AAC7)
-    /// Corresponds to configuration A, B, and C thresholds as recommended in the reference manual
-    WbaRecommended = 0x0000_AAC7,
-}
-
-impl Htcfg {
-    /// Convert to the raw u32 value for register access
-    #[allow(dead_code)]
-    fn value(self) -> u32 {
-        self as u32
-    }
-}
-
 /// RNG error
 #[derive(Debug, PartialEq, Eq, Clone, Copy)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -169,47 +77,14 @@ impl<'d> Rng<'d, Async> {
         T::Interrupt::unpend();
         unsafe { T::Interrupt::enable() };
 
-        #[cfg(rng_v1)]
-        {
-            Self::new_inner(inner)
-        }
-        #[cfg(not(rng_v1))]
-        {
-            Self::new_inner(inner, RngConfig::default())
-        }
-    }
-
-    #[cfg(not(rng_v1))]
-    /// Create a new RNG driver with explicit configuration policy.
-    pub fn new_with_config<T: Instance>(
-        inner: Peri<'d, T>,
-        _irq: impl interrupt::typelevel::Binding<T::Interrupt, InterruptHandler<T>> + 'd,
-        config: RngConfig,
-    ) -> Self {
-        T::Interrupt::unpend();
-        unsafe { T::Interrupt::enable() };
-
-        Self::new_inner(inner, config)
+        Self::new_inner(inner)
     }
 }
 
 impl<'d> Rng<'d, Blocking> {
     /// Create a new blocking RNG driver.
     pub fn new_blocking<T: Instance>(inner: Peri<'d, T>) -> Self {
-        #[cfg(rng_v1)]
-        {
-            Self::new_inner(inner)
-        }
-        #[cfg(not(rng_v1))]
-        {
-            Self::new_inner(inner, RngConfig::default())
-        }
-    }
-
-    #[cfg(not(rng_v1))]
-    /// Create a new blocking RNG driver with explicit configuration policy.
-    pub fn new_blocking_with_config<T: Instance>(inner: Peri<'d, T>, config: RngConfig) -> Self {
-        Self::new_inner(inner, config)
+        Self::new_inner(inner)
     }
 }
 
@@ -219,7 +94,6 @@ impl<'d, M: Mode> Rng<'d, M> {
         self.info.regs
     }
 
-    #[cfg(rng_v1)]
     fn new_inner<T: Instance>(_inner: Peri<'d, T>) -> Self {
         rcc::enable_and_reset::<T>();
 
@@ -240,7 +114,7 @@ impl<'d, M: Mode> Rng<'d, M> {
     ///
     /// Used by the `embassy-crypto-rng` shared driver: the RNG stays clocked
     /// between draws, but an idle RNG must not keep the chip out of Stop mode.
-    #[cfg(all(feature = "embassy-crypto-rng", rng_v1))]
+    #[cfg(feature = "embassy-crypto-rng")]
     fn new_inner_no_blocker<T: Instance>(_inner: Peri<'d, T>) -> Self {
         critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
 
@@ -253,72 +127,6 @@ impl<'d, M: Mode> Rng<'d, M> {
             _phantom: PhantomData,
         };
         random.reset();
-
-        random
-    }
-
-    #[cfg(not(rng_v1))]
-    fn new_inner<T: Instance>(_inner: Peri<'d, T>, config: RngConfig) -> Self {
-        rcc::enable_and_reset::<T>();
-
-        // Verify clock is available
-        T::frequency();
-
-        let mut random = Self {
-            info: T::info(),
-            stop_blocker: true,
-            _phantom: PhantomData,
-        };
-        random.reset_with_config(config);
-
-        random
-    }
-
-    /// Like [`Self::new_inner`], but enables the clock without a Stop blocker.
-    ///
-    /// Used by the `embassy-crypto-rng` shared driver: the RNG stays clocked
-    /// between draws, but an idle RNG must not keep the chip out of Stop mode.
-    #[cfg(all(feature = "embassy-crypto-rng", not(rng_v1)))]
-    fn new_inner_no_blocker<T: Instance>(_inner: Peri<'d, T>, config: RngConfig) -> Self {
-        critical_section::with(|cs| rcc::enable_and_reset_with_cs_no_refcount::<T>(cs));
-
-        // Verify clock is available
-        T::frequency();
-
-        let mut random = Self {
-            info: T::info(),
-            stop_blocker: false,
-            _phantom: PhantomData,
-        };
-        random.reset_with_config(config);
-
-        random
-    }
-
-    #[cfg(rng_v1)]
-    fn resume_inner(info: &'static Info) -> Self {
-        info.rcc.enable_and_reset();
-
-        let mut random = Self {
-            info,
-            stop_blocker: true,
-            _phantom: PhantomData,
-        };
-        random.reset();
-
-        random
-    }
-
-    #[cfg(not(rng_v1))]
-    fn resume_inner(info: &'static Info, config: RngConfig) -> Self {
-        info.rcc.enable_and_reset();
-
-        let mut random = Self {
-            info,
-            stop_blocker: true,
-            _phantom: PhantomData,
-        };
-        random.reset_with_config(config);
 
         random
     }
@@ -346,24 +154,25 @@ impl<'d, M: Mode> Rng<'d, M> {
     /// Reset the RNG.
     #[cfg(not(rng_v1))]
     pub fn reset(&mut self) {
-        self.reset_with_config(RngConfig::default());
-    }
-
-    #[cfg(not(rng_v1))]
-    /// Reset the RNG with a caller-provided configuration policy.
-    pub fn reset_with_config(&mut self, config: RngConfig) {
         self.regs().cr().write(|reg| {
             reg.set_condrst(true);
-            reg.set_nistc(config.nistc);
-            // set RNG config "A" according to reference manual
-            // this has to be written within the same write access as setting the CONDRST bit
-            reg.set_rng_config1(config.rng_config1);
-            reg.set_clkdiv(config.clkdiv);
-            reg.set_rng_config2(config.rng_config2);
-            reg.set_rng_config3(config.rng_config3);
-            reg.set_ced(!config.clock_error_detector);
-            #[cfg(any(rng_v3, rng_wba6, rng_v4))]
-            reg.set_ardis(config.auto_reset_disable);
+            reg.set_nistc(pac::rng::vals::Nistc::Custom);
+            // Configuration C of the reference manuals.
+            // This has to be written within the same write access as setting the CONDRST bit.
+            reg.set_rng_config1(pac::rng::vals::RngConfig1::ConfigC);
+            reg.set_rng_config2(pac::rng::vals::RngConfig2::ConfigBC);
+            #[cfg(rng_v4)]
+            {
+                reg.set_rng_config3(pac::rng::vals::RngConfig3::ConfigBC);
+                reg.set_clkdiv(pac::rng::vals::Clkdiv::Div32);
+            }
+            #[cfg(not(rng_v4))]
+            {
+                reg.set_rng_config3(pac::rng::vals::RngConfig3::ConfigC);
+                reg.set_clkdiv(pac::rng::vals::Clkdiv::NoDiv);
+            }
+            // Clock error detection on.
+            reg.set_ced(false);
             reg.set_ie(false);
             reg.set_rngen(true);
         });
@@ -371,40 +180,35 @@ impl<'d, M: Mode> Rng<'d, M> {
         // wait for CONDRST to be set
         while !self.regs().cr().read().condrst() {}
 
-        // Set health test configuration values
-        match config.health_test_config {
-            HealthTestConfig::Recommended => {
-                #[cfg(not(any(rng_wba6, rng_v4)))]
-                {
-                    // magic number must be written immediately before every read or write access to HTCR
-                    self.regs().htcr().write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Magic));
-                    // write recommended value according to reference manual
-                    // note: HTCR can only be written during conditioning
-                    self.regs()
-                        .htcr()
-                        .write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Recommended));
-                }
-                #[cfg(rng_wba6)]
-                {
-                    // For WBA6, set RNG_HTCR0 to the recommended value for configurations A, B, and C
-                    // This value corresponds to the health test thresholds specified in the reference manual
-                    self.regs().htcr(0).write(|w| w.0 = Htcfg::WbaRecommended.value());
-                }
-                #[cfg(rng_v4)]
-                {
-                    self.regs()
-                        .htcr(0)
-                        .write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Recommended));
-                }
-            }
-            HealthTestConfig::KeepCurrent => {}
+        // Set the recommended health test configuration. HTCR can only be written during conditioning.
+        #[cfg(rng_v2)]
+        {
+            // The recommended value differs per chip line (RM0438, RM0455, RM0453, RM0432, RM0468).
+            #[cfg(stm32l5)]
+            const HTCFG: u32 = 0xA2B3;
+            #[cfg(rcc_h7ab)]
+            const HTCFG: u32 = 0x72AC;
+            #[cfg(not(any(stm32l5, rcc_h7ab)))]
+            const HTCFG: u32 = 0xAA74;
+            // magic number must be written immediately before every read or write access to HTCR
+            self.regs().htcr().write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Magic));
+            self.regs()
+                .htcr()
+                .write(|w| w.set_htcfg(pac::rng::vals::Htcfg::from_bits(HTCFG)));
         }
+        #[cfg(rng_v3)]
+        self.regs()
+            .htcr()
+            .write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Recommended));
+        #[cfg(any(rng_wba6, rng_v4))]
+        self.regs()
+            .htcr(0)
+            .write(|w| w.set_htcfg(pac::rng::vals::Htcfg::Recommended));
 
         // finish conditioning
         self.regs().cr().modify(|reg| {
             reg.set_rngen(true);
             reg.set_condrst(false);
-            reg.set_configlock(config.config_lock);
         });
 
         // According to reference manual for RNGv3: SEIS must be cleared manually.
@@ -546,6 +350,8 @@ impl<'d, M: Mode> Rng<'d, M> {
 impl<'d> Rng<'d, Async> {
     /// Fill the given slice with random values.
     pub async fn fill_bytes(&mut self, dest: &mut [u8]) -> Result<(), Error> {
+        // The RNG kernel clock (HSI48 or PLL) is off in Stop, so no data would ever arrive.
+        let _wake_guard = rcc::WakeGuard::new(rcc::PowerMode::Sleep);
         for chunk in dest.chunks_mut(4) {
             let mut bits = self.regs().sr().read();
             if !bits.seis() && !bits.ceis() && !bits.drdy() {
@@ -611,52 +417,6 @@ impl<'d, M: Mode> Drop for Rng<'d, M> {
         // blocker; only release one if this handle acquired it.
         if self.stop_blocker {
             self.info.rcc.disable();
-        }
-    }
-}
-
-impl<'d, M: Mode> crate::suspend::SealedSuspendablePeripheral for Rng<'d, M> {
-    #[cfg(rng_v1)]
-    type InternalState = &'static Info;
-
-    #[cfg(not(rng_v1))]
-    type InternalState = (&'static Info, RngConfig);
-
-    fn suspend(self) -> Self::InternalState {
-        #[cfg(not(rng_v1))]
-        {
-            let cr = self.regs().cr().read();
-
-            let config = RngConfig {
-                nistc: cr.nistc(),
-                clkdiv: cr.clkdiv(),
-                rng_config1: cr.rng_config1(),
-                rng_config2: cr.rng_config2(),
-                rng_config3: cr.rng_config3(),
-                clock_error_detector: !cr.ced(),
-                #[cfg(any(rng_v3, rng_wba6, rng_v4))]
-                auto_reset_disable: cr.ardis(),
-                ..Default::default()
-            };
-
-            (self.info, config)
-        }
-
-        #[cfg(rng_v1)]
-        {
-            self.info
-        }
-    }
-
-    fn resume(state: Self::InternalState) -> Self {
-        #[cfg(not(rng_v1))]
-        {
-            Self::resume_inner(state.0, state.1)
-        }
-
-        #[cfg(rng_v1)]
-        {
-            Self::resume_inner(state)
         }
     }
 }
@@ -742,11 +502,7 @@ pub(crate) mod driver {
     use super::{MAX_RESET_RETRIES, Rng};
     use crate::mode::Blocking;
 
-    foreach_peripheral!(
-        (rng, $inst:ident) => {
-            type Instance = crate::peripherals::$inst;
-        };
-    );
+    type Instance = crate::peripherals::RNG;
 
     static DRIVER: Mutex<CriticalSectionRawMutex, Option<Rng<'static, Blocking>>> = Mutex::new(None);
 
@@ -760,14 +516,7 @@ pub(crate) mod driver {
         let created = driver.is_none();
         let rng = driver.get_or_insert_with(|| {
             let peri = unsafe { Instance::steal() };
-            #[cfg(rng_v1)]
-            {
-                Rng::new_inner_no_blocker(peri)
-            }
-            #[cfg(not(rng_v1))]
-            {
-                Rng::new_inner_no_blocker(peri, super::RngConfig::default())
-            }
+            Rng::new_inner_no_blocker(peri)
         });
 
         if created {
@@ -786,10 +535,7 @@ pub(crate) mod driver {
             // Stop gated/reset the RNG. Re-enable the clock without taking a
             // Stop blocker and reinitialize the conditioning.
             critical_section::with(|cs| crate::rcc::enable_with_cs_no_refcount::<Instance>(cs));
-            #[cfg(rng_v1)]
             rng.reset();
-            #[cfg(not(rng_v1))]
-            rng.reset_with_config(super::RngConfig::default());
         }
 
         f(rng)

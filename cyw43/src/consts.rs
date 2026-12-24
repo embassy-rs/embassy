@@ -110,6 +110,8 @@ pub(crate) const BACKPLANE_WINDOW_SIZE: usize = 0x8000;
 pub(crate) const BACKPLANE_ADDRESS_MASK: u32 = 0x7FFF;
 pub(crate) const BACKPLANE_ADDRESS_32BIT_FLAG: u32 = 0x08000;
 pub(crate) const BACKPLANE_MAX_TRANSFER_SIZE: usize = 64;
+/// Bluetooth memory transfers do not cross this boundary (pico-sdk `cybt_mem_read`/`cybt_mem_write`).
+pub(crate) const BACKPLANE_PAGE_SIZE: usize = 0x1000;
 pub(crate) const BLOCK_BUFFER_SIZE: usize = 1024;
 // Active Low Power (ALP) clock constants
 pub(crate) const BACKPLANE_ALP_AVAIL_REQ: u8 = 0x08;
@@ -184,7 +186,8 @@ pub(crate) const BTFW_HEX_LINE_TYPE_ABSOLUTE_32BIT_ADDRESS: u8 = 5;
 
 // Bluetooth constants.
 pub(crate) const SPI_RESP_DELAY_F1: u32 = 0x001d;
-pub(crate) const WHD_BUS_SPI_BACKPLANE_READ_PADD_SIZE: u8 = 4;
+/// F1 (backplane) read response delay, as in cyw43-driver (`CYW43_BACKPLANE_READ_PAD_LEN_BYTES`).
+pub(crate) const F1_RESPONSE_DELAY_BYTES: usize = 16;
 
 pub(crate) const BT2WLAN_PWRUP_WAKE: u32 = 3;
 pub(crate) const BT2WLAN_PWRUP_ADDR: u32 = 0x640894;

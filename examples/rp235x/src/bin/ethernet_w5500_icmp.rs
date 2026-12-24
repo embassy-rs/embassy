@@ -11,8 +11,8 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_net::raw::{IpProtocol, IpVersion, RawSocket};
-use embassy_net::wire::{IPV4_HEADER_LEN, Icmpv4Message, Icmpv4Packet, Ipv4Packet};
+use embassy_net::raw::RawSocket;
+use embassy_net::wire::{IPV4_HEADER_LEN, Icmpv4Message, Icmpv4Packet, IpProtocol, IpVersion, Ipv4Packet};
 use embassy_net::{StackStorage, StaticPool};
 use embassy_net_wiznet::chip::W5500;
 use embassy_net_wiznet::*;
@@ -135,21 +135,20 @@ async fn main(spawner: Spawner) {
 
     // Send the packet, and remember when, to measure the latency of the reply.
     let start = Instant::now();
-    unwrap!(socket.send(&buf[..total_len]).await);
+    unwrap!(socket.send_slice(&buf[..total_len]).await);
 
     // Receive and log the reply. The socket sees every ICMP packet, so skip the ones
     // that aren't the echo reply we're waiting for.
-    let mut rx = [0u8; 128];
     loop {
-        let n = unwrap!(socket.recv(&mut rx).await);
-        let Ok(ip) = Ipv4Packet::new_checked(&mut rx[..n]) else {
+        let mut rx = unwrap!(socket.recv().await);
+        let Ok(ip) = Ipv4Packet::new_checked(&mut rx[..]) else {
             continue;
         };
         if ip.src_addr() != gateway {
             continue;
         }
         let src = ip.src_addr();
-        let Ok(icmp) = Icmpv4Packet::new_checked(&mut rx[IPV4_HEADER_LEN..n]) else {
+        let Ok(icmp) = Icmpv4Packet::new_checked(&mut rx[IPV4_HEADER_LEN..]) else {
             continue;
         };
         if icmp.msg_type() != Icmpv4Message::EchoReply || icmp.echo_ident() != ident {

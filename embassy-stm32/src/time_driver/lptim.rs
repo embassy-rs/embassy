@@ -7,23 +7,19 @@ use core::cell::RefCell;
 use core::sync::atomic::AtomicBool;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use critical_section::CriticalSection;
-use embassy_sync::blocking_mutex::Mutex;
-use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use critical_section::{CriticalSection, Mutex};
 use embassy_time_driver::{Driver, TICK_HZ};
 use embassy_time_queue_utils::Queue;
 use stm32_metapac::lptim::Lptim;
-#[cfg(lptim_v2b)]
+#[cfg(any(lptim_v2a, lptim_v2b))]
 use stm32_metapac::lptim::regs::Dier;
-#[cfg(not(lptim_v2a))]
 use stm32_metapac::lptim::regs::Icr;
-#[cfg(lptim_v2a)]
-use stm32_metapac::lptim::regs::{DierAdv as Dier, IcrAdv as Icr};
 
 use super::AlarmState;
 use crate::_generated::time_driver_clock;
 use crate::interrupt::typelevel::Interrupt;
-use crate::lptim::{SealedInstance, vals};
+use crate::lptim::SealedInstance;
+use crate::pac::lptim::vals;
 use crate::rcc;
 use crate::rcc::SealedRccPeripheral;
 
@@ -37,10 +33,8 @@ fn regs_lptim() -> Lptim {
     T::regs()
 }
 
-// LPTIM v2a/v2b (STM32WBA, STM32U5, STM32U3, STM32H5, STM32U0, STM32C5) renames the interrupt
-// enable register from IER to DIER and uses IcrAdv/DierAdv register types
-// instead of Icr/Ier. The compare register also changes from a single `cmp()`
-// to an indexed `ccr(n)`.
+// LPTIM v2a/v2b renames the interrupt enable register from IER to DIER. The compare
+// register also changes from a single `cmp()` to an indexed `ccr(n)`.
 
 /// Check if the compare-capture interrupt is enabled for channel `n`.
 fn ier_ccie(r: Lptim, n: usize) -> bool {
@@ -153,7 +147,7 @@ fn write_compare(r: Lptim, val: u16) {
 pub(crate) struct RtcDriver {
     /// Number of 2^15 periods elapsed since boot.
     period: AtomicU32,
-    alarm: Mutex<CriticalSectionRawMutex, AlarmState>,
+    alarm: Mutex<AlarmState>,
     #[cfg(feature = "low-power")]
     is_stopped: AtomicBool,
     /// Whether the driver prevents Stop mode because its clock does not run in Stop.
@@ -161,19 +155,19 @@ pub(crate) struct RtcDriver {
     stop_blocked: AtomicBool,
     #[cfg(feature = "low-power")]
     /// The minimum pause time beyond which the executor will enter a low-power state.
-    min_stop_pause: Mutex<CriticalSectionRawMutex, Cell<embassy_time::Duration>>,
-    queue: Mutex<CriticalSectionRawMutex, RefCell<Queue>>,
+    min_stop_pause: Mutex<Cell<embassy_time::Duration>>,
+    queue: Mutex<RefCell<Queue>>,
 }
 
 embassy_time_driver::time_driver_impl!(static DRIVER: RtcDriver = RtcDriver {
     period: AtomicU32::new(0),
-    alarm: Mutex::const_new(CriticalSectionRawMutex::new(), AlarmState::new()),
+    alarm: Mutex::new(AlarmState::new()),
     #[cfg(feature = "low-power")]
     is_stopped: AtomicBool::new(false),
     #[cfg(feature = "low-power")]
     stop_blocked: AtomicBool::new(false),
     #[cfg(feature = "low-power")]
-    min_stop_pause: Mutex::const_new(CriticalSectionRawMutex::new(), Cell::new(embassy_time::Duration::from_millis(0))),
+    min_stop_pause: Mutex::new(Cell::new(embassy_time::Duration::from_millis(0))),
     queue: Mutex::new(RefCell::new(Queue::new())),
 });
 
@@ -190,8 +184,14 @@ impl RtcDriver {
 
         r.cnt().write(|w| w.set_cnt(0));
 
-        let freq = timer_freq.0 as u64;
-        let div = if freq % TICK_HZ == 0 { freq / TICK_HZ } else { 0 };
+        debug_assert!(TICK_HZ <= u32::MAX as u64);
+
+        let freq = timer_freq.0;
+        let div = if freq % TICK_HZ as u32 == 0 {
+            freq / TICK_HZ as u32
+        } else {
+            0
+        };
         let psc = match div {
             128 => vals::Presc::Div128,
             64 => vals::Presc::Div64,
@@ -277,34 +277,13 @@ impl RtcDriver {
                 crate::pac::EXTI.imr(0).modify(|w| w.set_line(F4_F7_EXTI_LINE, true));
             }
 
-            // U5/U3: the LP timer used as time driver must remain functional in
-            // STOP mode so it can wake the CPU. Two RCC bits are required:
-            //  - SRDAMR.*amen: autonomous mode enable, so the peripheral can
-            //    request its kernel clock (LSE/LSI) while in STOP.
-            //  - APB3SMENR.*smen: keep the APB bus clock available in STOP so
-            //    the NVIC interrupt reaches the CPU.
-            // Without these, the LPTIM keeps its registers but its interrupt
-            // cannot wake the core from STOP, hanging the executor.
+            // U5: autonomous mode, so the LPTIM can request its kernel clock (LSE/LSI) in Stop.
             #[cfg(stm32u5)]
             {
                 #[cfg(time_driver_lptim1)]
-                {
-                    crate::pac::RCC.srdamr().modify(|w| w.set_lptim1amen(true));
-                    crate::pac::RCC.apb3smenr().modify(|w| w.set_lptim1smen(true));
-                }
+                crate::pac::RCC.srdamr().modify(|w| w.set_lptim1amen(true));
                 #[cfg(time_driver_lptim3)]
-                {
-                    crate::pac::RCC.srdamr().modify(|w| w.set_lptim3amen(true));
-                    crate::pac::RCC.apb3smenr().modify(|w| w.set_lptim3smen(true));
-                }
-            }
-            // U3 has no autonomous mode register; APB3STPENR keeps the clock in STOP.
-            #[cfg(stm32u3)]
-            {
-                #[cfg(time_driver_lptim1)]
-                crate::pac::RCC.apb3stpenr().modify(|w| w.set_lptim1stpen(true));
-                #[cfg(time_driver_lptim3)]
-                crate::pac::RCC.apb3stpenr().modify(|w| w.set_lptim3stpen(true));
+                crate::pac::RCC.srdamr().modify(|w| w.set_lptim3amen(true));
             }
         }
     }
@@ -330,18 +309,23 @@ impl RtcDriver {
 
         #[cfg(feature = "low-power")]
         {
-            let runs_in_stop = time_driver_clock::is_lsi() || time_driver_clock::is_lse();
+            #[cfg(stm32wba)]
+            let hsi_runs_in_stop = time_driver_clock::is_hsi() && crate::pac::RCC.cr().read().hsikeron();
+            #[cfg(not(stm32wba))]
+            let hsi_runs_in_stop = false;
+
+            let runs_in_stop = time_driver_clock::is_lsi() || time_driver_clock::is_lse() || hsi_runs_in_stop;
             let blocked = self.stop_blocked.load(Ordering::Relaxed);
             if !runs_in_stop && !blocked {
                 warn!(
                     "time driver: the LPTIM clock ({}) stops in Stop mode, so Stop mode is disabled. \
-                    Select LSI or LSE for the LPTIM in `config.rcc.mux` to allow Stop.",
+                    Select a clock that survives Stop for the LPTIM in `config.rcc.mux`.",
                     time_driver_clock::name()
                 );
-                rcc::increment_stop_refcount(_cs, rcc::StopMode::Stop1);
+                rcc::increment_power_mode_refcount(_cs, rcc::PowerMode::Sleep);
                 self.stop_blocked.store(true, Ordering::Relaxed);
             } else if runs_in_stop && blocked {
-                rcc::decrement_stop_refcount(_cs, rcc::StopMode::Stop1);
+                rcc::decrement_power_mode_refcount(_cs, rcc::PowerMode::Sleep);
                 self.stop_blocked.store(false, Ordering::Relaxed);
             }
         }

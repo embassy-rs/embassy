@@ -9,6 +9,7 @@
 
 use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::i2s::{Config, Format, I2S};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::{bind_interrupts, dma, peripherals};
@@ -66,6 +67,7 @@ async fn main(_spawner: Spawner) {
 
     // i2s configuration
     let mut dma_buffer = [0u16; 2400];
+    let mut slot = RingBufferTableSlot::new();
 
     let mut i2s_config = Config::default();
     i2s_config.format = Format::Data16Channel32;
@@ -78,6 +80,7 @@ async fn main(_spawner: Spawner) {
         p.DMA1_CH7,
         Irqs,
         &mut dma_buffer,
+        &mut slot,
         i2s_config,
     );
     i2s.start();

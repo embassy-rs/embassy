@@ -21,6 +21,7 @@ use defmt_rtt as _;
 use embassy_stm32::adc::{
     Adc, AdcChannel, Calibration, Config as AdcConfig, OversamplingRatio, Resolution, RingBufferedAdc, SampleTime,
 };
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::peripherals::GPDMA1_CH1;
 use embassy_stm32::rcc::{
     AHB5Prescaler, AHBPrescaler, APBPrescaler, PllDiv, PllMul, PllPreDiv, PllSource, Sysclk, VoltageScale,
@@ -92,6 +93,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
 
     // Create DMA buffer - must be static for ring-buffered operation
     static mut DMA_BUF: [u16; DMA_BUF_LEN] = [0u16; DMA_BUF_LEN];
+    static mut SLOT: RingBufferTableSlot = RingBufferTableSlot::new();
 
     // Create the ring-buffered ADC with continuous mode
     // Channels must be in ascending order for ADC4
@@ -99,6 +101,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
     let mut ring_adc: RingBufferedAdc<_> = adc.into_ring_buffered(
         p.GPDMA1_CH1,
         unsafe { &mut *core::ptr::addr_of_mut!(DMA_BUF) },
+        unsafe { &mut *core::ptr::addr_of_mut!(SLOT) },
         Irqs,
         [
             (vrefint.reborrow_adc(), SampleTime::Cycles12_5),     // Channel 0

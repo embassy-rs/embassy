@@ -34,7 +34,7 @@ async fn main(_spawner: Spawner) {
         // https://www.st.com/resource/en/reference_manual/rm0444-stm32g0x1-advanced-armbased-32bit-mcus-stmicroelectronics.pdf
         // RM0444 page 210
         // RCC - Peripherals Independent Clock Control Register - bit 22 -> 1
-        config.rcc.mux.tim1sel = embassy_stm32::rcc::mux::Tim1sel::Pll1Q;
+        config.rcc.mux.tim1sel = embassy_stm32::rcc::mux::Timsel::Pll1Q;
     }
     let p = embassy_stm32::init(config);
 

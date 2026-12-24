@@ -24,9 +24,9 @@ bind_interrupts!(struct Irqs1 {
     FDCAN1_IT1 => can::IT1InterruptHandler<FDCAN1>;
 });
 
-#[cfg(feature = "stm32h563zi")]
+#[cfg(any(feature = "stm32h563zi", feature = "stm32h5f5j-dk"))]
 fn options() -> (Config, TestOptions) {
-    info!("H563 config");
+    info!("H5 config");
     (
         config(),
         TestOptions {
@@ -151,6 +151,19 @@ async fn main(_spawner: Spawner) {
     let (mut tx2, mut rx2, _props) = can2.split();
     run_split_can_tests(&mut tx, &mut rx, &options).await;
     run_split_can_tests(&mut tx2, &mut rx2, &options).await;
+
+    // re-condigure the CAN interfaces to normal mode and test mailbox full behavior
+    #[cfg(feature = "fdcan")]
+    {
+        let can = can::Can::join(tx, rx).into_config_mode();
+        let can2 = can::Can::join(tx2, rx2).into_config_mode();
+
+        let mut can = can.into_normal_mode();
+        let mut can2 = can2.into_normal_mode();
+
+        run_mailbox_full_test(&mut can).await;
+        run_mailbox_full_test(&mut can2).await;
+    }
 
     info!("Test OK");
     cortex_m::asm::bkpt();

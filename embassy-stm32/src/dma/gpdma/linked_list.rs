@@ -8,7 +8,7 @@ use stm32_metapac::gpdma::vals::{Dreq, Swreq};
 #[cfg(not(gpdma))]
 use stm32_metapac::lpdma::regs;
 #[cfg(not(gpdma))]
-use stm32_metapac::lpdma::vals::{Dreq, Swreq};
+use stm32_metapac::lpdma::vals::Swreq;
 
 use crate::dma::word::{Word, WordSize};
 use crate::dma::{Dir, Request};
@@ -169,9 +169,15 @@ impl Item {
         }
 
         let mut tr2 = regs::ChTr2(0);
+        // The LPDMA has no DREQ: on chips that also have a GPDMA the bit is reserved on LPDMA
+        // channels, so it is set regardless.
         match dir {
+            #[cfg(gpdma)]
             Dir::MemoryToPeripheral => tr2.set_dreq(Dreq::DestinationPeripheral),
+            #[cfg(gpdma)]
             Dir::PeripheralToMemory => tr2.set_dreq(Dreq::SourcePeripheral),
+            #[cfg(not(gpdma))]
+            Dir::MemoryToPeripheral | Dir::PeripheralToMemory => {}
             Dir::MemoryToMemory => tr2.set_swreq(Swreq::Software),
         }
         tr2.set_reqsel(request);

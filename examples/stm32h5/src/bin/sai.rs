@@ -4,6 +4,7 @@
 use defmt::info;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::sai::{
     BitOrder, ClockStrobe, DataSize, FrameSyncOffset, FrameSyncPolarity, MasterClockDivider, Sai, word,
 };
@@ -46,6 +47,7 @@ async fn main(_spawner: Spawner) {
 
     // DMA buffer
     let mut write_buffer = [0u32; 256];
+    let mut slot = RingBufferTableSlot::new();
 
     // Get SAI1 block A (transmitter)
     let (sai_a, _) = sai::split_subblocks(p.SAI1);
@@ -71,6 +73,7 @@ async fn main(_spawner: Spawner) {
         p.GPDMA1_CH1,
         Irqs,
         &mut write_buffer,
+        &mut slot,
         sai_config,
     );
 

@@ -184,7 +184,7 @@ impl<I: Instance> FlashMemory<I> {
 
 mod rcc_setup {
 
-    use embassy_stm32::rcc::mux::Fmcsel;
+    use embassy_stm32::rcc::mux::Octospisel;
     use embassy_stm32::rcc::{Hse, HseMode, *};
     use embassy_stm32::time::Hertz;
     use embassy_stm32::{Config, Peripherals};
@@ -239,7 +239,7 @@ mod rcc_setup {
         config.rcc.apb3_pre = APBPrescaler::Div2; // 137.5Mhz
         config.rcc.apb4_pre = APBPrescaler::Div2; // 137.5Mhz
 
-        config.rcc.mux.octospisel = Fmcsel::Pll2R; // 133.33Mhz
+        config.rcc.mux.octospisel = Octospisel::Pll2R; // 133.33Mhz
 
         embassy_stm32::init(config)
     }

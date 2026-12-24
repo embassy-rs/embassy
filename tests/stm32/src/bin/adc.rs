@@ -15,6 +15,10 @@ use embassy_stm32::gpio::{Flex, Pull, Speed};
 use embassy_stm32::interrupt::typelevel::Binding;
 use embassy_stm32::mode::Async;
 
+// The deadline includes flashing, which takes up to about 10 s on the L073.
+#[cfg(from_flash)]
+teleprobe_meta::timeout!(30);
+
 /// How a known level is put on the test pin.
 #[derive(Copy, Clone, PartialEq, Eq, defmt::Format)]
 enum PinMethod {

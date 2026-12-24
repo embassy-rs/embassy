@@ -467,6 +467,11 @@ impl<'d> I3c<'d> {
         });
     }
 
+    fn flush_tx_fifo(&self) {
+        // `modify` preserves SDATACTRL.TXTRIG/RXTRIG; see `flush_fifos`.
+        self.info.regs().sdatactrl().modify(|w| w.set_flushtb(true));
+    }
+
     fn set_configuration(&self, config: &Config) {
         self.info.regs().mconfig().write(|w| w.set_mstena(Mstena::MasterOff));
 
@@ -677,12 +682,26 @@ impl<'d> I3c<'d> {
     /// A peripheral reset also clears the dynamic address, so the controller
     /// must assign a new address before directed I3C traffic resumes.
     ///
-    /// Per NXP, if SCL or SDA is active when reset is released, the peripheral
-    /// enters Hot-Join mode and remains inactive. This method recovers the
-    /// peripheral from that state by reinitializing it. Alternatively, the
-    /// controller may recover it by handling the Hot-Join, but this method does
-    /// not rely on that path.
+    /// If the bus may be active, use [`Self::reset_and_hot_join`] to synchronize
+    /// with the bus and queue Hot-Join before re-enabling the target.
     pub fn reset(&mut self) {
+        self.reset_inner(false);
+    }
+
+    /// Reset and queue Hot-Join before enabling the target with OFFLINE.
+    ///
+    /// Like [`Self::reset`], this aborts transfers, discards unread RX data,
+    /// and clears the dynamic address. While the target is disabled, Hot-Join
+    /// is queued, then OFFLINE and target enable are set together.
+    ///
+    /// Hardware waits for 60 us of bus quiet or the HDR exit sequence before
+    /// resuming SDR monitoring. OFFLINE remains set; this method does not wait
+    /// for Hot-Join acknowledgement or dynamic address assignment.
+    pub fn reset_and_hot_join(&mut self) {
+        self.reset_inner(true);
+    }
+
+    fn reset_inner(&mut self, offline_hot_join: bool) {
         // Disable the I3C IRQ so we can safely manipulate the peripheral and BBQ state.
         (self.info.disable_interrupt)();
 
@@ -699,7 +718,6 @@ impl<'d> I3c<'d> {
             .sdmactrl()
             .modify(|w| w.set_dmatb(SdmactrlDmatb::NotUsed));
 
-        let _ = self.info.regs().sdmactrl().read();
         // Stop any in-flight TX DMA transfer.
         self.tx_dma.stop();
 
@@ -713,8 +731,7 @@ impl<'d> I3c<'d> {
         //
         // SAFETY: This driver exclusively owns the peripheral, its IRQ is masked
         // and both DMA channels are stopped. The bus itself may still be active,
-        // which has defined hardware behavior at reset release; the
-        // reinitialization below recovers the peripheral from that state.
+        // so reset-and-rejoin uses OFFLINE synchronization before monitoring.
         unsafe { (self.info.reset_peripheral)() };
 
         // Reconfigure the peripheral with the same settings as before.
@@ -726,11 +743,21 @@ impl<'d> I3c<'d> {
         // bbq_state is only used by the I3C IRQ and this method, and the IRQ is disabled above.
         unsafe { self.bbq_state.rearm_rx(self.info) };
 
-        // Re-enable the I3C IRQ and target.
+        if offline_hot_join {
+            // The RM requires Hot-Join to be queued before SLVENA is set.
+            self.info
+                .regs()
+                .sctrl()
+                .modify(|w| w.set_event(SctrlEvent::HotJoinRequest));
+        }
+
+        // RX DMA is ready before the target can receive bus traffic.
         (self.info.enable_interrupt)();
 
-        // Re-enable the target.
-        self.enable_target();
+        self.info.regs().sconfig().modify(|w| {
+            w.set_offline(offline_hot_join);
+            w.set_slvena(true);
+        });
     }
 }
 
@@ -752,10 +779,16 @@ impl<'d> I3c<'d> {
     ///
     /// Dropping the future disables the DMA request and clears
     /// `SDMACTRL.dmatb`, but bytes already shifted out cannot be recalled.
+    /// Bytes left in the TX FIFO are discarded at the start of the next
+    /// read response.
     pub async fn dma_respond_to_read(&mut self, buf: &[u8]) -> Result<ReadStatus, IOError> {
         if buf.is_empty() {
             return Ok(ReadStatus::Complete(0));
         }
+
+        // Discard bytes left in the TX FIFO by a previous response that was
+        // cancelled or failed.
+        self.flush_tx_fifo();
 
         let dma_done = self.dma_tx_run(buf).await?;
         // If the controller terminated early, surface that as `EarlyStop` so
@@ -960,8 +993,9 @@ impl<'d> I3c<'d> {
     /// # Cancellation safety
     ///
     /// Dropping the future aborts the DMA transfer, disables target TX DMA,
-    /// and restores `SCTRL.EVENT` to `NormalMode`. Bytes already queued or
-    /// transmitted cannot be recalled.
+    /// and restores `SCTRL.EVENT` to `NormalMode`. Bytes already transmitted
+    /// cannot be recalled; bytes left in the TX FIFO are discarded at the
+    /// start of the next read response.
     pub async fn dma_respond_to_read_with_ibi(
         &mut self,
         ibi_payload: &[u8],
@@ -1019,6 +1053,10 @@ impl<'d> I3c<'d> {
         // end-of-chain, but if the caller skipped that step we'd race the
         // controller's Stop emission and corrupt this IBI.
         self.wait_for_end_of_chain().await?;
+
+        // Discard bytes left in the TX FIFO by a previous response that was
+        // cancelled or failed.
+        self.flush_tx_fifo();
 
         let info = self.info;
         let bbq_state = self.bbq_state;

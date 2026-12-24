@@ -172,7 +172,7 @@ impl<'d> Rtc<'d> {
     }
 
     pub(self) fn new_inner(peri: Peri<'d, RTC>, rtc_config: RtcConfig) -> Self {
-        #[cfg(not(any(stm32l0, stm32f3, stm32l1, stm32f0, stm32f2)))]
+        #[cfg(rtc_rcc_enable)]
         critical_section::with(crate::rcc::enable_and_reset_with_cs_no_refcount::<RTC>);
 
         let mut this = Self { _peri: peri };

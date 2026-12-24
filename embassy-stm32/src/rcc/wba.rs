@@ -62,6 +62,8 @@ pub struct Pll {
 pub struct Config {
     // base clock sources
     pub hsi: bool,
+    /// Keep HSI on in Stop (`RCC_CR.HSIKERON`). Required when an LPTIM uses HSI in Stop.
+    pub hsi_keron: bool,
     pub hse: Option<Hse>,
 
     // pll
@@ -88,6 +90,7 @@ impl Config {
     pub const fn new() -> Self {
         Config {
             hsi: true,
+            hsi_keron: false,
             hse: None,
             // Match the common WBA6 example baseline:
             // HSI 16 MHz -> PLL1 (x30 /5) -> SYSCLK 96 MHz, PLL1P 16 MHz.
@@ -152,7 +155,7 @@ impl Config {
             lsi: true,
             lse: None,
         };
-        rcc.mux.radiostsel = mux::Radiostsel::Hse;
+        rcc.mux.radiostsel = mux::Radiostsel::HseDiv1000;
 
         rcc
     }
@@ -383,6 +386,9 @@ pub(crate) unsafe fn init(config: Config) {
         // Wait for clock switch status bits to change.
         while RCC.cfgr1().read().sws() != Sysclk::Hsi {}
     }
+
+    // Keep HSI on in Stop when requested (needed by LPTIM HSI kernels).
+    RCC.cr().modify(|w| w.set_hsikeron(config.hsi_keron));
 
     // Set voltage scale
     crate::pac::PWR.vosr().write(|w| w.set_vos(config.voltage_scale));
@@ -683,16 +689,13 @@ fn init_pll(config: Option<Pll>, input: &PllInput, voltage_range: VoltageScale) 
 #[doc(hidden)]
 #[derive(Clone, Copy)]
 pub struct RadioSleepHooks {
-    /// Returns `None` to prevent Stop (stay in `WFI`), `Some(false)` to cap Stop at `Stop1`,
-    /// or `Some(true)` to permit deeper Stop modes (`Stop2`).
-    pub check_stop: fn() -> Option<bool>,
-    /// Called before Stop entry (`deep_stop` is `true` for Stop 1/2). Returning `Err(())`
-    /// aborts Stop entry and falls back to plain `WFI`.
-    pub before_stop: fn(deep_stop: bool) -> Result<(), ()>,
+    /// Called before Stop entry, to put the radio in deep sleep. Returning `Err(())` aborts
+    /// Stop entry and falls back to plain `WFI`.
+    pub before_stop: fn() -> Result<(), ()>,
     /// Called immediately before `WFI`.
     pub before_wfi: fn(),
     /// Called immediately after `WFI` (and after `exit_stop` when Stop was entered).
-    pub after_wfi: fn(exited_stop: bool),
+    pub after_wfi: fn(),
 }
 
 #[cfg(feature = "low-power")]
@@ -710,23 +713,11 @@ pub fn set_radio_sleep_hooks(hooks: Option<RadioSleepHooks>) {
 }
 
 #[cfg(feature = "low-power")]
-pub(crate) fn radio_max_stop_mode(_cs: critical_section::CriticalSection) -> Option<crate::rcc::StopMode> {
-    let Some(hooks) = (unsafe { RADIO_SLEEP_HOOKS }) else {
-        return Some(crate::rcc::StopMode::Standby);
-    };
-    match (hooks.check_stop)() {
-        None => None,
-        Some(false) => Some(crate::rcc::StopMode::Stop1),
-        Some(true) => Some(crate::rcc::StopMode::Standby),
+pub(crate) fn radio_before_stop(_cs: critical_section::CriticalSection) -> Result<(), ()> {
+    match unsafe { RADIO_SLEEP_HOOKS } {
+        Some(hooks) => (hooks.before_stop)(),
+        None => Ok(()),
     }
-}
-
-#[cfg(feature = "low-power")]
-pub(crate) fn radio_before_stop(_cs: critical_section::CriticalSection, deep_stop: bool) -> Result<(), ()> {
-    let Some(hooks) = (unsafe { RADIO_SLEEP_HOOKS }) else {
-        return Ok(());
-    };
-    (hooks.before_stop)(deep_stop)
 }
 
 #[cfg(feature = "low-power")]
@@ -737,8 +728,8 @@ pub(crate) fn radio_before_wfi(_cs: critical_section::CriticalSection) {
 }
 
 #[cfg(feature = "low-power")]
-pub(crate) fn radio_after_wfi(_cs: critical_section::CriticalSection, exited_stop: bool) {
+pub(crate) fn radio_after_wfi(_cs: critical_section::CriticalSection) {
     if let Some(hooks) = unsafe { RADIO_SLEEP_HOOKS } {
-        (hooks.after_wfi)(exited_stop);
+        (hooks.after_wfi)();
     }
 }

@@ -8,7 +8,7 @@ use super::{GeneralInstance4Channel, TimerPin};
 use crate::Peri;
 use crate::dma::word::Word;
 use crate::gpio::{AfType, Flex, Pull};
-use crate::rcc::WakeGuard;
+use crate::rcc::{PowerMode, WakeGuard};
 use crate::timer::{CoreInstance, TimerChannel};
 
 /// Qei driver config.
@@ -201,7 +201,7 @@ impl<'d, T: GeneralInstance4Channel> Qei<'d, T> {
             inner,
             _ch1: set_as_af!(ch1, AfType::input(config.base.ch1_pull), Flex::set_low),
             _ch2: set_as_af!(ch2, AfType::input(config.base.ch2_pull), Flex::set_low),
-            _wake_guard: T::RCC_INFO.wake_guard(),
+            _wake_guard: WakeGuard::new(PowerMode::Sleep),
         }
     }
 

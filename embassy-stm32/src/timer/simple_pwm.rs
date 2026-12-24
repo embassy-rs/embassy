@@ -7,13 +7,14 @@ use super::low_level::{CountingMode, OutputCompareMode, OutputPolarity, RoundTo,
 use super::ringbuffered::RingBufferedPwmChannel;
 use super::{Ch1, Ch2, Ch3, Ch4, Channel, GeneralInstance4Channel, TimerChannel, TimerPin};
 use crate::Peri;
+use crate::dma::RingBufferTableSlot;
 use crate::dma::word::Word;
 #[cfg(gpio_v2)]
 use crate::gpio::Pull;
 use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::pac::timer::regs;
 use crate::pac::timer::vals::Ccds;
-use crate::rcc::MaybeWakeGuard;
+use crate::rcc::{MaybeWakeGuard, PowerMode};
 use crate::time::Hertz;
 #[cfg(timer_v2)]
 use crate::timer::low_level::DitheringConfig;
@@ -183,6 +184,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
         mut self,
         tx_dma: Peri<'d, D>,
         dma_buf: &'d mut [W],
+        slot: &'d mut RingBufferTableSlot,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
     ) -> RingBufferedPwmChannel<'d, T, W> {
         assert!(!dma_buf.is_empty() && dma_buf.len() <= 0xFFFF);
@@ -193,7 +195,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwmChannel<'d, T> {
         RingBufferedPwmChannel::new(
             unsafe { self.timer.clone_unchecked() },
             self.channel,
-            self.timer.setup_ring_buffer(tx_dma, irq, self.channel, dma_buf),
+            self.timer.setup_ring_buffer(tx_dma, irq, self.channel, dma_buf, slot),
             self.pin,
         )
     }
@@ -272,7 +274,7 @@ impl<'d, T: GeneralInstance4Channel> SimplePwm<'d, T> {
         freq: Hertz,
         counting_mode: CountingMode,
     ) -> Self {
-        let mut wake_guard: MaybeWakeGuard = T::RCC_INFO.wake_guard().into();
+        let mut wake_guard: MaybeWakeGuard = MaybeWakeGuard::new(PowerMode::Sleep);
         wake_guard.enable();
 
         let mut this = Self {

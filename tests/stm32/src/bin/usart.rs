@@ -12,6 +12,10 @@ use embassy_stm32::usart::{BufferedUart, Config, ConfigError, Error, Uart};
 use embassy_time::{Duration, Instant, block_for};
 use embedded_io_async::Write;
 
+// The deadline includes flashing, which takes up to about 10 s on the L073.
+#[cfg(from_flash)]
+teleprobe_meta::timeout!(30);
+
 #[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p = init();
@@ -189,6 +193,7 @@ async fn main(_spawner: Spawner) {
             feature = "stm32f207zg",
             feature = "stm32wl55jc",
             feature = "stm32h503rb",
+            feature = "stm32h5f5j-dk",
             feature = "stm32wb55rg",
         ))]
         {

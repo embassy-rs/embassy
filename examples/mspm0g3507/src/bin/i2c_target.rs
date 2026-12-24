@@ -8,10 +8,10 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::i2c::Config;
-use embassy_mspm0::i2c_target::{Command, Config as TargetConfig, I2cTarget, ReadStatus};
-use embassy_mspm0::peripherals::I2C1;
-use embassy_mspm0::{bind_interrupts, i2c};
+use embassy_msp::i2c::Config;
+use embassy_msp::i2c_target::{Command, Config as TargetConfig, I2cTarget, ReadStatus};
+use embassy_msp::peripherals::I2C1;
+use embassy_msp::{bind_interrupts, i2c};
 use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
@@ -20,7 +20,7 @@ bind_interrupts!(struct Irqs {
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) -> ! {
-    let p = embassy_mspm0::init(Default::default());
+    let p = embassy_msp::init(Default::default());
 
     let instance = p.I2C1;
     let scl = p.PB2;

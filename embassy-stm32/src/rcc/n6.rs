@@ -1,12 +1,10 @@
-use stm32_metapac::pwr::vals::{
-    Vddio2rdy, Vddio2sv, Vddio2vrsel, Vddio3rdy, Vddio3sv, Vddio3vrsel, Vddio4sv, Vddio5sv, Vos,
-};
-use stm32_metapac::rcc::vals::{Cpusw, Hsediv2sel, Hseext, Hsitrim, Msifreqsel, Persel, Pllmodssdis, Syssw, Timpre};
+use stm32_metapac::pwr::vals::{Vddiovrsel, Vos};
+use stm32_metapac::rcc::vals::{Cpusw, Hsediv2sel, Hseext, Msifreqsel, Persel, Pllmodssdis, Syssw, Timpre};
 pub use stm32_metapac::rcc::vals::{
-    Fmcsel as XspiClkSrc, Hpre as AhbPrescaler, Hsidiv as HsiPrescaler, Hsitrim as HsiCalibration, Icint, Icsel,
-    Plldivm, Pllpdiv, Pllsel, Ppre as ApbPrescaler,
+    Hpre as AhbPrescaler, Hsidiv as HsiPrescaler, Icint, Icsel, Plldivm, Pllpdiv, Pllsel, Ppre as ApbPrescaler,
+    Xspisel as XspiClkSrc,
 };
-use stm32_metapac::syscfg::vals::VddiOxCccrCs;
+use stm32_metapac::syscfg::vals::Cs;
 
 use crate::pac::{GPDMA1, HPDMA1, PWR, RCC, RISAF3, SYSCFG};
 use crate::rcc::LSI_FREQ;
@@ -35,7 +33,8 @@ pub struct Hse {
 #[derive(Clone, Copy, Eq, PartialEq)]
 pub struct Hsi {
     pub pre: HsiPrescaler,
-    pub trim: Hsitrim,
+    /// Signed 7-bit trimming offset added to the factory calibration (HSITRIM).
+    pub trim: u8,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -184,7 +183,7 @@ impl Config {
         Self {
             hsi: Some(Hsi {
                 pre: HsiPrescaler::Div1,
-                trim: HsiCalibration::Zero,
+                trim: 0,
             }),
             hse: None,
             msi: None,
@@ -320,7 +319,7 @@ fn init_clocks(config: Config, input: &ClocksInput) -> ClocksOutput {
             w.set_icsel(ic.source);
             w.set_icint(ic.divider);
         });
-        RCC.divensr().modify(|w| w.0 = 1 << index);
+        RCC.divensr().write(|w| w.0 = 1 << index);
     }
 
     // handle increasing dividers
@@ -433,7 +432,7 @@ fn init_clocks(config: Config, input: &ClocksInput) -> ClocksOutput {
         Timpre::Div1 => 1,
         Timpre::Div2 => 2,
         Timpre::Div4 => 4,
-        Timpre::_RESERVED_3 => 8,
+        Timpre::Div8 => 8,
     };
 
     let hpre = periph_prescaler_to_value(config.ahb.to_bits());
@@ -502,7 +501,7 @@ fn enable_low_power_peripherals() {
     });
     RCC.ahb5lpenr().modify(|w| {
         w.set_npulpen(true);
-        w.set_npucachelpen(true);
+        w.set_cacheaxilpen(true);
         w.set_otg2lpen(true);
         w.set_otgphy2lpen(true);
         w.set_otgphy1lpen(true);
@@ -620,7 +619,7 @@ fn enable_low_power_peripherals() {
     RCC.memlpenr().modify(|w| {
         w.set_bootromlpen(true);
         w.set_vencramlpen(true);
-        w.set_npucacheramlpen(true);
+        w.set_cacheaxiramlpen(true);
         w.set_flexramlpen(true);
         w.set_axisram2lpen(true);
         w.set_axisram1lpen(true);
@@ -950,7 +949,11 @@ fn init_osc(config: Config) -> OscOutput {
         None
     };
     // hse rtc configuration
-    let hse_rtc = hse.map(|freq| freq / (RCC.ccipr7().read().rtcpre().to_bits() + 1));
+    // RM0486: the RTCPRE division ratio is nonlinear, hse_ck / (RTCPRE + 1)².
+    let hse_rtc = hse.map(|freq| {
+        let v = RCC.ccipr7().read().rtcpre() as u32 + 1;
+        freq / (v * v)
+    });
 
     // hse_div2_osc_ck per RM0486 rev 4 14.10.14 - tapped straight off the oscillator,
     // before the tempo delay, and halved only when HSEDIV2SEL is set. It feeds the OTG
@@ -1212,7 +1215,7 @@ pub(crate) unsafe fn init(config: Config) {
     // system configuration setup
     RCC.apb4hensr().write(|w| w.set_syscfgens(true));
     // delay after RCC peripheral clock enabling
-    RCC.apb4hensr().read();
+    RCC.apb4henr().read();
 
     debug!("setting VTOR");
 
@@ -1293,35 +1296,35 @@ pub(crate) unsafe fn init(config: Config) {
 
         // SVMCR1: VddIO4
         PWR.svmcr1().modify(|w| {
-            w.set_vddio4sv(Vddio4sv::Valid);
+            w.set_vddio4sv(true);
         });
         // SVMCR2: VddIO5
         PWR.svmcr2().modify(|w| {
-            w.set_vddio5sv(Vddio5sv::Valid);
+            w.set_vddio5sv(true);
         });
         // SVMCR3: VddIO2 and VddIO3 (for XSPI1 and XSPI2)
         PWR.svmcr3().modify(|w| {
-            w.set_vddio2sv(Vddio2sv::Valid);
+            w.set_vddio2sv(true);
             w.set_vddio2vmen(true); // Enable voltage monitoring
-            w.set_vddio3sv(Vddio3sv::Valid);
+            w.set_vddio3sv(true);
             w.set_vddio3vmen(true); // Enable voltage monitoring
             // Set voltage range based on config
             if config.vddio2_1v8 {
-                w.set_vddio2vrsel(Vddio2vrsel::Range1v8); // 1.8V mode
+                w.set_vddio2vrsel(Vddiovrsel::Range1v8); // 1.8V mode
             }
             if config.vddio3_1v8 {
-                w.set_vddio3vrsel(Vddio3vrsel::Range1v8); // 1.8V mode
+                w.set_vddio3vrsel(Vddiovrsel::Range1v8); // 1.8V mode
             }
         });
 
         // Wait for VddIO domains to be ready
-        while PWR.svmcr3().read().vddio2rdy() != Vddio2rdy::Ready {}
-        while PWR.svmcr3().read().vddio3rdy() != Vddio3rdy::Ready {}
+        while !PWR.svmcr3().read().vddio2rdy() {}
+        while !PWR.svmcr3().read().vddio3rdy() {}
 
         // Debug VddIO status after configuration
         let svmcr3 = PWR.svmcr3().read();
-        debug!("VddIO2 ready: {}", svmcr3.vddio2rdy() == Vddio2rdy::Ready);
-        debug!("VddIO3 ready: {}", svmcr3.vddio3rdy() == Vddio3rdy::Ready);
+        debug!("VddIO2 ready: {}", svmcr3.vddio2rdy());
+        debug!("VddIO3 ready: {}", svmcr3.vddio3rdy());
         debug!("SVMCR3 raw = 0x{:08x}", svmcr3.0);
 
         // Configure compensation cells per errata ES0620
@@ -1332,17 +1335,17 @@ pub(crate) unsafe fn init(config: Config) {
         SYSCFG.vddio2cccr().write(|w| {
             w.set_ransrc(0x7);
             w.set_rapsrc(0x8);
-            w.set_cs(VddiOxCccrCs::Cccr);
+            w.set_cs(Cs::Software);
         });
         SYSCFG.vddio3cccr().write(|w| {
             w.set_ransrc(0x7);
             w.set_rapsrc(0x8);
-            w.set_cs(VddiOxCccrCs::Cccr);
+            w.set_cs(Cs::Software);
         });
         SYSCFG.vddio4cccr().write(|w| {
             w.set_ransrc(0x7);
             w.set_rapsrc(0x8);
-            w.set_cs(VddiOxCccrCs::Cccr);
+            w.set_cs(Cs::Software);
         });
     }
 
@@ -1418,7 +1421,7 @@ pub(crate) unsafe fn init(config: Config) {
         hsi: clock_inputs.hsi,
         hsi_div: clock_inputs.hsi_div,
         hse: clock_inputs.hse,
-        hse_rtc: osc.hse_rtc,
+        hse_div_rtcpre: osc.hse_rtc,
         hse_div2_osc: osc.hse_div2_osc,
         msi: clock_inputs.msi,
         lsi: osc.lsi,

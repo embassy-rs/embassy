@@ -18,6 +18,7 @@ build = [
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["log", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["binary-info", "rp235xa", "time-driver"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["dcp-intrinsics", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "time-driver", "embassy-crypto-rng"]},
 ]
 
@@ -85,6 +86,11 @@ intrinsics = []
 ## Enable intrinsics based on extra ROM functions added in the v2 version of the rp2040 Mask ROM.
 ## This version added a lot more floating point operations - many f64 functions and a few f32 functions were added in ROM v2.
 rom-v2-intrinsics = []
+## Enable implementations of the `f64` compiler intrinsics (arithmetic, comparisons and `i32`/`u32`/`f32`
+## conversions) using the RP235x double-precision coprocessor (DCP). These are several times faster than the
+## software implementations in compiler-builtins. Like the Pico SDK's, they flush denormals to zero.
+## Has no effect on RP2040.
+dcp-intrinsics = []
 
 ## Allow using QSPI pins as GPIO pins. This is mostly not what you want (because your flash is attached via QSPI pins)
 ## and adds code and memory overhead when this feature is enabled.
@@ -169,10 +175,10 @@ _test = []
 binary-info = ["rt", "dep:rp-binary-info", "rp-binary-info?/binary-info"]
 
 [dependencies]
-embassy-sync = { version = "0.8.0", path = "../embassy-sync" }
-embassy-time-driver = { version = "0.2.2", path = "../embassy-time-driver", optional = true }
+embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
+embassy-time-driver = { version = "0.2.3", path = "../embassy-time-driver", optional = true }
 embassy-time-queue-utils = { version = "0.3.2", path = "../embassy-time-queue-utils", optional = true }
-embassy-time = { version = "0.5.1", path = "../embassy-time" }
+embassy-time = { version = "0.5.2", path = "../embassy-time" }
 embassy-futures = { version = "0.1.2", path = "../embassy-futures" }
 embassy-hal-internal = { version = "0.5.0", path = "../embassy-hal-internal", features = ["cortex-m", "prio-bits-2"] }
 embassy-embedded-hal = { version = "0.6.0", path = "../embassy-embedded-hal" }

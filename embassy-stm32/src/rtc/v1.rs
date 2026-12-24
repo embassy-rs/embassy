@@ -9,7 +9,6 @@
 //! or when the RTC clock source changes.
 
 use crate::pac::RTC;
-use crate::pac::rtc::vals::Rtoff;
 use crate::time::Hertz;
 use crate::{Peri, peripherals};
 
@@ -78,7 +77,7 @@ pub(crate) fn set_prescaler(clk: Hertz) {
 }
 
 fn wait_write_done() {
-    while RTC.crl().read().rtoff() != Rtoff::Terminated {}
+    while !RTC.crl().read().rtoff() {}
 }
 
 /// Write the counter, prescaler or alarm registers in `f` (RM0008 18.3.4).

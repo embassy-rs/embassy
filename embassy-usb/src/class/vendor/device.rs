@@ -8,6 +8,7 @@
 
 use core::mem::MaybeUninit;
 
+use crate::class::NoOverflow;
 use crate::control::{InResponse, Recipient, Request, RequestType};
 use crate::descriptor::capability_type;
 use crate::driver::{Driver, Endpoint, EndpointDisabledError, EndpointError, EndpointIn, EndpointOut};
@@ -52,7 +53,6 @@ impl core::fmt::Display for VendorError {
 
 impl core::error::Error for VendorError {}
 
-#[cfg(feature = "embedded-io")]
 impl embedded_io_async::Error for VendorError {
     fn kind(&self) -> embedded_io_async::ErrorKind {
         match *self {
@@ -329,7 +329,7 @@ impl<'d, D: Driver<'d>> VendorClass<'d, D> {
 
     /// Writes a multi-packet transfer into the IN endpoint.
     pub async fn write_transfer(&mut self, data: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
-        self.write_ep.write_transfer(data, needs_zlp).await
+        self.write_ep.write_transfer(data, needs_zlp).await.no_overflow()
     }
 
     /// Reads a multi-packet transfer from the OUT endpoint until a short packet is received.
@@ -377,7 +377,7 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
 
     /// Writes a multi-packet transfer into the IN endpoint.
     pub async fn write_transfer(&mut self, data: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
-        self.write_ep.write_transfer(data, needs_zlp).await
+        self.write_ep.write_transfer(data, needs_zlp).await.no_overflow()
     }
 
     /// Waits for the USB host to enable this endpoint.
@@ -386,12 +386,10 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
     }
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for Sender<'d, D> {
     type Error = VendorError;
 }
 
-#[cfg(feature = "embedded-io")]
 impl<'d, D: Driver<'d>> embedded_io_async::Write for Sender<'d, D> {
     async fn write(&mut self, buf: &[u8]) -> Result<usize, Self::Error> {
         let max_packet_size = self.max_packet_size() as usize;
@@ -484,16 +482,9 @@ impl<'d, D: Driver<'d>> BufferedReceiver<'d, D> {
     pub async fn wait_connection(&mut self) {
         self.receiver.wait_connection().await;
     }
-}
 
-#[cfg(feature = "embedded-io")]
-impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for BufferedReceiver<'d, D> {
-    type Error = VendorError;
-}
-
-#[cfg(feature = "embedded-io")]
-impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
-    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+    /// Reads data into the provided buffer
+    pub async fn read(&mut self, buf: &mut [u8]) -> Result<usize, VendorError> {
         if self.start != self.end {
             return Ok(self.read_from_buffer(buf));
         }
@@ -515,6 +506,16 @@ impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
         }
         self.start = 0;
         Ok(self.read_from_buffer(buf))
+    }
+}
+
+impl<'d, D: Driver<'d>> embedded_io_async::ErrorType for BufferedReceiver<'d, D> {
+    type Error = VendorError;
+}
+
+impl<'d, D: Driver<'d>> embedded_io_async::Read for BufferedReceiver<'d, D> {
+    async fn read(&mut self, buf: &mut [u8]) -> Result<usize, Self::Error> {
+        self.read(buf).await
     }
 }
 
@@ -619,17 +620,14 @@ mod tests {
         assert_eq!(format!("{}", VendorError::NotConnected), "NotConnected");
         assert_eq!(format!("{}", VendorError::BufferOverflow), "BufferOverflow");
 
-        #[cfg(feature = "embedded-io")]
-        {
-            use embedded_io_async::Error;
-            assert_eq!(
-                VendorError::NotConnected.kind(),
-                embedded_io_async::ErrorKind::NotConnected
-            );
-            assert_eq!(
-                VendorError::BufferOverflow.kind(),
-                embedded_io_async::ErrorKind::OutOfMemory
-            );
-        }
+        use embedded_io_async::Error;
+        assert_eq!(
+            VendorError::NotConnected.kind(),
+            embedded_io_async::ErrorKind::NotConnected
+        );
+        assert_eq!(
+            VendorError::BufferOverflow.kind(),
+            embedded_io_async::ErrorKind::OutOfMemory
+        );
     }
 }

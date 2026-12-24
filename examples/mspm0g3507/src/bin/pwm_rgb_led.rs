@@ -6,10 +6,10 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_mspm0::Config;
-use embassy_mspm0::gpio::Pull;
-use embassy_mspm0::tim::simple_pwm::{self, PwmPin, SimplePwm, SimplePwm2Channels};
-use embassy_mspm0::tim::{ClockSel, CountingMode};
+use embassy_msp::Config;
+use embassy_msp::gpio::Pull;
+use embassy_msp::tim::simple_pwm::{self, PwmPin, SimplePwm, SimplePwm2Channels};
+use embassy_msp::tim::{ClockSel, CountingMode};
 use embassy_time::Timer;
 use panic_probe as _;
 
@@ -18,7 +18,7 @@ const PWM_FREQUENCY: u32 = 25_000;
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) -> ! {
     info!("Hello world");
-    let p = embassy_mspm0::init(Config::default());
+    let p = embassy_msp::init(Config::default());
 
     // RGB LEDs are active high on LP-MSPM0G3507.
     let red = PwmPin::new(p.PB26, Pull::None, false);

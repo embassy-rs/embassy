@@ -3,26 +3,17 @@
 #[cfg(usb_v4)]
 mod usb_host;
 
-#[cfg(any(usb_v1, usb_v3, usb_v4))]
-mod double_buffer;
-
-use core::cell::RefCell;
 use core::future::poll_fn;
 use core::marker::PhantomData;
-use core::num::NonZeroU32;
-use core::sync::atomic::{AtomicBool, Ordering};
+use core::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use core::task::{Context, Poll};
 
-use critical_section::Mutex;
-#[cfg(any(usb_v1, usb_v3, usb_v4))]
-use double_buffer::{RxQueue, TxQueue};
 use embassy_hal_internal::PeripheralType;
-use embassy_hal_internal::iso_helpers::{IsoSchedule, forward};
 use embassy_sync::waitqueue::AtomicWaker;
 use embassy_usb_driver as driver;
 use embassy_usb_driver::{
     Direction, EndpointAddress, EndpointAllocError, EndpointConfig, EndpointDisabledError, EndpointError, EndpointInfo,
-    EndpointInterval, EndpointType, Event, IsoEndpointIn, IsoInSlot, IsoWriteError, Speed, Unsupported,
+    EndpointInterval, EndpointType, Event, Speed, Unsupported,
 };
 #[cfg(usb_v4)]
 pub use usb_host::*;
@@ -32,7 +23,8 @@ use crate::mode::Async;
 use crate::pac::USBRAM;
 use crate::pac::usb::regs;
 use crate::pac::usb::vals::{EpType, Stat};
-use crate::rcc::RccPeripheral;
+use crate::rcc::{MaybeWakeGuard, PowerMode, RccPeripheral};
+use crate::wait::wait_for_us;
 use crate::{Peri, interrupt};
 
 /// Interrupt handler.
@@ -51,10 +43,13 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         if istr.susp() {
             //trace!("USB IRQ: susp");
             IRQ_SUSPEND.store(true, Ordering::Relaxed);
-            regs.cntr().modify(|w| {
-                w.set_fsusp(true);
-                w.set_lpmode(true);
-            });
+            // Suspend procedure of the reference manual: FSUSP first, LP_MODE in a later step. LP_MODE
+            // set before the suspend state is effective raises a wake-up at once, which ends the
+            // suspend. The state is effective up to two full-speed bit times after the FSUSP write, and
+            // only some chips (e.g. STM32G4, unlike STM32L4) stretch the register access by that time.
+            regs.cntr().modify(|w| w.set_fsusp(true));
+            crate::wait::block_for_us(1);
+            regs.cntr().modify(|w| w.set_lpmode(true));
 
             // Write 0 to clear.
             let mut clear = regs::Istr(!0);
@@ -89,21 +84,6 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
             //trace!("USB IRQ: reset");
             IRQ_RESET.store(true, Ordering::Relaxed);
 
-            critical_section::with(|cs| {
-                let mut iso = ISO_IN_STATE.borrow(cs).borrow_mut();
-                for (i, state) in iso.iter_mut().enumerate() {
-                    if state.armed || state.arm_wait {
-                        clear_iso_in_counts::<T>(i, state.buf_addr);
-                        state.reset_state();
-                        EP_IN_WAKERS[i].wake();
-                    } else {
-                        state.reset_state();
-                    }
-                }
-                drop(iso);
-                update_sofm::<T>(cs);
-            });
-
             // Write 0 to clear.
             let mut clear = regs::Istr(!0);
             clear.set_reset(false);
@@ -113,69 +93,38 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
             BUS_WAKER.wake();
         }
 
-        if istr.sof() {
-            // Write 0 to clear.
-            let mut clear = regs::Istr(!0);
-            clear.set_sof(false);
-            regs.istr().write_value(clear);
-
-            let now = u32::from(regs.fnr().read().fn_());
-            critical_section::with(|cs| {
-                let mut iso = ISO_IN_STATE.borrow(cs).borrow_mut();
-                for i in 1..EP_COUNT {
-                    let state = &mut iso[i];
-                    let mut wake = state.arm_wait;
-                    if state.armed && forward(u32::from(state.expiry_frame), now, ISO_FRAME_SPAN) < ISO_FRAME_SPAN / 2 {
-                        // Drop an uncollected packet so the host receives a ZLP instead of stale data.
-                        clear_iso_in_counts::<T>(i, state.buf_addr);
-                        state.armed = false;
-                        wake = true;
-                    }
-                    if wake {
-                        EP_IN_WAKERS[i].wake();
-                    }
-                }
-                drop(iso);
-                update_sofm::<T>(cs);
-            });
-        }
-
         if istr.ctr() {
             let index = istr.ep_id() as usize;
 
-            let mut epr = regs.epr(index).read();
-            // EP_KIND means DBL_BUF only for bulk endpoints, not EP0 STATUS_OUT
-            // or isochronous endpoints. Normal transfers never borrow the queue.
-            #[cfg(any(usb_v1, usb_v3, usb_v4))]
-            if epr.ep_type() == EpType::Bulk && epr.ep_kind() {
-                critical_section::with(|cs| {
-                    let mut states = DOUBLE_BUFFERED.borrow(cs).borrow_mut();
-                    match states[index].as_mut() {
-                        Some(DoubleState::In(queue)) if epr.ctr_tx() => {
-                            let mut w = invariant(epr);
-                            w.set_ctr_tx(false);
-                            regs.epr(index).write_value(w);
-                            if queue.complete() && matches!(epr.stat_tx(), Stat::Valid | Stat::Nak) {
-                                release_bulk_in::<T>(index);
-                            }
-                            EP_IN_WAKERS[index].wake();
-                        }
-                        Some(DoubleState::Out(queue)) if epr.ctr_rx() => {
-                            let mut w = invariant(epr);
-                            w.set_ctr_rx(false);
-                            regs.epr(index).write_value(w);
-                            if queue.complete() && matches!(epr.stat_rx(), Stat::Valid | Stat::Nak) {
-                                release_bulk_out::<T>(index);
-                            }
-                            EP_OUT_WAKERS[index].wake();
-                        }
-                        _ => {}
-                    }
-                });
-                return;
+            let epr = regs.epr(index).read();
+            // Clear the CTR flags first, so a transaction that completes during the handling sets
+            // them again.
+            let mut w = invariant(epr);
+            w.set_ctr_rx(!epr.ctr_rx());
+            w.set_ctr_tx(!epr.ctr_tx());
+            regs.epr(index).write_value(w);
+
+            if is_double_buffered(epr) {
+                let dir = if epr.ctr_tx() { Direction::In } else { Direction::Out };
+                critical_section::with(|_| swap_buffers::<T>(index, dir));
+            }
+            if epr.ep_type() == EpType::Iso {
+                // Isochronous endpoints use both packet buffers: the peripheral uses buffer DTOG,
+                // and switches to the other one after each transaction. So the buffer of the
+                // transaction that just completed is buffer !DTOG.
+                if epr.ctr_tx() {
+                    let sent = (!epr.dtog_tx()) as usize;
+                    // Empty it, so if the host polls again before the next packet is written, it gets
+                    // a zero-length packet, not this one again.
+                    btable::clear_in_len(index, sent);
+                    ISO_IN_ARMED[index][sent].store(false, Ordering::Release);
+                }
+                if epr.ctr_rx() {
+                    let received = (!epr.dtog_rx()) as u8;
+                    ISO_OUT_READY[index].store(1 + received, Ordering::Release);
+                }
             }
             if epr.ctr_rx() {
-                RX_COMPLETE[index].store(true, Ordering::Relaxed);
                 if index == 0 && epr.setup() {
                     EP0_SETUP.store(true, Ordering::Relaxed);
                 }
@@ -183,86 +132,14 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
                 EP_OUT_WAKERS[index].wake();
             }
             if epr.ctr_tx() {
-                if epr.ep_type() == EpType::Iso {
-                    critical_section::with(|cs| {
-                        let mut iso = ISO_IN_STATE.borrow(cs).borrow_mut();
-                        let state = &mut iso[index];
-                        if state.armed {
-                            // Ensure both buffer counts are 0 so any extra poll before the next write
-                            // sends a ZLP rather than repeating this packet.
-                            clear_iso_in_counts::<T>(index, state.buf_addr);
-                            state.armed = false;
-                            if state.phase.is_none() {
-                                let now = u32::from(regs.fnr().read().fn_());
-                                let interval = u32::from(state.interval.max(1));
-                                state.phase = Some((now % interval) as u16);
-                            }
-                            drop(iso);
-                            update_sofm::<T>(cs);
-                        }
-                    });
-                }
-                TX_PENDING[index].store(false, Ordering::Relaxed);
                 //trace!("EP {} TX", index);
                 EP_IN_WAKERS[index].wake();
             }
-            epr.set_dtog_rx(false);
-            epr.set_dtog_tx(false);
-            epr.set_stat_rx(Stat::from_bits(0));
-            epr.set_stat_tx(Stat::from_bits(0));
-            epr.set_ctr_rx(!epr.ctr_rx());
-            epr.set_ctr_tx(!epr.ctr_tx());
-            regs.epr(index).write_value(epr);
         }
     }
 }
 
 const EP_COUNT: usize = 8;
-const ISO_FRAME_SPAN: u32 = 1 << 11;
-
-#[derive(Clone, Copy)]
-struct IsoInState {
-    buf_addr: u16,
-    armed: bool,
-    expiry_frame: u16,
-    phase: Option<u16>,
-    interval: u16,
-    arm_wait: bool,
-    reset: bool,
-}
-
-impl IsoInState {
-    const fn new() -> Self {
-        Self {
-            buf_addr: 0,
-            armed: false,
-            expiry_frame: 0,
-            phase: None,
-            interval: 1,
-            arm_wait: false,
-            reset: true,
-        }
-    }
-
-    fn reset_state(&mut self) {
-        self.armed = false;
-        self.phase = None;
-        self.arm_wait = false;
-        self.reset = true;
-    }
-}
-
-static ISO_IN_STATE: Mutex<RefCell<[IsoInState; EP_COUNT]>> = Mutex::new(RefCell::new([IsoInState::new(); EP_COUNT]));
-
-fn clear_iso_in_counts<T: Instance>(index: usize, buf_addr: u16) {
-    btable::write_in_len_tx::<T>(index, buf_addr, 0);
-    btable::write_in_len_rx::<T>(index, buf_addr, 0);
-}
-
-fn update_sofm<T: Instance>(cs: critical_section::CriticalSection<'_>) {
-    let active = ISO_IN_STATE.borrow(cs).borrow().iter().any(|s| s.armed || s.arm_wait);
-    T::regs().cntr().modify(|w| w.set_sofm(active));
-}
 
 #[cfg(usbram_16x1_512)]
 const USBRAM_SIZE: usize = 512;
@@ -279,19 +156,16 @@ const USBRAM_ALIGN: usize = 4;
 static BUS_WAKER: AtomicWaker = AtomicWaker::new();
 static EP0_SETUP: AtomicBool = AtomicBool::new(false);
 
-#[cfg(any(usb_v1, usb_v3, usb_v4))]
-#[derive(Clone, Copy)]
-enum DoubleState {
-    In(TxQueue),
-    Out(RxQueue),
-}
+/// Double-buffered bulk endpoints: whether the packet buffer that software owns (SW_BUF) holds a
+/// packet. For IN, one written and not handed to the peripheral yet; for OUT, one received and not
+/// read yet. Only accessed in a critical section.
+static SW_BUF_FULL: [AtomicBool; EP_COUNT] = [const { AtomicBool::new(false) }; EP_COUNT];
 
-// Shared by allocation, Bus, endpoints and the CTR interrupt handler.
-#[cfg(any(usb_v1, usb_v3, usb_v4))]
-static DOUBLE_BUFFERED: Mutex<RefCell<[Option<DoubleState>; EP_COUNT]>> = Mutex::new(RefCell::new([None; EP_COUNT]));
-
-static TX_PENDING: [AtomicBool; EP_COUNT] = [const { AtomicBool::new(false) }; EP_COUNT];
-static RX_COMPLETE: [AtomicBool; EP_COUNT] = [const { AtomicBool::new(false) }; EP_COUNT];
+/// Isochronous IN endpoints: the packet buffers that hold a packet the host hasn't collected yet.
+static ISO_IN_ARMED: [[AtomicBool; 2]; EP_COUNT] = [const { [const { AtomicBool::new(false) }; 2] }; EP_COUNT];
+/// Isochronous OUT endpoints: 1 + the packet buffer that holds the last packet received and not
+/// read yet, or 0 if there's none.
+static ISO_OUT_READY: [AtomicU8; EP_COUNT] = [const { AtomicU8::new(0) }; EP_COUNT];
 static EP_IN_WAKERS: [AtomicWaker; EP_COUNT] = [const { AtomicWaker::new() }; EP_COUNT];
 static EP_OUT_WAKERS: [AtomicWaker; EP_COUNT] = [const { AtomicWaker::new() }; EP_COUNT];
 static IRQ_RESET: AtomicBool = AtomicBool::new(false);
@@ -317,188 +191,145 @@ fn invariant(mut r: regs::Epr) -> regs::Epr {
     r
 }
 
-// Must be called inside a critical section. Hardware can still finish the
-// previous packet; invariant() preserves CTR and writes no other toggle bits.
-//
-// SW_BUF and STAT must be written separately. Hardware sets STAT to NAK when
-// a transfer leaves the selectors equal, and toggling SW_BUF then restores
-// VALID by itself. Toggling STAT in that same write would turn it back into
-// NAK. After reset_* there is no such conflict NAK, so STAT must be set
-// explicitly.
-#[cfg(any(usb_v1, usb_v3, usb_v4))]
-fn release_bulk_in<T: Instance>(index: usize) {
-    let reg = T::regs().epr(index);
-    let mut w = invariant(reg.read());
-    w.set_dtog_rx(true); // SW_BUF hands the prepared packet to the peripheral.
-    reg.write_value(w);
-    let r = reg.read();
-    if r.stat_tx() == Stat::Nak {
-        let mut w = invariant(r);
-        w.set_stat_tx(Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits()));
-        reg.write_value(w);
+/// EP_KIND makes a bulk endpoint double-buffered. On a control endpoint it means STATUS_OUT.
+fn is_double_buffered(r: regs::Epr) -> bool {
+    r.ep_type() == EpType::Bulk && r.ep_kind()
+}
+
+/// The STAT, DTOG and SW_BUF bits of the `dir` half of an endpoint register. Double-buffered
+/// endpoints are unidirectional, and use the DTOG bit of the other direction as SW_BUF: the packet
+/// buffer that software owns. The peripheral uses packet buffer DTOG, and NAKs while they are equal.
+fn epr_bits(r: regs::Epr, dir: Direction) -> (Stat, bool, bool) {
+    match dir {
+        Direction::In => (r.stat_tx(), r.dtog_tx(), r.dtog_rx()),
+        Direction::Out => (r.stat_rx(), r.dtog_rx(), r.dtog_tx()),
     }
 }
 
-// Discard queued packets and reset DATA0 / buffer 0. Disable transfers first
-// so the peripheral cannot change DTOG while software resets ownership.
-#[cfg(any(usb_v1, usb_v3, usb_v4))]
-fn reset_bulk_in<T: Instance>(index: usize, stat: Stat, queue: &mut TxQueue) {
+/// Sets the STAT, DTOG and SW_BUF bits of the `dir` half of endpoint `index` to what `want` returns
+/// for their current values. Writing 1 toggles them, and the peripheral can change them between the
+/// read and the write, so this retries until they match.
+fn update_endpoint<T: Instance>(index: usize, dir: Direction, want: impl Fn(Stat, bool, bool) -> (Stat, bool, bool)) {
     let reg = T::regs().epr(index);
     loop {
         let r = reg.read();
-        if r.stat_tx() == Stat::Disabled {
+        let (stat, dtog, sw_buf) = epr_bits(r, dir);
+        let (want_stat, want_dtog, want_sw_buf) = want(stat, dtog, sw_buf);
+        if (stat, dtog, sw_buf) == (want_stat, want_dtog, want_sw_buf) {
             break;
         }
+        let toggle_stat = Stat::from_bits(stat.to_bits() ^ want_stat.to_bits());
         let mut w = invariant(r);
-        w.set_stat_tx(r.stat_tx()); // XOR with Disabled (0)
-        reg.write_value(w);
-    }
-    let r = reg.read();
-    let mut w = invariant(r);
-    w.set_ep_kind(true);
-    w.set_dtog_tx(r.dtog_tx()); // reset to DATA0 and buffer 0
-    w.set_dtog_rx(r.dtog_rx());
-    w.set_stat_tx(stat);
-    w.set_ctr_tx(false);
-    reg.write_value(w);
-    *queue = TxQueue::new();
-}
-
-#[cfg(any(usb_v1, usb_v3, usb_v4))]
-fn release_bulk_out<T: Instance>(index: usize) {
-    let reg = T::regs().epr(index);
-    let mut w = invariant(reg.read());
-    w.set_dtog_tx(true); // SW_BUF returns a free receive buffer to USB.
-    reg.write_value(w);
-    let r = reg.read();
-    if r.stat_rx() == Stat::Nak {
-        let mut w = invariant(r);
-        w.set_stat_rx(Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits()));
+        match dir {
+            Direction::In => {
+                w.set_stat_tx(toggle_stat);
+                w.set_dtog_tx(dtog != want_dtog);
+                w.set_dtog_rx(sw_buf != want_sw_buf);
+            }
+            Direction::Out => {
+                w.set_stat_rx(toggle_stat);
+                w.set_dtog_rx(dtog != want_dtog);
+                w.set_dtog_tx(sw_buf != want_sw_buf);
+            }
+        }
         reg.write_value(w);
     }
 }
 
-#[cfg(any(usb_v1, usb_v3, usb_v4))]
-fn reset_bulk_out<T: Instance>(index: usize, stat: Stat, queue: &mut RxQueue) {
+/// The STAT of an enabled endpoint with no transfer going on: NAK for IN, until there is a packet to
+/// send, VALID for OUT.
+fn idle_stat(dir: Direction) -> Stat {
+    match dir {
+        Direction::In => Stat::Nak,
+        Direction::Out => Stat::Valid,
+    }
+}
+
+fn wake_endpoint(index: usize, dir: Direction) {
+    match dir {
+        Direction::In => EP_IN_WAKERS[index].wake(),
+        Direction::Out => EP_OUT_WAKERS[index].wake(),
+    }
+}
+
+/// Swaps the packet buffers of double-buffered endpoint `index` if the peripheral is done with its
+/// own (DTOG == SW_BUF) and software has a packet to send (IN) or room for the one received (OUT).
+/// Call in a critical section.
+///
+/// SW_BUF can't simply be toggled as soon as software is done with its buffer: if the peripheral
+/// still has its own, that makes them equal, which means the peripheral is done with it.
+fn swap_buffers<T: Instance>(index: usize, dir: Direction) {
     let reg = T::regs().epr(index);
-    loop {
-        let r = reg.read();
-        if r.stat_rx() == Stat::Disabled {
-            break;
-        }
+    let r = reg.read();
+    let (_, dtog, sw_buf) = epr_bits(r, dir);
+    let full = SW_BUF_FULL[index].load(Ordering::Relaxed);
+    if dtog != sw_buf || full != (dir == Direction::In) {
+        return;
+    }
+    let mut w = invariant(r);
+    match dir {
+        Direction::In => w.set_dtog_rx(true),
+        Direction::Out => w.set_dtog_tx(true),
+    }
+    reg.write_value(w);
+    SW_BUF_FULL[index].store(!full, Ordering::Relaxed);
+    // STAT is NAK on an IN endpoint that has just been enabled, and after the first transaction
+    // once EP_KIND is set, which ends as on a single-buffered endpoint (RM0008 23.4.3). Later
+    // transactions leave STAT alone. This is a separate write: toggling SW_BUF can turn NAK back
+    // into VALID by itself. No transaction completes while STAT is NAK, so the peripheral can't
+    // change it between the read and the write.
+    let r = reg.read();
+    if epr_bits(r, dir).0 == Stat::Nak {
+        let toggle = Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits());
         let mut w = invariant(r);
-        w.set_stat_rx(r.stat_rx());
+        match dir {
+            Direction::In => w.set_stat_tx(toggle),
+            Direction::Out => w.set_stat_rx(toggle),
+        }
         reg.write_value(w);
     }
-    btable::reset_out_len(index, 0);
-    btable::reset_out_len(index, 1);
-    let r = reg.read();
-    let mut w = invariant(r);
-    w.set_ep_kind(true);
-    w.set_dtog_rx(r.dtog_rx()); // DATA0 / hardware buffer 0
-    w.set_dtog_tx(!r.dtog_tx()); // SW_BUF=1: USB can receive into buffer 0
-    w.set_stat_rx(stat);
-    w.set_ctr_rx(false);
-    reg.write_value(w);
-    *queue = RxQueue::new();
+}
+
+/// Drops the packets of double-buffered endpoint `index`, and sets its STAT to `stat` with DATA0,
+/// the peripheral on packet buffer 0, and software on buffer 0 for IN (nothing to send) and buffer
+/// 1 for OUT (the peripheral can receive). Call in a critical section.
+fn reset_double_buffered<T: Instance>(index: usize, dir: Direction, stat: Stat) {
+    // Disable it first, so no new transaction switches buffers in between. The reference manual
+    // doesn't say that a transaction already under way can't still complete and toggle DTOG, so
+    // the second step retries like the first.
+    update_endpoint::<T>(index, dir, |_, dtog, sw_buf| (Stat::Disabled, dtog, sw_buf));
+    update_endpoint::<T>(index, dir, |_, _, _| (stat, false, dir == Direction::Out));
+    SW_BUF_FULL[index].store(false, Ordering::Relaxed);
 }
 
 // Set or clear the STALL handshake of an endpoint. Shared by `Bus::endpoint_set_stalled`
 // and `Endpoint::set_stalled`, so a class driver can halt its own endpoint.
-fn set_endpoint_stalled<T: Instance>(ep_addr: EndpointAddress, double_buffered: bool, stalled: bool) {
-    #[cfg(any(usb_v1, usb_v3, usb_v4))]
-    {
-        let index = ep_addr.index();
-        if double_buffered
-            && critical_section::with(|cs| {
-                let mut states = DOUBLE_BUFFERED.borrow(cs).borrow_mut();
-                match (ep_addr.direction(), states[index].as_mut()) {
-                    (Direction::In, Some(DoubleState::In(queue))) => {
-                        if T::regs().epr(index).read().stat_tx() != Stat::Disabled {
-                            reset_bulk_in::<T>(index, if stalled { Stat::Stall } else { Stat::Nak }, queue);
-                        }
-                        EP_IN_WAKERS[index].wake();
-                    }
-                    (Direction::Out, Some(DoubleState::Out(state))) => {
-                        if T::regs().epr(index).read().stat_rx() != Stat::Disabled {
-                            reset_bulk_out::<T>(index, if stalled { Stat::Stall } else { Stat::Valid }, state);
-                        }
-                        EP_OUT_WAKERS[index].wake();
-                    }
-                    _ => return false,
-                }
-                true
-            })
-        {
-            return;
-        }
-    }
-    #[cfg(not(any(usb_v1, usb_v3, usb_v4)))]
-    let _ = double_buffered;
-    // This can race, so do a retry loop.
-    //
+fn set_endpoint_stalled<T: Instance>(ep_addr: EndpointAddress, stalled: bool) {
     // Only bulk and interrupt endpoints have a halt feature. EP0 does not implement it
     // (resetting DTOG_TX would send its status stage as DATA0), and STALL or NAK on an
     // isochronous endpoint is undefined.
     //
-    // Clearing the halt feature always resets the data toggle to DATA0, whether or
-    // not the endpoint was halted (USB 2.0 section 9.4.5). Writing 1 to DTOG toggles
-    // it, so writing its current value clears it.
-    //
-    // If disabled, stall does nothing. This is checked once, before the loop: when a
-    // transfer completes between a read and a write below, the STAT toggle can land on
-    // DISABLED, and the next iteration must still move it to the wanted state.
-    let reg = T::regs().epr(ep_addr.index() as _);
-    let r = reg.read();
-    let stat = match ep_addr.direction() {
-        Direction::In => r.stat_tx(),
-        Direction::Out => r.stat_rx(),
-    };
-    if !matches!(r.ep_type(), EpType::Bulk | EpType::Interrupt) || stat == Stat::Disabled {
+    // If disabled, stall does nothing. This is checked once, before updating the endpoint: when
+    // a transfer completes between a read and a write there, the STAT toggle can land on
+    // DISABLED, and the next try must still move it to the wanted state.
+    let (index, dir) = (ep_addr.index(), ep_addr.direction());
+    let r = T::regs().epr(index).read();
+    if !matches!(r.ep_type(), EpType::Bulk | EpType::Interrupt) || epr_bits(r, dir).0 == Stat::Disabled {
         return;
     }
-    match ep_addr.direction() {
-        Direction::In => {
-            loop {
-                let r = reg.read();
-                let stat = r.stat_tx();
-                let want_stat = match (stalled, stat) {
-                    (true, _) => Stat::Stall,
-                    (false, Stat::Stall) => Stat::Nak,
-                    (false, stat) => stat,
-                };
-                let reset_dtog = !stalled && r.dtog_tx();
-                if stat == want_stat && !reset_dtog {
-                    break;
-                }
-                let mut w = invariant(r);
-                w.set_stat_tx(Stat::from_bits(stat.to_bits() ^ want_stat.to_bits()));
-                w.set_dtog_tx(reset_dtog);
-                reg.write_value(w);
-            }
-            EP_IN_WAKERS[ep_addr.index()].wake();
-        }
-        Direction::Out => {
-            loop {
-                let r = reg.read();
-                let stat = r.stat_rx();
-                let want_stat = match (stalled, stat) {
-                    (true, _) => Stat::Stall,
-                    (false, Stat::Stall) => Stat::Valid,
-                    (false, stat) => stat,
-                };
-                let reset_dtog = !stalled && r.dtog_rx();
-                if stat == want_stat && !reset_dtog {
-                    break;
-                }
-                let mut w = invariant(r);
-                w.set_stat_rx(Stat::from_bits(stat.to_bits() ^ want_stat.to_bits()));
-                w.set_dtog_rx(reset_dtog);
-                reg.write_value(w);
-            }
-            EP_OUT_WAKERS[ep_addr.index()].wake();
-        }
+    // Clearing the halt feature always resets the data toggle to DATA0, whether or
+    // not the endpoint was halted (USB 2.0 section 9.4.5).
+    if is_double_buffered(r) {
+        let stat = if stalled { Stat::Stall } else { idle_stat(dir) };
+        critical_section::with(|_| reset_double_buffered::<T>(index, dir, stat));
+    } else {
+        update_endpoint::<T>(index, dir, |stat, dtog, sw_buf| match (stalled, stat) {
+            (true, _) => (Stat::Stall, dtog, sw_buf),
+            (false, Stat::Stall) => (idle_stat(dir), false, sw_buf),
+            (false, stat) => (stat, false, sw_buf),
+        });
     }
+    wake_endpoint(index, dir);
 }
 
 fn is_endpoint_stalled(regs: crate::pac::usb::Usb, ep_addr: EndpointAddress) -> bool {
@@ -531,105 +362,73 @@ fn calc_out_len(len: u16) -> (u16, u16) {
     }
 }
 
+/// The packet buffer of a single-buffered endpoint, see `btable`.
+fn single_buffer(dir: Direction) -> usize {
+    match dir {
+        Direction::In => 0,
+        Direction::Out => 1,
+    }
+}
+
+/// The buffer descriptor of each endpoint has two halves, each describing a packet buffer: packet
+/// buffer 0 in the TX half, 1 in the RX half. Single-buffered endpoints use the TX half for IN and
+/// the RX half for OUT, isochronous and double-buffered endpoints use both.
 #[cfg(not(any(usbram_32_2048, usbram_32_1024)))]
 mod btable {
     use super::*;
 
-    pub(super) fn write_in_tx<T: Instance>(index: usize, addr: u16) {
-        USBRAM.mem(index * 4 + 0).write_value(addr);
+    /// Sets the address and the COUNT field of packet buffer `buffer` of endpoint `index`: the length
+    /// to send for IN, the size of the buffer for OUT.
+    pub(super) fn write(index: usize, buffer: usize, addr: u16, count: u16) {
+        USBRAM.mem(index * 4 + buffer * 2).write_value(addr);
+        USBRAM.mem(index * 4 + buffer * 2 + 1).write_value(count);
     }
 
-    pub(super) fn write_in_rx<T: Instance>(index: usize, addr: u16) {
-        USBRAM.mem(index * 4 + 2).write_value(addr);
+    /// Sets the length of IN packet buffer `buffer` to 0.
+    pub(super) fn clear_in_len(index: usize, buffer: usize) {
+        USBRAM.mem(index * 4 + buffer * 2 + 1).write_value(0);
     }
 
-    pub(super) fn write_in_len_rx<T: Instance>(index: usize, _addr: u16, len: u16) {
-        USBRAM.mem(index * 4 + 3).write_value(len);
-    }
-
-    pub(super) fn write_in_len_tx<T: Instance>(index: usize, _addr: u16, len: u16) {
-        USBRAM.mem(index * 4 + 1).write_value(len);
-    }
-
-    pub(super) fn write_out_rx<T: Instance>(index: usize, addr: u16, max_len_bits: u16) {
-        USBRAM.mem(index * 4 + 2).write_value(addr);
-        USBRAM.mem(index * 4 + 3).write_value(max_len_bits);
-    }
-
-    pub(super) fn write_out_tx<T: Instance>(index: usize, addr: u16, max_len_bits: u16) {
-        USBRAM.mem(index * 4 + 0).write_value(addr);
-        USBRAM.mem(index * 4 + 1).write_value(max_len_bits);
-    }
-
-    #[cfg(any(usb_v1, usb_v3, usb_v4))]
-    pub(super) fn reset_out_len(index: usize, buffer: usize) {
-        let count = USBRAM.mem(index * 4 + buffer * 2 + 1);
-        // Allocation bits persist in PMA; only the received byte count changes.
-        count.write_value(double_buffer::receive_capacity(count.read()));
-    }
-
-    pub(super) fn read_out_len_tx<T: Instance>(index: usize) -> u16 {
-        USBRAM.mem(index * 4 + 1).read()
-    }
-
-    pub(super) fn read_out_len_rx<T: Instance>(index: usize) -> u16 {
-        USBRAM.mem(index * 4 + 3).read()
+    /// The length of the packet received in packet buffer `buffer`.
+    pub(super) fn read_out_len(index: usize, buffer: usize) -> usize {
+        (USBRAM.mem(index * 4 + buffer * 2 + 1).read() & 0x3ff) as usize
     }
 }
 #[cfg(any(usbram_32_2048, usbram_32_1024))]
 mod btable {
     use super::*;
 
-    pub(super) fn write_in_len_tx<T: Instance>(index: usize, addr: u16, len: u16) {
-        assert_eq!(addr & 0b11, 0);
-        USBRAM.mem(index * 2).write_value((addr as u32) | ((len as u32) << 16));
-    }
-
-    pub(super) fn write_in_len_rx<T: Instance>(index: usize, addr: u16, len: u16) {
+    /// Sets the address and the COUNT field of packet buffer `buffer` of endpoint `index`: the length
+    /// to send for IN, the size of the buffer for OUT.
+    pub(super) fn write(index: usize, buffer: usize, addr: u16, count: u16) {
         assert_eq!(addr & 0b11, 0);
         USBRAM
-            .mem(index * 2 + 1)
-            .write_value((addr as u32) | ((len as u32) << 16));
+            .mem(index * 2 + buffer)
+            .write_value((addr as u32) | ((count as u32) << 16));
     }
 
-    pub(super) fn write_out_tx<T: Instance>(index: usize, addr: u16, max_len_bits: u16) {
-        USBRAM
-            .mem(index * 2)
-            .write_value((addr as u32) | ((max_len_bits as u32) << 16));
-    }
-
-    pub(super) fn write_out_rx<T: Instance>(index: usize, addr: u16, max_len_bits: u16) {
-        USBRAM
-            .mem(index * 2 + 1)
-            .write_value((addr as u32) | ((max_len_bits as u32) << 16));
-    }
-
-    #[cfg(usb_v4)]
-    pub(super) fn reset_out_len(index: usize, buffer: usize) {
-        // Buffer 0 of a double-buffered endpoint is described in CHEP_TXRXBD, buffer 1 in CHEP_RXTXBD.
-        // Allocation bits (31:26) and address persist; only the received byte count (25:16) changes.
+    /// Sets the length of IN packet buffer `buffer` to 0.
+    pub(super) fn clear_in_len(index: usize, buffer: usize) {
         let bd = USBRAM.mem(index * 2 + buffer);
         bd.write_value(bd.read() & !(0x03ff << 16));
     }
 
-    pub(super) fn read_out_len_tx<T: Instance>(index: usize) -> u16 {
-        (USBRAM.mem(index * 2).read() >> 16) as u16
-    }
-
-    pub(super) fn read_out_len_rx<T: Instance>(index: usize) -> u16 {
-        (USBRAM.mem(index * 2 + 1).read() >> 16) as u16
+    /// The length of the packet received in packet buffer `buffer`.
+    pub(super) fn read_out_len(index: usize, buffer: usize) -> usize {
+        ((USBRAM.mem(index * 2 + buffer).read() >> 16) & 0x3ff) as usize
     }
 }
 
 /// USB erratum "Buffer description table update completes after CTR interrupt triggers"
-/// (STM32H523/533: ES0621 Rev 3 §2.19.1; STM32U3: ES0626 §2.18.1; STM32U535/545: ES0587 Rev 6
-/// §2.20.1; STM32C531/532/542: ES0676 Rev 2 §2.13.1; STM32C551/552/562: ES0661 Rev 1 §2.12.1;
-/// STM32C591/593/5A3: ES0677 Rev 1 §2.14.1): the CTR interrupt of an OUT transaction fires
-/// slightly before the peripheral has finished writing the packet and its byte count to USB SRAM.
-/// Software must wait 800 ns before reading either (6.4 μs at low speed, which this device-mode
-/// driver does not use). On the U5, only the U535/545 use this driver.
+/// (STM32C071: ES0618 Rev 1 §2.11.1; STM32G0C1: ES0549 Rev 4 §2.17.1; STM32H523/533: ES0621
+/// Rev 3 §2.19.1; STM32U073/083: ES0602 Rev 3 §2.12.4; STM32U3: ES0626 §2.18.1; STM32U535/545:
+/// ES0587 Rev 6 §2.20.1; STM32C531/532/542: ES0676 Rev 2 §2.13.1; STM32C551/552/562: ES0661 Rev 1
+/// §2.12.1; STM32C591/593/5A3: ES0677 Rev 1 §2.14.1): the CTR interrupt of an OUT transaction
+/// fires slightly before the peripheral has finished writing the packet and its byte count to USB
+/// SRAM. Software must wait 800 ns before reading either (6.4 μs at low speed, which this
+/// device-mode driver does not use). Every chip with this version of the peripheral gets the delay.
 fn wait_for_out_packet_memory() {
-    #[cfg(any(stm32h5, stm32u3, stm32u5, stm32c5))]
+    #[cfg(usb_v4)]
     crate::wait::block_for_us(1);
 }
 
@@ -642,7 +441,7 @@ struct EndpointBuffer<T: Instance> {
 impl<T: Instance> EndpointBuffer<T> {
     // Whole words use fixed-size conversions. A copy with a runtime length per
     // word would call memcpy, which dominated the per-packet CPU time.
-    fn read(&mut self, buf: &mut [u8]) {
+    fn read(&self, buf: &mut [u8]) {
         assert!(buf.len() <= self.len as usize);
         let mem = |i| USBRAM.mem(self.addr as usize / USBRAM_ALIGN + i).read().to_le_bytes();
         let (words, tail) = buf.as_chunks_mut::<USBRAM_ALIGN>();
@@ -653,7 +452,7 @@ impl<T: Instance> EndpointBuffer<T> {
         }
     }
 
-    fn write(&mut self, buf: &[u8]) {
+    fn write(&self, buf: &[u8]) {
         assert!(buf.len() <= self.len as usize);
         let mem = |i, val: [u8; USBRAM_ALIGN]| {
             #[cfg(not(any(usbram_32_2048, usbram_32_1024)))]
@@ -671,14 +470,31 @@ impl<T: Instance> EndpointBuffer<T> {
         }
     }
 
-    /// Packet buffer `n` of a double-buffered endpoint whose first buffer is `self`.
-    #[cfg(any(usb_v1, usb_v3, usb_v4))]
-    fn double_buffer_half(&self, n: usize) -> Self {
+    /// Packet buffer `n` of an endpoint with two packet buffers, whose first one is `self`.
+    fn half(&self, n: usize) -> Self {
         Self {
             addr: self.addr + n as u16 * self.len,
             len: self.len,
             _marker: PhantomData,
         }
+    }
+
+    /// Copies `data` into this memory, which is packet buffer `buffer` of endpoint `index`, and sets
+    /// the length to send.
+    fn write_packet(&self, index: usize, buffer: usize, data: &[u8]) {
+        self.write(data);
+        btable::write(index, buffer, self.addr, data.len() as u16);
+    }
+
+    /// Copies the packet received in packet buffer `buffer` of endpoint `index`, which is this
+    /// memory, into `buf`.
+    fn read_packet(&self, index: usize, buffer: usize, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        let len = btable::read_out_len(index, buffer);
+        if len > buf.len() {
+            return Err(EndpointError::BufferOverflow);
+        }
+        self.read(&mut buf[..len]);
+        Ok(len)
     }
 }
 
@@ -686,6 +502,7 @@ impl<T: Instance> EndpointBuffer<T> {
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 struct EndpointData {
     ep_type: EndpointType, // only valid if used_in || used_out
+    double_buffered: bool,
     used_in: bool,
     used_out: bool,
 }
@@ -694,10 +511,9 @@ struct EndpointData {
 pub struct Driver<'d, T: Instance> {
     phantom: PhantomData<&'d mut T>,
     alloc: [EndpointData; EP_COUNT],
-    #[cfg(any(usb_v1, usb_v3, usb_v4))]
-    double_buffered: u16,
     ep_mem_free: u16, // first free address in EP mem, in bytes.
     vbus: Option<ExtiInput<'d, Async>>,
+    poll_vbus: PollVbus<'d, T>,
 }
 
 impl<'d, T: Instance> Driver<'d, T> {
@@ -764,6 +580,7 @@ impl<'d, T: Instance> Driver<'d, T> {
     ) -> Self {
         let mut this = Self::new_inner(_usb, dp, dm, _irq);
         this.vbus = Some(vbus);
+        this.poll_vbus = Bus::poll_vbus;
         this
     }
 
@@ -800,38 +617,31 @@ impl<'d, T: Instance> Driver<'d, T> {
         // Initialize the bus so that it signals that power is available
         BUS_WAKER.wake();
 
-        critical_section::with(|cs| {
-            let mut iso = ISO_IN_STATE.borrow(cs).borrow_mut();
-            for s in iso.iter_mut() {
-                *s = IsoInState::new();
-            }
-        });
-
         Self {
             phantom: PhantomData,
             alloc: [EndpointData {
                 ep_type: EndpointType::Bulk,
+                double_buffered: false,
                 used_in: false,
                 used_out: false,
             }; EP_COUNT],
-            #[cfg(any(usb_v1, usb_v3, usb_v4))]
-            double_buffered: 0,
             ep_mem_free: EP_COUNT as u16 * 8, // for each EP, 4 regs, so 8 bytes
             vbus: None,
+            poll_vbus: |_, _| None,
         }
     }
 
-    fn alloc_ep_mem(&mut self, len: u16) -> u16 {
+    fn alloc_ep_mem(&mut self, len: u16) -> Result<u16, EndpointAllocError> {
         assert!(len as usize % USBRAM_ALIGN == 0);
         let addr = self.ep_mem_free;
         if addr + len > USBRAM_SIZE as _ {
-            panic!("Endpoint memory full");
+            return Err(EndpointAllocError);
         }
         self.ep_mem_free += len;
-        addr
+        Ok(addr)
     }
 
-    fn is_endpoint_available<D: Dir>(&self, index: usize, ep_type: EndpointType) -> bool {
+    fn is_endpoint_available<D: Dir>(&self, index: usize, ep_type: EndpointType, two_buffers: bool) -> bool {
         if index == 0 && ep_type != EndpointType::Control {
             return false; // EP0 is reserved for control
         }
@@ -841,11 +651,13 @@ impl<'d, T: Instance> Driver<'d, T> {
             None => return false,
         };
 
-        let used = ep.used_out || ep.used_in;
+        if !ep.used_out && !ep.used_in {
+            return true;
+        }
 
-        if used && ep.ep_type == EndpointType::Isochronous {
-            // Isochronous endpoints use both halves of the buffer table and cannot be used
-            // for both IN and OUT at the same time.
+        // Endpoints with two packet buffers use both halves of the buffer descriptor, so they
+        // can't share it with the other direction.
+        if two_buffers || ep.double_buffered || ep.ep_type == EndpointType::Isochronous {
             return false;
         }
 
@@ -854,90 +666,30 @@ impl<'d, T: Instance> Driver<'d, T> {
             Direction::In => ep.used_in,
         };
 
-        !used || (ep.ep_type == ep_type && !used_dir)
-    }
-
-    #[cfg(any(usb_v1, usb_v3, usb_v4))]
-    fn alloc_double_buffered<D: Dir>(
-        &mut self,
-        ep_addr: Option<EndpointAddress>,
-        max_packet_size: u16,
-    ) -> Result<Endpoint<'d, T, D>, EndpointAllocError> {
-        if !matches!(max_packet_size, 8 | 16 | 32 | 64) || ep_addr.is_some_and(|addr| addr.direction() != D::dir()) {
-            return Err(EndpointAllocError);
-        }
-        let available = |i: usize| i != 0 && self.alloc.get(i).is_some_and(|ep| !ep.used_in && !ep.used_out);
-        let index = match ep_addr {
-            Some(addr) => available(addr.index()).then_some(addr.index()),
-            None => (1..EP_COUNT).find(|&i| available(i)),
-        }
-        .ok_or(EndpointAllocError)?;
-        let (len, len_bits) = match D::dir() {
-            Direction::In => (align_len_up(max_packet_size), 0),
-            Direction::Out => calc_out_len(max_packet_size),
-        };
-        if self.ep_mem_free + len * 2 > USBRAM_SIZE as u16 {
-            return Err(EndpointAllocError);
-        }
-        let addr = self.alloc_ep_mem(len * 2);
-        let state = match D::dir() {
-            Direction::In => {
-                // The 32-bit buffer descriptors hold address and length in one word, written below.
-                #[cfg(not(any(usbram_32_2048, usbram_32_1024)))]
-                {
-                    btable::write_in_tx::<T>(index, addr);
-                    btable::write_in_rx::<T>(index, addr + len);
-                }
-                btable::write_in_len_tx::<T>(index, addr, 0);
-                btable::write_in_len_rx::<T>(index, addr + len, 0);
-                DoubleState::In(TxQueue::new())
-            }
-            Direction::Out => {
-                btable::write_out_tx::<T>(index, addr, len_bits);
-                btable::write_out_rx::<T>(index, addr + len, len_bits);
-                DoubleState::Out(RxQueue::new())
-            }
-        };
-        // Either mode takes both halves of a previously unused hardware pair.
-        self.alloc[index] = EndpointData {
-            ep_type: EndpointType::Bulk,
-            used_in: true,
-            used_out: true,
-        };
-        self.double_buffered |= 1 << index;
-        critical_section::with(|cs| DOUBLE_BUFFERED.borrow(cs).borrow_mut()[index] = Some(state));
-        Ok(Endpoint {
-            _marker: PhantomData,
-            info: EndpointInfo::new(
-                EndpointAddress::from_parts(index, D::dir()),
-                EndpointType::Bulk,
-                max_packet_size,
-                EndpointInterval::NONE,
-            ),
-            // The second packet buffer directly follows the first one.
-            buf: EndpointBuffer {
-                addr,
-                len,
-                _marker: PhantomData,
-            },
-            #[cfg(any(usb_v1, usb_v3, usb_v4))]
-            double_buffered: true,
-            schedule: IsoSchedule::new(),
-        })
+        ep.ep_type == ep_type && !used_dir
     }
 
     fn alloc_endpoint_with_config<D: Dir>(
         &mut self,
         config: &EndpointConfig,
     ) -> Result<Endpoint<'d, T, D>, driver::EndpointAllocError> {
-        // Double buffering is only a hint: fall back to an ordinary endpoint if it isn't possible.
-        #[cfg(any(usb_v1, usb_v3, usb_v4))]
-        if config.ep_type == EndpointType::Bulk && config.buffers >= 2 {
-            if let Ok(ep) = self.alloc_double_buffered(config.addr, config.max_packet_size) {
-                return Ok(ep);
-            }
-        }
-        self.alloc_endpoint(config.ep_type, config.addr, config.max_packet_size, config.interval)
+        // Double buffering is only a hint: fall back to one packet buffer if two don't fit.
+        let double_buffered = config.ep_type == EndpointType::Bulk && config.buffers >= 2;
+        let mut alloc = |double_buffered| {
+            self.alloc_endpoint(
+                config.ep_type,
+                config.addr,
+                config.max_packet_size,
+                config.interval,
+                double_buffered,
+            )
+        };
+        let mut ep = match alloc(double_buffered) {
+            Err(_) if double_buffered => alloc(false),
+            r => r,
+        }?;
+        ep.iso_queue = config.ep_type == EndpointType::Isochronous && config.buffers >= 2;
+        Ok(ep)
     }
 
     fn alloc_endpoint<D: Dir>(
@@ -946,94 +698,53 @@ impl<'d, T: Instance> Driver<'d, T> {
         ep_addr: Option<EndpointAddress>,
         max_packet_size: u16,
         interval: EndpointInterval,
+        double_buffered: bool,
     ) -> Result<Endpoint<'d, T, D>, driver::EndpointAllocError> {
         trace!(
-            "allocating type={:?} mps={:?} interval={:?}, dir={:?}",
+            "allocating type={:?} mps={:?} interval={:?}, dir={:?}, double_buffered={}",
             ep_type,
             max_packet_size,
             interval,
-            D::dir()
+            D::dir(),
+            double_buffered
         );
 
+        let two_buffers = double_buffered || ep_type == EndpointType::Isochronous;
         let index = if let Some(addr) = ep_addr {
             // Use the specified endpoint address
-            self.is_endpoint_available::<D>(addr.index(), ep_type)
+            self.is_endpoint_available::<D>(addr.index(), ep_type, two_buffers)
                 .then_some(addr.index())
         } else {
             // Find any available endpoint
-            (0..self.alloc.len()).find(|&i| self.is_endpoint_available::<D>(i, ep_type))
-        };
+            (0..self.alloc.len()).find(|&i| self.is_endpoint_available::<D>(i, ep_type, two_buffers))
+        }
+        .ok_or(EndpointAllocError)?;
 
-        let (index, ep) = match index {
-            Some(i) => (i, &mut self.alloc[i]),
-            None => return Err(EndpointAllocError),
+        // COUNT is the length to send for IN, written for each packet, and the buffer size for OUT.
+        let (len, count) = match D::dir() {
+            Direction::Out => calc_out_len(max_packet_size),
+            Direction::In => (align_len_up(max_packet_size), 0),
         };
+        let buf = EndpointBuffer {
+            addr: self.alloc_ep_mem(if two_buffers { len * 2 } else { len })?,
+            len,
+            _marker: PhantomData,
+        };
+        if two_buffers {
+            for n in 0..2 {
+                btable::write(index, n, buf.half(n).addr, count);
+            }
+        } else {
+            btable::write(index, single_buffer(D::dir()), buf.addr, count);
+        }
 
+        let ep = &mut self.alloc[index];
         ep.ep_type = ep_type;
-
-        let buf = match D::dir() {
-            Direction::Out => {
-                assert!(!ep.used_out);
-                ep.used_out = true;
-
-                let (len, len_bits) = calc_out_len(max_packet_size);
-                let addr = self.alloc_ep_mem(len);
-
-                trace!("  len_bits = {:04x}", len_bits);
-                btable::write_out_rx::<T>(index, addr, len_bits);
-
-                if ep_type == EndpointType::Isochronous {
-                    btable::write_out_tx::<T>(index, addr, len_bits);
-                }
-
-                EndpointBuffer {
-                    addr,
-                    len,
-                    _marker: PhantomData,
-                }
-            }
-            Direction::In => {
-                assert!(!ep.used_in);
-                ep.used_in = true;
-
-                let len = align_len_up(max_packet_size);
-                let addr = self.alloc_ep_mem(len);
-
-                #[cfg(not(any(usbram_32_2048, usbram_32_1024)))]
-                {
-                    // ep_in_len is written when actually transmitting packets.
-                    btable::write_in_tx::<T>(index, addr);
-
-                    if ep_type == EndpointType::Isochronous {
-                        btable::write_in_rx::<T>(index, addr);
-                        clear_iso_in_counts::<T>(index, addr);
-                    }
-                }
-
-                #[cfg(any(usbram_32_2048, usbram_32_1024))]
-                {
-                    btable::write_in_len_tx::<T>(index, addr, 0);
-
-                    if ep_type == EndpointType::Isochronous {
-                        btable::write_in_len_rx::<T>(index, addr, 0);
-                    }
-                }
-
-                if ep_type == EndpointType::Isochronous {
-                    critical_section::with(|cs| {
-                        let mut iso = ISO_IN_STATE.borrow(cs).borrow_mut();
-                        iso[index] = IsoInState::new();
-                        iso[index].buf_addr = addr;
-                    });
-                }
-
-                EndpointBuffer {
-                    addr,
-                    len,
-                    _marker: PhantomData,
-                }
-            }
-        };
+        ep.double_buffered = double_buffered;
+        match D::dir() {
+            Direction::Out => ep.used_out = true,
+            Direction::In => ep.used_in = true,
+        }
 
         trace!("  index={} addr={} len={}", index, buf.addr, buf.len);
 
@@ -1046,9 +757,8 @@ impl<'d, T: Instance> Driver<'d, T> {
                 interval,
             ),
             buf,
-            #[cfg(any(usb_v1, usb_v3, usb_v4))]
-            double_buffered: false,
-            schedule: IsoSchedule::new(),
+            double_buffered,
+            iso_queue: false,
         })
     }
 }
@@ -1057,6 +767,10 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
     type EndpointOut = Endpoint<'d, T, Out>;
     type EndpointIn = Endpoint<'d, T, In>;
     type Bus = Bus<'d, T>;
+
+    fn max_speed(&self) -> Speed {
+        Speed::Full
+    }
 
     fn alloc_endpoint_in(&mut self, config: &EndpointConfig) -> Result<Self::EndpointIn, driver::EndpointAllocError> {
         self.alloc_endpoint_with_config(config)
@@ -1073,6 +787,7 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
                 None,
                 control_max_packet_size,
                 EndpointInterval::NONE,
+                false,
             )
             .unwrap();
         let ep_in = self
@@ -1081,6 +796,7 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
                 None,
                 control_max_packet_size,
                 EndpointInterval::NONE,
+                false,
             )
             .unwrap();
         assert_eq!(ep_out.info.addr.index(), 0);
@@ -1108,19 +824,23 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
 
         trace!("enabled");
 
-        let mut ep_types = [EpType::Bulk; EP_COUNT - 1];
-        for i in 1..EP_COUNT {
-            ep_types[i - 1] = convert_type(self.alloc[i].ep_type);
-        }
+        let eprs = core::array::from_fn(|i| {
+            let ep = &self.alloc[i + 1];
+            let mut epr = regs::Epr(0);
+            epr.set_ea(i as u8 + 1);
+            epr.set_ep_type(convert_type(ep.ep_type));
+            epr.set_ep_kind(ep.double_buffered);
+            epr
+        });
 
         Bus {
             phantom: PhantomData,
-            ep_types,
-            #[cfg(any(usb_v1, usb_v3, usb_v4))]
-            double_buffered: self.double_buffered,
+            eprs,
             inited: false,
             vbus: self.vbus,
+            poll_vbus: self.poll_vbus,
             power_present: false,
+            wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
             control: ControlPipe {
                 _marker: PhantomData,
                 max_packet_size: control_max_packet_size,
@@ -1131,159 +851,111 @@ impl<'d, T: Instance> driver::Driver<'d> for Driver<'d, T> {
     }
 }
 
+/// Follows VBUS in `Bus::poll`. Only the `new_with_vbus` constructors set it to
+/// `Bus::poll_vbus`, so VBUS detection is only linked in when one of them is used.
+type PollVbus<'d, T> = fn(&mut Bus<'d, T>, &mut Context<'_>) -> Option<Poll<Event>>;
+
 /// USB bus.
 pub struct Bus<'d, T: Instance> {
     phantom: PhantomData<&'d mut T>,
-    ep_types: [EpType; EP_COUNT - 1],
-    #[cfg(any(usb_v1, usb_v3, usb_v4))]
-    double_buffered: u16,
+    /// What a bus reset sets the endpoint registers of endpoints 1.. to.
+    eprs: [regs::Epr; EP_COUNT - 1],
     inited: bool,
     control: ControlPipe<'d, T>,
     vbus: Option<ExtiInput<'d, Async>>,
+    poll_vbus: PollVbus<'d, T>,
     power_present: bool,
+    /// Held while the device is connected: the USB kernel clock stops in Stop modes.
+    wake_guard: MaybeWakeGuard,
 }
 
 impl<'d, T: Instance> Bus<'d, T> {
     fn set_endpoint_enabled_internal(&mut self, ep_addr: EndpointAddress, enabled: bool) {
         trace!("set_enabled {:?} {}", ep_addr, enabled);
-        #[cfg(any(usb_v1, usb_v3, usb_v4))]
-        let index = ep_addr.index();
-        #[cfg(any(usb_v1, usb_v3, usb_v4))]
-        if self.double_buffered & (1 << index) != 0
-            && critical_section::with(|cs| {
-                let mut states = DOUBLE_BUFFERED.borrow(cs).borrow_mut();
-                match (ep_addr.direction(), states[index].as_mut()) {
-                    (Direction::In, Some(DoubleState::In(queue))) => {
-                        reset_bulk_in::<T>(index, if enabled { Stat::Nak } else { Stat::Disabled }, queue);
-                        EP_IN_WAKERS[index].wake();
+        let (index, dir) = (ep_addr.index(), ep_addr.direction());
+        let r = T::regs().epr(index).read();
+        let iso = r.ep_type() == EpType::Iso;
+        if iso {
+            // Drop the packets of the previous time the endpoint was enabled.
+            match dir {
+                Direction::In => {
+                    for buffer in 0..2 {
+                        btable::clear_in_len(index, buffer);
+                        ISO_IN_ARMED[index][buffer].store(false, Ordering::Release);
                     }
-                    (Direction::Out, Some(DoubleState::Out(state))) => {
-                        reset_bulk_out::<T>(index, if enabled { Stat::Valid } else { Stat::Disabled }, state);
-                        EP_OUT_WAKERS[index].wake();
-                    }
-                    _ => return false,
                 }
-                true
-            })
-        {
-            return;
+                Direction::Out => ISO_OUT_READY[index].store(0, Ordering::Release),
+            }
         }
-        // This can race, so do a retry loop.
-        //
         // Enabling an endpoint (SET_CONFIGURATION, or SET_INTERFACE even when the alternate
         // setting does not change) resets its data toggle to DATA0 (USB 2.0 section 9.1.1.5).
-        // Writing 1 to DTOG toggles it, so writing its current value clears it.
         // Isochronous endpoints use DTOG as the buffer selector and are left alone.
-        let epr = T::regs().epr(ep_addr.index() as _);
-        trace!("EPR before: {:04x}", epr.read().0);
-        match ep_addr.direction() {
-            Direction::In => {
-                loop {
-                    let r = epr.read();
-                    let iso = r.ep_type() == EpType::Iso;
-                    let want_stat = match enabled {
-                        false => Stat::Disabled,
-                        true if iso => Stat::Valid,
-                        true => Stat::Nak,
-                    };
-                    let reset_dtog = enabled && !iso && r.dtog_tx();
-                    if r.stat_tx() == want_stat && !reset_dtog {
-                        break;
-                    }
-                    let mut w = invariant(r);
-                    w.set_stat_tx(Stat::from_bits(r.stat_tx().to_bits() ^ want_stat.to_bits()));
-                    w.set_dtog_tx(reset_dtog);
-                    epr.write_value(w);
-                }
-                if epr.read().ep_type() == EpType::Iso {
-                    let index = ep_addr.index();
-                    critical_section::with(|cs| {
-                        let mut iso = ISO_IN_STATE.borrow(cs).borrow_mut();
-                        let buf_addr = iso[index].buf_addr;
-                        clear_iso_in_counts::<T>(index, buf_addr);
-                        iso[index].reset_state();
-                        drop(iso);
-                        update_sofm::<T>(cs);
-                    });
-                }
-                EP_IN_WAKERS[ep_addr.index()].wake();
-            }
-            Direction::Out => {
-                loop {
-                    let r = epr.read();
-                    let want_stat = match enabled {
-                        false => Stat::Disabled,
-                        true => Stat::Valid,
-                    };
-                    let reset_dtog = enabled && r.ep_type() != EpType::Iso && r.dtog_rx();
-                    if r.stat_rx() == want_stat && !reset_dtog {
-                        break;
-                    }
-                    let mut w = invariant(r);
-                    w.set_stat_rx(Stat::from_bits(r.stat_rx().to_bits() ^ want_stat.to_bits()));
-                    w.set_dtog_rx(reset_dtog);
-                    epr.write_value(w);
-                }
-                EP_OUT_WAKERS[ep_addr.index()].wake();
-            }
+        if enabled && is_double_buffered(r) {
+            critical_section::with(|_| reset_double_buffered::<T>(index, dir, idle_stat(dir)));
+        } else {
+            update_endpoint::<T>(index, dir, |_, dtog, sw_buf| match enabled {
+                false => (Stat::Disabled, dtog, sw_buf),
+                true if iso => (Stat::Valid, dtog, sw_buf),
+                true => (idle_stat(dir), false, sw_buf),
+            });
         }
-        trace!("EPR after: {:04x}", epr.read().0);
+        wake_endpoint(index, dir);
     }
 }
 
 impl<'d, T: Instance> Bus<'d, T> {
+    /// Reports VBUS changes, or `None` to go on checking the bus.
+    fn poll_vbus(&mut self, cx: &mut Context<'_>) -> Option<Poll<Event>> {
+        let vbus = self.vbus.as_mut()?;
+        if !self.power_present {
+            // Wait for VBUS before reporting power, so a self-powered device does not
+            // present itself to a host that isn't driving VBUS.
+            if vbus.is_low() {
+                vbus.poll_for_rising_edge(cx);
+                if vbus.is_low() {
+                    return Some(Poll::Pending);
+                }
+            }
+            self.power_present = true;
+            self.inited = true;
+            trace!("VBUS detected");
+            return Some(Poll::Ready(Event::PowerDetected));
+        }
+
+        // Powered: report removal as soon as VBUS drops. Checking the level after
+        // arming the edge covers a transition that happened while this future was not
+        // polled.
+        if vbus.is_high() {
+            vbus.poll_for_any_edge(cx);
+            if vbus.is_high() {
+                return None;
+            }
+        }
+        self.power_present = false;
+
+        // Wake pending transfers so they return EndpointError::Disabled.
+        for i in 0..EP_COUNT {
+            self.set_endpoint_enabled_internal(EndpointAddress::from_parts(i, Direction::In), false);
+            self.set_endpoint_enabled_internal(EndpointAddress::from_parts(i, Direction::Out), false);
+        }
+
+        // Clear DPPU to signal a disconnect to the host (RM0444 37.6.6,
+        // USB_BCDR.DPPU_DPD).
+        #[cfg(any(usb_v3, usb_v4))]
+        T::regs().bcdr().modify(|w| w.set_dppu(false));
+        #[cfg(stm32l1)]
+        crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(false));
+
+        trace!("VBUS removed");
+        Some(Poll::Ready(Event::PowerRemoved))
+    }
+
     /// Checks for bus events, without a pending SETUP packet.
     fn poll_bus(&mut self, cx: &mut Context<'_>) -> Poll<Event> {
         BUS_WAKER.register(cx.waker());
 
-        let mut removed = false;
-        if let Some(vbus) = &mut self.vbus {
-            if !self.power_present {
-                // Wait for VBUS before reporting power, so a self-powered device does not
-                // present itself to a host that isn't driving VBUS.
-                if vbus.is_low() {
-                    vbus.poll_for_rising_edge(cx);
-                    if vbus.is_low() {
-                        return Poll::Pending;
-                    }
-                }
-                self.power_present = true;
-                self.inited = true;
-                trace!("VBUS detected");
-                return Poll::Ready(Event::PowerDetected);
-            }
-
-            // Powered: report removal as soon as VBUS drops. Checking the level after
-            // arming the edge covers a transition that happened while this future was not
-            // polled.
-            if vbus.is_low() {
-                self.power_present = false;
-                removed = true;
-            } else {
-                vbus.poll_for_any_edge(cx);
-                if vbus.is_low() {
-                    self.power_present = false;
-                    removed = true;
-                }
-            }
-        }
-
-        if removed {
-            // Wake pending transfers so they return EndpointError::Disabled.
-            for i in 0..EP_COUNT {
-                self.set_endpoint_enabled_internal(EndpointAddress::from_parts(i, Direction::In), false);
-                self.set_endpoint_enabled_internal(EndpointAddress::from_parts(i, Direction::Out), false);
-            }
-
-            // Clear DPPU to signal a disconnect to the host (RM0444 37.6.6,
-            // USB_BCDR.DPPU_DPD).
-            #[cfg(any(usb_v3, usb_v4))]
-            T::regs().bcdr().modify(|w| w.set_dppu(false));
-            #[cfg(stm32l1)]
-            crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(false));
-
-            trace!("VBUS removed");
-            return Poll::Ready(Event::PowerRemoved);
+        if let Some(p) = (self.poll_vbus)(self, cx) {
+            return p;
         }
 
         if !self.inited {
@@ -1324,31 +996,7 @@ impl<'d, T: Instance> Bus<'d, T> {
             });
 
             for i in 1..EP_COUNT {
-                regs.epr(i).write(|w| {
-                    w.set_ea(i as _);
-                    w.set_ep_type(self.ep_types[i - 1]);
-                });
-            }
-            #[cfg(any(usb_v1, usb_v3, usb_v4))]
-            if self.double_buffered != 0 {
-                critical_section::with(|cs| {
-                    let mut states = DOUBLE_BUFFERED.borrow(cs).borrow_mut();
-                    for i in 1..EP_COUNT {
-                        if self.double_buffered & (1 << i) == 0 {
-                            continue;
-                        }
-                        match states[i].as_mut() {
-                            Some(DoubleState::In(queue)) => {
-                                let mut w = invariant(regs.epr(i).read());
-                                w.set_ep_kind(true);
-                                regs.epr(i).write_value(w);
-                                *queue = TxQueue::new();
-                            }
-                            Some(DoubleState::Out(queue)) => reset_bulk_out::<T>(i, Stat::Disabled, queue),
-                            None => {}
-                        }
-                    }
-                });
+                regs.epr(i).write_value(self.eprs[i - 1]);
             }
 
             for w in &EP_IN_WAKERS {
@@ -1385,18 +1033,15 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
     }
 
     async fn control_data_out(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        let stage = self.control.data_out_transfer(buf);
-        abort_on_vbus_removed(&mut self.vbus, stage, Err(EndpointError::Disabled)).await
+        self.control.data_out_transfer(buf).await
     }
 
     async fn control_data_in(&mut self, data: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
-        let stage = self.control.data_in_transfer(data, needs_zlp);
-        abort_on_vbus_removed(&mut self.vbus, stage, Err(EndpointDisabledError)).await
+        self.control.data_in_transfer(data, needs_zlp).await
     }
 
     async fn control_accept(&mut self) {
-        let stage = self.control.accept();
-        abort_on_vbus_removed(&mut self.vbus, stage, ()).await
+        self.control.accept().await
     }
 
     async fn control_reject(&mut self) {
@@ -1404,16 +1049,11 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
     }
 
     async fn control_accept_set_address(&mut self, addr: u8) {
-        let stage = self.control.accept_set_address(addr);
-        abort_on_vbus_removed(&mut self.vbus, stage, ()).await
+        self.control.accept_set_address(addr).await
     }
 
     async fn endpoint_set_stalled(&mut self, ep_addr: EndpointAddress, stalled: bool) {
-        #[cfg(any(usb_v1, usb_v3, usb_v4))]
-        let double_buffered = self.double_buffered & (1 << ep_addr.index()) != 0;
-        #[cfg(not(any(usb_v1, usb_v3, usb_v4)))]
-        let double_buffered = false;
-        set_endpoint_stalled::<T>(ep_addr, double_buffered, stalled);
+        set_endpoint_stalled::<T>(ep_addr, stalled);
     }
 
     fn endpoint_is_stalled(&mut self, ep_addr: EndpointAddress) -> bool {
@@ -1429,15 +1069,27 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
     }
 
     async fn enable(&mut self) {
-        if self.vbus.is_some() {
-            #[cfg(any(usb_v3, usb_v4))]
-            T::regs().bcdr().modify(|w| w.set_dppu(true));
-            #[cfg(stm32l1)]
-            crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(true));
-        }
+        self.wake_guard.enable();
+        #[cfg(any(usb_v3, usb_v4))]
+        T::regs().bcdr().modify(|w| w.set_dppu(true));
+        #[cfg(stm32l1)]
+        crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(true));
     }
 
-    async fn disable(&mut self) {}
+    async fn disable(&mut self) {
+        // Soft disconnect, so the host sees the device go away and reenumerates
+        // when enabling it again.
+        #[cfg(any(usb_v3, usb_v4))]
+        T::regs().bcdr().modify(|w| w.set_dppu(false));
+        #[cfg(stm32l1)]
+        crate::pac::SYSCFG.pmc().modify(|w| w.set_usb_pu(false));
+
+        // Report power again on the next poll (with VBUS detection, once VBUS is present), which
+        // makes the stack call `enable` and connect again.
+        self.inited = false;
+        self.power_present = false;
+        self.wake_guard.disable();
+    }
 
     async fn remote_wakeup(&mut self) -> Result<(), Unsupported> {
         let regs = T::regs();
@@ -1445,14 +1097,9 @@ impl<'d, T: Instance> driver::Bus for Bus<'d, T> {
         regs.cntr().modify(|w| w.set_lpmode(false));
         // Drive K-state while FSUSP is still set
         regs.cntr().modify(|w| w.set_resume(true));
-        #[cfg(feature = "time")]
-        embassy_time::Timer::after_millis(10).await;
-        #[cfg(not(feature = "time"))]
-        {
-            let freq = unsafe { crate::rcc::get_freqs() }.sys.to_hertz().unwrap().0 as u64;
-            let cycles = freq * 10 / 1_000;
-            cortex_m::asm::delay(cycles as u32);
-        }
+
+        wait_for_us(10_000).await;
+
         regs.cntr().modify(|w| w.set_resume(false));
         // Exit forced-suspend so the peripheral can handle the
         // host's resume response
@@ -1481,133 +1128,26 @@ impl Dir for Out {
     }
 }
 
-/// Selects the packet buffer.
-///
-/// For double-buffered endpoints, both the `Rx` and `Tx` buffer from a channel are used for the same
-/// direction of transfer. This is opposed to single-buffered endpoints, where one channel can serve
-/// two directions at the same time.
-#[derive(Clone, Copy, Debug)]
-enum PacketBuffer {
-    /// The RX buffer - must be used for single-buffered OUT endpoints
-    Rx,
-    /// The TX buffer - must be used for single-buffered IN endpoints
-    Tx,
-}
-
 /// USB endpoint.
 pub struct Endpoint<'d, T: Instance, D> {
     _marker: PhantomData<(&'d mut T, D)>,
     info: EndpointInfo,
     buf: EndpointBuffer<T>,
-    /// Double-buffered bulk endpoint, see `alloc_double_buffered`.
-    #[cfg(any(usb_v1, usb_v3, usb_v4))]
     double_buffered: bool,
-    schedule: IsoSchedule,
+    iso_queue: bool,
 }
 
 impl<'d, T: Instance, D> Endpoint<'d, T, D> {
-    /// Whether this is a double-buffered bulk endpoint. Only some USB peripherals
-    /// have the double-buffering hardware, so it is always `false` elsewhere.
-    fn double_buffered_flag(&self) -> bool {
-        #[cfg(any(usb_v1, usb_v3, usb_v4))]
-        return self.double_buffered;
-        #[cfg(not(any(usb_v1, usb_v3, usb_v4)))]
-        return false;
-    }
-}
-
-#[cfg(any(usb_v1, usb_v3, usb_v4))]
-impl<'d, T: Instance> Endpoint<'d, T, In> {
-    async fn write_double_buffered(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
-        let index = self.info.addr.index();
-        poll_fn(|cx| {
-            EP_IN_WAKERS[index].register(cx.waker());
-            critical_section::with(|cs| {
-                let reg = T::regs().epr(index);
-                let r = reg.read();
-                if r.stat_tx() == Stat::Disabled || IRQ_RESET.load(Ordering::Acquire) {
-                    return Poll::Ready(Err(EndpointDisabledError));
-                }
-                if r.stat_tx() == Stat::Stall {
-                    return Poll::Pending;
-                }
-                let mut states = DOUBLE_BUFFERED.borrow(cs).borrow_mut();
-                let Some(DoubleState::In(queue)) = states[index].as_mut() else {
-                    return Poll::Ready(Err(EndpointDisabledError));
-                };
-                let Some(buffer) = queue.free_buffer() else {
-                    return Poll::Pending;
-                };
-                // No IRQ may reset ownership while we copy. Hardware may finish
-                // the other buffer, but it cannot access this software-owned one.
-                let mut packet = self.buf.double_buffer_half(buffer);
-                packet.write(buf);
-                match buffer {
-                    0 => btable::write_in_len_tx::<T>(index, packet.addr, buf.len() as u16),
-                    _ => btable::write_in_len_rx::<T>(index, packet.addr, buf.len() as u16),
-                }
-                if queue.enqueue() {
-                    release_bulk_in::<T>(index);
-                }
-                Poll::Ready(Ok(()))
-            })
-        })
-        .await
-    }
-}
-
-impl<'d, T: Instance, D> Endpoint<'d, T, D> {
-    /// Write to a double-buffered endpoint.
-    ///
-    /// For double-buffered endpoints, the data buffers overlap, but we still need to write to the right counter field.
-    /// The DTOG_TX bit indicates the buffer that is currently in use by the USB peripheral, that is, the buffer in
-    /// which the next transmit packet will be stored, so we need to write the counter of the OTHER buffer, which is
-    /// where the last transmitted packet was stored.
-    fn write_data_double_buffered(&mut self, buf: &[u8], packet_buffer: PacketBuffer) {
-        let index = self.info.addr.index();
-        self.buf.write(buf);
-
-        match packet_buffer {
-            PacketBuffer::Rx => btable::write_in_len_rx::<T>(index, self.buf.addr, buf.len() as _),
-            PacketBuffer::Tx => btable::write_in_len_tx::<T>(index, self.buf.addr, buf.len() as _),
-        }
-    }
-
-    /// Write to a single-buffered endpoint.
+    /// Writes the packet to send to a single-buffered endpoint.
     fn write_data(&mut self, buf: &[u8]) {
-        self.write_data_double_buffered(buf, PacketBuffer::Tx);
+        self.buf
+            .write_packet(self.info.addr.index(), single_buffer(Direction::In), buf);
     }
 
-    /// Read from a double-buffered endpoint.
-    ///
-    /// For double-buffered endpoints, the data buffers overlap, but we still need to read from the right counter field.
-    /// The DTOG_RX bit indicates the buffer that is currently in use by the USB peripheral, that is, the buffer in
-    /// which the next received packet will be stored, so we need to read the counter of the OTHER buffer, which is
-    /// where the last received packet was stored.
-    fn read_data_double_buffered(
-        &mut self,
-        buf: &mut [u8],
-        packet_buffer: PacketBuffer,
-    ) -> Result<usize, EndpointError> {
-        let index = self.info.addr.index();
-
-        let rx_len = match packet_buffer {
-            PacketBuffer::Rx => btable::read_out_len_rx::<T>(index),
-            PacketBuffer::Tx => btable::read_out_len_tx::<T>(index),
-        } as usize
-            & 0x3FF;
-
-        trace!("READ DONE, rx_len = {}", rx_len);
-        if rx_len > buf.len() {
-            return Err(EndpointError::BufferOverflow);
-        }
-        self.buf.read(&mut buf[..rx_len]);
-        Ok(rx_len)
-    }
-
-    /// Read from a single-buffered endpoint.
+    /// Reads the packet received by a single-buffered endpoint.
     fn read_data(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        self.read_data_double_buffered(buf, PacketBuffer::Rx)
+        self.buf
+            .read_packet(self.info.addr.index(), single_buffer(Direction::Out), buf)
     }
 }
 
@@ -1633,7 +1173,7 @@ impl<'d, T: Instance> driver::Endpoint for Endpoint<'d, T, In> {
     }
 
     async fn set_stalled(&mut self, stalled: bool) {
-        set_endpoint_stalled::<T>(self.info.addr, self.double_buffered_flag(), stalled);
+        set_endpoint_stalled::<T>(self.info.addr, stalled);
     }
 
     fn is_stalled(&self) -> bool {
@@ -1667,7 +1207,7 @@ impl<'d, T: Instance> driver::Endpoint for Endpoint<'d, T, Out> {
     }
 
     async fn set_stalled(&mut self, stalled: bool) {
-        set_endpoint_stalled::<T>(self.info.addr, self.double_buffered_flag(), stalled);
+        set_endpoint_stalled::<T>(self.info.addr, stalled);
     }
 
     fn is_stalled(&self) -> bool {
@@ -1679,50 +1219,38 @@ impl<'d, T: Instance> driver::Endpoint for Endpoint<'d, T, Out> {
     }
 }
 
-#[cfg(any(usb_v1, usb_v3, usb_v4))]
 impl<'d, T: Instance> Endpoint<'d, T, Out> {
+    /// Reads the packet in the packet buffer that software owns, see `swap_buffers`.
     async fn read_double_buffered(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
         let index = self.info.addr.index();
         poll_fn(|cx| {
             EP_OUT_WAKERS[index].register(cx.waker());
-            critical_section::with(|cs| {
+            critical_section::with(|_| {
                 let r = T::regs().epr(index).read();
-                if r.stat_rx() == Stat::Disabled || IRQ_RESET.load(Ordering::Acquire) {
+                if r.stat_rx() == Stat::Disabled {
                     return Poll::Ready(Err(EndpointError::Disabled));
                 }
-                let mut states = DOUBLE_BUFFERED.borrow(cs).borrow_mut();
-                let Some(DoubleState::Out(queue)) = states[index].as_mut() else {
-                    return Poll::Ready(Err(EndpointError::Disabled));
-                };
-                let Some(buffer) = queue.next_packet() else {
+                if !SW_BUF_FULL[index].load(Ordering::Relaxed) {
                     return Poll::Pending;
-                };
-                let count = match buffer {
-                    0 => btable::read_out_len_tx::<T>(index),
-                    _ => btable::read_out_len_rx::<T>(index),
-                };
-                let len = double_buffer::received_len(count);
-                if len > buf.len() {
-                    return Poll::Ready(Err(EndpointError::BufferOverflow));
                 }
-                self.buf.double_buffer_half(buffer).read(&mut buf[..len]);
-                // Restore capacity before this buffer can be advertised again.
-                btable::reset_out_len(index, buffer);
-                if queue.consume() {
-                    release_bulk_out::<T>(index);
-                }
+                wait_for_out_packet_memory();
+                let buffer = r.dtog_tx() as usize; // SW_BUF
+                let len = self.buf.half(buffer).read_packet(index, buffer, buf)?;
+                SW_BUF_FULL[index].store(false, Ordering::Relaxed);
+                swap_buffers::<T>(index, Direction::Out);
                 Poll::Ready(Ok(len))
             })
         })
         .await
     }
-}
 
-impl<'d, T: Instance> Endpoint<'d, T, Out> {
     async fn read_packet_internal(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        #[cfg(any(usb_v1, usb_v3, usb_v4))]
         if self.double_buffered {
             return self.read_double_buffered(buf).await;
+        }
+
+        if self.info.ep_type == EndpointType::Isochronous {
+            return self.read_iso(buf).await;
         }
 
         trace!("READ WAITING, buf.len() = {}", buf.len());
@@ -1731,26 +1259,13 @@ impl<'d, T: Instance> Endpoint<'d, T, Out> {
             EP_OUT_WAKERS[index].register(cx.waker());
             let regs = T::regs();
             let stat = regs.epr(index).read().stat_rx();
-            if self.info.ep_type == EndpointType::Isochronous {
-                // The isochronous endpoint does not change its `STAT_RX` field to `NAK` when receiving a packet.
-                // Therefore, this instead waits until the `CTR` interrupt was triggered.
-                if matches!(stat, Stat::Disabled) || RX_COMPLETE[index].load(Ordering::Relaxed) {
-                    assert!(matches!(stat, Stat::Valid | Stat::Disabled));
-                    Poll::Ready(stat)
-                } else {
-                    Poll::Pending
-                }
+            if matches!(stat, Stat::Nak | Stat::Disabled) {
+                Poll::Ready(stat)
             } else {
-                if matches!(stat, Stat::Nak | Stat::Disabled) {
-                    Poll::Ready(stat)
-                } else {
-                    Poll::Pending
-                }
+                Poll::Pending
             }
         })
         .await;
-
-        RX_COMPLETE[index].store(false, Ordering::Relaxed);
 
         if stat == Stat::Disabled {
             return Err(EndpointError::Disabled);
@@ -1758,38 +1273,60 @@ impl<'d, T: Instance> Endpoint<'d, T, Out> {
 
         wait_for_out_packet_memory();
 
-        let regs = T::regs();
+        let rx_len = self.read_data(buf)?;
 
-        let rx_len = if self.info.ep_type == EndpointType::Isochronous {
-            // Find the buffer, which is currently in use. Read from the OTHER buffer.
-            let packet_buffer = if regs.epr(index).read().dtog_rx() {
-                PacketBuffer::Tx
-            } else {
-                PacketBuffer::Rx
-            };
-            self.read_data_double_buffered(buf, packet_buffer)?
-        } else {
-            let len = self.read_data(buf)?;
-
-            regs.epr(index).write(|w| {
-                w.set_ep_type(convert_type(self.info.ep_type));
-                w.set_ea(self.info.addr.index() as _);
-                w.set_stat_rx(Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits()));
-                w.set_stat_tx(Stat::from_bits(0));
-                w.set_ctr_rx(true); // don't clear
-                w.set_ctr_tx(true); // don't clear
-            });
-
-            len
-        };
+        T::regs().epr(index).write(|w| {
+            w.set_ep_type(convert_type(self.info.ep_type));
+            w.set_ea(self.info.addr.index() as _);
+            w.set_stat_rx(Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits()));
+            w.set_stat_tx(Stat::from_bits(0));
+            w.set_ctr_rx(true); // don't clear
+            w.set_ctr_tx(true); // don't clear
+        });
         trace!("READ OK, rx_len = {}", rx_len);
 
         Ok(rx_len)
+    }
+
+    /// Reads the last isochronous packet received.
+    ///
+    /// The peripheral receives into the two packet buffers in turn, so the last packet received
+    /// stays intact for a service interval while the next one comes into the other buffer. A
+    /// packet that isn't read before the one after it arrives is lost.
+    async fn read_iso(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        let index = self.info.addr.index();
+        let buffer = poll_fn(|cx| {
+            EP_OUT_WAKERS[index].register(cx.waker());
+            if T::regs().epr(index).read().stat_rx() == Stat::Disabled {
+                return Poll::Ready(Err(EndpointError::Disabled));
+            }
+            let ready = critical_section::with(|_| {
+                let ready = ISO_OUT_READY[index].load(Ordering::Acquire);
+                ISO_OUT_READY[index].store(0, Ordering::Relaxed);
+                ready
+            });
+            match ready {
+                0 => Poll::Pending,
+                n => Poll::Ready(Ok(n as usize - 1)),
+            }
+        })
+        .await?;
+
+        wait_for_out_packet_memory();
+
+        let len = self.buf.half(buffer).read_packet(index, buffer, buf)?;
+        trace!("READ ISO OK, rx_len = {}", len);
+        Ok(len)
     }
 }
 
 impl<'d, T: Instance> driver::EndpointOut for Endpoint<'d, T, Out> {
     async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
+        if self.info.ep_type == EndpointType::Isochronous {
+            // One packet per service interval, never merged with the next one.
+            return self.read_packet_internal(buf).await;
+        }
+
         let max_packet_size = self.info.max_packet_size as usize;
         let mut total = 0;
         loop {
@@ -1808,46 +1345,50 @@ impl<'d, T: Instance> driver::EndpointOut for Endpoint<'d, T, Out> {
 }
 
 impl<'d, T: Instance> Endpoint<'d, T, In> {
+    /// Writes the packet into the packet buffer that software owns, see `swap_buffers`.
+    async fn write_double_buffered(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
+        let index = self.info.addr.index();
+        poll_fn(|cx| {
+            EP_IN_WAKERS[index].register(cx.waker());
+            critical_section::with(|_| {
+                let r = T::regs().epr(index).read();
+                match r.stat_tx() {
+                    Stat::Disabled => return Poll::Ready(Err(EndpointDisabledError)),
+                    Stat::Stall => return Poll::Pending,
+                    _ => {}
+                }
+                if SW_BUF_FULL[index].load(Ordering::Relaxed) {
+                    return Poll::Pending;
+                }
+                let buffer = r.dtog_rx() as usize; // SW_BUF
+                self.buf.half(buffer).write_packet(index, buffer, buf);
+                SW_BUF_FULL[index].store(true, Ordering::Relaxed);
+                swap_buffers::<T>(index, Direction::In);
+                Poll::Ready(Ok(()))
+            })
+        })
+        .await
+    }
+
     async fn write_packet_internal(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
-        #[cfg(any(usb_v1, usb_v3, usb_v4))]
         if self.double_buffered {
             return self.write_double_buffered(buf).await;
+        }
+        if self.info.ep_type == EndpointType::Isochronous {
+            return self.write_iso(buf).await;
         }
         trace!("WRITE WAITING, buf.len() = {}", buf.len());
 
         let regs = T::regs();
         let index = self.info.addr.index();
 
-        if self.info.ep_type == EndpointType::Isochronous {
-            // Find the buffer, which is currently in use. Write to the OTHER buffer.
-            let packet_buffer = if regs.epr(index).read().dtog_tx() {
-                PacketBuffer::Rx
-            } else {
-                PacketBuffer::Tx
-            };
-
-            self.write_data_double_buffered(buf, packet_buffer);
-        }
-
         let stat = poll_fn(|cx| {
             EP_IN_WAKERS[index].register(cx.waker());
-            let regs = T::regs();
-            let stat = regs.epr(index).read().stat_tx();
-            if self.info.ep_type == EndpointType::Isochronous {
-                // The isochronous endpoint does not change its `STAT_TX` field to `NAK` after sending a packet.
-                // Therefore, this instead waits until the `CTR` interrupt was triggered.
-                if matches!(stat, Stat::Disabled) || !TX_PENDING[index].load(Ordering::Relaxed) {
-                    assert!(matches!(stat, Stat::Valid | Stat::Disabled));
-                    Poll::Ready(stat)
-                } else {
-                    Poll::Pending
-                }
+            let stat = T::regs().epr(index).read().stat_tx();
+            if matches!(stat, Stat::Nak | Stat::Disabled) {
+                Poll::Ready(stat)
             } else {
-                if matches!(stat, Stat::Nak | Stat::Disabled) {
-                    Poll::Ready(stat)
-                } else {
-                    Poll::Pending
-                }
+                Poll::Pending
             }
         })
         .await;
@@ -1856,30 +1397,88 @@ impl<'d, T: Instance> Endpoint<'d, T, In> {
             return Err(EndpointDisabledError);
         }
 
-        if self.info.ep_type != EndpointType::Isochronous {
-            self.write_data(buf);
+        self.write_data(buf);
 
-            regs.epr(index).write(|w| {
-                w.set_ep_type(convert_type(self.info.ep_type));
-                w.set_ea(self.info.addr.index() as _);
-                w.set_stat_tx(Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits()));
-                w.set_stat_rx(Stat::from_bits(0));
-                w.set_ctr_rx(true); // don't clear
-                w.set_ctr_tx(true); // don't clear
-            });
-        }
-        TX_PENDING[index].store(true, Ordering::Relaxed);
+        regs.epr(index).write(|w| {
+            w.set_ep_type(convert_type(self.info.ep_type));
+            w.set_ea(self.info.addr.index() as _);
+            w.set_stat_tx(Stat::from_bits(Stat::Nak.to_bits() ^ Stat::Valid.to_bits()));
+            w.set_stat_rx(Stat::from_bits(0));
+            w.set_ctr_rx(true); // don't clear
+            w.set_ctr_tx(true); // don't clear
+        });
         trace!("WRITE OK");
 
+        Ok(())
+    }
+
+    /// Writes an isochronous packet.
+    ///
+    /// The peripheral sends buffer DTOG at each poll, then switches buffers.
+    ///
+    /// With one buffer, the write waits until neither buffer holds a packet, so it can't overtake
+    /// one that a cancelled write left behind. Then the packet goes into DTOG and the write waits
+    /// for the host to take it. A poll mid-write gets two empty packets and the packet goes out two
+    /// polls late; one right as it's armed loses it.
+    ///
+    /// With two or more, the packet goes into the other buffer, queued, and the write returns at once.
+    async fn write_iso(&mut self, buf: &[u8]) -> Result<(), EndpointDisabledError> {
+        let index = self.info.addr.index();
+        let queue = self.iso_queue;
+        let buffer = poll_fn(|cx| {
+            EP_IN_WAKERS[index].register(cx.waker());
+            let epr = T::regs().epr(index).read();
+            if epr.stat_tx() == Stat::Disabled {
+                return Poll::Ready(Err(EndpointDisabledError));
+            }
+            let buffer = (epr.dtog_tx() ^ queue) as usize;
+            let armed = &ISO_IN_ARMED[index];
+            if armed[buffer].load(Ordering::Acquire) || (!queue && armed[buffer ^ 1].load(Ordering::Acquire)) {
+                Poll::Pending
+            } else {
+                Poll::Ready(Ok(buffer))
+            }
+        })
+        .await?;
+
+        let half = self.buf.half(buffer);
+        half.write(buf);
+        critical_section::with(|_| {
+            btable::write(index, buffer, half.addr, buf.len() as u16);
+            ISO_IN_ARMED[index][buffer].store(true, Ordering::Release);
+        });
+
+        if !queue {
+            poll_fn(|cx| {
+                EP_IN_WAKERS[index].register(cx.waker());
+                if T::regs().epr(index).read().stat_tx() == Stat::Disabled {
+                    return Poll::Ready(Err(EndpointDisabledError));
+                }
+                if ISO_IN_ARMED[index][buffer].load(Ordering::Acquire) {
+                    Poll::Pending
+                } else {
+                    Poll::Ready(Ok(()))
+                }
+            })
+            .await?;
+        }
+        trace!("WRITE ISO OK, buffer {}", buffer);
         Ok(())
     }
 }
 
 impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
-    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointDisabledError> {
+    async fn write_transfer(&mut self, buf: &[u8], needs_zlp: bool) -> Result<(), EndpointError> {
         let max_packet_size = self.info.max_packet_size as usize;
+        if self.info.ep_type == EndpointType::Isochronous {
+            // One packet per service interval, which `buf` must fit in. `needs_zlp` doesn't apply.
+            if buf.len() > max_packet_size {
+                return Err(EndpointError::BufferOverflow);
+            }
+            return Ok(self.write_packet_internal(buf).await?);
+        }
         if buf.is_empty() {
-            return self.write_packet_internal(&[]).await;
+            return Ok(self.write_packet_internal(&[]).await?);
         }
         for chunk in buf.chunks(max_packet_size) {
             self.write_packet_internal(chunk).await?;
@@ -1888,173 +1487,6 @@ impl<'d, T: Instance> driver::EndpointIn for Endpoint<'d, T, In> {
             self.write_packet_internal(&[]).await?;
         }
         Ok(())
-    }
-}
-
-/// Reserved isochronous IN slot returned by [`IsoEndpointIn::ready`].
-pub struct IsoSlot<'a, 'd, T: Instance> {
-    ep: &'a mut Endpoint<'d, T, In>,
-    frame: u32,
-}
-
-impl<T: Instance> IsoInSlot for IsoSlot<'_, '_, T> {
-    fn write(self, data: &[u8]) -> Result<(), IsoWriteError> {
-        self.ep.schedule.accept();
-        let index = self.ep.info.addr.index();
-        if data.len() > usize::from(self.ep.info.max_packet_size) {
-            return Err(IsoWriteError::BufferOverflow);
-        }
-
-        let interval = self.ep.iso_interval();
-        let res = critical_section::with(|cs| {
-            let regs = T::regs();
-            if regs.epr(index).read().stat_tx() == Stat::Disabled || IRQ_RESET.load(Ordering::Acquire) {
-                return Ok(());
-            }
-            let now = u32::from(regs.fnr().read().fn_());
-            if forward(now, self.frame, ISO_FRAME_SPAN) != 1 {
-                return Err(IsoWriteError::TooLate);
-            }
-
-            let buf_addr = self.ep.buf.addr;
-            // Keep both counts zero while copying into PMA so an unexpected IN token sends a ZLP.
-            clear_iso_in_counts::<T>(index, buf_addr);
-            self.ep.buf.write(data);
-
-            // Arm the buffer that the peripheral will transmit on the next IN token, leaving the
-            // other buffer at length 0 so any extra poll before the next write sends a ZLP.
-            if regs.epr(index).read().dtog_tx() {
-                btable::write_in_len_rx::<T>(index, buf_addr, data.len() as u16);
-            } else {
-                btable::write_in_len_tx::<T>(index, buf_addr, data.len() as u16);
-            }
-
-            let mut iso = ISO_IN_STATE.borrow(cs).borrow_mut();
-            let state = &mut iso[index];
-            state.buf_addr = buf_addr;
-            state.armed = true;
-            state.interval = interval as u16;
-            let window = if state.phase.is_some() || interval == 1 {
-                1
-            } else {
-                interval
-            };
-            state.expiry_frame = ((self.frame + window) % ISO_FRAME_SPAN) as u16;
-            drop(iso);
-            update_sofm::<T>(cs);
-            Ok(())
-        });
-
-        res
-    }
-}
-
-struct IsoArmWaitGuard<T: Instance> {
-    index: usize,
-    _marker: PhantomData<T>,
-}
-
-impl<T: Instance> Drop for IsoArmWaitGuard<T> {
-    fn drop(&mut self) {
-        critical_section::with(|cs| {
-            ISO_IN_STATE.borrow(cs).borrow_mut()[self.index].arm_wait = false;
-            update_sofm::<T>(cs);
-        });
-    }
-}
-
-impl<'d, T: Instance> Endpoint<'d, T, In> {
-    fn iso_interval(&self) -> u32 {
-        self.info.interval.frames().clamp(1, ISO_FRAME_SPAN / 2)
-    }
-}
-
-impl<'d, T: Instance> IsoEndpointIn for Endpoint<'d, T, In> {
-    type Slot<'a>
-        = IsoSlot<'a, 'd, T>
-    where
-        Self: 'a;
-
-    async fn ready(&mut self) -> Result<(Option<NonZeroU32>, Self::Slot<'_>), EndpointDisabledError> {
-        assert_eq!(
-            self.info.ep_type,
-            EndpointType::Isochronous,
-            "IsoEndpointIn requires an isochronous endpoint"
-        );
-        let index = self.info.addr.index();
-        let interval = self.iso_interval();
-        let _guard = IsoArmWaitGuard::<T> {
-            index,
-            _marker: PhantomData,
-        };
-
-        // Wait until any previous armed packet has been sent or dropped.
-        poll_fn(|cx| {
-            EP_IN_WAKERS[index].register(cx.waker());
-            critical_section::with(|cs| {
-                let regs = T::regs();
-                if regs.epr(index).read().stat_tx() == Stat::Disabled || IRQ_RESET.load(Ordering::Acquire) {
-                    return Poll::Ready(Err(EndpointDisabledError));
-                }
-                let mut iso = ISO_IN_STATE.borrow(cs).borrow_mut();
-                if !iso[index].armed {
-                    iso[index].arm_wait = false;
-                    Poll::Ready(Ok(()))
-                } else {
-                    iso[index].arm_wait = true;
-                    drop(iso);
-                    update_sofm::<T>(cs);
-                    Poll::Pending
-                }
-            })
-        })
-        .await?;
-
-        critical_section::with(|cs| {
-            let mut iso = ISO_IN_STATE.borrow(cs).borrow_mut();
-            if iso[index].reset {
-                iso[index].reset = false;
-                self.schedule.reset();
-            }
-            if let Some(phase) = iso[index].phase {
-                self.schedule.lock_phase(u32::from(phase), interval);
-            }
-        });
-
-        loop {
-            let now = u32::from(T::regs().fnr().read().fn_());
-            let offer = self.schedule.offer(now, interval, ISO_FRAME_SPAN);
-            let skipped = offer.skipped;
-            let frame = offer.frame;
-
-            let ready = poll_fn(|cx| {
-                EP_IN_WAKERS[index].register(cx.waker());
-                critical_section::with(|cs| {
-                    let regs = T::regs();
-                    if regs.epr(index).read().stat_tx() == Stat::Disabled || IRQ_RESET.load(Ordering::Acquire) {
-                        return Poll::Ready(Err(EndpointDisabledError));
-                    }
-                    let now = u32::from(regs.fnr().read().fn_());
-                    let ahead = forward(now, frame, ISO_FRAME_SPAN);
-                    if ahead == 1 {
-                        ISO_IN_STATE.borrow(cs).borrow_mut()[index].arm_wait = false;
-                        Poll::Ready(Ok(true))
-                    } else if ahead == 0 || ahead > interval {
-                        ISO_IN_STATE.borrow(cs).borrow_mut()[index].arm_wait = false;
-                        Poll::Ready(Ok(false))
-                    } else {
-                        ISO_IN_STATE.borrow(cs).borrow_mut()[index].arm_wait = true;
-                        update_sofm::<T>(cs);
-                        Poll::Pending
-                    }
-                })
-            })
-            .await?;
-
-            if ready {
-                return Ok((skipped, IsoSlot { ep: self, frame }));
-            }
-        }
     }
 }
 
@@ -2079,22 +1511,6 @@ fn control_aborted() -> bool {
 /// suspend, this means that a status stage that completed before it did not count.
 fn control_restarted() -> bool {
     EP0_SETUP.load(Ordering::Relaxed) || IRQ_RESET.load(Ordering::Acquire)
-}
-
-/// Runs a control stage until it completes, or until VBUS is removed, which gives `aborted`.
-/// Leaves the level of VBUS alone, so that `Bus::poll` reports the removal.
-async fn abort_on_vbus_removed<R>(
-    vbus: &mut Option<ExtiInput<'_, Async>>,
-    stage: impl core::future::Future<Output = R>,
-    aborted: R,
-) -> R {
-    match vbus {
-        Some(vbus) => match embassy_futures::select::select(stage, vbus.wait_for_low()).await {
-            embassy_futures::select::Either::First(r) => r,
-            embassy_futures::select::Either::Second(()) => aborted,
-        },
-        None => stage.await,
-    }
 }
 
 /// Wake on the stage completing, a new SETUP, or a bus event.

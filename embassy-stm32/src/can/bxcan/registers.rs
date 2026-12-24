@@ -49,8 +49,8 @@ impl Registers {
         let sync_jump_width = u8::from(bt.sync_jump_width) & 0x7F;
         self.0.btr().modify(|reg| {
             reg.set_brp(prescaler - 1);
-            reg.set_ts(0, seg1 - 1);
-            reg.set_ts(1, seg2 - 1);
+            reg.set_ts1(seg1 - 1);
+            reg.set_ts2(seg2 - 1);
             reg.set_sjw(sync_jump_width - 1);
         });
     }

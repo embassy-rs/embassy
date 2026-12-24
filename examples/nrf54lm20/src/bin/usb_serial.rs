@@ -11,7 +11,7 @@ use embassy_nrf::usb::{self, Driver};
 use embassy_nrf::{Peri, bind_interrupts, peripherals};
 use embassy_usb::class::cdc_acm::device::{CdcAcmClass, Config as CdcAcmConfig, State};
 use embassy_usb::driver::EndpointError;
-use embassy_usb::{Builder, Config, UsbDeviceSpeed};
+use embassy_usb::{Builder, Config};
 use panic_probe as _;
 use static_cell::StaticCell;
 
@@ -41,7 +41,6 @@ async fn main(_spawner: Spawner) {
     config.serial_number = Some("12345678");
     config.max_power = 100;
     config.max_packet_size_0 = 64;
-    config.max_speed = UsbDeviceSpeed::High;
 
     let mut builder = Builder::new(
         driver,
