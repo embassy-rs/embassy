@@ -384,7 +384,7 @@ impl<T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usize> PubSubSta
         if subscriber_next_message_id >= start_id {
             current_message_index = (subscriber_next_message_id - start_id) as usize;
         }
-        
+
         self.queue
             .iter_mut()
             .skip(current_message_index)
