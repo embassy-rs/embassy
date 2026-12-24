@@ -427,7 +427,7 @@ impl<'a, T: Clone, W: WatchBehavior<T> + ?Sized> Snd<'a, T, W> {
     /// Modify the value of the `Watch` using a closure.
     pub fn send_modify<F>(&self, mut f: F)
     where
-        F: Fn(&mut Option<T>),
+        F: FnMut(&mut Option<T>),
     {
         self.watch.send_modify(&mut f)
     }
@@ -436,7 +436,7 @@ impl<'a, T: Clone, W: WatchBehavior<T> + ?Sized> Snd<'a, T, W> {
     /// `true` if the value was modified, which notifies all receivers.
     pub fn send_if_modified<F>(&self, mut f: F)
     where
-        F: Fn(&mut Option<T>) -> bool,
+        F: FnMut(&mut Option<T>) -> bool,
     {
         self.watch.send_if_modified(&mut f)
     }
