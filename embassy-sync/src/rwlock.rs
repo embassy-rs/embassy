@@ -204,7 +204,7 @@ where
 /// Owning an instance of this type indicates having
 /// successfully locked the read-write lock for reading, and grants access to the contents.
 ///
-/// Dropping it unlocks the read-write lock.
+/// Dropping all instances of [RwLockReadGuard] for a particular read-write lock unlocks it.
 #[clippy::has_significant_drop]
 #[must_use = "if unused the RwLock will immediately unlock"]
 pub struct RwLockReadGuard<'a, R, T>
@@ -227,6 +227,19 @@ where
                 s.waker.wake();
             }
         })
+    }
+}
+
+impl<'a, M, T> Clone for RwLockReadGuard<'a, M, T>
+where
+    M: RawMutex,
+    T: ?Sized,
+{
+    fn clone(&self) -> Self {
+        self.rwlock.state.lock(|s| {
+            s.readers = s.readers.checked_add(1).expect("too many RwLock readers");
+        });
+        Self { rwlock: self.rwlock }
     }
 }
 
@@ -340,7 +353,8 @@ where
 #[cfg(test)]
 mod tests {
     use crate::blocking_mutex::raw::NoopRawMutex;
-    use crate::rwlock::RwLock;
+    use crate::pubsub::PubSubChannel;
+    use crate::rwlock::{RwLock, RwLockReadGuard};
 
     #[futures_test::test]
     async fn read_guard_releases_lock_when_dropped() {
@@ -375,5 +389,48 @@ mod tests {
         }
 
         assert_eq!(*rwlock.read().await, [0, 2]);
+    }
+
+    #[futures_test::test]
+    async fn cloned_read_guard_keeps_lock_until_all_dropped() {
+        let rwlock: RwLock<NoopRawMutex, [i32; 2]> = RwLock::new([0, 1]);
+
+        let guard = rwlock.read().await;
+        let clone = guard.clone();
+        assert_eq!(*clone, [0, 1]);
+
+        drop(guard);
+        assert!(rwlock.try_write().is_err());
+        assert_eq!(*clone, [0, 1]);
+
+        drop(clone);
+        let mut guard = rwlock.try_write().unwrap();
+        guard[1] = 2;
+        drop(guard);
+
+        assert_eq!(*rwlock.read().await, [0, 2]);
+    }
+
+    #[futures_test::test]
+    async fn read_guard_can_be_published_to_several_subscribers() {
+        let rwlock: RwLock<NoopRawMutex, [i32; 2]> = RwLock::new([0, 1]);
+        let channel: PubSubChannel<NoopRawMutex, RwLockReadGuard<'_, NoopRawMutex, [i32; 2]>, 1, 2, 1> =
+            PubSubChannel::new();
+        let mut sub0 = channel.subscriber().unwrap();
+        let mut sub1 = channel.subscriber().unwrap();
+
+        channel
+            .publisher()
+            .unwrap()
+            .publish_immediate(rwlock.try_read().unwrap());
+        let guard0 = sub0.next_message_pure().await;
+        let guard1 = sub1.next_message_pure().await;
+        assert_eq!(*guard0, [0, 1]);
+        assert_eq!(*guard1, [0, 1]);
+
+        drop(guard0);
+        assert!(rwlock.try_write().is_err());
+        drop(guard1);
+        assert!(rwlock.try_write().is_ok());
     }
 }
