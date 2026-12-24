@@ -83,7 +83,7 @@ trait SealedWatchBehavior<T> {
 
     /// Poll the `Watch` for the value if it matches the predicate function
     /// `f`, making it as seen.
-    fn poll_get_and(&self, id: &mut u64, f: &mut dyn Fn(&T) -> bool, cx: &mut Context<'_>) -> Poll<T>;
+    fn poll_get_and(&self, id: &mut u64, f: &mut dyn FnMut(&T) -> bool, cx: &mut Context<'_>) -> Poll<T>;
 
     /// Poll the `Watch` for a changed value, marking it as seen, if an id is given.
     fn poll_changed(&self, id: &mut u64, cx: &mut Context<'_>) -> Poll<T>;
@@ -93,11 +93,11 @@ trait SealedWatchBehavior<T> {
 
     /// Poll the `Watch` for a changed value that matches the predicate function
     /// `f`, marking it as seen.
-    fn poll_changed_and(&self, id: &mut u64, f: &mut dyn Fn(&T) -> bool, cx: &mut Context<'_>) -> Poll<T>;
+    fn poll_changed_and(&self, id: &mut u64, f: &mut dyn FnMut(&T) -> bool, cx: &mut Context<'_>) -> Poll<T>;
 
     /// Tries to retrieve the value of the `Watch` if it has changed and matches the
     /// predicate function `f`, marking it as seen.
-    fn try_changed_and(&self, id: &mut u64, f: &mut dyn Fn(&T) -> bool) -> Option<T>;
+    fn try_changed_and(&self, id: &mut u64, f: &mut dyn FnMut(&T) -> bool) -> Option<T>;
 
     /// Used when a receiver is dropped to decrement the receiver count.
     ///
@@ -127,7 +127,7 @@ pub trait WatchBehavior<T: Clone>: SealedWatchBehavior<T> {
 
     /// Tries to get the value of the `Watch` if it matches the predicate function
     /// `f`, marking it as seen.
-    fn try_get_and(&self, id: Option<&mut u64>, f: &mut dyn Fn(&T) -> bool) -> Option<T>;
+    fn try_get_and(&self, id: Option<&mut u64>, f: &mut dyn FnMut(&T) -> bool) -> Option<T>;
 
     /// Checks if the `Watch` is been initialized with a value.
     fn contains_value(&self) -> bool;
@@ -147,7 +147,7 @@ impl<M: RawMutex, T: Clone, const N: usize> SealedWatchBehavior<T> for Watch<M, 
         })
     }
 
-    fn poll_get_and(&self, id: &mut u64, f: &mut dyn Fn(&T) -> bool, cx: &mut Context<'_>) -> Poll<T> {
+    fn poll_get_and(&self, id: &mut u64, f: &mut dyn FnMut(&T) -> bool, cx: &mut Context<'_>) -> Poll<T> {
         self.mutex.lock(|s| match s.data {
             Some(ref data) if f(data) => {
                 *id = s.current_id;
@@ -183,7 +183,7 @@ impl<M: RawMutex, T: Clone, const N: usize> SealedWatchBehavior<T> for Watch<M, 
         })
     }
 
-    fn poll_changed_and(&self, id: &mut u64, f: &mut dyn Fn(&T) -> bool, cx: &mut Context<'_>) -> Poll<T> {
+    fn poll_changed_and(&self, id: &mut u64, f: &mut dyn FnMut(&T) -> bool, cx: &mut Context<'_>) -> Poll<T> {
         self.mutex.lock(|s| match (&s.data, s.current_id > *id) {
             (Some(data), true) if f(data) => {
                 *id = s.current_id;
@@ -196,7 +196,7 @@ impl<M: RawMutex, T: Clone, const N: usize> SealedWatchBehavior<T> for Watch<M, 
         })
     }
 
-    fn try_changed_and(&self, id: &mut u64, f: &mut dyn Fn(&T) -> bool) -> Option<T> {
+    fn try_changed_and(&self, id: &mut u64, f: &mut dyn FnMut(&T) -> bool) -> Option<T> {
         self.mutex.lock(|s| match (&s.data, s.current_id > *id) {
             (Some(data), true) if f(data) => {
                 *id = s.current_id;
@@ -254,7 +254,7 @@ impl<M: RawMutex, T: Clone, const N: usize> WatchBehavior<T> for Watch<M, T, N> 
         })
     }
 
-    fn try_get_and(&self, id: Option<&mut u64>, f: &mut dyn Fn(&T) -> bool) -> Option<T> {
+    fn try_get_and(&self, id: Option<&mut u64>, f: &mut dyn FnMut(&T) -> bool) -> Option<T> {
         self.mutex.lock(|s| match s.data {
             Some(ref data) if f(data) => {
                 if let Some(id) = id {
@@ -360,7 +360,7 @@ impl<M: RawMutex, T: Clone, const N: usize> Watch<M, T, N> {
     /// deadlocks, depending on the raw mutex.
     pub fn try_get_and<F>(&self, mut f: F) -> Option<T>
     where
-        F: Fn(&T) -> bool,
+        F: FnMut(&T) -> bool,
     {
         WatchBehavior::try_get_and(self, None, &mut f)
     }
@@ -414,7 +414,7 @@ impl<'a, T: Clone, W: WatchBehavior<T> + ?Sized> Snd<'a, T, W> {
     /// deadlocks, depending on the raw mutex.
     pub fn try_get_and<F>(&self, mut f: F) -> Option<T>
     where
-        F: Fn(&T) -> bool,
+        F: FnMut(&T) -> bool,
     {
         self.watch.try_get_and(None, &mut f)
     }
@@ -547,7 +547,7 @@ impl<'a, T: Clone, W: WatchBehavior<T> + ?Sized> Rcv<'a, T, W> {
     /// deadlocks, depending on the raw mutex.
     pub async fn get_and<F>(&mut self, mut f: F) -> T
     where
-        F: Fn(&T) -> bool,
+        F: FnMut(&T) -> bool,
     {
         poll_fn(|cx| self.watch.poll_get_and(&mut self.at_id, &mut f, cx)).await
     }
@@ -559,7 +559,7 @@ impl<'a, T: Clone, W: WatchBehavior<T> + ?Sized> Rcv<'a, T, W> {
     /// deadlocks, depending on the raw mutex.
     pub fn try_get_and<F>(&mut self, mut f: F) -> Option<T>
     where
-        F: Fn(&T) -> bool,
+        F: FnMut(&T) -> bool,
     {
         self.watch.try_get_and(Some(&mut self.at_id), &mut f)
     }
@@ -590,7 +590,7 @@ impl<'a, T: Clone, W: WatchBehavior<T> + ?Sized> Rcv<'a, T, W> {
     /// deadlocks, depending on the raw mutex.
     pub async fn changed_and<F>(&mut self, mut f: F) -> T
     where
-        F: Fn(&T) -> bool,
+        F: FnMut(&T) -> bool,
     {
         poll_fn(|cx| self.watch.poll_changed_and(&mut self.at_id, &mut f, cx)).await
     }
@@ -602,7 +602,7 @@ impl<'a, T: Clone, W: WatchBehavior<T> + ?Sized> Rcv<'a, T, W> {
     /// deadlocks, depending on the raw mutex.
     pub fn try_changed_and<F>(&mut self, mut f: F) -> Option<T>
     where
-        F: Fn(&T) -> bool,
+        F: FnMut(&T) -> bool,
     {
         self.watch.try_changed_and(&mut self.at_id, &mut f)
     }
@@ -650,7 +650,7 @@ impl<'a, T: Clone, W: WatchBehavior<T> + ?Sized> AnonRcv<'a, T, W> {
     /// deadlocks, depending on the raw mutex.
     pub fn try_get_and<F>(&mut self, mut f: F) -> Option<T>
     where
-        F: Fn(&T) -> bool,
+        F: FnMut(&T) -> bool,
     {
         self.watch.try_get_and(Some(&mut self.at_id), &mut f)
     }
@@ -667,7 +667,7 @@ impl<'a, T: Clone, W: WatchBehavior<T> + ?Sized> AnonRcv<'a, T, W> {
     /// deadlocks, depending on the raw mutex.
     pub fn try_changed_and<F>(&mut self, mut f: F) -> Option<T>
     where
-        F: Fn(&T) -> bool,
+        F: FnMut(&T) -> bool,
     {
         self.watch.try_changed_and(&mut self.at_id, &mut f)
     }
