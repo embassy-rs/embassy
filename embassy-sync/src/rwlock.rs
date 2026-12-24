@@ -204,7 +204,7 @@ where
 /// Owning an instance of this type indicates having
 /// successfully locked the read-write lock for reading, and grants access to the contents.
 ///
-/// Dropping it unlocks the read-write lock.
+/// Dropping all instances of [RwLockReadGuard] for a particular read-write lock unlocks it.
 #[clippy::has_significant_drop]
 #[must_use = "if unused the RwLock will immediately unlock"]
 pub struct RwLockReadGuard<'a, R, T>
