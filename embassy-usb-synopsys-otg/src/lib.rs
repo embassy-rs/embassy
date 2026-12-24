@@ -1961,6 +1961,13 @@ where
                 }
 
                 st.mutex.lock(|| {
+                    // Drop a packet received before the endpoint was disabled.
+                    if !enabled {
+                        st.ep_states[ep_addr.index()]
+                            .out_size
+                            .store(EP_OUT_BUFFER_EMPTY, Ordering::Release);
+                    }
+
                     regs.doepctl(ep_addr.index()).modify(|w| {
                         w.set_usbaep(enabled);
                         // A change of the configuration or of the alternate setting sets the
