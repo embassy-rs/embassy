@@ -255,7 +255,7 @@ pub fn enable_alarm() {
 
 #[cfg(feature = "_mtimer-time-driver")]
 pub(crate) fn micros_to_ticks(microseconds: u64) -> u64 {
-    if TICKS_TO_MICROS_NUMERATOR == TICKS_TO_MICROS_DENOMINATOR {
+    if embassy_time_driver::TICK_HZ == 1_000_000 {
         return microseconds;
     }
     let Some(value) = microseconds.checked_mul(MICROS_TO_TICKS_NUMERATOR) else {
@@ -275,7 +275,7 @@ fn micros_to_ticks(microseconds: u64) -> u64 {
 
 #[cfg(feature = "_mtimer-time-driver")]
 pub(crate) fn ticks_to_micros(ticks: u64) -> u64 {
-    if TICKS_TO_MICROS_NUMERATOR == TICKS_TO_MICROS_DENOMINATOR {
+    if embassy_time_driver::TICK_HZ == 1_000_000 {
         return ticks;
     }
     let Some(value) = ticks.checked_mul(TICKS_TO_MICROS_NUMERATOR) else {
