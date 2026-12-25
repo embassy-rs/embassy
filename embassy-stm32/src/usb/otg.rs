@@ -562,7 +562,7 @@ foreach_interrupt!(
                     stm32f439,
                 ) => {
                     const ENDPOINT_COUNT: usize = 4;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 8;
                 }
                 any(
@@ -581,17 +581,17 @@ foreach_interrupt!(
                     stm32h5ef,
                 ) => {
                     const ENDPOINT_COUNT: usize = 6;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 12;
                 }
                 stm32g0x1 => {
                     const ENDPOINT_COUNT: usize = 8;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 8;
                 }
                 stm32h7 => {
                     const ENDPOINT_COUNT: usize = 9;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
@@ -678,7 +678,7 @@ foreach_interrupt!(
                     stm32f439,
                 ) => {
                     const ENDPOINT_COUNT: usize = 6;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 12;
                 }
                 any(
@@ -689,18 +689,18 @@ foreach_interrupt!(
                     stm32h7, stm32h7rs,
                 ) => {
                     const ENDPOINT_COUNT: usize = 9;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 any(stm32u5, stm32wba) => {
                     const ENDPOINT_COUNT: usize = 9;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 // RM0517 Rev 1, §67.2.3: EP0 + 8 IN + 8 OUT.
                 stm32h5ef => {
                     const ENDPOINT_COUNT: usize = 9;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
@@ -775,7 +775,7 @@ foreach_interrupt!(
                     // endpoints including EP0, and 4 KB of dedicated SRAM = 1024 words.
                     const ENDPOINT_COUNT: usize = 9;
                     // RM0486 Rev 4, §73.3 Table 736: 16 host channels.
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
@@ -862,7 +862,7 @@ foreach_interrupt!(
                     // §73.3 Table 736, p. 3762.
                     const ENDPOINT_COUNT: usize = 9;
                     // RM0486 Rev 4, §73.3 Table 736: 16 host channels.
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
@@ -931,7 +931,7 @@ foreach_interrupt!(
 
 // ======== USB Host Mode ========
 
-#[cfg(feature = "usb-host")]
+#[cfg(feature = "time")]
 mod host_impl {
     use core::marker::PhantomData;
 
@@ -1157,7 +1157,7 @@ mod host_impl {
     }
 }
 
-#[cfg(feature = "usb-host")]
+#[cfg(feature = "time")]
 pub use host_impl::*;
 
 fn calculate_trdt<T: Instance>(speed: Dspd) -> u8 {
