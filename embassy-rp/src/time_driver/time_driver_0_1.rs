@@ -21,12 +21,9 @@ use crate::pac::TIMER0 as TIMER;
 use crate::pac::TIMER1 as TIMER;
 use crate::time_driver::AlarmState;
 
-// TODO: enable when ci problems are solved
-// #[cfg(feature = "rp2040")]
-// const _ASSERT_TICK_HZ: () = assert!(
-//    embassy_time_driver::TICK_HZ == 1_000_000,
-//    "embassy-time tick-hz must be 1_000_000 for the RP2040 timer"
-// );
+#[cfg(feature = "rp2040")]
+const _ASSERT_TICK_HZ: [(); 1] =
+    [(); (embassy_time_driver::TICK_HZ == 1_000_000) as usize];
 
 struct TimerDriver {
     alarms: Mutex<AlarmState>,
