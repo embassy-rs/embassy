@@ -18,19 +18,20 @@ use crate::{clocks, interrupt, pac};
 
 const TIMER: pac::sio::Sio = pac::SIO;
 
+const NATIVE_TICK_HZ: u64 = 1_000_000;
 #[cfg(feature = "_mtimer-time-driver")]
 const fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { gcd(b, a % b) }
 }
 
 #[cfg(feature = "_mtimer-time-driver")]
-const GCD_1M: u64 = gcd(embassy_time_driver::TICK_HZ, 1_000_000);
+const GCD_1M: u64 = gcd(embassy_time_driver::TICK_HZ, NATIVE_TICK_HZ);
 #[cfg(feature = "_mtimer-time-driver")]
 const MICROS_TO_TICKS_NUMERATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
 #[cfg(feature = "_mtimer-time-driver")]
-const MICROS_TO_TICKS_DENOMINATOR: u64 = 1_000_000 / GCD_1M;
+const MICROS_TO_TICKS_DENOMINATOR: u64 = NATIVE_TICK_HZ / GCD_1M;
 #[cfg(feature = "_mtimer-time-driver")]
-const TICKS_TO_MICROS_NUMERATOR: u64 = 1_000_000 / GCD_1M;
+const TICKS_TO_MICROS_NUMERATOR: u64 = NATIVE_TICK_HZ / GCD_1M;
 #[cfg(feature = "_mtimer-time-driver")]
 const TICKS_TO_MICROS_DENOMINATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
 
@@ -157,7 +158,7 @@ pub unsafe fn init(tick_hz: u32) {
     let tick_hz = NonZeroU32::new(tick_hz).expect("tick_hz must be non-zero");
     let tick_hz_value = tick_hz.get();
     critical_section::with(|cs| {
-        TICK_HZ.borrow(cs).set(if tick_hz_value == 1_000_000 {
+        TICK_HZ.borrow(cs).set(if tick_hz_value == NATIVE_TICK_HZ as u32 {
             None
         } else {
             Some(tick_hz)
@@ -255,7 +256,7 @@ pub fn enable_alarm() {
 
 #[cfg(feature = "_mtimer-time-driver")]
 pub(crate) fn micros_to_ticks(microseconds: u64) -> u64 {
-    if embassy_time_driver::TICK_HZ == 1_000_000 {
+    if embassy_time_driver::TICK_HZ == NATIVE_TICK_HZ {
         return microseconds;
     }
     let Some(value) = microseconds.checked_mul(MICROS_TO_TICKS_NUMERATOR) else {
@@ -270,12 +271,12 @@ fn micros_to_ticks(microseconds: u64) -> u64 {
         return microseconds;
     };
     let tick_hz = tick_hz.get() as u128;
-    (((microseconds as u128).saturating_mul(tick_hz)).div_ceil(1_000_000)).min(u64::MAX as u128) as u64
+    (((microseconds as u128).saturating_mul(tick_hz)).div_ceil(NATIVE_TICK_HZ as u128)).min(u64::MAX as u128) as u64
 }
 
 #[cfg(feature = "_mtimer-time-driver")]
 pub(crate) fn ticks_to_micros(ticks: u64) -> u64 {
-    if embassy_time_driver::TICK_HZ == 1_000_000 {
+    if embassy_time_driver::TICK_HZ == NATIVE_TICK_HZ {
         return ticks;
     }
     let Some(value) = ticks.checked_mul(TICKS_TO_MICROS_NUMERATOR) else {
@@ -290,5 +291,5 @@ fn ticks_to_micros(ticks: u64) -> u64 {
         return ticks;
     };
     let tick_hz = tick_hz.get() as u128;
-    (((ticks as u128).saturating_mul(1_000_000)) / tick_hz).min(u64::MAX as u128) as u64
+    (((ticks as u128).saturating_mul(NATIVE_TICK_HZ as u128)) / tick_hz).min(u64::MAX as u128) as u64
 }
