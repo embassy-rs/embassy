@@ -14,6 +14,9 @@ bind_interrupts!(struct Irqs {
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    // the N6 bootloader boots the app with interrupts disabled
+    unsafe { cortex_m::interrupt::enable() }
+
     let mut core_peri = unsafe { cortex_m::Peripherals::steal() };
     core_peri.SCB.invalidate_icache();
     core_peri.SCB.enable_icache();
