@@ -291,7 +291,7 @@ impl<'d, T: Instance, P: Phy> Driver for Ethernet<'d, T, P> {
     }
 
     fn link_state(&mut self) -> LinkState {
-        self.link_state
+        self.link_status.into()
     }
 
     fn register_waker(&mut self, waker: &Waker) -> Result<(), NotSupported> {
@@ -301,8 +301,18 @@ impl<'d, T: Instance, P: Phy> Driver for Ethernet<'d, T, P> {
         // per stack poll, with the waker `Phy::poll_link` re-arms its timer
         // against. `Driver::link_state` then reports the cached state.
         let mut cx = Context::from_waker(waker);
-        if let Some(link_state) = self.phy.poll_link(&mut cx) {
-            self.link_state = if link_state { LinkState::Up } else { LinkState::Down };
+        if let Some(link_status) = self.phy.poll_link(&mut cx) {
+            // process states changes only on transition, ignore mode changes without going up->down->up
+            if let LinkStatus::Up(link_mode) = link_status
+                && LinkStatus::Down == self.link_status
+            {
+                self.set_link_mode(link_mode);
+                self.set_link_up();
+                self.link_status = link_status;
+            } else if matches!(self.link_status, LinkStatus::Up(_)) && LinkStatus::Down == link_status {
+                self.set_link_down();
+                self.link_status = link_status;
+            }
         }
 
         Ok(())
@@ -343,6 +353,55 @@ mod tests {
     }
 }
 
+/// Link speed when up (FES)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum LinkSpeed {
+    /// Use 10 mbps
+    Mbps10,
+    /// Use 100 mbps
+    Mbps100,
+}
+
+/// Link duplex when up (DM)
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum LinkDuplex {
+    /// Half-duplex
+    Half,
+    /// Full-duplex
+    Full,
+}
+
+/// The current link state, either statically defined or autonegotiated
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub struct LinkMode {
+    /// the speed of the link
+    pub speed: LinkSpeed,
+    /// the duplex mode of the link
+    pub duplex: LinkDuplex,
+}
+
+/// The current state of the link
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum LinkStatus {
+    /// No data transmittion can occur
+    Down,
+    /// Data transmission can occur
+    Up(LinkMode),
+}
+
+impl From<LinkStatus> for LinkState {
+    fn from(value: LinkStatus) -> Self {
+        match value {
+            LinkStatus::Down => LinkState::Down,
+            LinkStatus::Up(_) => LinkState::Up,
+        }
+    }
+}
+
 /// Trait for an Ethernet PHY
 pub trait Phy {
     /// Reset PHY and wait for it to come out of reset.
@@ -351,8 +410,9 @@ pub trait Phy {
     /// PHY initialisation.
     /// Returns an error if initialization fails.
     fn phy_init(&mut self) -> Result<(), Error>;
-    /// Poll link to see if it is up and FD with 100Mbps
-    fn poll_link(&mut self, cx: &mut Context) -> Option<bool>;
+    /// Poll link to see if it is up.
+    /// If returned LinkStatus, program the MAC accordingly
+    fn poll_link(&mut self, cx: &mut Context) -> Option<LinkStatus>;
 }
 
 impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {

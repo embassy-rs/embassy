@@ -92,7 +92,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
 pub struct Ethernet<'d, T: Instance, P: Phy> {
     _peri: Peri<'d, T>,
     pub(crate) wake_guard: MaybeWakeGuard,
-    pub(crate) link_state: LinkState,
+    pub(crate) link_status: LinkStatus,
     pub(crate) tx: TDesRing<'d>,
     pub(crate) rx: RDesRing<'d>,
     _pins: Pins<'d>,
@@ -451,8 +451,6 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
             w.set_cst(true);
             #[cfg(eth_v2a)]
             w.set_ps(true);
-            w.set_fes(true);
-            w.set_dm(true);
             // Frames up to 2000 bytes (IEEE 802.3as) or 9018-byte jumbo frames, FCS included.
             #[cfg(all(feature = "eth-2k-frames", not(feature = "eth-jumbo-frames")))]
             w.set_s2kp(true);
@@ -563,21 +561,16 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
             _pins: pins,
             phy,
             mac_addr,
-            link_state: LinkState::Down,
+            link_status: LinkStatus::Down,
             #[cfg(feature = "ptp")]
             ptp_clock_taken: false,
         };
 
         fence(Ordering::SeqCst);
 
-        let mac = T::regs().ethernet_mac();
         let mtl = T::regs().ethernet_mtl();
         let dma = T::regs().ethernet_dma();
 
-        mac.maccr().modify(|w| {
-            w.set_re(true);
-            w.set_te(true);
-        });
         ch0!(mtl, mtl_tx_qomr).modify(|w| w.set_ftq(true));
 
         ch0!(dma, dmac_tx_cr).modify(|w| w.set_st(true));
@@ -611,6 +604,39 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
 }
 
 impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
+    pub(crate) fn set_link_mode(&mut self, link_mode: LinkMode) {
+        T::regs().ethernet_mac().maccr().modify(|w| {
+            w.set_dm(matches!(link_mode.duplex, LinkDuplex::Full));
+            w.set_fes(matches!(link_mode.speed, LinkSpeed::Mbps100));
+        });
+    }
+
+    pub(crate) fn set_link_down(&mut self) {
+        T::regs().ethernet_mac().maccr().modify(|w| {
+            w.set_re(false);
+            w.set_te(false);
+        });
+
+        // flush stale frames
+        let mtl = T::regs().ethernet_mtl();
+        ch0!(mtl, mtl_tx_qomr).modify(|w| w.set_ftq(true));
+        if !crate::eth::wait_for(
+            || !ch0!(mtl, mtl_tx_qomr).read().ftq(),
+            crate::eth::DMA_STOP_TIMEOUT_US,
+        ) {
+            warn!("Ethernet TX queue flush timed out");
+        }
+    }
+
+    pub(crate) fn set_link_up(&mut self) {
+        T::regs().ethernet_mac().maccr().modify(|w| {
+            w.set_re(true);
+            w.set_te(true);
+        });
+    }
+}
+
+impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
     // DMADSR channel 0 process state.
     fn dma_tx_stopped() -> bool {
         let dsr = T::regs().ethernet_dma().dmadsr().read();
@@ -632,7 +658,6 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
 impl<'d, T: Instance, P: Phy> Drop for Ethernet<'d, T, P> {
     fn drop(&mut self) {
         let dma = T::regs().ethernet_dma();
-        let mac = T::regs().ethernet_mac();
         let mtl = T::regs().ethernet_mtl();
 
         // Disable the TX DMA and wait for any previous transmissions to be completed.
@@ -649,10 +674,7 @@ impl<'d, T: Instance, P: Phy> Drop for Ethernet<'d, T, P> {
         }
 
         // Disable MAC transmitter and receiver
-        mac.maccr().modify(|w| {
-            w.set_re(false);
-            w.set_te(false);
-        });
+        self.set_link_down();
 
         // Stop the RX DMA. Frames still queued are discarded, and waiting for them to drain
         // would never finish when the RX ring is full and the DMA is suspended.
