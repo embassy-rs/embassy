@@ -62,9 +62,52 @@ type Completion = ();
 /// works on all of them.
 const BUF_ALIGN: usize = 8;
 
-/// Size of an RX buffer the DMA can use, `len` rounded down to the bus width.
+/// RX buffer alignment and size granularity with the D-cache on: the cache line.
+const CACHE_LINE: usize = 32;
+
+/// Alignment and size granularity of RX buffers.
+fn rx_buf_align() -> usize {
+    if dcache::enabled() { CACHE_LINE } else { BUF_ALIGN }
+}
+
+/// Size of an RX buffer the DMA can use, `len` rounded down to [`rx_buf_align`].
 fn rx_buf_size(len: usize) -> usize {
-    len / BUF_ALIGN * BUF_ALIGN
+    let align = rx_buf_align();
+    len / align * align
+}
+
+mod dcache {
+    use cortex_m::peripheral::SCB;
+
+    pub(super) fn enabled() -> bool {
+        SCB::dcache_enabled()
+    }
+
+    fn scb() -> SCB {
+        // SAFETY: only the cache maintenance operations are used, which are
+        // writes to write-only registers.
+        unsafe { cortex_m::Peripherals::steal() }.SCB
+    }
+
+    pub(super) fn clean(addr: *const u8, len: usize) {
+        if len != 0 && enabled() {
+            scb().clean_dcache_by_address(addr as usize, len);
+        }
+    }
+
+    pub(super) fn clean_invalidate(addr: *const u8, len: usize) {
+        if len != 0 && enabled() {
+            scb().clean_invalidate_dcache_by_address(addr as usize, len);
+        }
+    }
+
+    pub(super) fn invalidate(addr: *const u8, len: usize) {
+        if len != 0 && enabled() {
+            // SAFETY: the range is whole cache lines of a buffer owned by the
+            // driver, which the CPU didn't write while the DMA owned it.
+            unsafe { scb().invalidate_dcache_by_address(addr as usize, len) };
+        }
+    }
 }
 
 /// Rx ring of descriptors and packets
@@ -158,7 +201,12 @@ impl<'a> RDesRing<'a> {
             storage.as_ptr() as usize % BUF_ALIGN == 0,
             "ethernet RX buffers must be 8-byte aligned. Use a pool with ALIGN = 8."
         );
+        assert!(
+            storage.as_ptr() as usize % rx_buf_align() == 0,
+            "with the D-cache on, ethernet RX buffers must be 32-byte aligned. Use a pool with ALIGN = 32."
+        );
         let size = rx_buf_size(storage.len());
+        dcache::clean_invalidate(storage.as_ptr(), size);
 
         #[cfg(any(eth_v2, eth_v2a, eth_v2b))]
         if size != self.buf_size {
@@ -251,6 +299,8 @@ impl<'a> RDesRing<'a> {
         }
 
         let mut buf = unwrap!(self.buffers[self.index].take());
+        let storage = buf.storage_mut();
+        dcache::invalidate(storage.as_ptr(), rx_buf_size(storage.len()));
         buf.set_len(len);
         #[cfg(feature = "ptp")]
         {
@@ -516,6 +566,7 @@ impl<'a> TDesRing<'a> {
         // Read format: buffer address, length, interrupt on completion, and
         // optionally a transmit timestamp request.
         descriptor.set_frame(buf.as_ptr(), buf.len());
+        dcache::clean(buf.as_ptr(), buf.len());
 
         #[cfg(feature = "ptp")]
         if buf.meta().request_timestamp {
