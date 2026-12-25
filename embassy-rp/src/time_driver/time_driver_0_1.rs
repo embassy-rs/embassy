@@ -21,7 +21,7 @@ use crate::pac::TIMER0 as TIMER;
 use crate::pac::TIMER1 as TIMER;
 use crate::time_driver::AlarmState;
 
-// TODO: enablke when ci poroblems are solved
+// TODO: enablke when ci problems are solved
 // #[cfg(feature = "rp2040")]
 // const _ASSERT_TICK_HZ: () = assert!(
 //    embassy_time_driver::TICK_HZ == 1_000_000,
