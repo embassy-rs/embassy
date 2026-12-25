@@ -811,6 +811,10 @@ mod dual_core {
         // Enable hardware semaphore.
         critical_section::with(|cs| crate::hsem::init_hsem(cs, true));
 
+        // Reset the IPCC once for both cores, before CPU2 can use it.
+        #[cfg(ipcc)]
+        critical_section::with(|cs| crate::ipcc::init_primary(cs));
+
         // Discard any notification left over from a previous run of this core (e.g.
         // when restarting only this core under a debugger).
         hsem::get_hsem(1).clear_notification();
