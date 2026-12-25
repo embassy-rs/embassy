@@ -22,8 +22,7 @@ use crate::pac::TIMER1 as TIMER;
 use crate::time_driver::AlarmState;
 
 #[cfg(feature = "rp2040")]
-const _ASSERT_TICK_HZ: [(); 1] =
-    [(); (embassy_time_driver::TICK_HZ == 1_000_000) as usize];
+const _ASSERT_TICK_HZ: [(); 1] = [(); (embassy_time_driver::TICK_HZ == 1_000_000) as usize];
 
 struct TimerDriver {
     alarms: Mutex<AlarmState>,
