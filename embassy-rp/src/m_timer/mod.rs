@@ -27,13 +27,13 @@ const fn gcd(a: u64, b: u64) -> u64 {
 #[cfg(feature = "_mtimer-time-driver")]
 const GCD_1M: u64 = gcd(embassy_time_driver::TICK_HZ, NATIVE_TICK_HZ);
 #[cfg(feature = "_mtimer-time-driver")]
-const MICROS_TO_TICKS_NUMERATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
+const NATIVE_TO_TICKS_NUMERATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
 #[cfg(feature = "_mtimer-time-driver")]
-const MICROS_TO_TICKS_DENOMINATOR: u64 = NATIVE_TICK_HZ / GCD_1M;
+const NATIVE_TO_TICKS_DENOMINATOR: u64 = NATIVE_TICK_HZ / GCD_1M;
 #[cfg(feature = "_mtimer-time-driver")]
-const TICKS_TO_MICROS_NUMERATOR: u64 = NATIVE_TICK_HZ / GCD_1M;
+const TICKS_TO_NATIVE_NUMERATOR: u64 = NATIVE_TICK_HZ / GCD_1M;
 #[cfg(feature = "_mtimer-time-driver")]
-const TICKS_TO_MICROS_DENOMINATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
+const TICKS_TO_NATIVE_DENOMINATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
 
 static ALARM_VALUE: Mutex<Cell<u64>> = Mutex::new(Cell::new(u64::MAX));
 #[cfg(not(feature = "_mtimer-time-driver"))]
@@ -259,10 +259,10 @@ pub(crate) fn micros_to_ticks(microseconds: u64) -> u64 {
     if embassy_time_driver::TICK_HZ == NATIVE_TICK_HZ {
         return microseconds;
     }
-    let Some(value) = microseconds.checked_mul(MICROS_TO_TICKS_NUMERATOR) else {
+    let Some(value) = microseconds.checked_mul(NATIVE_TO_TICKS_NUMERATOR) else {
         return u64::MAX;
     };
-    u64::div_ceil(value, MICROS_TO_TICKS_DENOMINATOR)
+    u64::div_ceil(value, NATIVE_TO_TICKS_DENOMINATOR)
 }
 
 #[cfg(not(feature = "_mtimer-time-driver"))]
@@ -279,10 +279,10 @@ pub(crate) fn ticks_to_micros(ticks: u64) -> u64 {
     if embassy_time_driver::TICK_HZ == NATIVE_TICK_HZ {
         return ticks;
     }
-    let Some(value) = ticks.checked_mul(TICKS_TO_MICROS_NUMERATOR) else {
+    let Some(value) = ticks.checked_mul(TICKS_TO_NATIVE_NUMERATOR) else {
         return u64::MAX;
     };
-    value / TICKS_TO_MICROS_DENOMINATOR
+    value / TICKS_TO_NATIVE_DENOMINATOR
 }
 
 #[cfg(not(feature = "_mtimer-time-driver"))]

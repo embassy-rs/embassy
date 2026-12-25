@@ -9,7 +9,7 @@ use embassy_time_queue_utils::Queue;
 use crate::aon_timer::AonTimer;
 use crate::time_driver::AlarmState;
 
-const NATIVE_TICK_HZ: u64 = 1_000; 
+const NATIVE_TICK_HZ: u64 = 1_000;
 // TODO: activate when ci errors are fixed
 // TODO: speaking error message by compile_error!()
 // const _ASSERT_TICK_HZ: [(); (embassy_time_driver::TICK_HZ == NATIVE_TICK_HZ) as usize] = [(); 1];
