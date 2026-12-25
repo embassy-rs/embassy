@@ -104,7 +104,6 @@ build = [
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "low-power", "stm32wba65ri", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32u385rg", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32u5f9zj", "time", "time-driver-any"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32u5f9zj", "time", "time-driver-any", "usb-host"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32u5g9nj", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32n657x0", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32wb35ce", "time", "time-driver-any"]},
@@ -227,7 +226,6 @@ embassy-crypto = { version = "0.1.0", path = "../embassy-crypto", optional = tru
 crypto-bigint = { version = "0.7.5", default-features = false, optional = true }
 embassy-ptp-driver = { version = "0.1.0", path = "../embassy-ptp-driver", optional = true }
 embassy-usb-driver = { version = "0.3.0", path = "../embassy-usb-driver" }
-embassy-usb-synopsys-otg = { version = "0.5.0", path = "../embassy-usb-synopsys-otg" }
 embassy-executor = { version = "0.10.0", path = "../embassy-executor", optional = true }
 
 embedded-hal-02 = { package = "embedded-hal", version = "0.2.7", features = ["unproven"] }
@@ -271,6 +269,10 @@ stm32-metapac = { git = "https://github.com/embassy-rs/stm32-data-generated", ta
 
 proc-macro2 = "1.0.107"
 quote = "1.0.47"
+
+# The host driver needs atomic CAS. No chip without it (Cortex-M0/M0+) has an OTG peripheral.
+[target.'cfg(target_has_atomic = "8")'.dependencies]
+embassy-usb-synopsys-otg = { version = "0.5.0", path = "../embassy-usb-synopsys-otg" }
 
 [dev-dependencies]
 critical-section = { version = "1.2", features = ["std"] }
@@ -316,10 +318,6 @@ eth-jumbo-frames = []
 ## On targets without atomic compare-and-swap (Cortex-M0/M0+), jiff needs `portable-atomic` with
 ## its `critical-section` (or `unsafe-assume-single-core`) feature enabled.
 jiff = ["dep:jiff"]
-
-
-## Enable USB host mode support
-usb-host = ["embassy-usb-synopsys-otg/host"]
 
 ## Register the hardware driver for one `embassy-crypto` operation, served by
 ## the HASH, AES or CRYP peripheral. See the `embassy-crypto` documentation.
@@ -420,8 +418,8 @@ unchecked-overclocking = []
 
 #! ## Time
 
-## Enables additional driver features that depend on embassy-time
-time = ["dep:embassy-time", "embassy-embedded-hal/time"]
+## Enables additional driver features that depend on embassy-time, such as USB host mode on the OTG peripherals.
+time = ["dep:embassy-time", "embassy-embedded-hal/time", "embassy-usb-synopsys-otg/host"]
 
 # Features starting with `_` are for internal use only. They're not intended
 # to be enabled by other crates, and are not covered by semver guarantees.
