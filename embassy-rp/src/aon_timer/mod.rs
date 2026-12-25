@@ -225,7 +225,27 @@ pub struct AonTimer<'d> {
     config: Config,
 }
 
+#[derive(Clone, Copy)]
+#[cfg(feature = "_lp-time-driver")]
+struct LpTimeDriverIrqs;
+
+#[cfg(feature = "_lp-time-driver")]
+unsafe impl interrupt::typelevel::Binding<interrupt::typelevel::POWMAN_IRQ_TIMER, InterruptHandler>
+    for LpTimeDriverIrqs
+{
+}
+
 impl<'d> AonTimer<'d> {
+    #[cfg(feature = "_lp-time-driver")]
+    pub(crate) fn new_for_time_driver() -> AonTimer<'static> {
+        let config = Config {
+            clock_source: ClockSource::Lposc,
+            clock_freq_khz: 32,
+            alarm_wake_mode: AlarmWakeMode::Both,
+        };
+        AonTimer::new(unsafe { crate::peripherals::POWMAN::steal() }, LpTimeDriverIrqs, config)
+    }
+
     /// Create a new AON Timer instance
     ///
     /// This configures the clock source, frequency, and alarm wake mode but does not
@@ -608,6 +628,9 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::POWMAN_IRQ_TIMER> for I
         });
 
         powman.intr().modify(|w| w.set_timer(true));
+
+        #[cfg(feature = "_lp-time-driver")]
+        crate::time_driver::check_alarm();
 
         ALARM_OCCURRED.store(true, Ordering::SeqCst);
         WAKER.wake();

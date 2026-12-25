@@ -39,6 +39,8 @@ pub mod gpio;
 pub mod i2c;
 pub mod i2c_slave;
 pub mod interpolator;
+#[cfg(feature = "_rp235x")]
+pub mod m_timer;
 pub mod mode;
 pub mod multicore;
 #[cfg(feature = "_rp235x")]
@@ -57,6 +59,7 @@ pub mod spi;
 mod spinlock;
 pub mod spinlock_mutex;
 pub mod time;
+/// Timer driver support for `embassy-time`.
 #[cfg(feature = "time-driver")]
 pub mod time_driver;
 #[cfg(feature = "_rp235x")]
