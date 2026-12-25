@@ -774,6 +774,9 @@ foreach_interrupt!(
                     // RM0486 Rev 4, §73.3 Table 736, p. 3762: 9 bidirectional device
                     // endpoints including EP0, and 4 KB of dedicated SRAM = 1024 words.
                     const ENDPOINT_COUNT: usize = 9;
+                    // RM0486 Rev 4, §73.3 Table 736: 16 host channels.
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
                     compile_error!("USB1_OTG_HS peripheral is not supported by this chip.");
@@ -858,6 +861,9 @@ foreach_interrupt!(
                     // Second instance, identical to the first — RM0486 Rev 4,
                     // §73.3 Table 736, p. 3762.
                     const ENDPOINT_COUNT: usize = 9;
+                    // RM0486 Rev 4, §73.3 Table 736: 16 host channels.
+                    #[cfg(feature = "usb-host")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
                     compile_error!("USB2_OTG_HS peripheral is not supported by this chip.");
@@ -967,6 +973,30 @@ mod host_impl {
                 }
             }
         };
+        (USB1_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
+            impl SealedHostInstance for crate::peripherals::USB1_OTG_HS {
+                fn host_state() -> HostState<'static> {
+                    use embassy_usb_synopsys_otg::host::HostStateStorage;
+                    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+                    const CH_COUNT: usize = crate::peripherals::USB1_OTG_HS::HOST_CHANNEL_COUNT;
+                    static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
+                    STATE.as_host_state()
+                }
+            }
+        };
+        (USB2_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
+            impl SealedHostInstance for crate::peripherals::USB2_OTG_HS {
+                fn host_state() -> HostState<'static> {
+                    use embassy_usb_synopsys_otg::host::HostStateStorage;
+                    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+                    const CH_COUNT: usize = crate::peripherals::USB2_OTG_HS::HOST_CHANNEL_COUNT;
+                    static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
+                    STATE.as_host_state()
+                }
+            }
+        };
     );
 
     /// USB host interrupt handler.
@@ -1044,6 +1074,28 @@ mod host_impl {
                 phy_type: PhyType::InternalFullSpeed,
             };
 
+            Self {
+                inner: OtgHostDriver::new(instance),
+                phantom: PhantomData,
+                _wake_guard: crate::rcc::WakeGuard::new(crate::rcc::PowerMode::Sleep),
+            }
+        }
+
+        /// Initializes USB OTG peripheral in host mode with the integrated High-Speed PHY on
+        /// dedicated package pins (STM32N6).
+        #[cfg(stm32n6)]
+        pub fn new_hs_host_dedicated_pins(
+            _peri: crate::Peri<'d, T>,
+            _irq: impl interrupt::typelevel::Binding<T::Interrupt, HostInterruptHandler<T>> + 'd,
+        ) -> Self {
+            assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
+            super::super::common_init::<T>();
+            let instance = OtgHostInstance {
+                regs: T::regs(),
+                state: T::host_state(),
+                fifo_depth_words: T::FIFO_DEPTH_WORDS,
+                phy_type: PhyType::InternalHighSpeed,
+            };
             Self {
                 inner: OtgHostDriver::new(instance),
                 phantom: PhantomData,
