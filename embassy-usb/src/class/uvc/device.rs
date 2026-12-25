@@ -136,8 +136,8 @@ const HEADER_EOH: u8 = 1 << 7;
 /// The input header lists one control byte per format, within the 255 byte descriptor limit.
 const MAX_FORMATS: usize = 16;
 
-/// Frame descriptors are at most 255 bytes: 30 (frame-based) plus four per frame interval.
-const MAX_FRAME_INTERVALS: usize = (255 - 30) / 4;
+/// Frame descriptors are at most 255 bytes: 26 (frame-based) plus four per frame interval.
+const MAX_FRAME_INTERVALS: usize = (255 - 26) / 4;
 
 /// Largest packet an isochronous endpoint takes without extra transactions per microframe.
 const MAX_PACKET_SIZE_FULL_SPEED: u16 = 1023;
@@ -255,7 +255,7 @@ pub struct Frame<'d> {
     /// Height in pixels.
     pub height: u16,
     /// Supported frame intervals in 100 ns units, e.g. `333_333` for 30 fps. At least one, at
-    /// most 56. The first is the default.
+    /// most 57. The first is the default.
     pub intervals: &'d [u32],
     /// Upper bound of a frame's size in bytes. `None` defaults to the uncompressed frame size.
     pub max_frame_size: Option<u32>,
@@ -1677,7 +1677,7 @@ impl<'d, D: Driver<'d>> Camera<'d, D> {
     /// # Panics
     ///
     /// If `config` has no format or more than 16, a format without a frame or with more than
-    /// 255, a frame of zero size or without a frame interval or with more than 56, a zero frame
+    /// 255, a frame of zero size or without a frame interval or with more than 57, a zero frame
     /// interval, invalid still image configuration, a packet size below 13 or above the speed's
     /// limit, or the `control_buf` of the builder is smaller than 48 bytes.
     pub fn new(builder: &mut Builder<'d, D>, state: &'d mut State<'d>, config: Config<'d>) -> Self {
@@ -2169,7 +2169,9 @@ fn frame_descriptor(format: &Format, frame: &Frame, index: u8) -> Vec<u8, 255> {
     d.extend_from_slice(&frame.height.to_le_bytes()).unwrap();
     d.extend_from_slice(&bit_rate(max_interval).to_le_bytes()).unwrap();
     d.extend_from_slice(&bit_rate(min_interval).to_le_bytes()).unwrap();
-    d.extend_from_slice(&max_frame_size.to_le_bytes()).unwrap();
+    if !format.pixel_format.is_frame_based() {
+        d.extend_from_slice(&max_frame_size.to_le_bytes()).unwrap();
+    }
     d.extend_from_slice(&frame.intervals[0].to_le_bytes()).unwrap();
     d.push(frame.intervals.len() as u8).unwrap();
     if format.pixel_format.is_frame_based() {
@@ -2241,7 +2243,12 @@ mod tests {
 
         let h264_fmt = Format::new(PixelFormat::H264, &FRAMES);
         assert_eq!(2 + format_descriptor(&h264_fmt, 1).len(), 28);
-        assert_eq!(2 + frame_descriptor(&h264_fmt, &FRAMES[0], 1).len(), 30 + 4 * 2);
+        let d = frame_descriptor(&h264_fmt, &FRAMES[0], 1);
+        assert_eq!(2 + d.len(), 26 + 4 * 2);
+        assert_eq!(d[15..19], INTERVALS[0].to_le_bytes()); // dwDefaultFrameInterval
+        assert_eq!(d[19], 2); // bFrameIntervalType
+        assert_eq!(d[20..24], [0; 4]); // dwBytesPerLine
+        assert_eq!(d[24..28], INTERVALS[0].to_le_bytes());
     }
 
     #[test]
