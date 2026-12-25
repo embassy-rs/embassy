@@ -17,8 +17,8 @@ use static_cell::StaticCell;
 static mut CORE1_STACK: Stack<1024> = Stack::new();
 static EXECUTOR0: StaticCell<Executor> = StaticCell::new();
 static EXECUTOR1: StaticCell<Executor> = StaticCell::new();
-static CHANNEL0: Channel<SpinlockRawMutex<0>, bool, 1> = Channel::new();
-static CHANNEL1: Channel<SpinlockRawMutex<1>, bool, 1> = Channel::new();
+static CHANNEL0: Channel<SpinlockRawMutex<5>, bool, 1> = Channel::new();
+static CHANNEL1: Channel<SpinlockRawMutex<6>, bool, 1> = Channel::new();
 
 #[cortex_m_rt::entry]
 fn main() -> ! {
