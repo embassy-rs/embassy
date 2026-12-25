@@ -25,15 +25,15 @@ const fn gcd(a: u64, b: u64) -> u64 {
 }
 
 #[cfg(feature = "_mtimer-time-driver")]
-const GCD_1M: u64 = gcd(embassy_time_driver::TICK_HZ, NATIVE_TICK_HZ);
+const GCD_TICK_HZ: u64 = gcd(embassy_time_driver::TICK_HZ, NATIVE_TICK_HZ);
 #[cfg(feature = "_mtimer-time-driver")]
-const NATIVE_TO_TICKS_NUMERATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
+const NATIVE_TO_TICKS_NUMERATOR: u64 = embassy_time_driver::TICK_HZ / GCD_TICK_HZ;
 #[cfg(feature = "_mtimer-time-driver")]
-const NATIVE_TO_TICKS_DENOMINATOR: u64 = NATIVE_TICK_HZ / GCD_1M;
+const NATIVE_TO_TICKS_DENOMINATOR: u64 = NATIVE_TICK_HZ / GCD_TICK_HZ;
 #[cfg(feature = "_mtimer-time-driver")]
-const TICKS_TO_NATIVE_NUMERATOR: u64 = NATIVE_TICK_HZ / GCD_1M;
+const TICKS_TO_NATIVE_NUMERATOR: u64 = NATIVE_TICK_HZ / GCD_TICK_HZ;
 #[cfg(feature = "_mtimer-time-driver")]
-const TICKS_TO_NATIVE_DENOMINATOR: u64 = embassy_time_driver::TICK_HZ / GCD_1M;
+const TICKS_TO_NATIVE_DENOMINATOR: u64 = embassy_time_driver::TICK_HZ / GCD_TICK_HZ;
 
 static ALARM_VALUE: Mutex<Cell<u64>> = Mutex::new(Cell::new(u64::MAX));
 #[cfg(not(feature = "_mtimer-time-driver"))]
