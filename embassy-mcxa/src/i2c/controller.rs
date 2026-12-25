@@ -784,13 +784,14 @@ impl<'d, M: Mode> I2c<'d, M> {
         // Send a STOP. After an address NACK with empty TX FIFO and
         // autostop disabled, this releases the bus.
         //
-        // Important: `stop()` busy-waits on `is_tx_fifo_empty_or_error`,
-        // which returns true on *any* error (e.g., FEF raised because
+        // Important: STOP waiting can return on an error (e.g., FEF raised because
         // the master was already in idle when STOP was queued). In
         // that case the STOP command may still be sitting in the TX
         // FIFO, ready to confuse the next transaction. Always reset
         // the FIFOs after the STOP attempt to guarantee a clean slate.
-        let _ = self.stop();
+        // DMA owners retire their channel before entering remediation. Discard
+        // incoming bytes so a pending RECEIVE cannot stall the queued STOP.
+        let _ = self.stop_inner(true);
         self.reset_fifos();
 
         // Clear any residual MSR flags raised by the recovery STOP
@@ -860,6 +861,12 @@ impl<'d, M: Mode> I2c<'d, M> {
     /// Checks whether the RX FIFO is empty.
     fn is_rx_fifo_empty(&self) -> bool {
         self.info.regs().mfsr().read().rxcount() == 0
+    }
+
+    fn discard_rx(&self) {
+        if !self.is_rx_fifo_empty() {
+            let _ = self.info.regs().mrdr().read();
+        }
     }
 
     /// Parses the controller status producing an
@@ -976,14 +983,26 @@ impl<'d, M: Mode> I2c<'d, M> {
     /// waiting for the FIFO to become empty ensuring the command was
     /// sent.
     fn stop(&self) -> Result<(), IOError> {
+        self.stop_inner(false)
+    }
+
+    fn stop_inner(&self, discard_rx: bool) -> Result<(), IOError> {
         // Wait until we have space in the TxFIFO
-        while self.is_tx_fifo_full() {}
+        while self.is_tx_fifo_full() {
+            if discard_rx {
+                self.discard_rx();
+            }
+        }
 
         self.send_cmd(Cmd::STOP, 0);
 
         // Wait until STOP is observed on the bus. FIFO empty only means the
         // command was accepted by the controller, not that it completed.
-        while !self.is_stop_complete_or_error() {}
+        while !self.is_stop_complete_or_error() {
+            if discard_rx {
+                self.discard_rx();
+            }
+        }
 
         self.status_and_act()
     }
