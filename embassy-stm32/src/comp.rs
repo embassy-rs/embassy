@@ -666,6 +666,16 @@ impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
         });
     }
 
+    /// Lock comparator configuration
+    ///
+    /// NOTE: Methods such as [Self::set_blanking_source], [Self::disable]
+    /// etc will have no effect after [Self::lock] has been called.
+    ///
+    /// This will also prevent [Drop::drop] from disabling anything
+    pub fn lock(&mut self) {
+        T::regs().csr().modify(|w| w.set_lock(true));
+    }
+
     /// Disable the comparator.
     pub fn disable(&mut self) {
         T::regs().csr().modify(|w| {
@@ -736,6 +746,10 @@ impl<'d, T: Instance, M: Mode> Comp<'d, T, M> {
 
 impl<'d, T: Instance, M: Mode> Drop for Comp<'d, T, M> {
     fn drop(&mut self) {
+        if T::regs().csr().read().lock() {
+            // Do no changes on drop if user explicitly locked the configuration
+            return;
+        }
         T::regs().csr().modify(|w| {
             w.set_en(false);
         });
