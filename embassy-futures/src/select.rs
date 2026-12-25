@@ -32,6 +32,9 @@ impl<A, B> Either<A, B> {
 /// When one of them completes, it will complete with its result value.
 ///
 /// The other future is dropped.
+///
+/// Select guarantees that the futures are polled in the order of the function arguments.
+/// Select is not fair.
 pub fn select<A, B>(a: A, b: B) -> Select<A, B>
 where
     A: Future,
