@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - SPI: `Config::frequency` is now `Hertz`.
 - SPI: add `ConfigError`; constructors, `set_config` and `set_frequency` now return `Result`.
 - SPI: rename `flush` to `blocking_flush`.
+- SPI: add `SpiSlave`.
 - I2C: rename `I2c::new_async` to `I2c::new`.
 - I2C: rename `read_async`, `write_async` and `write_read_async` to `read`, `write` and `write_read`.
 - I2C: `write` and `write_read` now take `&[u8]` instead of `impl IntoIterator<Item = u8>`.
