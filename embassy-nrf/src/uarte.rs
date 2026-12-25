@@ -40,6 +40,11 @@ use crate::{interrupt, pac};
 /// The maximum buffer size (in bytes) that the UARTE EasyDMA can transfer in one operation.
 pub const DMA_SIZE: usize = crate::util::easy_dma_max!(RxMaxcnt, set_maxcnt, maxcnt);
 
+/// Idle time, in bits, that ends [`UarteRx::read_until_idle`]: two bytes' worth (a start bit,
+/// 8 data bits, and a stop bit), the same as [`UarteRxWithIdle::read_until_idle`].
+#[cfg(feature = "_nrf54l")]
+pub const IDLE_TIMEOUT_BITS: u16 = 20;
+
 /// UARTE config.
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
@@ -311,6 +316,14 @@ impl<'d> Uarte<'d, Async> {
     /// Read bytes until the buffer is filled.
     pub async fn read(&mut self, buffer: &mut [u8]) -> Result<(), Error> {
         self.rx.read(buffer).await
+    }
+
+    /// Read bytes until the buffer is filled, or the line becomes idle.
+    ///
+    /// Returns the amount of bytes read.
+    #[cfg(feature = "_nrf54l")]
+    pub async fn read_until_idle(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        self.rx.read_until_idle(buffer).await
     }
 
     /// Flush the RX FIFO to RAM without activating the receiver.
@@ -917,6 +930,90 @@ impl<'d> UarteRx<'d, Async> {
         DropGuard::dismiss(drop);
 
         result
+    }
+
+    /// Read bytes until the buffer is filled, or the line becomes idle.
+    ///
+    /// Returns the amount of bytes read.
+    ///
+    /// This uses the nRF54L UARTE's frame timeout. The FRAMETIMEOUT event stops the RX DMA through
+    /// a shortcut, which also flushes any bytes still in flight to RAM. Unlike
+    /// [`UarteRxWithIdle::read_until_idle`], no TIMER or PPI channels are needed, so it works on
+    /// any UARTE instance, including those in a power domain without a TIMER.
+    #[cfg(feature = "_nrf54l")]
+    pub async fn read_until_idle(&mut self, buffer: &mut [u8]) -> Result<usize, Error> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        if buffer.len() > DMA_SIZE {
+            return Err(Error::BufferTooLong);
+        }
+
+        let ptr = buffer.as_ptr();
+        let len = buffer.len();
+
+        let r = self.r;
+        let s = self.state;
+
+        let drop = DropGuard::new((), move |()| {
+            r.intenclr().write(|w| {
+                w.set_dmarxend(true);
+                w.set_error(true);
+            });
+            r.events_error().write_value(0);
+            r.tasks_dma().rx().stop().write_value(1);
+
+            while r.events_dma().rx().end().read() == 0 {}
+
+            r.shorts().modify(|w| w.set_frametimeout_dma_rx_stop(false));
+        });
+
+        r.dma().rx().ptr().write_value(ptr as u32);
+        r.dma().rx().maxcnt().write(|w| w.set_maxcnt(len as _));
+
+        // Stop the DMA once the line has been idle for IDLE_TIMEOUT_BITS. CONFIG.FRAMETIMEOUT is
+        // enabled by `configure()`.
+        r.frametimeout().write(|w| w.set_countertop(IDLE_TIMEOUT_BITS));
+        r.events_frametimeout().write_value(0);
+        r.shorts().modify(|w| w.set_frametimeout_dma_rx_stop(true));
+
+        s.rx_on.store(true, Ordering::Relaxed);
+        r.events_rxto().write_value(0);
+        r.events_dma().rx().end().write_value(0);
+        r.events_error().write_value(0);
+        r.intenset().write(|w| {
+            w.set_dmarxend(true);
+            w.set_error(true);
+        });
+
+        compiler_fence(Ordering::SeqCst);
+
+        r.tasks_dma().rx().start().write_value(1);
+
+        let result = poll_fn(|cx| {
+            s.rx_waker.register(cx.waker());
+
+            if let Err(e) = self.check_and_clear_errors() {
+                r.tasks_dma().rx().stop().write_value(1);
+                return Poll::Ready(Err(e));
+            }
+            if r.events_dma().rx().end().read() != 0 {
+                return Poll::Ready(Ok(()));
+            }
+            Poll::Pending
+        })
+        .await;
+
+        compiler_fence(Ordering::SeqCst);
+        // The DMA has stopped (idle, buffer full, or error), so the amount is final
+        let n = r.dma().rx().amount().read().0 as usize;
+
+        r.shorts().modify(|w| w.set_frametimeout_dma_rx_stop(false));
+        r.events_frametimeout().write_value(0);
+        r.events_dma().rx().ready().write_value(0);
+        DropGuard::dismiss(drop);
+
+        result.map(|_| n)
     }
 
     /// Stop the receiver.
