@@ -581,6 +581,10 @@ impl<'d, H: Instance> Common<'d, H> {
     /// Start multiple timers at the exact same time
     ///
     /// NOTE: the timers prescalers can not be changed once they have been started
+    ///
+    /// NOTE: preloaded registers are only transferred on an update event, call
+    /// [Self::force_update_event] before the first start to avoid the first period
+    /// using old settings
     pub fn start_timers(&mut self, timers: TimerIds) {
         H::regs().mcr().modify(|w| {
             for n in 0..TIMER_COUNT {

@@ -79,28 +79,6 @@ impl<'d, H: Instance> BridgeConverter<'d, H> {
         self.ch.stop(common);
     }
 
-    /// Enable burst mode.
-    pub fn enable_burst_mode(&mut self) {
-        H::regs().tim(self.ch.index()).outr().modify(|w| {
-            // Enable Burst Mode
-            w.set_idlem(0, true);
-            w.set_idlem(1, true);
-
-            // Set output to active during the burst
-            w.set_idles(0, true);
-            w.set_idles(1, true);
-        })
-    }
-
-    /// Disable burst mode.
-    pub fn disable_burst_mode(&mut self) {
-        H::regs().tim(self.ch.index()).outr().modify(|w| {
-            // Disable Burst Mode
-            w.set_idlem(0, false);
-            w.set_idlem(1, false);
-        })
-    }
-
     fn update_primary_duty_or_dead_time(&mut self) {
         self.min_secondary_duty = self.primary_duty + self.dead_time;
 

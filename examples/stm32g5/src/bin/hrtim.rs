@@ -72,6 +72,7 @@ async fn main(_spawner: Spawner) {
     tim.enable_rst_src(Output::Two, CrossbarTriggerSource::Period);
 
     tim.enable_outputs();
+    tim.force_update_event(&mut common);
     tim.start(&mut common);
 
     info!("56 kHz PWM on PB5 (40%) and PB6 (20%)");
