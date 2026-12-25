@@ -551,10 +551,8 @@ impl<'d, M: PeriMode> DacChannel<'d, M> {
             });
         });
 
-        #[cfg(dac_v8)]
-        if on {
-            crate::wait::block_for_us(15);
-        }
+        #[cfg(any(dac_v6, dac_v7, dac_v8, dac_g5))]
+        while on && !self.info.regs.sr().read().dacrdy(self.idx) {}
 
         let event = if on {
             ChannelEvent::Enable
