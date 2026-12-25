@@ -78,6 +78,10 @@ struct HostStateFields {
     port_event: AtomicU8,
     port_speed: AtomicU8,
     device_generation: [AtomicU8; 128],
+    /// Sizes of the non-periodic and periodic TX FIFOs in words, 0 before the host is
+    /// initialized.
+    nptx_fifo_words: AtomicU16,
+    ptx_fifo_words: AtomicU16,
 }
 
 /// Storage object for USB host driver state. Create one per OTG instance.
@@ -113,6 +117,8 @@ where
                 port_event: AtomicU8::new(0),
                 port_speed: AtomicU8::new(0),
                 device_generation: [const { AtomicU8::new(0) }; 128],
+                nptx_fifo_words: AtomicU16::new(0),
+                ptx_fifo_words: AtomicU16::new(0),
             },
             mutex,
         }
@@ -611,14 +617,16 @@ where
             w.set_fslspcs(if self.instance.phy_type.high_speed() { 0 } else { 1 });
         });
 
-        // Configure FIFO sizes for host mode:
-        // RX FIFO: half of total
-        // Non-periodic TX FIFO: quarter
-        // Periodic TX FIFO: quarter
+        // Configure FIFO sizes for host mode. Each TX FIFO gets a quarter of the FIFO RAM, at most
+        // one high-speed bulk packet (512 bytes) for the non-periodic one and one 1024-byte
+        // packet for the periodic one; the RX FIFO gets the rest.
+        let fields = &self.instance.state.fields;
         let total = self.instance.fifo_depth_words;
-        let rx_size = total / 2;
-        let nptx_size = total / 4;
-        let ptx_size = total - rx_size - nptx_size;
+        let nptx_size = (total / 4).min(128);
+        let ptx_size = (total / 4).min(256);
+        let rx_size = total - nptx_size - ptx_size;
+        fields.nptx_fifo_words.store(nptx_size, Ordering::Relaxed);
+        fields.ptx_fifo_words.store(ptx_size, Ordering::Relaxed);
 
         self.instance.state.mutex.lock(|| {
             r.grxfsiz().modify(|w| w.set_rxfd(rx_size));
@@ -729,6 +737,19 @@ where
 
         let ep_number = endpoint.addr.index() as u8;
         let max_packet_size = endpoint.max_packet_size;
+
+        // An OUT packet must fit in its TX FIFO: the core sends it from there in one piece.
+        if !D::is_in() && T::ep_type() != EndpointType::Control {
+            let fifo = if matches!(T::ep_type(), EndpointType::Interrupt | EndpointType::Isochronous) {
+                &self.state.fields.ptx_fifo_words
+            } else {
+                &self.state.fields.nptx_fifo_words
+            };
+            let words = fifo.load(Ordering::Relaxed) as usize;
+            if words != 0 && max_packet_size as usize > words * 4 {
+                return Err(HostError::Other("max packet size larger than the TX FIFO"));
+            }
+        }
 
         // Read root-port speed from port_speed atomic (stored by ISR)
         let speed_code = self.state.fields.port_speed.load(Ordering::Acquire);
@@ -897,21 +918,22 @@ where
                     };
 
                     // Program the frame interval for the detected device speed.
-                    // The PHY clock rate determines the HFIR value:
-                    //   HS PHY, 8-bit UTMI+ or ULPI: 60 MHz → HFIR = 60000 for FS
-                    //   HS PHY, 16-bit UTMI+:        30 MHz → HFIR = 30000 for FS
-                    //   Internal FS PHY:             48 MHz → HFIR = 48000 for FS
+                    // The PHY clock rate determines the HFIR value. A frame lasts FRIVL + 1
+                    // PHY clocks, so 1 ms is:
+                    //   HS PHY, 8-bit UTMI+ or ULPI: 60 MHz → HFIR = 59999 for FS
+                    //   HS PHY, 16-bit UTMI+:        30 MHz → HFIR = 29999 for FS
+                    //   Internal FS PHY:             48 MHz → HFIR = 47999 for FS
                     let r = self.instance.regs;
                     let phy_type = self.instance.phy_type;
                     match speed {
                         Speed::Full | Speed::Low => {
                             // Both FS and LS use 1 ms frame intervals.
                             let frivl = if !phy_type.high_speed() {
-                                48_000
+                                47_999
                             } else if r.gusbcfg().read().phyif() {
-                                30_000
+                                29_999
                             } else {
-                                60_000
+                                59_999
                             };
                             r.hfir().write(|w| w.set_frivl(frivl));
                         }
