@@ -178,6 +178,7 @@ USART:
 - fix: stm32/usart v3/v4: a DMA `UartRx::read` or `read_until_idle` no longer clears TC along with its own flags, so a `UartTx::flush` running alongside it no longer hangs after the transmission completes.
 - fix: stm32/usart: a DMA `UartRx::read` or `read_until_idle` no longer drops a byte received before it started: it takes the bytes already waiting (the RX FIFO's on v3/v4) into the front of its buffer and DMAs the rest, and `read_until_idle` returns them at once when their frame already ended. On v3/v4 it also no longer reads RDR while its DMA runs, which could take a byte from the DMA.
 - fix: stm32/usart v4: `BufferedUart` programs `tx_fifo_threshold` and `rx_fifo_threshold` as the FIFO level at or below the given byte count. It wrote the byte count itself into the threshold field, so the default TX threshold of 6 selected a reserved value.
+- fix: stm32/usart (USART v3/v4): `RingBufferedUartRx::start()` now discards pending hardware RX data when DMA requests are disabled.
 
 SPI:
 - fix: stm32/spi f2, f4, l0, l1: enabling a 16-bit CRC no longer switches the data frame to 16 bits.
