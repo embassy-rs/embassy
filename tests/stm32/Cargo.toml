@@ -42,7 +42,7 @@ stm32h7s3l8 = ["embassy-stm32/stm32h7s3l8", "not-stop", "spi-v345", "rng", "cord
 stm32u083rc = ["embassy-stm32/stm32u083rc", "stop", "cm0", "rng", "jiff", "aes", "aes-driver", "adc"]
 # Boards that aren't a Nucleo with the chip of the same name.
 stm32f429i-disc1 = ["embassy-stm32/stm32f429zi", "not-stop", "spi-v1", "not-gpdma", "usb"]
-stm32h5f5j-dk = ["embassy-stm32/stm32h5f5lj", "stop", "spi-v345", "jiff", "eth", "rng", "fdcan", "hash-v34", "cordic", "adc", "dac", "edata", "pka", "aes", "saes-full", "ltdc", "usb"]
+stm32h5f5j-dk = ["embassy-stm32/stm32h5f5lj", "stop", "spi-v345", "jiff", "eth", "rng", "fdcan", "hash-v34", "hash-shake", "cordic", "adc", "dac", "edata", "pka", "aes", "saes-full", "ltdc", "usb"]
 
 i2s_f4 = []
 spi-v1 = []
@@ -76,6 +76,7 @@ saes = []
 saes-full = ["saes"]
 hash = ["embassy-stm32/embassy-crypto-sha1", "embassy-stm32/embassy-crypto-sha256", "embassy-stm32/embassy-crypto-hmac-sha256"]
 hash-v34 = ["hash"]
+hash-shake = ["hash", "dep:sha3"]
 # The RNG driver comes from the `rng` feature below; `embassy-crypto-test`
 # does not register its TestRng for this package.
 pka = [
@@ -167,6 +168,7 @@ aligned = "0.4.3"
 
 jiff = { version = "1.0.0", default-features = false, optional = true }
 sha2 = { version = "0.11.0", default-features = false }
+sha3 = { version = "0.11.0", default-features = false, optional = true }
 sha1 = { version = "0.11.0", default-features = false }
 hmac = "0.13.0"
 aes-gcm = { version = "0.11.0", default-features = false, features = ["aes"] }
