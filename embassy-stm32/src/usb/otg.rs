@@ -829,7 +829,16 @@ foreach_interrupt!(
                 rcc.ahb5rstcr().write(|w| w.set_otg1phyctlrstc(true));
                 // The trims (TRIM1CR / TRIM2CR) keep their reset values, which are the
                 // recommended ones (RM0486 Rev 4, §74.5, pp. 3930-3934).
-                crate::pac::OTG1PHYCTL.cr().modify(|w| w.set_fsel(fsel));
+                // Write the whole register rather than only FSEL: the value read back here
+                // can be 0, and RETENABLEN1 (active low) clear keeps the PHY in retention,
+                // so it never clocks the core. These are the values ST's HAL writes
+                // (0x0001_0025 at 24 MHz); OTGDISABLE0 stays at its reset value, 1.
+                crate::pac::OTG1PHYCTL.cr().write(|w| {
+                    w.set_retenablen1(true);
+                    w.set_cmn(true);
+                    w.set_fsel(fsel);
+                    w.set_otgdisable0(true);
+                });
                 rcc.ahb5rstcr().write(|w| w.set_otgphy1rstc(true));
                 // PHY PLL lock time.
                 crate::wait::block_for_us(50);
@@ -896,7 +905,12 @@ foreach_interrupt!(
                     w.set_otgphy2rsts(true);
                 });
                 rcc.ahb5rstcr().write(|w| w.set_otg2phyctlrstc(true));
-                crate::pac::OTG2PHYCTL.cr().modify(|w| w.set_fsel(fsel));
+                crate::pac::OTG2PHYCTL.cr().write(|w| {
+                    w.set_retenablen1(true);
+                    w.set_cmn(true);
+                    w.set_fsel(fsel);
+                    w.set_otgdisable0(true);
+                });
                 rcc.ahb5rstcr().write(|w| w.set_otgphy2rstc(true));
                 crate::wait::block_for_us(50);
                 rcc.ahb5rstcr().write(|w| w.set_otg2rstc(true));
