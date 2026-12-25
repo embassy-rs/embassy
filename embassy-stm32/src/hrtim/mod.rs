@@ -2,6 +2,7 @@
 
 use embassy_hal_internal::PeripheralType;
 
+mod adc_triggers;
 mod bridge_converter;
 mod fullbridge;
 pub mod hrtim;
@@ -10,6 +11,9 @@ pub mod timing_unit;
 
 use core::marker::PhantomData;
 
+#[cfg(not(hrtim_v1))]
+pub use adc_triggers::{AdcEvenEvent, AdcOddEvent};
+pub use adc_triggers::{AdcEvenEvents, AdcOddEvents};
 pub use bridge_converter::BridgeConverter;
 use embassy_hal_internal::Peri;
 pub use fullbridge::FullBridgeConverter;
@@ -18,6 +22,7 @@ pub use resonant_converter::ResonantConverter;
 pub use timing_unit::TimingUnit;
 
 use crate::gpio::{AfType, Flex, OutputType, Speed};
+use crate::hrtim::hrtim::TimerIds;
 use crate::rcc::RccPeripheral;
 use crate::timer::low_level::OutputPolarity;
 use crate::timer::simple_pwm::PwmPinConfig;
@@ -134,7 +139,71 @@ pub enum CounterTriggerSource {
 pub enum BurstController {}
 
 /// Master marker type.
-pub enum Master {}
+#[derive(Copy, Clone)]
+pub struct Master;
+
+impl From<Master> for TimerIds {
+    fn from(_value: Master) -> Self {
+        TimerIds::MASTER
+    }
+}
+
+/// Counter kind: Master timer vs timing units
+///
+/// Selects which methods [TimingUnit] has
+#[allow(private_bounds)]
+pub trait CounterKind: SealedCounterKind {}
+impl CounterKind for Master {}
+impl CounterKind for TimerId {}
+
+trait SealedCounterKind: Copy + Into<TimerIds> {
+    /// Get counter id to identify the counter
+    fn counter(self) -> CounterId;
+    /// Hook to run on drop
+    fn on_drop<H: Instance>(self);
+}
+
+impl SealedCounterKind for TimerId {
+    fn counter(self) -> CounterId {
+        CounterId::Unit(self)
+    }
+    fn on_drop<H: Instance>(self) {
+        H::regs().odisr().write(|w| {
+            w.set_t1odis(self.index(), true);
+            w.set_t2odis(self.index(), true);
+        });
+    }
+}
+
+impl SealedCounterKind for Master {
+    fn counter(self) -> CounterId {
+        CounterId::Master
+    }
+    fn on_drop<H: Instance>(self) {}
+}
+
+/// Timing unit or master timer
+#[derive(Copy, Clone)]
+pub(crate) enum CounterId {
+    /// The counter is a master timer
+    Master,
+    /// The counter is a timing unit
+    Unit(TimerId),
+}
+
+impl CounterId {
+    /// Get access to registers common to Master and the other timing units
+    ///
+    /// This works since both master timer and the other timing units have
+    /// the common registers at the same offsets
+    fn regs<H: Instance>(self) -> stm32_metapac::hrtim::HrtimCore {
+        let ptr = match self {
+            CounterId::Master => H::regs().as_ptr(), // Master timer is at the start of the HRTIM block
+            CounterId::Unit(t) => H::regs().tim(t.index()).as_ptr(),
+        };
+        unsafe { stm32_metapac::hrtim::HrtimCore::from_ptr(ptr) }
+    }
+}
 
 /// Timing unit A marker type.
 pub enum TimA {}

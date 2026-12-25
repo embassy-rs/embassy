@@ -7,10 +7,10 @@ use stm32_metapac::hrtim::vals::Intlvd;
 
 use super::{Instance, Prescaler};
 use crate::gpio::Flex;
-use crate::hrtim::hrtim::{Common, Faults};
+use crate::hrtim::hrtim::{Common, Faults, TimerIds};
 use crate::hrtim::{
-    CompareRegister, CounterTriggerSource, CrossbarTriggerSource, FaultPolarity, HrPin1, HrPin2, Output, SubTimer,
-    TimerId, TimingUnitInstance,
+    CompareRegister, CounterId, CounterKind, CounterTriggerSource, CrossbarTriggerSource, FaultPolarity, HrPin1,
+    HrPin2, Master, Output, SubTimer, TimerId, TimingUnitInstance,
 };
 use crate::time::Hertz;
 use crate::timer::low_level::OutputPolarity;
@@ -95,6 +95,38 @@ impl Default for Config {
     }
 }
 
+/// Master Timer config
+#[non_exhaustive]
+#[derive(Clone, Copy)]
+pub struct MasterConfig {
+    /// Timer operating mode
+    pub operating_mode: OperatingMode,
+    /// Interleaved mode
+    pub interleaved_mode: InterleavedMode,
+    /// Update source for transfer of preloaded registers
+    pub update_source: MasterUpdateSource,
+    /// Prescaler factor
+    ///
+    /// The resulting counting clock will be
+    ///     f_cnt = 32 * f_HRTIM / prescaler
+    ///
+    /// Assuming a regular PWM form, the switching frequency will be
+    ///     f_sw = f_cnt / period
+    ///
+    pub prescaler: Prescaler,
+}
+
+impl Default for MasterConfig {
+    fn default() -> Self {
+        Self {
+            operating_mode: OperatingMode::Continuous,
+            interleaved_mode: InterleavedMode::Disabled,
+            update_source: MasterUpdateSource::RepetitionCounter,
+            prescaler: Prescaler::Div32,
+        }
+    }
+}
+
 /// Timer counting mode
 #[derive(Clone, Copy, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
@@ -108,17 +140,21 @@ pub enum CountingMode {
         ///
         /// Register content update trigger (transfer from preload to active)
         roll_over_mode: RollOverMode,
+
+        /// When to fire adc triggers in up-down counting mode
+        adc_trigger_mode: AdcUpDownTriggerMode,
     },
 }
 
 /// Only relevant in UpDown counting mode
 #[cfg(not(hrtim_v1))]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum RollOverMode {
     /// Event generated when the counter is equal to 0 or to the period value
     ZeroOrPeriod,
     /// Event generated when the counter is equal to 0
+    #[default]
     Zero,
     /// Event generated when the counter is equal to the period value
     Period,
@@ -132,6 +168,32 @@ impl From<RollOverMode> for stm32_metapac::hrtim::vals::Rom {
             RollOverMode::Zero => Rom::Zero,
             RollOverMode::Period => Rom::Period,
             RollOverMode::ZeroOrPeriod => Rom::ZeroOrPeriod,
+        }
+    }
+}
+
+/// When to fire adc triggers in up-down counting mode
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg(not(hrtim_v1))]
+pub enum AdcUpDownTriggerMode {
+    /// During up-counting(towards period)
+    Up,
+    /// During down-counting(towards 0)
+    Down,
+    /// During both up and down-counting
+    #[default]
+    Both,
+}
+
+#[cfg(not(hrtim_v1))]
+impl From<AdcUpDownTriggerMode> for stm32_metapac::hrtim::vals::Rom {
+    fn from(value: AdcUpDownTriggerMode) -> Self {
+        use stm32_metapac::hrtim::vals::Rom;
+        match value {
+            AdcUpDownTriggerMode::Down => Rom::Zero,
+            AdcUpDownTriggerMode::Up => Rom::Period,
+            AdcUpDownTriggerMode::Both => Rom::ZeroOrPeriod,
         }
     }
 }
@@ -202,7 +264,19 @@ pub enum UpdateSource {
     /// Register update is triggered by counter reset or roll-over
     /// to 0 after reaching the period value in continuous mode
     Reset,
-    /// Register update is triggered when the counter rolls over and repetiotion counter is 0
+    /// Register update is triggered when the counter rolls over and repetition counter is 0
+    RepetitionCounter,
+}
+
+/// Update source for transfer of preloaded registers for master timer
+#[derive(Clone, Copy, PartialEq, Eq)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+pub enum MasterUpdateSource {
+    /// Preload disabled
+    ///
+    /// All writes goes directly into the active registers
+    None,
+    /// Register update is triggered when the counter rolls over and repetition counter is 0
     RepetitionCounter,
 }
 
@@ -229,25 +303,60 @@ pub struct DeadtimeConfig {
     pub ticks: u16,
 }
 
-/// Advanced timing unit
-pub struct TimingUnit<'d, H: Instance> {
+impl From<TimerId> for TimerIds {
+    fn from(value: TimerId) -> Self {
+        TimerIds::from_idx(value.index())
+    }
+}
+
+/// HRTIM timing unit driver.
+pub struct TimingUnit<'d, H: Instance, K: CounterKind = TimerId> {
     _inner: PhantomData<&'d H>,
-    tim: TimerId,
+    tim: K,
     _pin1: Option<Flex<'d>>,
     _pin2: Option<Flex<'d>>,
 }
 
-impl<'d, H: Instance> Drop for TimingUnit<'d, H> {
+/// Master timer driver
+pub type MasterTimer<'d, H> = TimingUnit<'d, H, Master>;
+
+impl<'d, H: Instance, K: CounterKind> Drop for TimingUnit<'d, H, K> {
     fn drop(&mut self) {
-        H::regs().odisr().write(|w| {
-            w.set_t1odis(self.index(), true);
-            w.set_t2odis(self.index(), true);
-        });
+        self.tim.on_drop::<H>();
     }
 }
 
-#[allow(private_bounds)]
-impl<'d, H: Instance> TimingUnit<'d, H> {
+impl<'d, H: Instance> TimingUnit<'d, H, Master> {
+    /// Create a new HRTIM master timer driver.
+    pub fn new_master(_tim: SubTimer<'d, H, Master>, config: MasterConfig) -> Self {
+        let mut s = Self {
+            _inner: PhantomData,
+            tim: Master,
+            _pin1: None,
+            _pin2: None,
+        };
+
+        s.set_prescaler(config.prescaler);
+
+        H::regs().mcr().modify(|w| {
+            // TODO: Allow configuring preload settings
+            w.set_preen(!matches!(config.update_source, MasterUpdateSource::None));
+            w.set_mrepu(matches!(config.update_source, MasterUpdateSource::RepetitionCounter));
+            w.set_cont(config.operating_mode == OperatingMode::Continuous);
+            w.set_half(config.interleaved_mode == InterleavedMode::Dual);
+            #[cfg(not(hrtim_v1))]
+            match config.interleaved_mode {
+                InterleavedMode::Disabled | InterleavedMode::Dual => w.set_intlvd(Intlvd::Disabled),
+                InterleavedMode::Triple => w.set_intlvd(Intlvd::Triple),
+                InterleavedMode::Quad => w.set_intlvd(Intlvd::Quad),
+            }
+        });
+
+        s
+    }
+}
+
+impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
     /// Create a new HRTIM timing unit driver.
     pub fn new<T: TimingUnitInstance, #[cfg(afio)] A>(
         _tim: SubTimer<'d, H, T>,
@@ -256,6 +365,8 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
         config: Config,
     ) -> Self {
         H::regs().tim(T::INDEX as _).outr().modify(|w| {
+            w.set_pol(0, config.polarity_out1.into());
+            w.set_pol(1, config.polarity_out2.into());
             w.set_fault(0, config.fault_polarity_out1.into());
             w.set_fault(1, config.fault_polarity_out2.into());
             w.set_idles(0, config.idle_polarity_out1 == OutputPolarity::ActiveLow);
@@ -281,12 +392,11 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
             _pin2: pin2,
         };
 
-        s.set_polarity(config.polarity_out1, config.polarity_out2);
         s.set_prescaler(config.prescaler);
 
-        H::regs().tim(s.index()).cr().modify(|w| {
+        H::regs().tim(T::INDEX.index()).cr().modify(|w| {
             // TODO: Allow configuring preload settings
-            w.set_preen(true);
+            w.set_preen(!matches!(config.update_source, UpdateSource::None));
             w.set_rstu(matches!(config.update_source, UpdateSource::Reset));
             w.set_repu(matches!(config.update_source, UpdateSource::RepetitionCounter));
             w.set_pshpll(config.enable_push_pull_mode);
@@ -305,48 +415,260 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
         }
 
         #[cfg(not(hrtim_v1))]
-        H::regs().tim(s.index()).cr2().modify(|w| {
+        H::regs().tim(T::INDEX.index()).cr2().modify(|w| {
             w.set_udm(matches!(config.counting_mode, CountingMode::UpDown { .. }));
-            if let CountingMode::UpDown { roll_over_mode } = config.counting_mode {
+            if let CountingMode::UpDown {
+                roll_over_mode,
+                adc_trigger_mode,
+            } = config.counting_mode
+            {
                 w.set_rom(roll_over_mode.into());
+                w.set_adrom(adc_trigger_mode.into());
             }
         });
 
         s
     }
 
+    /// Set the dead time in unit of timer ticks for both edges
+    ///
+    /// PANIC: Not available for master timer
+    pub fn set_dead_time(&mut self, dead_time: u16) {
+        let regs = H::regs();
+        let timing_id = self.tim;
+
+        let tim_psc = self.prescaler();
+
+        // The dead-time base clock runs 4 times slower than the hrtim base clock
+        // u9::MAX = 511
+        let psc_min = (tim_psc as u32 * dead_time as u32).div_ceil(4 * 511);
+        let psc = compute_min_prescaler::<H>(psc_min);
+
+        let dt_val = (tim_psc as u32 * dead_time as u32) / (4 * psc as u32);
+        let dt_val = dt_val.min(511);
+
+        regs.tim(timing_id.index()).dt().modify(|w| {
+            w.set_dtprsc(psc.into());
+            w.set_dtf(dt_val as u16);
+            w.set_dtr(dt_val as u16);
+        });
+    }
+
+    /// Enable set source for output
+    ///
+    /// The output will be set to active level if the source triggers
+    ///
+    /// PANIC: Not available for master timer
+    pub fn enable_set_src(&mut self, output: Output, src: CrossbarTriggerSource) {
+        let timing_id = self.tim;
+
+        H::regs()
+            .tim(timing_id.index())
+            .setr(output as usize)
+            .modify(|w| match src {
+                CrossbarTriggerSource::Period => w.set_per(true),
+                CrossbarTriggerSource::Cmp1 => w.set_cmp(0, true),
+                CrossbarTriggerSource::Cmp2 => w.set_cmp(1, true),
+                CrossbarTriggerSource::Cmp3 => w.set_cmp(2, true),
+                CrossbarTriggerSource::Cmp4 => w.set_cmp(3, true),
+                CrossbarTriggerSource::MasterPeriod => w.set_mstper(true),
+                CrossbarTriggerSource::MasterCmp1 => w.set_mstcmp(0, true),
+                CrossbarTriggerSource::MasterCmp2 => w.set_mstcmp(1, true),
+                CrossbarTriggerSource::MasterCmp3 => w.set_mstcmp(2, true),
+                CrossbarTriggerSource::MasterCmp4 => w.set_mstcmp(3, true),
+            });
+    }
+
+    /// Enable reset source for output
+    ///
+    /// The output will be set to inactive level if the source triggers
+    ///
+    /// PANIC: Not available for master timer
+    pub fn enable_rst_src(&mut self, output: Output, src: CrossbarTriggerSource) {
+        let timing_id = self.tim;
+
+        H::regs()
+            .tim(timing_id.index())
+            .rstr(output as usize)
+            .modify(|w| match src {
+                CrossbarTriggerSource::Period => w.set_per(true),
+                CrossbarTriggerSource::Cmp1 => w.set_cmp(0, true),
+                CrossbarTriggerSource::Cmp2 => w.set_cmp(1, true),
+                CrossbarTriggerSource::Cmp3 => w.set_cmp(2, true),
+                CrossbarTriggerSource::Cmp4 => w.set_cmp(3, true),
+                CrossbarTriggerSource::MasterPeriod => w.set_mstper(true),
+                CrossbarTriggerSource::MasterCmp1 => w.set_mstcmp(0, true),
+                CrossbarTriggerSource::MasterCmp2 => w.set_mstcmp(1, true),
+                CrossbarTriggerSource::MasterCmp3 => w.set_mstcmp(2, true),
+                CrossbarTriggerSource::MasterCmp4 => w.set_mstcmp(3, true),
+            });
+    }
+
+    /// Enable reset source counter
+    ///
+    /// Reset the counter to 0 if the source triggers
+    ///
+    /// PANIC: Not available for master timer
+    pub fn enable_counter_reset_src(&mut self, src: CounterTriggerSource) {
+        let timing_id = self.tim;
+
+        H::regs().tim(timing_id.index()).rst().modify(|w| match src {
+            CounterTriggerSource::Cmp1 => w.set_cmp(0, true),
+            CounterTriggerSource::Cmp2 => w.set_cmp(1, true),
+            CounterTriggerSource::Cmp3 => w.set_cmp(2, true),
+            CounterTriggerSource::Cmp4 => w.set_cmp(3, true),
+            CounterTriggerSource::MasterPeriod => w.set_mstper(true),
+            CounterTriggerSource::MasterCmp1 => w.set_mstcmp(0, true),
+            CounterTriggerSource::MasterCmp2 => w.set_mstcmp(1, true),
+            CounterTriggerSource::MasterCmp3 => w.set_mstcmp(2, true),
+            CounterTriggerSource::MasterCmp4 => w.set_mstcmp(3, true),
+        });
+    }
+
+    /// Force a set event *now*
+    ///
+    /// Ignored for [Output::Two] when deadtime is used
+    pub fn force_set_event(&mut self, output: Output) {
+        H::regs()
+            .tim(self.tim.index())
+            .setr(output as usize)
+            .modify(|w| w.set_st(true));
+    }
+
+    /// Force a rst event *now*
+    ///
+    /// Ignored for [Output::Two] when deadtime is used
+    pub fn force_rst_event(&mut self, output: Output) {
+        H::regs()
+            .tim(self.tim.index())
+            .rstr(output as usize)
+            .modify(|w| w.set_st(true));
+    }
+
+    /// Enable output
+    ///
+    /// Clears any faults status if the underlaying fault is no longer active
+    ///
+    /// Use [Common::enable_outputs] to enable outputs across multiple timers
+    pub fn enable_output(&mut self, output: Output) {
+        let timing_id = self.tim;
+        // Write only register
+        H::regs().oenr().write(|w| match output {
+            Output::One => w.set_t1oen(timing_id.index(), true),
+            Output::Two => w.set_t2oen(timing_id.index(), true),
+        });
+    }
+
+    /// Enable both outputs
+    ///
+    /// Clears any faults status if the underlaying fault is no longer active
+    ///
+    /// Use [Common::enable_outputs] to enable outputs across multiple timers
+    pub fn enable_outputs(&mut self) {
+        let timing_id = self.tim;
+        // Write only register
+        H::regs().oenr().write(|w| {
+            w.set_t1oen(timing_id.index(), true);
+            w.set_t2oen(timing_id.index(), true);
+        });
+    }
+
+    /// Disable output
+    ///
+    /// Clears any faults status if the underlaying fault is no longer active
+    ///
+    /// Use [Common::disable_outputs] to disable outputs across multiple timers
+    pub fn disable_output(&mut self, output: Output) {
+        let timing_id = self.tim;
+        // Write only register
+        H::regs().odisr().write(|w| match output {
+            Output::One => w.set_t1odis(timing_id.index(), true),
+            Output::Two => w.set_t2odis(timing_id.index(), true),
+        });
+    }
+
+    /// Disable both outputs
+    ///
+    /// Clears any faults status if the underlaying fault is no longer active
+    ///
+    /// Use [Common::disable_outputs] to disable outputs across multiple timers
+    pub fn disable_outputs(&mut self) {
+        let timing_id = self.tim;
+        // Write only register
+        H::regs().odisr().write(|w| {
+            w.set_t1odis(timing_id.index(), true);
+            w.set_t2odis(timing_id.index(), true);
+        });
+    }
+
+    /// Get output states
+    ///
+    /// PANIC: Not available for master timer
+    pub fn get_output_states(&self) -> (OutputState, OutputState) {
+        let timing_id = self.tim;
+
+        let oenr = H::regs().oenr().read();
+        let odsr = H::regs().odsr().read();
+
+        let en1 = oenr.t1oen(timing_id.index());
+        let dis1 = odsr.t1odis(timing_id.index());
+
+        let en2 = oenr.t2oen(timing_id.index());
+        let dis2 = odsr.t2odis(timing_id.index());
+
+        // For G5 see RM0514 Rev 1 Table 438. Output state programming
+        let mode = |en, dis| match (en, dis) {
+            (true, _) => OutputState::Run,
+            (false, false) => OutputState::Idle,
+            (false, true) => OutputState::Fault,
+        };
+
+        (mode(en1, dis1), mode(en2, dis2))
+    }
+}
+
+#[allow(private_bounds)]
+impl<'d, H: Instance, K: CounterKind> TimingUnit<'d, H, K> {
     /// Timing unit index
-    pub fn index(&self) -> usize {
-        self.tim.index()
+    pub fn id(&self) -> K {
+        self.tim
+    }
+
+    fn is_enabled(&self) -> bool {
+        let mcr = H::regs().mcr().read();
+        match K::counter(self.tim) {
+            CounterId::Master => mcr.mcen(),
+            CounterId::Unit(n) => mcr.tcen(n.index()),
+        }
     }
 
     /// Set timing unit prescaler
     pub fn set_prescaler(&mut self, ckpsc: Prescaler) {
         // Prescaler can only be changed before timer is enabled
-        assert!(!H::regs().mcr().read().tcen(self.index()));
+        assert!(!self.is_enabled());
 
         // Prescaler faster than Div32 require the DLL to be enabled on f334
         #[cfg(stm32f334)]
         assert!(H::regs().isr().read().dllrdy() || ckpsc as u8 >= Prescaler::Div32 as u8);
 
-        H::regs().tim(self.index()).cr().modify(|w| w.set_ckpsc(ckpsc.into()))
+        match K::counter(self.tim) {
+            // TODO: mcr is also used by Common::start/stop_timers. We need to prevent races
+            CounterId::Master => H::regs().mcr().modify(|w| w.set_ckpsc(ckpsc.into())),
+            CounterId::Unit(t) => H::regs().tim(t.index()).cr().modify(|w| w.set_ckpsc(ckpsc.into())),
+        }
     }
 
-    /// Set output polarity
-    ///
-    /// PANIC: Can only be used when the timing unit is disabled
-    pub fn set_polarity(&mut self, out1: OutputPolarity, out2: OutputPolarity) {
-        // Can only be changed before timer is enabled
-        assert!(!H::regs().mcr().read().tcen(self.index()));
-        H::regs().tim(self.index()).outr().modify(|w| {
-            w.set_pol(0, out1.into());
-            w.set_pol(1, out2.into());
-        });
+    /// Get prescaler
+    pub fn prescaler(&self) -> Prescaler {
+        match K::counter(self.tim) {
+            CounterId::Master => H::regs().mcr().read().ckpsc().into(),
+            CounterId::Unit(t) => H::regs().tim(t.index()).cr().read().ckpsc().into(),
+        }
     }
 
     /// Set timing unit period
     pub fn set_period(&mut self, per: u16) {
-        H::regs().tim(self.index()).per().modify(|w| w.set_per(per));
+        K::counter(self.tim).regs::<H>().per().modify(|w| w.set_per(per));
     }
 
     /// Set frequency
@@ -371,93 +693,19 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
         self.set_period(per);
     }
 
-    /// Set the dead time in unit of timer ticks for both edges
-    pub fn set_dead_time(&mut self, dead_time: u16) {
-        let regs = H::regs();
-
-        let tim_psc: Prescaler = regs.tim(self.index()).cr().read().ckpsc().into();
-
-        // The dead-time base clock runs 4 times slower than the hrtim base clock
-        // u9::MAX = 511
-        let psc_min = (tim_psc as u32 * dead_time as u32).div_ceil(4 * 511);
-        let psc = compute_min_prescaler::<H>(psc_min);
-
-        let dt_val = (tim_psc as u32 * dead_time as u32) / (4 * psc as u32);
-        let dt_val = dt_val.min(511);
-
-        regs.tim(self.index()).dt().modify(|w| {
-            w.set_dtprsc(psc.into());
-            w.set_dtf(dt_val as u16);
-            w.set_dtr(dt_val as u16);
-        });
-    }
-
-    /// Enable set source for output
-    ///
-    /// The output will be set to active level if the source triggers
-    pub fn enable_set_src(&mut self, output: Output, src: CrossbarTriggerSource) {
-        H::regs().tim(self.index()).setr(output as usize).modify(|w| match src {
-            CrossbarTriggerSource::Period => w.set_per(true),
-            CrossbarTriggerSource::Cmp1 => w.set_cmp(0, true),
-            CrossbarTriggerSource::Cmp2 => w.set_cmp(1, true),
-            CrossbarTriggerSource::Cmp3 => w.set_cmp(2, true),
-            CrossbarTriggerSource::Cmp4 => w.set_cmp(3, true),
-            CrossbarTriggerSource::MasterPeriod => w.set_mstper(true),
-            CrossbarTriggerSource::MasterCmp1 => w.set_mstcmp(0, true),
-            CrossbarTriggerSource::MasterCmp2 => w.set_mstcmp(1, true),
-            CrossbarTriggerSource::MasterCmp3 => w.set_mstcmp(2, true),
-            CrossbarTriggerSource::MasterCmp4 => w.set_mstcmp(3, true),
-        });
-    }
-
-    /// Enable reset source for output
-    ///
-    /// The output will be set to inactive level if the source triggers
-    pub fn enable_rst_src(&mut self, output: Output, src: CrossbarTriggerSource) {
-        H::regs().tim(self.index()).rstr(output as usize).modify(|w| match src {
-            CrossbarTriggerSource::Period => w.set_per(true),
-            CrossbarTriggerSource::Cmp1 => w.set_cmp(0, true),
-            CrossbarTriggerSource::Cmp2 => w.set_cmp(1, true),
-            CrossbarTriggerSource::Cmp3 => w.set_cmp(2, true),
-            CrossbarTriggerSource::Cmp4 => w.set_cmp(3, true),
-            CrossbarTriggerSource::MasterPeriod => w.set_mstper(true),
-            CrossbarTriggerSource::MasterCmp1 => w.set_mstcmp(0, true),
-            CrossbarTriggerSource::MasterCmp2 => w.set_mstcmp(1, true),
-            CrossbarTriggerSource::MasterCmp3 => w.set_mstcmp(2, true),
-            CrossbarTriggerSource::MasterCmp4 => w.set_mstcmp(3, true),
-        });
-    }
-
-    /// Enable reset source counter
-    ///
-    /// Reset the counter to 0 if the source triggers
-    pub fn enable_counter_reset_src(&mut self, src: CounterTriggerSource) {
-        H::regs().tim(self.index()).rst().modify(|w| match src {
-            CounterTriggerSource::Cmp1 => w.set_cmp(0, true),
-            CounterTriggerSource::Cmp2 => w.set_cmp(1, true),
-            CounterTriggerSource::Cmp3 => w.set_cmp(2, true),
-            CounterTriggerSource::Cmp4 => w.set_cmp(3, true),
-            CounterTriggerSource::MasterPeriod => w.set_mstper(true),
-            CounterTriggerSource::MasterCmp1 => w.set_mstcmp(0, true),
-            CounterTriggerSource::MasterCmp2 => w.set_mstcmp(1, true),
-            CounterTriggerSource::MasterCmp3 => w.set_mstcmp(2, true),
-            CounterTriggerSource::MasterCmp4 => w.set_mstcmp(3, true),
-        });
-    }
-
     /// Set compare register value
     pub fn set_compare(&mut self, cmp_idx: CompareRegister, value: u16) {
         // TODO: Add debug check to check for value too close to 0 or period.
         // See "Table 420. Period and compare registers min and max values" in RM0514 Rev 1
-        H::regs()
-            .tim(self.index())
+        K::counter(self.tim)
+            .regs::<H>()
             .cmp(cmp_idx as usize)
             .write(|w| w.set_cmp(value));
     }
 
     /// Get the maximum compare value of a duty cycle
     pub fn get_max_compare_value(&self) -> u16 {
-        H::regs().tim(self.index()).per().read().per()
+        self.tim.counter().regs::<H>().per().read().per()
     }
 
     /// Start timer
@@ -465,80 +713,15 @@ impl<'d, H: Instance> TimingUnit<'d, H> {
     /// NOTE: prescaler can not be changes once the timer has been started.
     ///
     /// Use [Common::start_timers] to start multiple timers
-    pub fn start(&mut self, _common: &mut Common<'d, H>) {
-        H::regs().mcr().modify(|w| w.set_tcen(self.index(), true));
+    pub fn start(&mut self, common: &mut Common<'d, H>) {
+        common.start_timers(self.tim.into());
     }
 
     /// Stop timer
     ///
     /// Use [Common::stop_timers] to stop multiple timers
-    pub fn stop(&mut self, _common: &mut Common<'d, H>) {
-        H::regs().mcr().modify(|w| w.set_tcen(self.index(), false));
-    }
-
-    /// Enable output
-    ///
-    /// Clears any faults status if the underlaying fault is no longer active
-    pub fn enable_output(&mut self, output: Output) {
-        // Write only register
-        H::regs().oenr().write(|w| match output {
-            Output::One => w.set_t1oen(self.index(), true),
-            Output::Two => w.set_t2oen(self.index(), true),
-        });
-    }
-
-    /// Enable both outputs
-    ///
-    /// Clears any faults status if the underlaying fault is no longer active
-    pub fn enable_outputs(&mut self) {
-        // Write only register
-        H::regs().oenr().write(|w| {
-            w.set_t1oen(self.index(), true);
-            w.set_t2oen(self.index(), true);
-        });
-    }
-
-    /// Disable output
-    ///
-    /// Clears any faults status if the underlaying fault is no longer active
-    pub fn disable_output(&mut self, output: Output) {
-        // Write only register
-        H::regs().odisr().write(|w| match output {
-            Output::One => w.set_t1odis(self.index(), true),
-            Output::Two => w.set_t2odis(self.index(), true),
-        });
-    }
-
-    /// Disable both outputs
-    ///
-    /// Clears any faults status if the underlaying fault is no longer active
-    pub fn disable_outputs(&mut self) {
-        // Write only register
-        H::regs().odisr().write(|w| {
-            w.set_t1odis(self.index(), true);
-            w.set_t2odis(self.index(), true);
-        });
-    }
-
-    /// Get output states
-    pub fn get_output_states(&self) -> (OutputState, OutputState) {
-        let oenr = H::regs().oenr().read();
-        let odsr = H::regs().odsr().read();
-
-        let en1 = oenr.t1oen(self.index());
-        let dis1 = odsr.t1odis(self.index());
-
-        let en2 = oenr.t2oen(self.index());
-        let dis2 = odsr.t2odis(self.index());
-
-        // For G5 see RM0514 Rev 1 Table 438. Output state programming
-        let mode = |en, dis| match (en, dis) {
-            (true, _) => OutputState::Run,
-            (false, false) => OutputState::Idle,
-            (false, true) => OutputState::Fault,
-        };
-
-        (mode(en1, dis1), mode(en2, dis2))
+    pub fn stop(&mut self, common: &mut Common<'d, H>) {
+        common.stop_timers(self.tim.into());
     }
 }
 
@@ -552,34 +735,4 @@ fn compute_min_prescaler<H: Instance>(psc_min: u32) -> Prescaler {
 
     #[cfg(stm32h7)]
     Prescaler::compute_min_low_res(psc_min)
-}
-
-#[allow(unused)]
-trait SealedAdvancedChannelMaster<H: Instance> {}
-
-/// Advanced channel instance trait.
-#[allow(private_bounds)]
-#[allow(unused)]
-pub trait AdvancedChannelMaster<H: Instance>: SealedAdvancedChannelMaster<H> {
-    /// Set master frequency
-    fn set_master_frequency(&mut self, frequency: Hertz) {
-        let f = frequency.0;
-
-        // TODO: wire up HRTIM to the RCC mux infra.
-        //#[cfg(stm32f334)]
-        //let timer_f = unsafe { crate::rcc::get_freqs() }.hrtim.unwrap_or(H::frequency()).0;
-        //#[cfg(not(stm32f334))]
-        let timer_f = H::frequency().0;
-
-        let psc_min = (timer_f / f).div_ceil(u16::MAX as u32 / 32);
-        let psc = compute_min_prescaler::<H>(psc_min);
-
-        let timer_f = 32 * u64::from(timer_f / psc as u32);
-        let per: u16 = (timer_f / f as u64) as u16;
-
-        let regs = H::regs();
-
-        regs.mcr().modify(|w| w.set_ckpsc(psc.into()));
-        regs.mper().modify(|w| w.set_mper(per));
-    }
 }

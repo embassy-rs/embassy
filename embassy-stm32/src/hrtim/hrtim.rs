@@ -3,10 +3,14 @@
 use core::marker::PhantomData;
 
 use embassy_hal_internal::Peri;
+use stm32_metapac::hrtim::regs::{HrtimOdisr, HrtimOenr};
 
 #[cfg(any(hrtim_v2, hrtim_g5))]
 use super::TimF;
 use super::{Instance, TimA, TimB, TimC, TimD, TimE};
+#[cfg(not(hrtim_v1))]
+use crate::hrtim::adc_triggers::{AdcEvenEvent, AdcOddEvent, AdcPostscaler};
+use crate::hrtim::adc_triggers::{AdcEvenEvents, AdcOddEvents};
 use crate::hrtim::{Master, SubTimer};
 use crate::rcc;
 use crate::timer::low_level::OutputPolarity;
@@ -57,6 +61,64 @@ impl From<FaultSamplingDiv> for stm32_metapac::hrtim::vals::Samplingdiv {
 /// Config for the HRTIM block
 #[non_exhaustive]
 pub struct Config {
+    /// ADC trigger 1 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger1_postscaler: AdcPostscaler,
+    /// ADC trigger 2 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger2_postscaler: AdcPostscaler,
+    /// ADC trigger 3 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger3_postscaler: AdcPostscaler,
+    /// ADC trigger 4 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger4_postscaler: AdcPostscaler,
+    /// ADC trigger 5 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger5_postscaler: AdcPostscaler,
+    /// ADC trigger 6 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger6_postscaler: AdcPostscaler,
+    /// ADC trigger 7 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger7_postscaler: AdcPostscaler,
+    /// ADC trigger 8 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger8_postscaler: AdcPostscaler,
+    /// ADC trigger 9 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger9_postscaler: AdcPostscaler,
+    /// ADC trigger 10 post scaler
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger10_postscaler: AdcPostscaler,
+
+    /// ADC trigger 1 event sources
+    pub adc_trigger1_sources: AdcOddEvents,
+    /// ADC trigger 2 event sources
+    pub adc_trigger2_sources: AdcEvenEvents,
+    /// ADC trigger 3 event sources
+    pub adc_trigger3_sources: AdcOddEvents,
+    /// ADC trigger 4 event sources
+    pub adc_trigger4_sources: AdcEvenEvents,
+    /// ADC trigger 5 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger5_source: AdcOddEvent,
+    /// ADC trigger 6 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger6_source: AdcEvenEvent,
+    /// ADC trigger 7 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger7_source: AdcOddEvent,
+    /// ADC trigger 8 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger8_source: AdcEvenEvent,
+    /// ADC trigger 9 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger9_source: AdcOddEvent,
+    /// ADC trigger 10 event source
+    #[cfg(not(hrtim_v1))]
+    pub adc_trigger10_source: AdcEvenEvent,
+
     /// Fault sampling prescaler
     pub fault_sampling_div: FaultSamplingDiv,
     /// Config for each fault
@@ -68,6 +130,43 @@ pub struct Config {
 impl Default for Config {
     fn default() -> Self {
         Self {
+            #[cfg(not(hrtim_v1))]
+            adc_trigger1_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger2_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger3_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger4_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger5_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger6_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger7_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger8_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger9_postscaler: AdcPostscaler::Div1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger10_postscaler: AdcPostscaler::Div1,
+
+            adc_trigger1_sources: AdcOddEvents::empty(),
+            adc_trigger2_sources: AdcEvenEvents::empty(),
+            adc_trigger3_sources: AdcOddEvents::empty(),
+            adc_trigger4_sources: AdcEvenEvents::empty(),
+            #[cfg(not(hrtim_v1))]
+            adc_trigger5_source: AdcOddEvent::MasterCmp1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger6_source: AdcEvenEvent::MasterCmp1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger7_source: AdcOddEvent::MasterCmp1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger8_source: AdcEvenEvent::MasterCmp1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger9_source: AdcOddEvent::MasterCmp1,
+            #[cfg(not(hrtim_v1))]
+            adc_trigger10_source: AdcEvenEvent::MasterCmp1,
             fault_sampling_div: FaultSamplingDiv::Div1,
             fault_configs: [const { None }; _],
             fault_when_halted: false,
@@ -277,6 +376,46 @@ impl<'d, H: Instance> Hrtim<'d, H> {
             }
         }
 
+        #[cfg(not(hrtim_v1))]
+        H::regs().adcps1().modify(|w| {
+            w.set_adc1psc(config.adc_trigger1_postscaler.into());
+            w.set_adc2psc(config.adc_trigger2_postscaler.into());
+            w.set_adc3psc(config.adc_trigger3_postscaler.into());
+            w.set_adc4psc(config.adc_trigger4_postscaler.into());
+            w.set_adc5psc(config.adc_trigger5_postscaler.into());
+        });
+        #[cfg(not(hrtim_v1))]
+        H::regs().adcps2().modify(|w| {
+            w.set_adc6psc(config.adc_trigger6_postscaler.into());
+            w.set_adc7psc(config.adc_trigger7_postscaler.into());
+            w.set_adc8psc(config.adc_trigger8_postscaler.into());
+            w.set_adc9psc(config.adc_trigger9_postscaler.into());
+            w.set_adc10psc(config.adc_trigger10_postscaler.into());
+        });
+
+        H::regs().adc1r(0).write_value(stm32_metapac::hrtim::regs::HrtimAdc1r(
+            config.adc_trigger1_sources.bits(),
+        ));
+        H::regs().adc2r(0).write_value(stm32_metapac::hrtim::regs::HrtimAdc2r(
+            config.adc_trigger2_sources.bits(),
+        ));
+        H::regs().adc1r(1).write_value(stm32_metapac::hrtim::regs::HrtimAdc1r(
+            config.adc_trigger3_sources.bits(),
+        ));
+        H::regs().adc2r(1).write_value(stm32_metapac::hrtim::regs::HrtimAdc2r(
+            config.adc_trigger4_sources.bits(),
+        ));
+
+        #[cfg(not(hrtim_v1))]
+        H::regs().adcer().modify(|w| {
+            w.set_adc5trg(config.adc_trigger5_source.into());
+            w.set_adc6trg(config.adc_trigger6_source.into());
+            w.set_adc7trg(config.adc_trigger7_source.into());
+            w.set_adc8trg(config.adc_trigger8_source.into());
+            w.set_adc9trg(config.adc_trigger9_source.into());
+            w.set_adc10trg(config.adc_trigger10_source.into());
+        });
+
         tim
     }
 
@@ -439,8 +578,49 @@ bitflags::bitflags! {
         /// Timing unit F
         #[cfg(not(hrtim_v1))]
         const TIMF = 1 << 5;
+
+        /// Master timer
+        const MASTER = 1 << 7;
     }
 
+    /// Set of timer outputs
+    ///
+    /// This is used for methods like [Common::enable_outputs]
+    // Matches the bits for HRTIM_OENR/HRTIM_ODISR
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub struct TimerOutputs: u32 {
+        /// Timing unit A CH1
+        const TIMA_CH1 = 1 << 0;
+        /// Timing unit A CH2
+        const TIMA_CH2 = 1 << 1;
+
+        /// Timing unit B CH1
+        const TIMB_CH1 = 1 << 2;
+        /// Timing unit B CH2
+        const TIMB_CH2 = 1 << 3;
+
+        /// Timing unit C CH1
+        const TIMC_CH1 = 1 << 4;
+        /// Timing unit C CH2
+        const TIMC_CH2 = 1 << 5;
+
+        /// Timing unit D CH1
+        const TIMD_CH1 = 1 << 6;
+        /// Timing unit D CH2
+        const TIMD_CH2 = 1 << 7;
+
+        /// Timing unit E CH1
+        const TIME_CH1 = 1 << 8;
+        /// Timing unit E CH2
+        const TIME_CH2 = 1 << 9;
+
+        /// Timing unit F CH1
+        #[cfg(not(hrtim_v1))]
+        const TIMF_CH1 = 1 << 10;
+        /// Timing unit F CH2
+        #[cfg(not(hrtim_v1))]
+        const TIMF_CH2 = 1 << 11;
+    }
 }
 
 impl Faults {
@@ -460,7 +640,7 @@ impl Faults {
 
 impl TimerIds {
     /// 0: TIMA
-    fn from_idx(idx: usize) -> Self {
+    pub(crate) fn from_idx(idx: usize) -> Self {
         assert!(idx < TIMER_COUNT);
         TimerIds::from_bits_retain(1 << idx)
     }
@@ -551,6 +731,9 @@ impl<'d, H: Instance> Common<'d, H> {
                     w.set_tudis(n, true);
                 }
             }
+            if timers.contains(TimerIds::MASTER) {
+                w.set_mudis(true);
+            }
         });
     }
 
@@ -564,6 +747,9 @@ impl<'d, H: Instance> Common<'d, H> {
                     w.set_tudis(n, false);
                 }
             }
+            if timers.contains(TimerIds::MASTER) {
+                w.set_mudis(false);
+            }
         });
     }
 
@@ -574,6 +760,9 @@ impl<'d, H: Instance> Common<'d, H> {
                 if timers.contains(TimerIds::from_idx(n)) {
                     w.set_tswu(n, true)
                 }
+            }
+            if timers.contains(TimerIds::MASTER) {
+                w.set_mswu(true);
             }
         });
     }
@@ -588,6 +777,9 @@ impl<'d, H: Instance> Common<'d, H> {
                     w.set_tcen(n, true);
                 }
             }
+            if timers.contains(TimerIds::MASTER) {
+                w.set_mcen(true);
+            }
         });
     }
 
@@ -599,6 +791,24 @@ impl<'d, H: Instance> Common<'d, H> {
                     w.set_tcen(n, false);
                 }
             }
+            if timers.contains(TimerIds::MASTER) {
+                w.set_mcen(false);
+            }
         });
+    }
+
+    /// Enable multiple timer outputs at the exact same time
+    pub fn enable_outputs(&self, outputs: TimerOutputs) {
+        H::regs().oenr().write_value(HrtimOenr(outputs.bits()));
+    }
+
+    /// Disable multiple timer outputs at the exact same time
+    pub fn disable_outputs(&self, outputs: TimerOutputs) {
+        H::regs().odisr().write_value(HrtimOdisr(outputs.bits()));
+    }
+
+    /// Read enable/disable status of multiple timer outputs at the exact same time
+    pub fn enabled_outputs(&self) -> TimerOutputs {
+        TimerOutputs::from_bits_truncate(H::regs().oenr().read().0)
     }
 }
