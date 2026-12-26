@@ -191,12 +191,6 @@ QUARANTINED_DEPS = {
     # Third-party git dependencies, or only useful together with one.
     "assign-resources": {"examples/rp", "examples/rp235x"},
     "block-device-adapters": {"examples/stm32n6"},
-    "defmt-serial": {
-        "examples/stm32wl55cm0p",
-        "examples/stm32wl55cm0p-lp",
-        "examples/stm32wl55cm4-lp",
-        "examples/stm32wle5-lp",
-    },
     "embedded-fatfs": {"examples/stm32n6"},
 
     # ========== Narrow dependencies ==========

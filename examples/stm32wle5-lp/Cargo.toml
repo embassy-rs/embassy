@@ -12,13 +12,11 @@ embassy-executor = { version = "0.10.0", path = "../../embassy-executor", featur
 embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt", "defmt-timestamp-uptime", "tick-hz-1_000"] }
 
 defmt = "1.0.1"
-defmt-rtt = { version = "1.1.0", optional = true }
-defmt-serial = { git = "https://github.com/gauteh/defmt-serial", rev = "411ae7fa909b4fd2667885aff687e009b9108190", optional = true }
+defmt-rtt = "1.1.0"
 
 cortex-m = { version = "0.7.6", features = ["critical-section-single-core"] }
 cortex-m-rt = "0.7.0"
 panic-probe = { version = "1.0.0", features = ["print-defmt"] }
-static_cell = { version = "2.1.1", default-features = false }
 
 [profile.release]
 debug = 2
@@ -28,8 +26,3 @@ opt-level = "s"
 build = [
   { target = "thumbv7em-none-eabi", artifact-dir = "out/examples/stm32wle5-lp" }
 ]
-
-[features]
-default = ["defmt-serial"]
-defmt-rtt = ["dep:defmt-rtt"]
-defmt-serial = ["dep:defmt-serial"]

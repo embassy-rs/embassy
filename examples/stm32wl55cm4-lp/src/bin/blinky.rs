@@ -1,11 +1,11 @@
 // This example is configured for the nucleo-wl55jc board. Curret monitor should show just a few microamps when the device is in stop2 mode.
+// To measure that, set `config.enable_debug_during_sleep = false`. RTT doesn't work in stop2 mode then.
 #![no_std]
 #![no_main]
 
 use core::mem::MaybeUninit;
 
 use defmt::*;
-#[cfg(feature = "defmt-rtt")]
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::SharedData;
@@ -22,24 +22,7 @@ async fn async_main(_spawner: Spawner) {
     config.rcc.ls = embassy_stm32::rcc::LsConfig::default_lsi();
     config.rcc.msi = Some(embassy_stm32::rcc::MSIRange::Range4m);
     config.rcc.sys = embassy_stm32::rcc::Sysclk::Msi;
-    #[cfg(feature = "defmt-serial")]
-    {
-        // disable debug during sleep to reduce power consumption since we are
-        // using defmt-serial on LPUART1.
-        config.enable_debug_during_sleep = false;
-    }
     let p = embassy_stm32::init_primary(config, &SHARED_DATA);
-
-    #[cfg(feature = "defmt-serial")]
-    {
-        use embassy_stm32::mode::Blocking;
-        use embassy_stm32::usart::Uart;
-        use static_cell::StaticCell;
-        let config = embassy_stm32::usart::Config::default();
-        let uart = Uart::new_blocking(p.LPUART1, p.PA2, p.PA3, config).expect("failed to configure UART!");
-        static SERIAL: StaticCell<Uart<'static, Blocking>> = StaticCell::new();
-        defmt_serial::defmt_serial(SERIAL.init(uart));
-    }
 
     // start the second core
     embassy_stm32::pac::PWR.cr4().modify(|w| w.set_c2boot(true));

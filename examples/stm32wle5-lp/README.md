@@ -4,9 +4,8 @@ Examples in this repo should work with [LoRa-E5 Dev Board](https://www.st.com/en
 
 ## Prerequsits
 
-- Connect a usb serial adapter to LPUart1 (this is where ALL logging will go)
+- Connect a debug probe supported by [probe-rs](https://probe.rs). Logs are sent through it with `defmt-rtt`.
 - Optional: Connect an amp meter that ran measure down to 0.1uA to the power test pins
-- `cargo install defmt-print` so you can print log messahes from LPUart1
 
 ## Example Notes
 
@@ -17,23 +16,22 @@ All examples will set all pins to analog mode before configuring pins for the ex
 - the `button_exti` example will sleep in STOP2 and the chip will only draw 1uA or less while sleeping
 - the `i2c` examples will sleep in STOP1 between reads and the chip only draw about 10uA while sleeping
 
-For each example you will need to start `defmt-print` with the example binary and the correct serial port in a separate terminal.  Example:
+Run individual examples, and see their logs, with
 ```
-defmt-print -w -v -e target/thumbv7em-none-eabi/debug/<module-name> serial --path /dev/cu.usbserial-00000000 --baud 115200
-```
-
-Run individual examples with
-```
-cargo flash --chip STM32WLE5JCIx --connect-under-reset --bin <module-name>
+cargo run --bin <module-name>
 ```
 for example
 ```
-cargo flash --chip STM32WLE5JCIx --connect-under-reset --bin blinky
+cargo run --bin blinky
 ```
 
-You can also run them with with `run`.  However in this case expect probe-rs to be disconnected as soon as flashing is done as all IO pins are set to analog input!
+### Measuring power consumption
+
+The examples keep debug enabled while sleeping, because RTT needs it. This makes the chip draw much more than the figures
+above. To measure them, set `config.enable_debug_during_sleep = false` before calling `embassy_stm32::init()`, and flash the
+example without staying connected to it. You won't get logs while the chip is in STOP.
 ```
-cargo run --bin blinky
+cargo flash --chip STM32WLE5JCIx --connect-under-reset --bin <module-name>
 ```
 
 ## Checklist before running examples

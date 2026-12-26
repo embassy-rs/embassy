@@ -2,7 +2,6 @@
 #![no_main]
 
 use defmt::*;
-#[cfg(feature = "defmt-rtt")]
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::i2c::I2c;
@@ -10,7 +9,6 @@ use embassy_stm32::time::Hertz;
 use embassy_stm32::{bind_interrupts, dma, i2c, peripherals};
 use embassy_time::{Duration, Timer};
 use panic_probe as _;
-use static_cell::StaticCell;
 
 bind_interrupts!(struct Irqs{
     I2C2_EV => i2c::EventInterruptHandler<peripherals::I2C2>;
@@ -32,27 +30,8 @@ async fn async_main(_spawner: Spawner) {
     config.rcc.sys = embassy_stm32::rcc::Sysclk::Msi;
     // enable ADC with HSI clock
     config.rcc.mux.i2c2sel = embassy_stm32::pac::rcc::vals::I2csel::Hsi;
-    #[cfg(feature = "defmt-serial")]
-    {
-        // disable debug during sleep to reduce power consumption since we are
-        // using defmt-serial on LPUART1.
-        config.enable_debug_during_sleep = false;
-        // if we are using defmt-serial on LPUART1, we need to use HSI for the clock
-        // so that its registers are preserved during STOP modes.
-        config.rcc.mux.lpuart1sel = embassy_stm32::pac::rcc::vals::Lpuartsel::Hsi;
-    }
     // Initialize STM32WL peripherals (use default config like wio-e5-async example)
     let p = embassy_stm32::init(config);
-
-    #[cfg(feature = "defmt-serial")]
-    {
-        use embassy_stm32::mode::Blocking;
-        use embassy_stm32::usart::Uart;
-        let config = embassy_stm32::usart::Config::default();
-        let uart = Uart::new_blocking(p.LPUART1, p.PC1, p.PC0, config).expect("failed to configure UART!");
-        static SERIAL: StaticCell<Uart<'static, Blocking>> = StaticCell::new();
-        defmt_serial::defmt_serial(SERIAL.init(uart));
-    }
 
     info!("Hello World!");
     let en3v3 = embassy_stm32::gpio::Output::new(
