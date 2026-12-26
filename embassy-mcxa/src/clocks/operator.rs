@@ -384,6 +384,15 @@ impl ClockOperator<'_> {
         let enable = self.config.fro16k.is_some();
         self.vbat0.froctla().modify(|w| w.set_fro_en(enable));
 
+        // The lock set below survives everything but a VBAT POR, and makes the write above a no-op.
+        // Don't report the clock as running if a previous boot locked it disabled.
+        if enable && !self.vbat0.froctla().read().fro_en() {
+            return Err(ClockError::BadConfig {
+                clock: "fro16k",
+                reason: "FRO16K locked disabled; VBAT POR required",
+            });
+        }
+
         // Lock the control register
         self.vbat0.frolcka().modify(|w| w.set_lock(true));
 
