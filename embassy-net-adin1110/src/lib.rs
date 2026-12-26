@@ -7,6 +7,9 @@
 #![doc = include_str!("../README.md")]
 #![warn(missing_docs)]
 
+#[cfg(not(any(feature = "generic-spi", feature = "tc6")))]
+compile_error!("Enable at least one of the SPI protocol features: `generic-spi`, `tc6`.");
+
 // must go first!
 mod fmt;
 

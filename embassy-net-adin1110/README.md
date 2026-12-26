@@ -25,6 +25,8 @@ These chips support two SPI modes. `Generic` and [`OPEN Alliance 10BASE-T1x MAC-
 
 Both modes support with and without additional CRC.
 
+Enable the Cargo feature for the mode you use: `generic-spi` for `Generic`, `tc6` for `OPEN Alliance`.
+
 *NOTE:* SPI Mode is selected by the hardware pins `SPI_CFG0` and `SPI_CFG1`. Software can't detect nor change the mode.
 
 ## Hardware
@@ -42,7 +44,7 @@ Both modes support with and without additional CRC.
 
 ADIN1110 library can tested on the host with a mock SPI driver.
 
-$ `cargo test --target x86_64-unknown-linux-gnu`
+$ `cargo test --target x86_64-unknown-linux-gnu --features generic-spi`
 
 ## Benchmark
 
