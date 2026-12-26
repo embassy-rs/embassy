@@ -199,26 +199,22 @@ macro_rules! dma_trait_impl {
 
 // ====================
 
+/// Define a driver's `triggers` module, with its generated trigger source enums.
 #[allow(unused)]
-macro_rules! trigger_trait {
-    ($signal:ident, $instance:path$(, $mode:path)?) => {
-        #[doc = concat!(stringify!($signal), " trigger trait")]
-        pub trait $signal<T: $instance $(, M: $mode)?>  {
-            #[doc = concat!("Get the signal number needed to use this trigger as `", stringify!($signal),"`.")]
-            /// Note: in some chips, ST calls this the "channel", and calls channels "streams".
-            /// `embassy-stm32` always uses the "channel" and "request number" names.
-            fn signal(&self) -> u8;
-        }
-    };
-}
-
-#[allow(unused)]
-macro_rules! trigger_trait_impl {
-    (crate::$mod:ident::$trait:ident$(<$mode:ident>)?, $instance:ident, $trigger:ident, $signal:expr) => {
-        impl crate::$mod::$trait<crate::peripherals::$instance $(, crate::$mod::$mode)?> for crate::triggers::$trigger {
-            fn signal(&self) -> u8 {
-                $signal
-            }
+macro_rules! trigger_mod {
+    ($driver:ident) => {
+        /// Hardware trigger sources.
+        ///
+        /// There's an enum for each trigger input, named after it. If the sources are not the same
+        /// in all of the peripherals of the chip, there's one for each peripheral instead, with the
+        /// peripheral's name in front.
+        ///
+        /// Converting a source to `u8` gives the value of the register field that selects it.
+        ///
+        /// A source called `X_OR_Y` can be either of two signals. Which one depends on a remap bit
+        /// in `AFIO` or `SYSCFG`, which you have to set up on your own.
+        pub mod triggers {
+            pub use crate::_generated::triggers::$driver::*;
         }
     };
 }

@@ -90,6 +90,9 @@ impl From<ringbuffer::Error> for RingBufferError {
 /// DMA channel driver
 pub struct Channel<'d> {
     pub(crate) channel: DmaChannel,
+    /// Trigger source (`TRIGSEL`).
+    #[cfg(any(gpdma, lpdma))]
+    trigger: Option<u8>,
     phantom: PhantomData<&'d ()>,
 }
 
@@ -101,14 +104,33 @@ impl<'d> Channel<'d> {
     ) -> Self {
         Self {
             channel: T::CHANNEL,
+            #[cfg(any(gpdma, lpdma))]
+            trigger: None,
             phantom: PhantomData,
         }
+    }
+
+    /// Create a new DMA channel driver, with a hardware trigger source.
+    ///
+    /// The source is one of the `triggers` of the channel's DMA controller. Transfers only wait
+    /// for it if their [`TransferOptions::trigger`] or [`ItemConfig::trigger`] says so.
+    #[cfg(any(gpdma, lpdma))]
+    pub fn new_triggered<T: ChannelInstance>(
+        ch: Peri<'d, T>,
+        irq: impl interrupt::typelevel::Binding<T::Interrupt, crate::dma::InterruptHandler<T>> + 'd,
+        trigger: T::Trigger,
+    ) -> Self {
+        let mut this = Self::new(ch, irq);
+        this.trigger = Some(trigger.into());
+        this
     }
 
     /// Reborrow the channel, allowing it to be used in multiple places.
     pub fn reborrow(&mut self) -> Channel<'_> {
         Channel {
             channel: self.channel,
+            #[cfg(any(gpdma, lpdma))]
+            trigger: self.trigger,
             phantom: PhantomData,
         }
     }
@@ -116,6 +138,8 @@ impl<'d> Channel<'d> {
     pub(crate) unsafe fn clone_unchecked(&self) -> Channel<'d> {
         Channel {
             channel: self.channel,
+            #[cfg(any(gpdma, lpdma))]
+            trigger: self.trigger,
             phantom: PhantomData,
         }
     }
@@ -130,6 +154,9 @@ pub(crate) trait SealedChannelInstance {
 pub trait ChannelInstance: SealedChannelInstance + PeripheralType + 'static {
     /// The interrupt type for this DMA channel.
     type Interrupt: interrupt::typelevel::Interrupt;
+    /// Sources that can trigger the transfers of this DMA channel.
+    #[cfg(any(gpdma, lpdma))]
+    type Trigger: Into<u8>;
 }
 
 #[cfg(gpdma2d)]
@@ -156,13 +183,14 @@ impl<T: ChannelInstance> interrupt::typelevel::Handler<T::Interrupt> for Interru
 }
 
 macro_rules! dma_channel_impl {
-    ($channel_peri:ident, $irq:ty) => {
+    ($channel_peri:ident, $irq:ty $(, $trigger:ty)?) => {
         impl crate::dma::SealedChannelInstance for crate::peripherals::$channel_peri {
             const CHANNEL: crate::_generated::DmaChannel = crate::_generated::DmaChannel::$channel_peri;
         }
 
         impl crate::dma::ChannelInstance for crate::peripherals::$channel_peri {
             type Interrupt = $irq;
+            $(type Trigger = $trigger;)?
         }
     };
 }

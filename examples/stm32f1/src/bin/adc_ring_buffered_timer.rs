@@ -10,12 +10,12 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_stm32::adc::{Adc, AdcChannel as _, Config, Exten, RegularAdcTrigger, SampleTime};
+use embassy_stm32::adc::triggers::ExtTrg;
+use embassy_stm32::adc::{Adc, AdcChannel as _, Config, Exten, SampleTime};
 use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::peripherals::DMA1_CH1;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::{MasterMode, RoundTo, Timer as LowLevelTimer};
-use embassy_stm32::triggers::TIM3_TRGO;
 use embassy_stm32::{bind_interrupts, dma};
 use panic_probe as _;
 
@@ -68,7 +68,7 @@ async fn main(_spawner: Spawner) {
         &mut slot,
         Irqs,
         sequence,
-        Some(RegularAdcTrigger::from(TIM3_TRGO, Exten::RisingEdge)),
+        Some((ExtTrg::TIM3_TRGO, Exten::RisingEdge)),
     );
 
     // Arm the DMA before the first trigger, so the scan lands at buffer index 0
