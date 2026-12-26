@@ -41,11 +41,7 @@ pub mod mtp;
 pub mod printer;
 pub mod uac;
 pub mod usbtmc;
-pub mod uvc {
-    //! USB Video Class (UVC).
-    #[cfg(feature = "device")]
-    pub mod device;
-}
+pub mod uvc;
 pub mod vcp {
     //! Vendor-specific serial (VCP) adapters.
     #[cfg(feature = "host")]
