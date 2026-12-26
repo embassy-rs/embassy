@@ -1252,6 +1252,7 @@ fn set_endpoint_stalled<M: SharedRawMutex>(
 
                 regs.diepctl(index).modify(|w| {
                     w.set_stall(stalled);
+                    w.set_epena(false);
                     if reset_toggle {
                         w.set_sd0pid_sevnfrm(true);
                     }
