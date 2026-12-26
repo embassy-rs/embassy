@@ -1780,12 +1780,24 @@ mod test {
                         attributes: 5,
                         max_packet_size: 512,
                         interval: 1,
+                        #[cfg(feature = "superspeed")]
+                        companion: None,
+                        #[cfg(feature = "superspeed")]
+                        ssp_isochronous_companion: None,
+                        #[cfg(feature = "eusb2")]
+                        eusb2_isochronous_companion: None,
                     }),
                     feedback_endpoint_descriptor: Some(EndpointDescriptor {
                         endpoint_address: 129,
                         attributes: 17,
                         max_packet_size: 4,
                         interval: 4,
+                        #[cfg(feature = "superspeed")]
+                        companion: None,
+                        #[cfg(feature = "superspeed")]
+                        ssp_isochronous_companion: None,
+                        #[cfg(feature = "eusb2")]
+                        eusb2_isochronous_companion: None,
                     }),
                     audio_endpoint_descriptor: Some(AudioEndpointDescriptor {
                         attributes_bitmap: 0,
@@ -1833,6 +1845,12 @@ mod test {
                         attributes: 5,
                         max_packet_size: 512,
                         interval: 1,
+                        #[cfg(feature = "superspeed")]
+                        companion: None,
+                        #[cfg(feature = "superspeed")]
+                        ssp_isochronous_companion: None,
+                        #[cfg(feature = "eusb2")]
+                        eusb2_isochronous_companion: None,
                     }),
                     feedback_endpoint_descriptor: None,
                     audio_endpoint_descriptor: Some(AudioEndpointDescriptor {

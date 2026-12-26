@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Breaking: replace `EndpointInfo::max_burst` and `EndpointConfig::{max_burst, max_streams, mult, bytes_per_interval}` with `companion`, the endpoint's `SuperSpeedEndpointCompanionInfo`, behind the new `superspeed` feature.
+- Add `ssp_isochronous_companion`, behind the `superspeed` feature, and `eusb2_isochronous_companion`, behind the new `eusb2` feature, to `EndpointInfo` and `EndpointConfig`.
+- Add `EndpointInfo::max_bytes_per_interval()`.
+- Add `Speed::is_super()` and `Speed::uses_microframes()`.
+
 ## 0.3.0 - 2026-12-07
 
 Significantly reworked driver traits, and high speed and SuperSpeed support.
