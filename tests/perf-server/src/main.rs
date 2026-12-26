@@ -32,7 +32,9 @@ fn tls_server_config() -> Arc<ServerConfig> {
     let cert_der = CertificateDer::from(cert.cert.der().to_owned());
     let key_der = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.signing_key.serialize_der()));
     Arc::new(
-        ServerConfig::builder()
+        ServerConfig::builder_with_provider(Arc::new(rustls::crypto::aws_lc_rs::default_provider()))
+            .with_safe_default_protocol_versions()
+            .expect("aws-lc-rs supports the default protocol versions")
             .with_no_client_auth()
             .with_single_cert(vec![cert_der], key_der)
             .expect("valid self-signed certificate"),
