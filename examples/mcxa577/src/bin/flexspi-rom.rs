@@ -95,7 +95,7 @@ macro_rules! pins_b {
     };
 }
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut p = embassy_mcxa::init(Config::default());
     let api = get();

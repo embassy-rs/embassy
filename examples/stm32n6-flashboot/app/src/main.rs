@@ -15,6 +15,9 @@ use embassy_stm32::{bind_interrupts, peripherals, usart};
 use embassy_time::{Duration, Timer, with_timeout};
 use panic_probe as _;
 
+#[cfg(not(any(feature = "dk", feature = "nucleo")))]
+compile_error!("Select a board by enabling either the `dk` or the `nucleo` feature.");
+
 bind_interrupts!(
     pub struct Irqs {
         EXTI0 => exti::InterruptHandler<peripherals::EXTI0>;

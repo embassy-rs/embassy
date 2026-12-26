@@ -13,7 +13,7 @@ hal::bind_interrupts!(struct Irqs {
     RTC0 => InterruptHandler<hal::peripherals::RTC0>;
 });
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     defmt::info!("Starting MCXA287 RTC example");
     let mut config = hal::config::Config::default();

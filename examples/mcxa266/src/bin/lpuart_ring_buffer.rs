@@ -27,7 +27,7 @@ async fn write_hex<'a>(tx: &mut LpuartTx<'a, Dma<'a>>, byte: u8) {
     tx.write(&buf).await.unwrap();
 }
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     // Small delay to allow probe-rs to attach after reset
     for _ in 0..100_000 {

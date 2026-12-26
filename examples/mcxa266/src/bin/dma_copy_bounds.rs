@@ -23,7 +23,7 @@ const SENTINEL: u32 = 0xdead_beef;
 static SOURCE: ConstStaticCell<[u32; 2]> = ConstStaticCell::new([FIRST, SECOND]);
 static DESTINATION: ConstStaticCell<[u32; 2]> = ConstStaticCell::new([0, SENTINEL]);
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut cfg = hal::config::Config::default();
     cfg.clock_cfg.sirc.fro_12m_enabled = true;
