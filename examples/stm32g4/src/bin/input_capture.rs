@@ -9,8 +9,8 @@ use embassy_stm32::dac::{Ch1, DacChannel, u12r};
 use embassy_stm32::gpio::{Level, Output, Speed};
 use embassy_stm32::time::khz;
 use embassy_stm32::timer::input_capture::{CaptureInput, InputCapture};
+use embassy_stm32::timer::triggers::Tim1Ti1;
 use embassy_stm32::timer::{CaptureCompareInterruptHandler, Channel};
-use embassy_stm32::triggers::COMP1_OUT;
 use embassy_stm32::{bind_interrupts, comp, peripherals};
 use embassy_time::{Duration, Timer, with_timeout};
 use panic_probe as _;
@@ -69,7 +69,7 @@ async fn main(spawner: Spawner) {
 
     let mut ic = InputCapture::new(
         p.TIM1,
-        CaptureInput::from_trigger(COMP1_OUT),
+        CaptureInput::from_trigger(Tim1Ti1::COMP1_OUT),
         None,
         None,
         None,

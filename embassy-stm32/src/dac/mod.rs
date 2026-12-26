@@ -22,9 +22,6 @@ use crate::rcc::{self, RccInfo, RccPeripheral, SealedRccPeripheral};
 use crate::time::Hertz;
 use crate::{Peri, peripherals};
 
-/// Software trigger
-pub struct SOFTWARE;
-
 /// Sawtooth waveform step direction
 #[cfg(stm32g4)]
 #[derive(Debug, Copy, Clone, Eq, PartialEq)]
@@ -35,49 +32,6 @@ pub enum StepDirection {
 
     /// Decrement dac value every step trigger
     Decrement,
-}
-
-#[cfg(stm32g4)]
-impl<T: Instance> ChannelIncTrigger<T> for SOFTWARE {
-    fn signal(&self) -> u8 {
-        0
-    }
-}
-
-impl<T: Instance> ChannelTrigger<T> for SOFTWARE {
-    fn signal(&self) -> u8 {
-        #[cfg(any(
-            stm32l4_plus,
-            stm32l5,
-            stm32u5,
-            stm32u3,
-            stm32h7,
-            stm32h5,
-            stm32g0,
-            stm32u0,
-            stm32g4,
-            stm32wl,
-            stm32c5
-        ))]
-        const SOFTWARE_TRIG: u8 = 0;
-
-        #[cfg(not(any(
-            stm32l4_plus,
-            stm32l5,
-            stm32u5,
-            stm32u3,
-            stm32h7,
-            stm32h5,
-            stm32g0,
-            stm32u0,
-            stm32g4,
-            stm32wl,
-            stm32c5
-        )))]
-        const SOFTWARE_TRIG: u8 = 7;
-
-        SOFTWARE_TRIG
-    }
 }
 
 /// Operating mode for DAC channel
@@ -205,14 +159,14 @@ impl<'d> DacChannel<'d, Async> {
     pub fn new_triggered<T: Instance, C: Channel, D: Dma<T, C>>(
         peri: Peri<'d, T>,
         dma: Peri<'d, D>,
-        trigger: impl ChannelTrigger<T>,
+        trigger: T::ChannelTrigger,
         pin: Peri<'d, impl DacPin<T, C>>,
         _irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
     ) -> Self {
         pin.pin_number().set_as_analog();
         Self::new_inner::<T, C>(
             Some(peri),
-            Some(trigger.signal()),
+            Some(trigger.into()),
             new_dma_nonopt!(dma, _irq),
             #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8, dac_g5))]
             Mode::NormalExternalBuffered,
@@ -266,11 +220,11 @@ impl<'d> DacChannel<'d, Async> {
         peri: Peri<'d, T>,
         dma: Peri<'d, D>,
         _irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
-        trigger: impl ChannelTrigger<T>,
+        trigger: T::ChannelTrigger,
     ) -> Self {
         Self::new_inner::<T, C>(
             Some(peri),
-            Some(trigger.signal()),
+            Some(trigger.into()),
             new_dma_nonopt!(dma, _irq),
             Mode::NormalInternalUnbuffered,
             #[cfg(stm32g4)]
@@ -445,18 +399,18 @@ impl<'d> DacChannel<'d, Blocking> {
     #[cfg(stm32g4)]
     pub fn new_sawtooth<T: Instance, C: Channel>(
         peri: Peri<'d, T>,
-        reset_trigger: impl ChannelTrigger<T>,
-        step_trigger: impl ChannelIncTrigger<T>,
+        reset_trigger: T::ChannelTrigger,
+        step_trigger: T::ChannelIncTrigger,
         pin: Peri<'d, impl DacPin<T, C>>,
     ) -> Self {
         pin.pin_number().set_as_analog();
         Self::new_inner::<T, C>(
             Some(peri),
-            Some(reset_trigger.signal()),
+            Some(reset_trigger.into()),
             (),
             Mode::NormalExternalBuffered,
             vals::Wave::Sawtooth,
-            Some(step_trigger.signal()),
+            Some(step_trigger.into()),
         )
     }
 
@@ -471,16 +425,16 @@ impl<'d> DacChannel<'d, Blocking> {
     #[cfg(stm32g4)]
     pub fn new_sawtooth_internal<T: Instance, C: Channel>(
         peri: Peri<'d, T>,
-        reset_trigger: impl ChannelTrigger<T>,
-        step_trigger: impl ChannelIncTrigger<T>,
+        reset_trigger: T::ChannelTrigger,
+        step_trigger: T::ChannelIncTrigger,
     ) -> Self {
         Self::new_inner::<T, C>(
             Some(peri),
-            Some(reset_trigger.signal()),
+            Some(reset_trigger.into()),
             (),
             Mode::NormalInternalUnbuffered,
             vals::Wave::Sawtooth,
-            Some(step_trigger.signal()),
+            Some(step_trigger.into()),
         )
     }
 }
@@ -580,7 +534,7 @@ impl<'d, M: PeriMode> DacChannel<'d, M> {
 
     /// Software trigger this channel.
     ///
-    /// NOTE: In sawtooth mode, this only works with [SOFTWARE] as reset_trigger source
+    /// NOTE: In sawtooth mode, this only works with `SOFTWARE` as `reset_trigger`
     pub fn trigger(&mut self) {
         self.info.regs.swtrigr().write(|reg| {
             reg.set_swtrig(self.idx, true);
@@ -589,7 +543,7 @@ impl<'d, M: PeriMode> DacChannel<'d, M> {
 
     /// Software trigger this channels sawtooth waveform step
     ///
-    /// NOTE: This only works with [SOFTWARE] as reset_trigger source
+    /// NOTE: This only works with `SOFTWARE` as `step_trigger`
     #[cfg(stm32g4)]
     pub fn trigger_step(&mut self) {
         self.info.regs.swtrigr().write(|reg| {
@@ -794,8 +748,8 @@ impl<'d> Dac<'d, Async> {
         peri: Peri<'d, T>,
         dma_ch1: Peri<'d, D1>,
         dma_ch2: Peri<'d, D2>,
-        trigger_ch1: impl ChannelTrigger<T>,
-        trigger_ch2: impl ChannelTrigger<T>,
+        trigger_ch1: T::ChannelTrigger,
+        trigger_ch2: T::ChannelTrigger,
         pin_ch1: Peri<'d, impl DacPin<T, Ch1>>,
         pin_ch2: Peri<'d, impl DacPin<T, Ch2>>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
@@ -807,8 +761,8 @@ impl<'d> Dac<'d, Async> {
 
         Self::new_inner(
             peri,
-            Some(trigger_ch1.signal()),
-            Some(trigger_ch2.signal()),
+            Some(trigger_ch1.into()),
+            Some(trigger_ch2.into()),
             new_dma_nonopt!(dma_ch1, _irq),
             new_dma_nonopt!(dma_ch2, _irq),
             #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
@@ -879,8 +833,8 @@ impl<'d> Dac<'d, Async> {
         peri: Peri<'d, T>,
         dma_ch1: Peri<'d, D1>,
         dma_ch2: Peri<'d, D2>,
-        trigger_ch1: impl ChannelTrigger<T>,
-        trigger_ch2: impl ChannelTrigger<T>,
+        trigger_ch1: T::ChannelTrigger,
+        trigger_ch2: T::ChannelTrigger,
         pin_ch1: Peri<'d, impl DacPin<T, Ch1>>,
         pin_ch2: Peri<'d, impl DacPin<T, Ch2>>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
@@ -892,8 +846,8 @@ impl<'d> Dac<'d, Async> {
 
         Self::new_inner(
             peri,
-            Some(trigger_ch1.signal()),
-            Some(trigger_ch2.signal()),
+            Some(trigger_ch1.into()),
+            Some(trigger_ch2.into()),
             new_dma_nonopt!(dma_ch1, _irq),
             new_dma_nonopt!(dma_ch2, _irq),
             #[cfg(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8))]
@@ -951,8 +905,8 @@ impl<'d> Dac<'d, Async> {
     #[cfg(all(any(dac_v3, dac_v4, dac_v5, dac_v6, dac_v7, dac_v8), not(any(stm32h56x, stm32h57x))))]
     pub fn new_triggered_internal<T: Instance, D1: Dma<T, Ch1>, D2: Dma<T, Ch2>>(
         peri: Peri<'d, T>,
-        trigger_ch1: impl ChannelTrigger<T>,
-        trigger_ch2: impl ChannelTrigger<T>,
+        trigger_ch1: T::ChannelTrigger,
+        trigger_ch2: T::ChannelTrigger,
         dma_ch1: Peri<'d, D1>,
         dma_ch2: Peri<'d, D2>,
         _irq: impl crate::interrupt::typelevel::Binding<D1::Interrupt, crate::dma::InterruptHandler<D1>>
@@ -961,8 +915,8 @@ impl<'d> Dac<'d, Async> {
     ) -> Self {
         Self::new_inner(
             peri,
-            Some(trigger_ch1.signal()),
-            Some(trigger_ch2.signal()),
+            Some(trigger_ch1.into()),
+            Some(trigger_ch2.into()),
             new_dma_nonopt!(dma_ch1, _irq),
             new_dma_nonopt!(dma_ch2, _irq),
             Mode::NormalInternalUnbuffered,
@@ -1253,7 +1207,13 @@ trait SealedInstance {
 
 /// DAC instance.
 #[allow(private_bounds)]
-pub trait Instance: SealedInstance + PeripheralType + RccPeripheral + 'static {}
+pub trait Instance: SealedInstance + PeripheralType + RccPeripheral + 'static {
+    /// Sources that can trigger the channels.
+    type ChannelTrigger: Into<u8>;
+    /// Sources that can trigger the sawtooth increment of the channels.
+    #[cfg(stm32g4)]
+    type ChannelIncTrigger: Into<u8>;
+}
 
 /// Channel 1 marker type.
 pub enum Ch1 {}
@@ -1276,8 +1236,8 @@ impl SealedChannel for Ch2 {
 impl Channel for Ch1 {}
 impl Channel for Ch2 {}
 
-trigger_trait!(ChannelTrigger, Instance);
-trigger_trait!(ChannelIncTrigger, Instance);
+#[cfg(dac_triggers)]
+trigger_mod!(dac);
 dma_trait!(Dma, Instance, Channel);
 pin_trait!(DacPin, Instance, Channel);
 
@@ -1298,6 +1258,10 @@ foreach_peripheral!(
             }
         }
 
-        impl crate::dac::Instance for peripherals::$inst {}
+        impl crate::dac::Instance for peripherals::$inst {
+            type ChannelTrigger = crate::_generated::peripheral_triggers::$inst::CHX_TRG;
+            #[cfg(stm32g4)]
+            type ChannelIncTrigger = crate::_generated::peripheral_triggers::$inst::INC_CHX_TRG;
+        }
     };
 );

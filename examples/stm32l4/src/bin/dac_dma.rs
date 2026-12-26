@@ -5,13 +5,13 @@ use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::dac::DacChannel;
+use embassy_stm32::dac::triggers::ChxTrg;
 use embassy_stm32::mode::Async;
 use embassy_stm32::pac::timer::vals::Mms;
 use embassy_stm32::peripherals::{DMA1_CH3, DMA1_CH4, TIM6, TIM7};
 use embassy_stm32::rcc::frequency;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::Timer;
-use embassy_stm32::triggers::{TIM6_TRGO, TIM7_TRGO};
 use embassy_stm32::{Peri, bind_interrupts, dma};
 use micromath::F32Ext;
 use panic_probe as _;
@@ -30,7 +30,14 @@ async fn main(spawner: Spawner) {
 
     // Obtain two independent channels (p.DAC1 can only be consumed once, though!)
     let (dac_ch1, dac_ch2) = embassy_stm32::dac::Dac::new_triggered(
-        p.DAC1, p.DMA1_CH3, p.DMA1_CH4, TIM6_TRGO, TIM7_TRGO, p.PA4, p.PA5, Irqs,
+        p.DAC1,
+        p.DMA1_CH3,
+        p.DMA1_CH4,
+        ChxTrg::TIM6_TRGO,
+        ChxTrg::TIM7_TRGO,
+        p.PA4,
+        p.PA5,
+        Irqs,
     )
     .split();
 

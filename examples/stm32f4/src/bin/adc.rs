@@ -4,9 +4,9 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
-use embassy_stm32::adc::{Adc, AdcChannel, Config, Exten, RegularAdcTrigger, SampleTime};
+use embassy_stm32::adc::triggers::ExtTrg;
+use embassy_stm32::adc::{Adc, AdcChannel, Config, Exten, SampleTime};
 use embassy_stm32::dma::RingBufferTableSlot;
-use embassy_stm32::triggers::TIM1_CH1;
 use embassy_stm32::{bind_interrupts, dma, peripherals};
 use embassy_time::Timer;
 use panic_probe as _;
@@ -31,7 +31,7 @@ async fn main(_spawner: Spawner) {
         &mut slot,
         Irqs,
         [(p.PA0.reborrow_adc(), SampleTime::Cycles112)].into_iter(),
-        Some(RegularAdcTrigger::from(TIM1_CH1, Exten::RisingEdge)),
+        Some((ExtTrg::TIM1_CC1, Exten::RisingEdge)),
     );
     adc_ring_buffered.start();
 

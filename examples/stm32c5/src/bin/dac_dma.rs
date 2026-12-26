@@ -10,11 +10,11 @@
 use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
+use embassy_stm32::dac::triggers::ChxTrg;
 use embassy_stm32::dac::{DacChannel, u12r};
 use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::{MasterMode, RoundTo, Timer};
-use embassy_stm32::triggers::TIM6_TRGO;
 use embassy_stm32::{Config, bind_interrupts, dma, peripherals};
 use embassy_time::Timer as EmbassyTimer;
 use panic_probe as _;
@@ -41,7 +41,7 @@ async fn main(_spawner: Spawner) {
     timer.set_master_mode(MasterMode::Update);
 
     // Use the external buffered output. new_internal() does not drive PA4.
-    let mut dac = DacChannel::new_triggered(p.DAC1, p.LPDMA1_CH0, TIM6_TRGO, p.PA4, Irqs);
+    let mut dac = DacChannel::new_triggered(p.DAC1, p.LPDMA1_CH0, ChxTrg::TIM6_TRGO, p.PA4, Irqs);
     dac.set(u12r(0));
 
     let samples = DMA_BUF.init([u12r(0); SAMPLE_COUNT]);

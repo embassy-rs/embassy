@@ -6,8 +6,8 @@ use core::sync::atomic::{Ordering, compiler_fence};
 use core::task::Poll;
 
 use super::{
-    Adc, AdcRegs, BorrowedAdcChannel, ConversionMode, Exten, InjectedAdcTrigger, Instance, RegularAdcTrigger,
-    RingBufferedAdc, RxDma, SampleTimeOf, State, check_dma_len,
+    Adc, AdcRegs, BorrowedAdcChannel, ConversionMode, Exten, Instance, RingBufferedAdc, RxDma, SampleTimeOf, State,
+    check_dma_len,
 };
 use crate::atomic::AtomicClear;
 use crate::dma::RingBufferTableSlot;
@@ -148,7 +148,7 @@ where
         self,
         _irq: impl crate::interrupt::typelevel::Binding<T::Interrupt, IM::Handler<T>> + 'a,
         sequence: [(BorrowedAdcChannel<'a, T>, SampleTimeOf<T>); N],
-        trigger: InjectedAdcTrigger<T>,
+        trigger: (T::InjectedTrigger, Exten),
         mode: IM,
     ) -> InjectedAdc<'a, T::Regs, IM> {
         assert!(N != 0, "Read sequence cannot be empty");
@@ -168,7 +168,7 @@ where
         );
 
         r.enable();
-        r.configure_injected_trigger((trigger.trigger, trigger.edge), IM::ASYNC);
+        r.configure_injected_trigger((trigger.0.into(), trigger.1), IM::ASYNC);
 
         if IM::ASYNC {
             use crate::interrupt::typelevel::Interrupt;
@@ -211,9 +211,9 @@ where
         + crate::interrupt::typelevel::Binding<T::Interrupt, IM::Handler<T>>
         + 'b,
         regular_sequence: impl ExactSizeIterator<Item = (BorrowedAdcChannel<'a, T>, SampleTimeOf<T>)>,
-        regular_trigger: Option<RegularAdcTrigger<T>>,
+        regular_trigger: Option<(T::RegularTrigger, Exten)>,
         injected_sequence: [(BorrowedAdcChannel<'b, T>, SampleTimeOf<T>); N],
-        injected_trigger: InjectedAdcTrigger<T>,
+        injected_trigger: (T::InjectedTrigger, Exten),
         mode: IM,
     ) -> (RingBufferedAdc<'a, T::Regs>, InjectedAdc<'b, T::Regs, IM>) {
         let sequence_len = regular_sequence.len();
@@ -243,8 +243,10 @@ where
         );
 
         r.enable();
-        r.configure_dma(ConversionMode::Repeated(regular_trigger.map(|t| (t.trigger, t.edge))));
-        r.configure_injected_trigger((injected_trigger.trigger, injected_trigger.edge), IM::ASYNC);
+        r.configure_dma(ConversionMode::Repeated(
+            regular_trigger.map(|(source, edge)| (source.into(), edge)),
+        ));
+        r.configure_injected_trigger((injected_trigger.0.into(), injected_trigger.1), IM::ASYNC);
 
         if IM::ASYNC {
             use crate::interrupt::typelevel::Interrupt;

@@ -234,7 +234,20 @@ pub trait AdvancedInstance2Channel: BasicInstance + GeneralInstance2Channel + Ad
 /// Advanced 16-bit timer with 4 channels instance.
 pub trait AdvancedInstance4Channel: AdvancedInstance2Channel + GeneralInstance4Channel {}
 
-trigger_trait!(TimerInputTrigger, GeneralInstance4Channel, TimerChannel);
+#[cfg(timer_triggers)]
+trigger_mod!(timer);
+
+/// Timer whose channel `C` can capture an internal signal instead of its pin.
+pub trait TriggerInput<C: TimerChannel>: GeneralInstance4Channel {
+    /// The signals that it can capture.
+    type Source: Into<u8>;
+}
+
+/// Timer whose external trigger can come from an internal signal instead of the ETR pin.
+pub trait EtrInput: GeneralInstance4Channel {
+    /// The signals that it can use.
+    type EtrSource: Into<u8>;
+}
 
 pin_trait!(TimerPin, GeneralInstance4Channel, TimerChannel, @A);
 pin_trait!(ExternalTriggerPin, GeneralInstance4Channel, @A);
