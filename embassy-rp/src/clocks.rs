@@ -1158,7 +1158,15 @@ pub(crate) unsafe fn init(config: ClockConfig) {
     });
 
     // Configure tick generation on the 2040.
-    #[cfg(feature = "rp2040")]
+    #[cfg(all(feature = "rp2040", feature = "time-driver"))]
+    pac::WATCHDOG.tick().write(|w| {
+        let cycle_count = clk_ref_freq / embassy_time_driver::TICK_HZ as u32;
+        assert!(cycle_count > 0);
+        assert!(cycle_count * embassy_time_driver::TICK_HZ as u32 == clk_ref_freq);
+        w.set_cycles(cycle_count as u16);
+        w.set_enable(true);
+    });
+    #[cfg(all(feature = "rp2040", not(feature = "time-driver")))]
     pac::WATCHDOG.tick().write(|w| {
         w.set_cycles((clk_ref_freq / 1_000_000) as u16);
         w.set_enable(true);
@@ -1167,10 +1175,6 @@ pub(crate) unsafe fn init(config: ClockConfig) {
     #[cfg(feature = "_rp235x")]
     {
         let cycle_count = clk_ref_freq / 1_000_000;
-
-        pac::TICKS.timer0_cycles().write(|w| w.0 = cycle_count);
-        pac::TICKS.timer0_ctrl().write(|w| w.set_enable(true));
-
         pac::TICKS.watchdog_cycles().write(|w| w.0 = cycle_count);
         pac::TICKS.watchdog_ctrl().write(|w| w.set_enable(true));
     }

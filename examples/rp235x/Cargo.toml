@@ -10,6 +10,9 @@ publish = false
 default = ["rp235xa"]
 rp235xa = ["embassy-rp/rp235xa"]
 rp235xb = ["embassy-rp/rp235xb"]
+_timer1-time-driver = ["embassy-rp/_timer1-time-driver"]
+_mtimer-time-driver = ["embassy-rp/_mtimer-time-driver"]
+_lp-time-driver = ["embassy-rp/_lp-time-driver"]
 
 [[bin]]
 name = "usb_msc_sdcard"
