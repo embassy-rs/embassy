@@ -594,7 +594,7 @@ impl<'d, H: Instance> Common<'d, H> {
     ///
     /// NOTE: the timers prescalers can not be changed once they have been started
     pub fn start_timers(&mut self, timers: TimerIds) {
-        H::regs().mcr().modify(|w| {
+        H::regs().master().cr().modify(|w| {
             for n in 0..TIMER_COUNT {
                 if timers.contains(TimerIds::from_idx(n)) {
                     w.set_tcen(n, true);
@@ -608,7 +608,7 @@ impl<'d, H: Instance> Common<'d, H> {
 
     /// Stop multiple timers at the exact same time
     pub fn stop_timers(&mut self, timers: TimerIds) {
-        H::regs().mcr().modify(|w| {
+        H::regs().master().cr().modify(|w| {
             for n in 0..TIMER_COUNT {
                 if timers.contains(TimerIds::from_idx(n)) {
                     w.set_tcen(n, false);

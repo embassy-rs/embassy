@@ -194,7 +194,7 @@ impl CounterId {
     /// the common registers at the same offsets
     fn regs<H: Instance>(self) -> stm32_metapac::hrtim::HrtimCore {
         let ptr = match self {
-            CounterId::Master => H::regs().as_ptr(), // Master timer is at the start of the HRTIM block
+            CounterId::Master => H::regs().master().as_ptr(),
             CounterId::Unit(t) => H::regs().tim(t.index()).as_ptr(),
         };
         unsafe { stm32_metapac::hrtim::HrtimCore::from_ptr(ptr) }

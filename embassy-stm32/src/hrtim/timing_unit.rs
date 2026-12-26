@@ -308,7 +308,7 @@ impl<'d, H: Instance> TimingUnit<'d, H, Master> {
 
         s.set_prescaler(config.prescaler);
 
-        H::regs().mcr().modify(|w| {
+        H::regs().master().cr().modify(|w| {
             // TODO: Allow configuring preload settings
             w.set_preen(!matches!(config.update_source, MasterUpdateSource::None));
             w.set_mrepu(matches!(config.update_source, MasterUpdateSource::RepetitionCounter));
@@ -580,7 +580,7 @@ impl<'d, H: Instance, K: CounterKind> TimingUnit<'d, H, K> {
     }
 
     fn is_enabled(&self) -> bool {
-        let mcr = H::regs().mcr().read();
+        let mcr = H::regs().master().cr().read();
         match K::counter(self.tim) {
             CounterId::Master => mcr.mcen(),
             CounterId::Unit(n) => mcr.tcen(n.index()),
@@ -597,8 +597,8 @@ impl<'d, H: Instance, K: CounterKind> TimingUnit<'d, H, K> {
         assert!(H::regs().isr().read().dllrdy() || ckpsc as u8 >= Prescaler::Div32 as u8);
 
         match K::counter(self.tim) {
-            // TODO: mcr is also used by Common::start/stop_timers. We need to prevent races
-            CounterId::Master => H::regs().mcr().modify(|w| w.set_ckpsc(ckpsc.into())),
+            // TODO: master CR is also used by Common::start/stop_timers. We need to prevent races
+            CounterId::Master => H::regs().master().cr().modify(|w| w.set_ckpsc(ckpsc.into())),
             CounterId::Unit(t) => H::regs().tim(t.index()).cr().modify(|w| w.set_ckpsc(ckpsc.into())),
         }
     }
@@ -606,7 +606,7 @@ impl<'d, H: Instance, K: CounterKind> TimingUnit<'d, H, K> {
     /// Get prescaler
     pub fn prescaler(&self) -> Prescaler {
         match K::counter(self.tim) {
-            CounterId::Master => H::regs().mcr().read().ckpsc().into(),
+            CounterId::Master => H::regs().master().cr().read().ckpsc().into(),
             CounterId::Unit(t) => H::regs().tim(t.index()).cr().read().ckpsc().into(),
         }
     }
