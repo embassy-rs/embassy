@@ -1487,6 +1487,8 @@ impl ClockOperator<'_> {
             self.spc0.lp_cfg().modify(|w| w.set_coreldo_vdd_lvl(lvl));
         } else {
             self.spc0.lp_cfg().modify(|w| w.set_coreldo_vdd_lvl(lvl));
+            // Changing the level sets SC[BUSY]: let it finish before touching the bandgap.
+            while self.spc0.sc().read().busy() {}
             self.spc0.lp_cfg().modify(|w| w.set_bgmode(LpCfgBgmode::Bgmode0));
         }
         self.clocks.bandgap_lowpower = bgap;
