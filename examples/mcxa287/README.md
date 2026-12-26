@@ -24,7 +24,7 @@ cargo build --release --bins
 cargo run --release --bin blinky
 ```
 
-Running requires `flip-link` and probe-rs with MCXA287 support.
+Running requires probe-rs with MCXA287 support.
 The linker uses 2 MiB flash and 512 KiB SRAM. SRAMX is unused.
 
 ## FlexSPI
