@@ -20,7 +20,17 @@ use msp_metapac::dma::vals::{self, Autoen, Em, Incr, Preirq, Wdth};
 use crate::interrupt::typelevel::{Handler, Interrupt};
 use crate::{Peri, interrupt, pac};
 
-/// DMA interrupt handler.
+/// DMA interrupt handler for a single DMA channel.
+///
+/// Bind one handler per channel used with a [`Channel`] on that channel's
+/// [interrupt](ChannelInstance::Interrupt). All channels of the same instance share on interrupt,
+/// so list one handler per channel:
+///
+/// ```rust,ignore
+/// bind_interrupts!(struct Irqs {
+///     DMA => dma::InterruptHandler<peripherals::DMA_CH0>, dma::InterruptHandler<peripherals::DMA_CH1>;
+/// });
+/// ```
 pub struct InterruptHandler<T: ChannelInstance> {
     _marker: PhantomData<T>,
 }
