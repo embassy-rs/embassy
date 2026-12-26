@@ -2,7 +2,7 @@
 //! with:
 //!
 //! ```sh
-//! cargo run --release --no-default-features --features=executor-platform --bin power-deepsleep-gpio-int
+//! cargo run --release --bin power-deepsleep-gpio-int
 //! ```
 
 #![no_std]
@@ -26,11 +26,7 @@ bind_interrupts!(struct Irqs {
     GPIO3 => gpio::InterruptHandler<peripherals::GPIO3>;
 });
 
-#[cfg_attr(
-    feature = "executor-platform",
-    embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "executor-platform"), embassy_executor::main)]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(spawner: Spawner) {
     // Do a short delay in order to allow for us to attach the debugger/start
     // a flash in case some setting below is wrong, and the CPU gets stuck
@@ -86,7 +82,6 @@ async fn main(spawner: Spawner) {
 
     let p = hal::init(cfg);
 
-    #[cfg(feature = "executor-platform")]
     embassy_mcxa::executor::set_executor_debug_gpio(p.P2_3);
 
     let mut pin = p.P4_2;

@@ -185,7 +185,7 @@ impl<'d> FlashOps for AsyncFlash<'d> {
     }
 }
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut p = hal::init(Config::default());
 

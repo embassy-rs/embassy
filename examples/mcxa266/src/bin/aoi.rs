@@ -73,7 +73,7 @@ async fn check_phase(pass: &mut Capture<'_>, inverted: &mut Capture<'_>) {
     defmt::info!("AOI inversion phase: {} ticks (expected {})", phase, period / 2);
 }
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut config = hal::config::Config::default();
     config.clock_cfg.sirc.fro_lf_div = Div8::from_divisor(1);

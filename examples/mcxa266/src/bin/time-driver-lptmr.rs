@@ -29,7 +29,7 @@ async fn long_deadlines() {
     }
 }
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(spawner: Spawner) {
     let p = hal::init(hal::config::Config::default());
     let mut red = Output::new(p.P3_18, Level::High, DriveStrength::Normal, SlewRate::Slow);

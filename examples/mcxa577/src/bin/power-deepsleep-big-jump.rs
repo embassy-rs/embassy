@@ -2,7 +2,7 @@
 //! with:
 //!
 //! ```sh
-//! cargo run --release --no-default-features --features=executor-platform --bin power-deepsleep-big-jump
+//! cargo run --release --bin power-deepsleep-big-jump
 //! ```
 
 #![no_std]
@@ -20,11 +20,7 @@ use embassy_time::{Duration, Instant, Timer};
 use hal::gpio::{DriveStrength, Level, Output, SlewRate};
 use panic_probe as _;
 
-#[cfg_attr(
-    feature = "executor-platform",
-    embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "executor-platform"), embassy_executor::main)]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     // Do a short delay in order to allow for us to attach the debugger/start
     // a flash in case some setting below is wrong, and the CPU gets stuck
@@ -80,7 +76,6 @@ async fn main(_spawner: Spawner) {
 
     let p = hal::init(cfg);
 
-    #[cfg(feature = "executor-platform")]
     embassy_mcxa::executor::set_executor_debug_gpio(p.P2_3);
 
     let mut pin = p.P4_2;

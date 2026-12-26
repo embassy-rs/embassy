@@ -1,5 +1,4 @@
 //! Timer and SW2 wake from deep sleep; SW2 toggles the blue LED.
-//! Requires `--no-default-features --features executor-platform`.
 
 #![no_std]
 #![no_main]
@@ -22,11 +21,7 @@ bind_interrupts!(struct Irqs {
     GPIO3 => gpio::InterruptHandler<peripherals::GPIO3>;
 });
 
-#[cfg_attr(
-    feature = "executor-platform",
-    embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "executor-platform"), embassy_executor::main)]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(spawner: Spawner) {
     // Allow debugger recovery before deep sleep.
     defmt::info!("Pre-power delay!");
@@ -63,7 +58,6 @@ async fn main(spawner: Spawner) {
 
     let p = hal::init(cfg);
 
-    #[cfg(feature = "executor-platform")]
     embassy_mcxa::executor::set_executor_debug_gpio(p.P2_3);
 
     let mut pin = p.P4_2;

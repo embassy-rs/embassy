@@ -10,7 +10,7 @@ use embassy_mcxa::clocks::config::Div8;
 use embassy_mcxa::lpuart::{Config, Lpuart};
 use panic_probe as _;
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut cfg = hal::config::Config::default();
     cfg.clock_cfg.sirc.fro_12m_enabled = true;

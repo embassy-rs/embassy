@@ -34,7 +34,7 @@ const SLOTS: &[SlotConfig] = &[SlotConfig {
     permissions: PermissionSet::from_array([Permission::Read, Permission::Write]),
 }];
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p = hal::init(hal::config::Config::default());
 

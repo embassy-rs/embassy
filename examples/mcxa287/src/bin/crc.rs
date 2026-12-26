@@ -30,7 +30,7 @@ const POSIX: crc::Algorithm<u32> = crc::Algorithm {
     residue: 0x0000,
 };
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let config = Config::default();
     let mut p = hal::init(config);

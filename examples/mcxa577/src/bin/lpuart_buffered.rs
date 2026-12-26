@@ -15,7 +15,7 @@ bind_interrupts!(struct Irqs {
     LPUART1 => lpuart::BufferedInterruptHandler::<hal::peripherals::LPUART1>;
 });
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut cfg = hal::config::Config::default();
     cfg.clock_cfg.sirc.fro_12m_enabled = true;

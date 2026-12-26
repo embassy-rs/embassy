@@ -14,7 +14,7 @@ bind_interrupts!(struct Irqs {
     FREQME0 => InterruptHandler<peripherals::FREQME0>;
 });
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut config = embassy_mcxa::config::Config::default();
     config.clock_cfg.sirc.fro_12m_enabled = true;

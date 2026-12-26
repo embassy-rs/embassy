@@ -12,7 +12,7 @@ hal::bind_interrupts!(struct Irqs {
     LPTMR0 => hal::lptmr::InterruptHandler;
 });
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p = hal::init(Default::default());
     #[cfg(not(feature = "time-driver-lptmr"))]

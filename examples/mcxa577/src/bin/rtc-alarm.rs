@@ -15,7 +15,7 @@ bind_interrupts!(struct Irqs {
     RTC0 => InterruptHandler<RTC0>;
 });
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     defmt::info!("=== RTC Alarm Example ===");
     let mut config = hal::config::Config::default();

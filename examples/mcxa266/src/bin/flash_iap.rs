@@ -26,7 +26,7 @@ use panic_probe as _;
 /// 32, which targets sector 0x0C0000 — well below the protected zone.
 const SECTOR_INDEX_FROM_END: u32 = 32;
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let _p = hal::init(Config::default());
 

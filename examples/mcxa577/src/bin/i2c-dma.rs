@@ -18,7 +18,7 @@ bind_interrupts!(
     }
 );
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut config = Config::default();
     config.clock_cfg.main_clock.source = MainClockSource::SircFro12M;

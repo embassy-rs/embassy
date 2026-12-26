@@ -21,6 +21,9 @@ mod xspi_flash;
 use nor_flash::XspiNorFlash;
 use xspi_flash::SpiFlashMemory;
 
+#[cfg(not(any(feature = "dk", feature = "nucleo")))]
+compile_error!("Select a board by enabling either the `dk` or the `nucleo` feature.");
+
 const APP_LOAD_ADDR: u32 = 0x70100400;
 
 /// Enable debug access via BSEC registers.

@@ -21,7 +21,6 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use defmt::*;
-#[cfg(feature = "defmt-rtt")]
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::gpio::{Level, Output, Speed};
@@ -61,16 +60,6 @@ async fn main(_spawner: Spawner) -> ! {
     config.rcc.ls.lsi = true;
     config.rcc.mux.lptim1sel = embassy_stm32::pac::rcc::vals::Lptimsel::Lsi;
     let _p = embassy_stm32::init_primary(config, &SHARED_DATA);
-    #[cfg(feature = "defmt-serial")]
-    {
-        use embassy_stm32::mode::Blocking;
-        use embassy_stm32::usart::Uart;
-        use static_cell::StaticCell;
-        let config = embassy_stm32::usart::Config::default();
-        let uart = Uart::new_blocking(_p.LPUART1, _p.PA2, _p.PA3, config).expect("failed to configure UART!");
-        static SERIAL: StaticCell<Uart<'static, Blocking>> = StaticCell::new();
-        defmt_serial::defmt_serial(SERIAL.init(uart));
-    }
     info!("CM4 core initialized");
     let ipcc = Ipcc::new(_p.IPCC, Irqs, IPCCConfig::default());
     let [ch1, _ch2, _ch3, _ch4, _ch5, _ch6] = ipcc.split();
