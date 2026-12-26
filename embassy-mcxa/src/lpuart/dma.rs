@@ -624,28 +624,24 @@ impl<'peri, 'buf> RingBufferedLpuartRx<'peri, 'buf> {
             return Err(error);
         }
         core::future::poll_fn(|cx| {
-            loop {
-                let registered = self.ring.poll_wait(cx);
-                if let Err(error) = self.pause() {
-                    return Poll::Ready(Err(error));
-                }
-                let n = self.ring.read_quiescent(dst);
-                // FIFO overflow during the CPU copy is a data gap too. Do not clear
-                // its evidence or report unconditional success before rearming.
-                if self.info.regs().stat().read().or() {
-                    self.error = Some(crate::dma::Error::Overrun);
-                    return Poll::Ready(Err(crate::dma::Error::Overrun));
-                }
-                if let Err(error) = self.rearm() {
-                    return Poll::Ready(Err(error));
-                }
-                if n > 0 {
-                    return Poll::Ready(Ok(n));
-                }
-                if registered {
-                    return Poll::Pending;
-                }
+            self.ring.register_wakers(cx);
+            if let Err(error) = self.pause() {
+                return Poll::Ready(Err(error));
             }
+            let n = self.ring.read_quiescent(dst);
+            // FIFO overflow during the CPU copy is a data gap too. Do not clear
+            // its evidence or report unconditional success before rearming.
+            if self.info.regs().stat().read().or() {
+                self.error = Some(crate::dma::Error::Overrun);
+                return Poll::Ready(Err(crate::dma::Error::Overrun));
+            }
+            if let Err(error) = self.rearm() {
+                return Poll::Ready(Err(error));
+            }
+            if n > 0 {
+                return Poll::Ready(Ok(n));
+            }
+            Poll::Pending
         })
         .await
     }

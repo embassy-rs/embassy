@@ -4,7 +4,7 @@ use core::sync::atomic::{AtomicU8, Ordering};
 
 use embassy_hal_internal::atomic_ring_buffer::RingBuffer;
 use embassy_hal_internal::{Peri, PeripheralType};
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::clocks::periph_helpers::{Div4, LpuartClockSel, LpuartConfig};
 use crate::clocks::{ClockError, Gate, PoweredClock, WakeGuard, enable_and_reset};
@@ -30,9 +30,9 @@ mod sealed {
 }
 
 pub(crate) struct State {
-    tx_waker: WaitCell,
+    tx_waker: AtomicWaker,
     tx_buf: RingBuffer,
-    rx_waker: WaitCell,
+    rx_waker: AtomicWaker,
     rx_buf: RingBuffer,
     tx_rx_refmask: TxRxRefMask,
 }
@@ -87,9 +87,9 @@ impl State {
     /// Create a new state instance
     pub const fn new() -> Self {
         Self {
-            tx_waker: WaitCell::new(),
+            tx_waker: AtomicWaker::new(),
             tx_buf: RingBuffer::new(),
-            rx_waker: WaitCell::new(),
+            rx_waker: AtomicWaker::new(),
             rx_buf: RingBuffer::new(),
             tx_rx_refmask: TxRxRefMask::new(),
         }
@@ -513,12 +513,6 @@ pub enum Error {
 
 impl From<crate::dma::InvalidParameters> for Error {
     fn from(_value: crate::dma::InvalidParameters) -> Self {
-        Error::Other
-    }
-}
-
-impl From<maitake_sync::Closed> for Error {
-    fn from(_value: maitake_sync::Closed) -> Self {
         Error::Other
     }
 }

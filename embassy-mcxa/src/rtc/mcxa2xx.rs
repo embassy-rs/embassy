@@ -1,13 +1,15 @@
 //! RTC DateTime driver.
 use core::convert::Infallible;
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::mem::DropGuard;
+use core::task::Poll;
 
 use embassy_embedded_hal::SetConfig;
 use embassy_hal_internal::{Peri, PeripheralType};
+use embassy_sync::waitqueue::AtomicWaker;
 #[cfg(feature = "embedded-mcu-hal")]
 use embedded_mcu_hal::time::{Datetime, DatetimeClock, DatetimeClockError, DatetimeFields, Month};
-use maitake_sync::WaitCell;
 
 use crate::clocks::{WakeGuard, with_clocks};
 use crate::interrupt::typelevel::{Handler, Interrupt};
@@ -33,7 +35,7 @@ pub trait Instance: SealedInstance + PeripheralType + 'static + Send {
 
 struct Info {
     regs: pac::rtc::Rtc,
-    wait_cell: WaitCell,
+    waker: AtomicWaker,
 }
 
 impl Info {
@@ -43,8 +45,8 @@ impl Info {
     }
 
     #[inline(always)]
-    fn wait_cell(&self) -> &WaitCell {
-        &self.wait_cell
+    fn waker(&self) -> &AtomicWaker {
+        &self.waker
     }
 }
 
@@ -55,7 +57,7 @@ impl SealedInstance for crate::peripherals::RTC0 {
     fn info() -> &'static Info {
         static INFO: Info = Info {
             regs: pac::RTC0,
-            wait_cell: WaitCell::new(),
+            waker: AtomicWaker::new(),
         };
         &INFO
     }
@@ -512,7 +514,16 @@ impl<'a> Rtc<'a> {
             self.start();
         });
 
-        let _ = info.wait_cell().wait_for(|| info.regs().sr().read().taf()).await;
+        poll_fn(|cx| {
+            info.waker().register(cx.waker());
+
+            if info.regs().sr().read().taf() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
     }
 }
 
@@ -535,7 +546,7 @@ impl<T: Instance> Handler<T::Interrupt> for InterruptHandler<T> {
         });
         if fired {
             T::PERF_INT_WAKE_INCR();
-            T::info().wait_cell().wake();
+            T::info().waker().wake();
         }
     }
 }

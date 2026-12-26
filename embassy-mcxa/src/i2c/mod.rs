@@ -1,7 +1,7 @@
 //! I2C Support
 
 use embassy_hal_internal::PeripheralType;
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::clocks::Gate;
 use crate::clocks::periph_helpers::Lpi2cConfig;
@@ -38,7 +38,7 @@ pub trait Instance: SealedInstance + PeripheralType + 'static + Send {
 
 pub(crate) struct Info {
     pub(crate) regs: pac::lpi2c::Lpi2c,
-    pub(crate) wait_cell: WaitCell,
+    pub(crate) waker: AtomicWaker,
 }
 
 impl Info {
@@ -48,8 +48,8 @@ impl Info {
     }
 
     #[inline(always)]
-    fn wait_cell(&self) -> &WaitCell {
-        &self.wait_cell
+    fn waker(&self) -> &AtomicWaker {
+        &self.waker
     }
 }
 
@@ -64,7 +64,7 @@ macro_rules! impl_lpi2c_instance {
                 fn info() -> &'static $crate::i2c::Info {
                     static INFO: $crate::i2c::Info = $crate::i2c::Info {
                         regs: $crate::pac::[<LPI2C $n>],
-                        wait_cell: maitake_sync::WaitCell::new(),
+                        waker: embassy_sync::waitqueue::AtomicWaker::new(),
                     };
                     &INFO
                 }

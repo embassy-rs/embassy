@@ -1,6 +1,6 @@
 //! LPSPI driver
 use embassy_hal_internal::PeripheralType;
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::clocks::Gate;
 use crate::clocks::periph_helpers::LpspiConfig;
@@ -36,7 +36,7 @@ pub trait Instance: SealedInstance + PeripheralType + 'static + Send {
 
 pub(crate) struct Info {
     pub(crate) regs: pac::lpspi::Lpspi,
-    pub(crate) wait_cell: WaitCell,
+    pub(crate) waker: AtomicWaker,
 }
 
 impl Info {
@@ -46,8 +46,8 @@ impl Info {
     }
 
     #[inline(always)]
-    fn wait_cell(&self) -> &WaitCell {
-        &self.wait_cell
+    fn waker(&self) -> &AtomicWaker {
+        &self.waker
     }
 }
 
@@ -62,7 +62,7 @@ macro_rules! impl_lpspi_instance {
                 fn info() -> &'static $crate::spi::Info {
                     static INFO: $crate::spi::Info = $crate::spi::Info {
                         regs: $crate::pac::[<LPSPI $n>],
-                        wait_cell: maitake_sync::WaitCell::new(),
+                        waker: embassy_sync::waitqueue::AtomicWaker::new(),
                     };
                     &INFO
                 }

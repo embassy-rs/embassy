@@ -2,8 +2,10 @@
 //!
 //! For async example code, see the docs at the top of the `classic` module.
 
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::sync::atomic::Ordering;
+use core::task::Poll;
 
 use embassy_hal_internal::Peri;
 use embassy_sync::channel::{SendDynamicReceiver, SendDynamicSender};
@@ -208,17 +210,19 @@ impl<'d> FlexCanTx<'d, Async> {
 
         let info = self.info;
         let message = tx::TxMessage::from(frame);
-        let _ = info
-            .tx_waker
-            .wait_for(|| match tx::dispatch(self.info, &message) {
-                Ok(()) => true,
+        poll_fn(|cx| {
+            info.tx_waker.register(cx.waker());
+
+            match tx::dispatch(self.info, &message) {
+                Ok(()) => Poll::Ready(()),
                 Err(WouldBlock) => {
                     self.info.tx_mailbox_full_count.fetch_add(1, Ordering::Relaxed);
-                    false
+                    Poll::Pending
                 }
                 Err(Other(e)) => match e {},
-            })
-            .await;
+            }
+        })
+        .await;
     }
 
     /// Waits until all pending TX mailboxes have completed transmission, or the bus
@@ -229,14 +233,19 @@ impl<'d> FlexCanTx<'d, Async> {
         let info = self.info;
 
         loop {
-            let _ = info
-                .tx_waker
-                .wait_for(|| {
-                    mailbox::tx::reclaim_completed(info);
-                    info.tx_available.load(Ordering::Acquire) == u32::MAX
-                        || functions::error_mode(info) == BusErrorMode::BusOff
-                })
-                .await;
+            poll_fn(|cx| {
+                info.tx_waker.register(cx.waker());
+
+                mailbox::tx::reclaim_completed(info);
+                if info.tx_available.load(Ordering::Acquire) == u32::MAX
+                    || functions::error_mode(info) == BusErrorMode::BusOff
+                {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
 
             if self.error_mode() == BusErrorMode::BusOff {
                 return Err(SendError::BusOff);

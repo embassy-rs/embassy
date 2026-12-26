@@ -590,12 +590,12 @@ show up in casual testing.
 #### The interrupt handler masks and wakes; the future re-arms and re-checks
 
 Per-instance async state lives in the `Info` struct, alongside the registers, as
-a waker. We use `maitake_sync::WaitCell`:
+a waker. We use `embassy_sync::waitqueue::AtomicWaker`:
 
 ```rust
 pub(crate) struct Info {
     pub(crate) regs: pac::lpi2c::Lpi2c,
-    pub(crate) wait_cell: WaitCell,
+    pub(crate) waker: AtomicWaker,
 }
 unsafe impl Sync for Info {}
 ```
@@ -613,24 +613,27 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt>
             // Mask every source we enabled; the woken future will re-enable
             // exactly the ones it still cares about.
             T::info().regs().mier().write(|w| { /* clear all enable bits */ });
-            T::info().wait_cell().wake();
+            T::info().waker().wake();
         }
     }
 }
 ```
 
 The future registers its waker **and then re-checks the hardware condition**,
-re-enabling the interrupt source as part of the predicate. `WaitCell::wait_for`
-does the register-then-recheck for us:
+re-enabling the interrupt source before the check:
 
 ```rust
-self.info
-    .wait_cell()
-    .wait_for(|| {
-        self.enable_tx_ints();            // re-arm the source the ISR masked
-        self.is_tx_fifo_empty_or_error()  // ...then test the real condition
-    })
-    .await?;
+poll_fn(|cx| {
+    self.info.waker().register(cx.waker());
+
+    self.enable_tx_ints();                  // re-arm the source the ISR masked
+    if self.is_tx_fifo_empty_or_error() {   // ...then test the real condition
+        Poll::Ready(())
+    } else {
+        Poll::Pending
+    }
+})
+.await;
 ```
 
 Why this shape:
@@ -638,12 +641,10 @@ Why this shape:
 * **Register before checking.** Registering the waker first, then testing the
   condition, closes the race where the interrupt fires between the check and the
   registration. Never test the condition, then register — a completion in that
-  window is lost and the future sleeps forever. (`WaitCell::wait_for`, and
-  equivalently `poll_fn(|cx| { waker.register(cx.waker()); /* check */ })`, both
-  enforce this ordering; do not invert it.)
+  window is lost and the future sleeps forever.
 * **Mask in the ISR, re-arm in the future.** For level-triggered sources,
   leaving the enable bit set means the ISR re-fires immediately and forever.
-  Masking in the handler and re-enabling in the predicate gives a clean
+  Masking in the handler and re-enabling in the poll closure gives a clean
   hand-off. Do **not** instead paper over a still-asserted level source by
   calling `unpend()` at the end of the handler — that can drop an event that
   re-latched while the handler ran.
@@ -711,7 +712,7 @@ creates exactly one per peripheral instance:
 fn info() -> &'static crate::i2c::Info {
     static INFO: crate::i2c::Info = crate::i2c::Info {
         regs: crate::pac::LPI2C0,
-        wait_cell: maitake_sync::WaitCell::new(),
+        waker: embassy_sync::waitqueue::AtomicWaker::new(),
     };
     &INFO
 }

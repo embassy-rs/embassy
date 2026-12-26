@@ -9,11 +9,13 @@
 //! Async measurements may be wrapped in [`embassy_time::with_timeout`]; dropping
 //! the future stops the measurement and masks/clears its interrupt source.
 
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::mem::DropGuard;
 use core::sync::atomic::{AtomicU32, Ordering};
+use core::task::Poll;
 
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 
 pub use crate::clocks::periph_helpers::FreqmeClockSel as ClockSource;
 use crate::clocks::periph_helpers::{FreqmeConfig, FreqmeTargetClockSel, SPConfHelper};
@@ -136,8 +138,6 @@ pub enum Error {
     BelowMinimum,
     /// The raw measurement is above the hardware MAX threshold.
     AboveMaximum,
-    /// The per-instance wait cell was closed.
-    WaitClosed,
 }
 
 mod sealed {
@@ -291,11 +291,16 @@ impl<'d> Freqme<'d, Async> {
         let _stop = DropGuard::new((), |()| self.info.stop());
         self.info
             .start(self.scale, InterruptEnable::Enabled, MeasurementMode::OneShot);
-        self.info
-            .wait_cell
-            .wait_for(|| self.info.completed_result.load(Ordering::Acquire) & COMPLETED != 0)
-            .await
-            .map_err(|_| Error::WaitClosed)?;
+        poll_fn(|cx| {
+            self.info.waker.register(cx.waker());
+
+            if self.info.completed_result.load(Ordering::Acquire) & COMPLETED != 0 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
         self.info.read_status()?;
         let raw_count = self.info.completed_result.load(Ordering::Acquire) & !COMPLETED;
         Ok(Measurement::new(raw_count, self.reference_hz, self.scale))
@@ -374,12 +379,12 @@ impl From<MeasurementMode> for bool {
 
 struct Info {
     regs: pac::freqme::Freqme,
-    wait_cell: WaitCell,
+    waker: AtomicWaker,
     completed_result: AtomicU32,
 }
 
 // SAFETY: register mutation is serialized by exclusive driver ownership and
-// critical sections shared with the interrupt handler; WaitCell is Sync.
+// critical sections shared with the interrupt handler; the waker is Sync.
 unsafe impl Sync for Info {}
 
 impl Info {
@@ -445,7 +450,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
                 info.regs.ctrl_w().write(|_| {});
                 info.completed_result.store(COMPLETED | result, Ordering::Release);
                 T::PERF_INT_WAKE_INCR();
-                info.wait_cell.wake();
+                info.waker.wake();
             }
         });
     }
@@ -455,7 +460,7 @@ impl SealedInstance for peripherals::FREQME0 {
     fn info() -> &'static Info {
         static INFO: Info = Info {
             regs: pac::FREQME0,
-            wait_cell: WaitCell::new(),
+            waker: AtomicWaker::new(),
             completed_result: AtomicU32::new(0),
         };
         &INFO

@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 use core::sync::atomic::AtomicU8;
 
 use embassy_hal_internal::{Peri, PeripheralType};
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::clocks::periph_helpers::{CTimerClockSel, CTimerConfig, Div4};
 use crate::clocks::{ClockError, Gate, PoweredClock, WakeGuard, enable_and_reset};
@@ -106,7 +106,7 @@ impl<'d> CTimer<'d> {
 
 pub(crate) struct Info {
     pub(crate) regs: pac::ctimer::Ctimer,
-    pub(crate) wait_cells: [WaitCell; 4],
+    pub(crate) wakers: [AtomicWaker; 4],
     pub(crate) irq_flags: AtomicU8,
 }
 
@@ -117,9 +117,9 @@ impl Info {
     }
 
     #[inline(always)]
-    fn wait_cell(&self, channel: Channel) -> &WaitCell {
+    fn waker(&self, channel: Channel) -> &AtomicWaker {
         let index: usize = channel.into();
-        &self.wait_cells[index]
+        &self.wakers[index]
     }
 
     #[inline(always)]
@@ -159,7 +159,7 @@ macro_rules! impl_ctimer_instance {
                 fn info() -> &'static $crate::ctimer::Info {
                     static INFO: $crate::ctimer::Info = $crate::ctimer::Info {
                         regs: $crate::pac::[<CTIMER $n>],
-                        wait_cells: [const { maitake_sync::WaitCell::new() }; 4],
+                        wakers: [const { embassy_sync::waitqueue::AtomicWaker::new() }; 4],
                         irq_flags: core::sync::atomic::AtomicU8::new(0),
                     };
                     &INFO

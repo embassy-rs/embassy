@@ -37,12 +37,14 @@
 //! - Deep-sleep operation/wakeup. Filtering requires the relevant FRO16K domain
 //!   configured at HAL initialization (CMP0: VSYS; A2 CMP1: VDD_CORE).
 
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::mem::DropGuard;
 use core::num::NonZeroU8;
+use core::task::Poll;
 
+use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::{Duration, Instant, Timer};
-use maitake_sync::WaitCell;
 
 use crate::clocks::periph_helpers::{CmpConfig, CmpInstance, SPConfHelper};
 use crate::clocks::{ClockError, Gate, WakeGuard, enable_and_reset, with_clocks};
@@ -314,8 +316,6 @@ pub enum Error {
     Disabled,
     /// Analog/filter initialization is still being blanked.
     NotReady,
-    /// The interrupt notification cell was closed.
-    WaitClosed,
 }
 
 /// Sealed blocking/async driver mode.
@@ -364,7 +364,7 @@ impl Registers {
 
 pub(crate) struct Info {
     pub(crate) regs: Registers,
-    pub(crate) wait_cell: WaitCell,
+    pub(crate) waker: AtomicWaker,
     pub(crate) instance: CmpInstance,
     pub(crate) disable_clock: unsafe fn(),
     pub(crate) disable_interrupt: fn(),
@@ -723,11 +723,17 @@ impl<M: AsyncMode> Cmp<'_, M> {
         }
         self.begin_wait();
         let _cleanup = DropGuard::new((), |()| self.begin_wait());
-        self.info
-            .wait_cell
-            .wait_for(|| self.predicate(condition, true))
-            .await
-            .map_err(|_| Error::WaitClosed)
+        poll_fn(|cx| {
+            self.info.waker.register(cx.waker());
+
+            if self.predicate(condition, true) {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        Ok(())
     }
 
     /// Wait for high COUT or a new high pulse, even if it ends before repolling.
@@ -785,7 +791,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
             });
             if pending {
                 info.mask();
-                info.wait_cell.wake();
+                info.waker.wake();
             }
         });
     }
@@ -860,7 +866,7 @@ macro_rules! impl_cmp_instance {
                 fn info() -> &'static $crate::cmp::Info {
                     static INFO: $crate::cmp::Info = $crate::cmp::Info {
                         regs: $crate::cmp::Registers::[<Cmp $n>]($crate::pac::[<CMP $n>]),
-                        wait_cell: maitake_sync::WaitCell::new(),
+                        waker: embassy_sync::waitqueue::AtomicWaker::new(),
                         instance: $crate::clocks::periph_helpers::CmpInstance::[<Cmp $n>],
                         disable_clock: $crate::clocks::disable::<$crate::peripherals::[<CMP $n>]>,
                         disable_interrupt: $crate::cmp::disable_interrupt::<$crate::peripherals::[<CMP $n>]>,

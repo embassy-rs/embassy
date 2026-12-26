@@ -2,9 +2,11 @@
 
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, Ordering, fence};
+use core::task::Poll;
 
 use bbqueue::BBQueue;
 use bbqueue::prod_cons::stream::{StreamGrantR, StreamGrantW};
@@ -13,8 +15,8 @@ use bbqueue::traits::notifier::maitake::MaiNotSpsc;
 use bbqueue::traits::storage::Storage;
 use embassy_futures::select::{Either, select};
 use embassy_hal_internal::Peri;
+use embassy_sync::waitqueue::AtomicWaker;
 use grounded::uninit::GroundedCell;
-use maitake_sync::WaitCell;
 
 use super::{CtsPin, IdleConfig, Info, RtsPin, RxPin, TxPin, TxPins};
 use crate::clocks::periph_helpers::{Div4, LpuartClockSel};
@@ -962,9 +964,15 @@ impl LpuartBbqTx {
 
         let prod = tx_queue.stream_producer();
         let mut wgr = match select(
-            self.state
-                .tx_flushed
-                .wait_for(|| self.state.tx_dma_error.load(Ordering::Acquire)),
+            poll_fn(|cx| {
+                self.state.tx_flushed.register(cx.waker());
+
+                if self.state.tx_dma_error.load(Ordering::Acquire) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }),
             prod.wait_grant_max_remaining(buf.len()),
         )
         .await
@@ -987,16 +995,19 @@ impl LpuartBbqTx {
     ///
     /// When this method completes, the outgoing buffer is empty.
     pub async fn flush(&mut self) -> Result<(), BbqError> {
-        // Discard the result on wait_for as we never close the waiter.
-        let _ = self
-            .state
-            .tx_flushed
-            .wait_for(|| {
-                // We are idle when there is no TXGR active
-                self.state.tx_dma_error.load(Ordering::Acquire)
-                    || (self.state.state.load(Ordering::Acquire) & STATE_TXGR_ACTIVE) == 0
-            })
-            .await;
+        poll_fn(|cx| {
+            self.state.tx_flushed.register(cx.waker());
+
+            // We are idle when there is no TXGR active
+            if self.state.tx_dma_error.load(Ordering::Acquire)
+                || (self.state.state.load(Ordering::Acquire) & STATE_TXGR_ACTIVE) == 0
+            {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
         if self.state.tx_dma_error.load(Ordering::Acquire) {
             Err(BbqError::Dma)
         } else {
@@ -1395,8 +1406,14 @@ impl LpuartBbqRx {
         // The overrun future is first so a simultaneously-ready error wins over
         // queued data. The flag is sticky until explicitly cleared or reinitialized.
         let rgr = match select(
-            self.state.rx_overrun_wait.wait_for(|| {
-                self.state.rx_overrun.load(Ordering::Acquire) || self.state.rx_dma_error.load(Ordering::Acquire)
+            poll_fn(|cx| {
+                self.state.rx_overrun_wait.register(cx.waker());
+
+                if self.state.rx_overrun.load(Ordering::Acquire) || self.state.rx_dma_error.load(Ordering::Acquire) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
             }),
             cons.wait_read(),
         )
@@ -1677,7 +1694,7 @@ pub(crate) struct BbqState {
     rx_dma_error: AtomicBool,
     tx_dma_error: AtomicBool,
     /// Wakes a blocked reader when a continuous-DMA overrun occurs.
-    rx_overrun_wait: WaitCell,
+    rx_overrun_wait: AtomicWaker,
     /// The "incoming" receive grant, which DMA will write to.
     ///
     /// Only valid when state is STATE_INITED + STATE_RXDMA_PRESENT + STATE_RXGR_ACTIVE.
@@ -1692,7 +1709,7 @@ pub(crate) struct BbqState {
     rxdma_num: AtomicU8,
 
     /// Waiter for the outgoing buffer to be flushed
-    tx_flushed: WaitCell,
+    tx_flushed: AtomicWaker,
 }
 
 impl BbqState {
@@ -1707,14 +1724,14 @@ impl BbqState {
             rx_overrun: AtomicBool::new(false),
             rx_dma_error: AtomicBool::new(false),
             tx_dma_error: AtomicBool::new(false),
-            rx_overrun_wait: WaitCell::new(),
+            rx_overrun_wait: AtomicWaker::new(),
             rxgr: GroundedCell::uninit(),
             txgr: GroundedCell::uninit(),
             txdma: GroundedCell::uninit(),
             txdma_num: AtomicU8::new(0),
             rxdma: GroundedCell::uninit(),
             rxdma_num: AtomicU8::new(0),
-            tx_flushed: WaitCell::new(),
+            tx_flushed: AtomicWaker::new(),
         }
     }
 

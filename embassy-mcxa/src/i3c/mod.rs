@@ -1,7 +1,7 @@
 //! I3C Support
 
 use embassy_hal_internal::PeripheralType;
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::clocks::Gate;
 use crate::clocks::periph_helpers::I3cConfig;
@@ -283,7 +283,7 @@ pub trait Instance: SealedInstance + PeripheralType + 'static + Send {
 
 pub(crate) struct Info {
     pub(crate) regs: pac::i3c::I3c,
-    pub(crate) wait_cell: WaitCell,
+    pub(crate) waker: AtomicWaker,
     pub(crate) enable_interrupt: fn(),
     pub(crate) disable_interrupt: fn(),
     pub(crate) reset_peripheral: unsafe fn(),
@@ -330,8 +330,8 @@ impl Info {
     }
 
     #[inline(always)]
-    fn wait_cell(&self) -> &WaitCell {
-        &self.wait_cell
+    fn waker(&self) -> &AtomicWaker {
+        &self.waker
     }
 }
 
@@ -344,7 +344,7 @@ macro_rules! impl_i3c_instance {
                 fn info() -> &'static $crate::i3c::Info {
                     static INFO: $crate::i3c::Info = $crate::i3c::Info {
                         regs: $crate::pac::[<I3C $n>],
-                        wait_cell: maitake_sync::WaitCell::new(),
+                        waker: embassy_sync::waitqueue::AtomicWaker::new(),
                         enable_interrupt: crate::i3c::Info::enable_interrupt::<crate::peripherals::[<I3C $n>]>,
                         disable_interrupt: crate::i3c::Info::disable_interrupt::<crate::peripherals::[<I3C $n>]>,
                         reset_peripheral: crate::i3c::Info::reset_peripheral::<crate::peripherals::[<I3C $n>]>,

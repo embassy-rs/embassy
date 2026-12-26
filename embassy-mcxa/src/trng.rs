@@ -1,10 +1,12 @@
 //! True Random Number Generator
 
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::sync::atomic::{AtomicU32, Ordering};
+use core::task::Poll;
 
 use embassy_hal_internal::{Peri, PeripheralType};
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::clocks::periph_helpers::NoConfig;
 use crate::clocks::{Gate, enable_and_reset};
@@ -254,35 +256,33 @@ impl<'d> Trng<'d, Async> {
     }
 
     async fn wait_for_generation(&mut self) -> Result<(), Error> {
-        self.info
-            .wait_cell()
-            .wait_for_value(|| {
-                self.enable_ints();
-                let status = INT_STAT.swap(0, Ordering::AcqRel);
-                if status == 0 {
-                    return None;
-                }
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
 
-                let status = IntStatus(status);
+            self.enable_ints();
+            let status = INT_STAT.swap(0, Ordering::AcqRel);
+            if status == 0 {
+                return Poll::Pending;
+            }
 
-                if status.ent_val() && self.info.regs().mctl().read().ent_val() {
-                    Some(Ok(()))
-                } else if status.frq_ct_fail() {
-                    Some(Err(Error::FrequencyCountFail))
-                } else if status.hw_err() {
-                    Some(Err(Error::HardwareFail))
-                } else if status.intg_flt() {
-                    Some(Err(Error::IntegrityError))
-                } else if status.ent_val() {
-                    // A blocking read may have consumed the reported entropy.
-                    None
-                } else {
-                    Some(Err(Error::ErrorStatus))
-                }
-            })
-            .await
-            .map_err(|_| Error::ErrorStatus)
-            .flatten()
+            let status = IntStatus(status);
+
+            if status.ent_val() && self.info.regs().mctl().read().ent_val() {
+                Poll::Ready(Ok(()))
+            } else if status.frq_ct_fail() {
+                Poll::Ready(Err(Error::FrequencyCountFail))
+            } else if status.hw_err() {
+                Poll::Ready(Err(Error::HardwareFail))
+            } else if status.intg_flt() {
+                Poll::Ready(Err(Error::IntegrityError))
+            } else if status.ent_val() {
+                // A blocking read may have consumed the reported entropy.
+                Poll::Pending
+            } else {
+                Poll::Ready(Err(Error::ErrorStatus))
+            }
+        })
+        .await
     }
 
     // Async API
@@ -384,7 +384,7 @@ impl<T: Instance> Handler<T::Interrupt> for InterruptHandler<T> {
                 w.set_intg_flt(false);
             });
             T::PERF_INT_WAKE_INCR();
-            T::info().wait_cell().wake();
+            T::info().waker().wake();
         }
     }
 }
@@ -603,7 +603,7 @@ pub trait Instance: SealedInstance + PeripheralType + 'static + Send {
 
 pub(crate) struct Info {
     pub(crate) regs: pac::trng::Trng,
-    pub(crate) wait_cell: WaitCell,
+    pub(crate) waker: AtomicWaker,
 }
 
 impl Info {
@@ -613,8 +613,8 @@ impl Info {
     }
 
     #[inline(always)]
-    fn wait_cell(&self) -> &WaitCell {
-        &self.wait_cell
+    fn waker(&self) -> &AtomicWaker {
+        &self.waker
     }
 }
 
@@ -629,7 +629,7 @@ macro_rules! impl_trng_instance {
                 fn info() -> &'static $crate::trng::Info {
                     static INFO: $crate::trng::Info = $crate::trng::Info {
                         regs: $crate::pac::[<TRNG $n>],
-                        wait_cell: maitake_sync::WaitCell::new(),
+                        waker: embassy_sync::waitqueue::AtomicWaker::new(),
                     };
                     &INFO
                 }

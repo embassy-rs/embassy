@@ -340,7 +340,7 @@ async fn main(_spawner: Spawner) {
         exercise_threshold_errors(&mut driver).await;
         exercise_reconfigure(&mut driver, config, guards_before).await;
         driver.continuous();
-        // Drop a polled future with a real outstanding WaitCell subscription.
+        // Drop a polled future with a real outstanding waker registration.
         assert!(
             with_timeout(Duration::from_micros(100), driver.measure())
                 .await
