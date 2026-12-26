@@ -27,7 +27,7 @@ pub struct InterruptHandler<T: ChannelInstance> {
 
 impl<T: ChannelInstance> Handler<<T as ChannelInstance>::Interrupt> for InterruptHandler<T> {
     unsafe fn on_interrupt() {
-        on_irq(pac::DMA);
+        on_irq(pac::DMA, T::ID, T::state());
     }
 }
 
@@ -53,6 +53,7 @@ pub enum BurstSize {
 /// Basic DMA channel driver.
 pub struct Channel<'d> {
     id: u8,
+    state: &'static ChannelState,
     _marker: PhantomData<&'d ()>,
 }
 
@@ -64,6 +65,7 @@ impl<'d> Channel<'d> {
     ) -> Self {
         Self {
             id: T::ID,
+            state: T::state(),
             _marker: PhantomData,
         }
     }
@@ -72,6 +74,7 @@ impl<'d> Channel<'d> {
     pub fn reborrow(&mut self) -> Channel<'_> {
         Channel {
             id: self.id,
+            state: self.state,
             _marker: PhantomData,
         }
     }
@@ -360,7 +363,7 @@ impl<'a> Future for Transfer<'a> {
     type Output = ();
 
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let state: &ChannelState = &STATE[self.channel.id as usize];
+        let state = self.channel.state;
 
         state.waker.register(cx.waker());
 
@@ -413,15 +416,12 @@ fn convert_mode(mode: TransferMode) -> vals::Tm {
     }
 }
 
-const CHANNEL_COUNT: usize = crate::_generated::DMA_CHANNELS;
-static STATE: [ChannelState; CHANNEL_COUNT] = [const { ChannelState::new() }; CHANNEL_COUNT];
-
-struct ChannelState {
+pub(crate) struct ChannelState {
     waker: AtomicWaker,
 }
 
 impl ChannelState {
-    const fn new() -> Self {
+    pub(crate) const fn new() -> Self {
         Self {
             waker: AtomicWaker::new(),
         }
@@ -450,6 +450,8 @@ pub(crate) trait SealedWord {
 
 pub(crate) trait SealedChannel {
     const ID: u8;
+
+    fn state() -> &'static ChannelState;
 }
 
 impl<'d> Channel<'d> {
@@ -615,6 +617,13 @@ macro_rules! impl_dma_channel {
     ($instance: ident, $num: expr) => {
         impl crate::dma::SealedChannel for crate::peripherals::$instance {
             const ID: u8 = $num;
+
+            fn state() -> &'static crate::dma::ChannelState {
+                use crate::dma::ChannelState;
+
+                static STATE: ChannelState = ChannelState::new();
+                &STATE
+            }
         }
 
         impl crate::dma::ChannelInstance for crate::peripherals::$instance {
@@ -634,9 +643,7 @@ macro_rules! impl_full_dma_channel {
     };
 }
 
-fn on_irq(dma: pac::dma::Dma) {
-    use crate::BitIter;
-
+fn on_irq(dma: pac::dma::Dma, id: u8, state: &ChannelState) {
     let events = dma.int_event(0);
     let mis = events.mis().read();
 
@@ -647,15 +654,12 @@ fn on_irq(dma: pac::dma::Dma) {
         panic!("DMA address error")
     }
 
-    // Ignore preirq interrupts (values greater than 16).
-    for i in BitIter(mis.0 & 0x0000_FFFF) {
-        if let Some(state) = STATE.get(i as usize) {
-            state.waker.wake();
+    if mis.ch(id as usize) {
+        state.waker.wake();
 
-            // Notify the future that the counter size hit zero
-            events.imask().modify(|w| {
-                w.set_ch(i as usize, false);
-            });
-        }
+        // Notify the future that the counter size hit zero
+        events.imask().modify(|w| {
+            w.set_ch(id as usize, false);
+        });
     }
 }
