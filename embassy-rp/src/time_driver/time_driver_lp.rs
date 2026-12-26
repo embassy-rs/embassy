@@ -10,9 +10,12 @@ use crate::aon_timer::AonTimer;
 use crate::time_driver::AlarmState;
 
 const NATIVE_TICK_HZ: u64 = 1_000;
+
 // TODO: activate when ci errors are fixed
-// TODO: speaking error message by compile_error!()
-// const _ASSERT_TICK_HZ: [(); (embassy_time_driver::TICK_HZ == NATIVE_TICK_HZ) as usize] = [(); 1];
+// const _: () = core::assert!(
+//     embassy_time_driver::TICK_HZ == NATIVE_TICK_HZ,
+//     "tick frequency must be 1 KHz for lp_timer, since the hardware always is clocked at 1 KHz"
+// );
 
 const fn gcd(a: u64, b: u64) -> u64 {
     if b == 0 { a } else { gcd(b, a % b) }

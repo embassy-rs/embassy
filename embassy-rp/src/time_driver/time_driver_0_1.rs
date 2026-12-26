@@ -22,7 +22,10 @@ use crate::pac::TIMER1 as TIMER;
 use crate::time_driver::AlarmState;
 
 #[cfg(feature = "rp2040")]
-const _ASSERT_TICK_HZ: [(); 1] = [(); (embassy_time_driver::TICK_HZ == 1_000_000) as usize];
+const _: () = core::assert!(
+    embassy_time_driver::TICK_HZ == 1_000_000,
+    "tick frequency must be 1 MHz for rp2040, since the hardware always is clocked at 1 MHz"
+);
 
 struct TimerDriver {
     alarms: Mutex<AlarmState>,
