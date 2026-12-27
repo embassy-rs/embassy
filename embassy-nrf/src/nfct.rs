@@ -521,6 +521,9 @@ impl<'d> NfcT<'d> {
         res?;
 
         let n = r.rxd().amount().read().rxdatabytes() as usize - 2;
+        if n > this.rx_buf.len() || n > buf.len() {
+            return Err(Error::RxOverrun);
+        }
         buf[..n].copy_from_slice(&this.rx_buf[..n]);
         Ok(n)
     }
