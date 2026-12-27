@@ -1,4 +1,4 @@
-//! Machine timer driver for RP2350.
+//! Machine timer driver for RP235x.
 //!
 //! This module is available on RP235x without enabling `_mtimer-time-driver`.
 //! Counter and alarm values are expressed in microseconds.

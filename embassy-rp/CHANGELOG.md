@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 
 ## Unreleased - ReleaseDate
+- RP235x: add `_timer1-time-driver` for using TIMER1 as the `embassy-time` time driver.
 - RP235x: add direct access to the 64-bit SIO machine timer through `m_timer`, and add `_mtimer-time-driver` for using it as the `embassy-time` time driver.
 - RP235x: add `_lp-time-driver` for using the always-on timer as the low-power `embassy-time` time driver.
 - MTimer: support arbitrary `embassy_time_driver::TICK_HZ` values for microsecond conversions when `_mtimer-time-driver` is enabled.

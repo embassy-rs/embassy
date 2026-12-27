@@ -1,4 +1,4 @@
-//! AON (Always-On) Timer driver for RP2350
+//! AON (Always-On) Timer driver for RP235x
 //!
 //! The AON Timer is a 64-bit counter that typically runs at 1 kHz (1ms resolution) and can operate during
 //! low-power modes. It's part of the POWMAN peripheral and provides:
@@ -7,6 +7,10 @@
 //! - Alarm support for wakeup from low-power modes (WFI/WFE and DORMANT)
 //! - Async alarm waiting with interrupt support (POWMAN_IRQ_TIMER)
 //! - Choice of XOSC or LPOSC clock sources
+//!
+//! When `_lp-time-driver` is enabled, this timer also is used for the
+//! `embassy-time` time driver. Configure the desired `embassy-time` tick rate
+//! to be 1_000 Hz (1ms) for compatibility with the AON Timer's hardware native frequency.
 //!
 //! # Alarm Wake Modes
 //!
