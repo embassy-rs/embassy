@@ -5,13 +5,14 @@ use core::convert::Infallible;
 use core::marker::PhantomData;
 
 use embassy_hal_internal::Peri;
+use embassy_sync::waitqueue::AtomicWaker;
 
 #[cfg(not(feature = "_mcxn"))]
 mod mcxa;
 #[cfg(not(feature = "_mcxn"))]
-pub use mcxa::{AnyPin, Async, GpioPin, HasGpioInstance, Instance, InterruptHandler, PeriGpioExt};
+pub use mcxa::{AnyPin, Async, GpioPin, InterruptHandler, InterruptPin, PeriGpioExt};
 #[cfg(not(feature = "_mcxn"))]
-pub(crate) use mcxa::{Info, SealedInstance, SealedPin};
+pub(crate) use mcxa::{SealedInterruptPin, SealedPin};
 #[cfg(feature = "_mcxn")]
 mod mcxn;
 #[cfg(feature = "_mcxn")]
@@ -74,7 +75,10 @@ pub enum Inverter {
 pub type Gpio = crate::peripherals::GPIO0;
 
 mod sealed {
-    pub trait Sealed {}
+    pub trait Sealed {
+        /// `T` in async mode, `()` in blocking mode.
+        type IfAsync<T>;
+    }
 }
 pub trait Mode: sealed::Sealed {}
 
@@ -82,12 +86,16 @@ pub trait Mode: sealed::Sealed {}
 pub struct NoIrqBound;
 
 pub struct Blocking {}
-impl sealed::Sealed for Blocking {}
+impl sealed::Sealed for Blocking {
+    type IfAsync<T> = ();
+}
 impl Mode for Blocking {}
 
 /// A flexible pin that can be configured as input or output.
 pub struct Flex<'d, M: Mode = Blocking> {
     pin: Peri<'d, AnyPin>,
+    #[cfg_attr(feature = "_mcxn", allow(dead_code))]
+    waker: M::IfAsync<&'static AtomicWaker>,
     _phantom: PhantomData<&'d mut M>,
 }
 

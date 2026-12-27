@@ -1,7 +1,7 @@
 # HIL setup
 
 ## Implemented:
-- [x] GPIO + interrupts
+- [x] GPIO + interrupts, async pins and user handlers sharing a port interrupt
 - [x] I2C controller + target
 - [x] Uart
 - [x] LPUART BBQueue continuous DMA RX
@@ -22,7 +22,7 @@
 - [ ] SPI
 
 ## Wiring:
-- `I2C controller` + `target`: `LPI2C1` on arduino connector `J4` to `LPI2C2` on camera connector `J9`
+- `I2C controller` + `target`, `gpio_irq_mixed`: `LPI2C1` on arduino connector `J4` to `LPI2C2` on camera connector `J9`
   - `SDA`: `P1_0` -> `P1_8`
   - `SCL`: `P1_1` -> `P1_9`
 - `Uart`: `LPUART3` on mikroBUS connector `J5` to `LPUART2` on arduino connector `J1`

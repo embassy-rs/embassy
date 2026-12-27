@@ -25,7 +25,7 @@ use crate::dma::{
     DMA_MAX_TRANSFER_SIZE, DmaChannel, DmaRequest, InvalidParameters, PingPongSelector, PingPongStatus, Priority,
     TransferOptions,
 };
-use crate::gpio::{AnyPin, HasGpioInstance, PeriGpioExt};
+use crate::gpio::{AnyPin, InterruptPin, PeriGpioExt};
 use crate::interrupt::typelevel::{Binding, Handler, Interrupt};
 use crate::lpuart::{Instance, RxPins};
 
@@ -586,10 +586,10 @@ impl BbqHalfParts {
 
     /// Setup Rx half while binding GPIO to the gpio pin.
     /// This allows later use of async functions on the pin.
-    pub fn new_rx_half_async<T: BbqInstance, P: RxPin<T> + HasGpioInstance>(
+    pub fn new_rx_half_async<T: BbqInstance, P: RxPin<T> + InterruptPin>(
         _inner: Peri<'static, T>,
         irq: impl Binding<T::Interrupt, BbqInterruptHandler<T>>
-        + Binding<<P::Instance as crate::gpio::Instance>::Interrupt, crate::gpio::InterruptHandler<P::Instance>>
+        + Binding<P::Interrupt, crate::gpio::InterruptHandler<P>>
         + 'static,
         tx_pin: Peri<'static, P>,
         buffer: &'static mut [u8],
@@ -612,10 +612,10 @@ impl BbqHalfParts {
 
     /// Setup an RX-only half with RTS flow control while binding GPIO to the RX pin.
     /// This allows later use of async functions on the RX pin.
-    pub fn new_rx_half_with_rts_async<T: BbqInstance, P: RxPin<T> + HasGpioInstance, R: RtsPin<T>>(
+    pub fn new_rx_half_with_rts_async<T: BbqInstance, P: RxPin<T> + InterruptPin, R: RtsPin<T>>(
         _inner: Peri<'static, T>,
         irq: impl Binding<T::Interrupt, BbqInterruptHandler<T>>
-        + Binding<<P::Instance as crate::gpio::Instance>::Interrupt, crate::gpio::InterruptHandler<P::Instance>>
+        + Binding<P::Interrupt, crate::gpio::InterruptHandler<P>>
         + 'static,
         rx_pin: Peri<'static, P>,
         buffer: &'static mut [u8],

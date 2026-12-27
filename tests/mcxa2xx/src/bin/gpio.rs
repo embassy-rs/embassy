@@ -12,7 +12,7 @@ use hal::config::Config;
 use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
-    GPIO2 => gpio::InterruptHandler<peripherals::GPIO2>;
+    GPIO2 => gpio::InterruptHandler<peripherals::P2_4>;
     }
 );
 

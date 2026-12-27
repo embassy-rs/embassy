@@ -13,12 +13,12 @@ use embassy_mcxa::clocks::config::{
 use embassy_mcxa::clocks::periph_helpers::{Div4, I3cClockSel};
 use embassy_mcxa::gpio::{self, Input, Pull};
 use embassy_mcxa::i3c::controller::{self, BusType, I3c, IbiEvent, IbiSlot, Operation, Payload};
-use embassy_mcxa::peripherals::{GPIO3, I3C0};
+use embassy_mcxa::peripherals::{I3C0, P3_17};
 use panic_probe as _;
 
 bind_interrupts!(
     struct Irqs {
-        GPIO3 => gpio::InterruptHandler<GPIO3>;
+        GPIO3 => gpio::InterruptHandler<P3_17>;
         I3C0 => controller::InterruptHandler<I3C0>;
     }
 );
