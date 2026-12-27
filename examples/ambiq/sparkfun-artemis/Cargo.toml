@@ -21,5 +21,5 @@ panic-halt = "1.0.0"
 
 embassy-executor = { version = "0.10.0", path = "../../../embassy-executor", features = ["platform-cortex-m", "executor-thread"] }
 embassy-time = { version = "0.5.2", path = "../../../embassy-time" }
-embassy-ambiq = { path = "../../../embassy-ambiq", default-features = false, features = ["apollo3", "time-driver-stimer-xtal-32768", "svl-vtor"] }
+embassy-ambiq = { path = "../../../embassy-ambiq", features = ["apollo3", "time-driver-stimer-xtal-32768", "svl-vtor"] }
 embedded-hal-async = "1.0.0"

@@ -20,7 +20,7 @@ use flexspi_common::{
 
 const FLASH_BASE: u32 = (1000 * 0x1000) as u32;
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p = hal::init(Config::default());
 

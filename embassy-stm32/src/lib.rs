@@ -420,12 +420,6 @@ pub(crate) mod _generated {
 
 pub use crate::_generated::interrupt;
 
-/// Generated list of triggers to use in the `timer`, `adc`, `dac`, and other modules.
-pub mod triggers {
-    #[allow(unused_imports)]
-    pub use crate::_generated::triggers::*;
-}
-
 /// Macro to bind interrupts to handlers.
 ///
 /// This defines the right interrupt handlers, and creates a unit struct (like `struct Irqs;`)

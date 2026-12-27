@@ -5,7 +5,6 @@ use core::mem::MaybeUninit;
 use core::sync::atomic::{AtomicBool, Ordering};
 
 use defmt::*;
-#[cfg(feature = "defmt-rtt")]
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::gpio::{Level, Output, Speed};
@@ -38,16 +37,6 @@ async fn blink_heartbeat(mut led: Output<'static>) {
 async fn main(_spawner: Spawner) -> ! {
     // Initialize the secondary core
     let p = embassy_stm32::init_secondary(&SHARED_DATA);
-    #[cfg(feature = "defmt-serial")]
-    {
-        use embassy_stm32::mode::Blocking;
-        use embassy_stm32::usart::Uart;
-        use static_cell::StaticCell;
-        let config = embassy_stm32::usart::Config::default();
-        let uart = Uart::new_blocking(p.LPUART1, p.PA2, p.PA3, config).expect("failed to configure UART!");
-        static SERIAL: StaticCell<Uart<'static, Blocking>> = StaticCell::new();
-        defmt_serial::defmt_serial(SERIAL.init(uart));
-    }
     info!("CM0+ core initialized!");
 
     let ipcc = Ipcc::new(p.IPCC, Irqs, IPCCConfig::default());

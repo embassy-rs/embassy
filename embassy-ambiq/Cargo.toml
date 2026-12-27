@@ -41,8 +41,6 @@ optional = true
 features = ["rt"]
 
 [features]
-default = ["apollo3", "time-driver-stimer-xtal-32768"]
-
 # --- Time driver ---
 # Enable AT MOST ONE `time-driver-*` backend. Each one bundles the hardware timer, its
 # clock source, AND the matching embassy-time tick rate, so there is no separate knob to

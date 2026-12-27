@@ -676,7 +676,6 @@ fn set_configuration_resets_alt_settings() {
     assert!(!usb.bus.io.is_enabled(0x83));
 }
 
-#[cfg(all(feature = "device", feature = "host"))]
 #[test]
 fn test_ccid_device_and_host_interop() {
     let driver = TestDriver::default();
@@ -751,7 +750,6 @@ fn test_endpoint_stall_from_class() {
     assert_eq!(endpoint_request(&mut usb, Request::GET_STATUS, 1), Response::Status(0));
 }
 
-#[cfg(feature = "device")]
 #[test]
 fn test_bluetooth_hci_device_descriptors() {
     let mut state = crate::class::bth::State::new();
@@ -954,7 +952,6 @@ fn test_printer_device_descriptors() {
     assert_eq!(iface[4], 2); // 2 bulk endpoints (OUT and IN)
 }
 
-#[cfg(feature = "device")]
 #[test]
 fn test_vendor_device_descriptors() {
     let mut state = crate::class::vendor::State::new();

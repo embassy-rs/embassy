@@ -15,7 +15,7 @@ fn write_hex_byte(uart: &mut Lpuart<'_, Blocking>, byte: u8) {
     let _ = uart.write_byte(HEX_DIGITS[(byte & 0xF) as usize]);
 }
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut cfg = hal::config::Config::default();
     cfg.clock_cfg.sirc.fro_12m_enabled = true;

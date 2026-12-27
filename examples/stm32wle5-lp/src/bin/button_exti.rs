@@ -2,14 +2,12 @@
 #![no_main]
 
 use defmt::*;
-#[cfg(feature = "defmt-rtt")]
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::exti::{self, ExtiInput};
 use embassy_stm32::gpio::Pull;
 use embassy_stm32::{bind_interrupts, peripherals};
 use panic_probe as _;
-use static_cell::StaticCell;
 
 bind_interrupts!(
     pub struct Irqs{
@@ -25,29 +23,8 @@ async fn async_main(_spawner: Spawner) {
     config.rcc.mux.lptim1sel = embassy_stm32::rcc::mux::Lptimsel::Lsi;
     config.rcc.msi = Some(embassy_stm32::rcc::MSIRange::Range4m);
     config.rcc.sys = embassy_stm32::rcc::Sysclk::Msi;
-    #[cfg(feature = "defmt-serial")]
-    {
-        // enable HSI clock
-        config.rcc.hsi = true;
-        // disable debug during sleep to reduce power consumption since we are
-        // using defmt-serial on LPUART1.
-        config.enable_debug_during_sleep = false;
-        // if we are using defmt-serial on LPUART1, we need to use HSI for the clock
-        // so that its registers are preserved during STOP modes.
-        config.rcc.mux.lpuart1sel = embassy_stm32::pac::rcc::vals::Lpuartsel::Hsi;
-    }
     // Initialize STM32WL peripherals (use default config like wio-e5-async example)
     let p = embassy_stm32::init(config);
-
-    #[cfg(feature = "defmt-serial")]
-    {
-        use embassy_stm32::mode::Blocking;
-        use embassy_stm32::usart::Uart;
-        let config = embassy_stm32::usart::Config::default();
-        let uart = Uart::new_blocking(p.LPUART1, p.PC1, p.PC0, config).expect("failed to configure UART!");
-        static SERIAL: StaticCell<Uart<'static, Blocking>> = StaticCell::new();
-        defmt_serial::defmt_serial(SERIAL.init(uart));
-    }
 
     info!("Hello World!");
 

@@ -13,7 +13,7 @@ bind_interrupts!(struct Irqs {
     GPIO3 => gpio::InterruptHandler<peripherals::GPIO3>;
 });
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p = hal::init(hal::config::Config::default());
 

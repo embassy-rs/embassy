@@ -8,6 +8,9 @@ Support for Ambiq Apollo3 microcontrollers.
 
 ## Quirks
 
+### Chip selection
+Enable the feature for your chip: `apollo3`.
+
 ### Time Drivers
 Timer features (`time-driver-stimer-*` or `time-driver-ctimer0`) bundle the hardware timer, clock source, and `embassy-time` tick rate together. Enable exactly one. 
 - `time-driver-stimer-xtal-32768`: Standard continuous timekeeping.

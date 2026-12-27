@@ -10,6 +10,13 @@ Select the chip feature, for example `mcxa266` or `mcxa577`.
 The compatibility aliases `mcxa2xx` and `mcxa5xx` select those two chips respectively.
 The `_mcxa2xx` and `_mcxa5xx` features are internal register-map groups.
 
+== Other features
+
+Enable these unless you have a reason not to:
+
+* `dma-ipd-req` (MCXA5xx only): lets peripherals trigger DMA transfers. Without it, DMA transfers of peripherals never start, unless something else, such as secure firmware, has unmasked the requests.
+* `swd-swo-as-gpio`: makes the SWO pin (P0_2) usable for other functions. The FRDM boards need it for I2C/I3C.
+
 == Peripherals
 
 The following peripherals have a HAL implementation at present
@@ -34,11 +41,11 @@ The following peripherals have a HAL implementation at present
 
 == Time driver selection
 
-The default `time-driver-any` feature selects OSTIMER0, preserving the existing
-1 MHz time base. Enable `time-driver-lptmr` to use LPTMR0 instead, or explicitly
-select `time-driver-ostimer`. The two explicit choices are mutually exclusive.
-Disable default features and omit all three time-driver features to provide an
-external time driver.
+No time driver is enabled by default. Enable `time-driver-any` or
+`time-driver-ostimer` to use OSTIMER0, with a 1 MHz time base, or
+`time-driver-lptmr` to use LPTMR0. The two explicit choices are mutually
+exclusive, and override `time-driver-any`. Omit all three to provide an external
+time driver.
 
 The selected peripheral is reserved: its singleton is not returned by `init()`.
 The LPTMR backend counts the 16.384 kHz FRO16K clock in a free-running 32-bit

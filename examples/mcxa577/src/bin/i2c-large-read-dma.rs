@@ -41,7 +41,7 @@ const TARGET_ADDR: u8 = 0x2A;
 /// DMA half-transfer point, which is where the starvation bug appeared.
 const READ_LEN: usize = 2048;
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut config = Config::default();
     config.clock_cfg.sirc.fro_lf_div = Div8::from_divisor(1);

@@ -22,8 +22,7 @@ fn main() {
     std::fs::write(out.join("mbc-data.x"), include_bytes!("mbc-data.x")).unwrap();
     println!("cargo:rerun-if-changed=mbc-data.x");
     println!("cargo:rerun-if-changed=src/bin");
-    // Keep every other binary's RAM layout unchanged. flip-link needs literal
-    // RAM bounds, so select complete scripts rather than conditional expressions.
+    // Keep every other binary's RAM layout unchanged.
     for entry in std::fs::read_dir("src/bin").unwrap() {
         let path = entry.unwrap().path();
         if path.extension().is_some_and(|ext| ext == "rs") {

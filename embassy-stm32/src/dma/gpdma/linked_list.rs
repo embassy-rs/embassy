@@ -31,7 +31,8 @@ pub enum RunMode {
 pub struct ItemConfig {
     /// Transfer complete event mode for this item.
     pub transfer_complete_mode: super::TransferCompleteMode,
-    /// Hardware trigger for this item. Default `None`.
+    /// Wait for the channel's trigger source ([`Channel::new_triggered`](crate::dma::Channel::new_triggered)).
+    /// Default `None`.
     ///
     /// [`TransferOptions::trigger`](super::TransferOptions) does not apply to linked-list items.
     pub trigger: Option<super::TriggerConfig>,
@@ -49,8 +50,14 @@ impl Default for ItemConfig {
 /// Backwards-compatible alias.
 pub type LinearItemConfig = ItemConfig;
 
+pub(crate) trait SealedLinkedListItem {
+    /// The fields common to all item types.
+    fn item_mut(&mut self) -> &mut Item;
+}
+
 /// Trait for linked-list item types usable in a generic [`Table`].
-pub trait LinkedListItem: Copy + Default + Sized {
+#[allow(private_bounds)]
+pub trait LinkedListItem: SealedLinkedListItem + Copy + Default + Sized {
     /// Per-item configuration passed at construction time.
     type Config: Default + Copy;
 
@@ -197,7 +204,7 @@ impl Item {
     pub(super) fn apply_config(&mut self, config: &ItemConfig) {
         self.tr2.set_tcem(config.transfer_complete_mode.into());
         if let Some(trigger) = config.trigger {
-            self.tr2.set_trigsel(trigger.signal);
+            // TRIGSEL is filled in when starting the transfer, from the channel.
             self.tr2.set_trigpol(trigger.polarity.into());
             self.tr2.set_trigm(trigger.mode.into());
         }
@@ -220,6 +227,12 @@ pub struct LinearItem {
     pub item: Item,
     /// Linked-list address register.
     pub llr: regs::ChLlr,
+}
+
+impl SealedLinkedListItem for LinearItem {
+    fn item_mut(&mut self) -> &mut Item {
+        &mut self.item
+    }
 }
 
 impl LinkedListItem for LinearItem {

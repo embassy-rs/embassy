@@ -38,7 +38,7 @@ const ADDR: u8 = 0x2A;
 /// Canned byte the target returns on every read.
 const PATTERN: u8 = 0x55;
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut config = Config::default();
     config.clock_cfg.sirc.fro_lf_div = Div8::from_divisor(1);

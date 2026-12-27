@@ -13,7 +13,7 @@ use crate::gpio::{AfType, Flex, Pull};
 use crate::interrupt::typelevel::{Binding, Interrupt};
 use crate::rcc::{PowerMode, WakeGuard};
 use crate::time::Hertz;
-use crate::timer::{TimerChannel, TimerInputTrigger};
+use crate::timer::{TimerChannel, TriggerInput};
 use crate::{Peri, dma};
 
 enum InputType<'d> {
@@ -56,10 +56,13 @@ impl<'d, T: GeneralInstance4Channel, C: TimerChannel, #[cfg(afio)] A> if_afio!(C
         })
     }
 
-    /// Create a new capture pin instance.
-    pub fn from_trigger(trigger: impl TimerInputTrigger<T, C>) -> Option<Self> {
+    /// Capture an internal signal.
+    pub fn from_trigger(source: T::Source) -> Option<Self>
+    where
+        T: TriggerInput<C>,
+    {
         Some(Self {
-            input: InputType::Trigger(trigger.signal()),
+            input: InputType::Trigger(source.into()),
             _marker: PhantomData,
         })
     }
@@ -124,7 +127,7 @@ impl<'d, T: GeneralInstance4Channel> InputCapture<'d, T> {
             .zip([&this._ch1, &this._ch2, &this._ch3, &this._ch4])
         {
             if let Some(pin_trigger) = _pin_trigger {
-                // timer_v1 has no TIx input selection register, only the pin.
+                // timer_v1 has no TIx input selection register, only the pin (nor TriggerInput impls).
                 #[cfg(not(timer_v1))]
                 {
                     let tisel = match pin_trigger {

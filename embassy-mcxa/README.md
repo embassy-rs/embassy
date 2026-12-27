@@ -41,8 +41,8 @@ usable. Initialization preserves the caller's CPU interrupt-mask state.
 Initial MCXN support does not implement dedicated-pin reclamation through
 `sosc-as-gpio`, `rosc-32k-as-gpio`, `swd-as-gpio`, `swd-swo-as-gpio`,
 `jtag-extras-as-gpio`, or `dangerous-reset-as-gpio`. Their pin-mode initialization
-applies to MCXA only. In particular, the default `swd-swo-as-gpio` feature does
-not change the MCXN SWO pin's mode.
+applies to MCXA only. In particular, the `swd-swo-as-gpio` feature does not
+change the MCXN SWO pin's mode.
 
 These features may affect which pin tokens the PAC metadata exposes, but they
 do not add MCXN GPIO implementations beyond the supported pins listed above.

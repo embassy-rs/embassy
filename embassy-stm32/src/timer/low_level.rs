@@ -1349,8 +1349,12 @@ impl<'d, T: GeneralInstance4Channel> Timer<'d, T> {
         self.regs_gp16().smcr().modify(|r| r.set_ts(ts));
     }
 
-    /// Set Timer Etr_in Source
-    pub fn set_etr_in_source(&self, val: u8) {
+    /// Set the source of the external trigger. `None` is the ETR pin, which is the default.
+    pub fn set_etr_in_source(&self, source: Option<T::EtrSource>)
+    where
+        T: super::EtrInput,
+    {
+        let val = source.map_or(0, Into::into);
         self.regs_gp16().af1().modify(|w| w.set_etrsel(val));
     }
 

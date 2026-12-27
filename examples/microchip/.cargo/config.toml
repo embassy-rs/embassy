@@ -2,7 +2,6 @@
 runner = 'probe-rs run --chip MEC1723N_B0_SZ'
 
 rustflags = [
-  # "-C", "linker=flip-link",
   "-C", "link-arg=-Tlink_ram.x",
   "-C", "link-arg=-Tdefmt.x",
   # This is needed if your flash or ram addresses are not aligned to 0x10000 in memory.x

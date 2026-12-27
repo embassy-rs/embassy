@@ -99,9 +99,8 @@ pub use crate::pac::adccommon::vals::Damdf;
 pub use crate::pac::adccommon::vals::Dual;
 
 dma_trait!(RxDma, Instance);
-trigger_trait!(RegularTrigger, Instance);
-#[cfg(any(adc_v1, adc_v3))]
-trigger_trait!(InjectedTrigger, Instance);
+#[cfg(adc_triggers)]
+trigger_mod!(adc);
 
 // ----------------------------------------------------------------------------------------------
 // Configuration
@@ -410,47 +409,6 @@ impl Config {
     }
 }
 
-// ----------------------------------------------------------------------------------------------
-// Triggers
-
-/// External trigger for regular conversions.
-pub struct RegularAdcTrigger<T: Instance> {
-    trigger: u8,
-    edge: Exten,
-    _marker: PhantomData<T>,
-}
-
-impl<T: Instance> RegularAdcTrigger<T> {
-    /// Build a trigger from a trigger source and an edge.
-    pub fn from(trigger: impl RegularTrigger<T>, edge: Exten) -> Self {
-        Self {
-            trigger: trigger.signal(),
-            edge,
-            _marker: PhantomData,
-        }
-    }
-}
-
-/// External trigger for injected conversions.
-#[cfg(any(adc_v1, adc_v3))]
-pub struct InjectedAdcTrigger<T: Instance> {
-    trigger: u8,
-    edge: Exten,
-    _marker: PhantomData<T>,
-}
-
-#[cfg(any(adc_v1, adc_v3))]
-impl<T: Instance> InjectedAdcTrigger<T> {
-    /// Build a trigger from a trigger source and an edge.
-    pub fn from(trigger: impl InjectedTrigger<T>, edge: Exten) -> Self {
-        Self {
-            trigger: trigger.signal(),
-            edge,
-            _marker: PhantomData,
-        }
-    }
-}
-
 /// How the ADC and the DMA are configured for a set of conversions.
 #[derive(Copy, Clone)]
 pub(crate) enum ConversionMode {
@@ -598,6 +556,11 @@ trait SealedInstance: BasicInstance {
 pub trait Instance: SealedInstance + BasicInstance + crate::PeripheralType + rcc::RccPeripheral {
     /// Interrupt for this instance.
     type Interrupt: interrupt::typelevel::Interrupt;
+    /// Sources that can trigger regular conversions.
+    type RegularTrigger: Into<u8>;
+    /// Sources that can trigger injected conversions.
+    #[cfg(any(adc_v1, adc_v3))]
+    type InjectedTrigger: Into<u8>;
 }
 
 /// Interrupt handler.
@@ -951,7 +914,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         rx_dma: Peri<'a, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'a,
         sequence: impl ExactSizeIterator<Item = (BorrowedAdcChannel<'ch, T>, SampleTimeOf<T>)>,
-        trigger: Option<RegularAdcTrigger<T>>,
+        trigger: Option<(T::RegularTrigger, Exten)>,
         readings: &mut [u16],
     ) {
         let _scoped_wake_guard = WakeGuard::new(PowerMode::Sleep);
@@ -965,7 +928,9 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
             false,
         );
         r.enable();
-        r.configure_dma(ConversionMode::Repeated(trigger.map(|t| (t.trigger, t.edge))));
+        r.configure_dma(ConversionMode::Repeated(
+            trigger.map(|(source, edge)| (source.into(), edge)),
+        ));
 
         let mut dma_channel = new_dma_nonopt!(rx_dma, irq);
 
@@ -1010,7 +975,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         rx_dma: Peri<'adc, D>,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'd,
         sequence: impl ExactSizeIterator<Item = (BorrowedAdcChannel<'ch, T>, SampleTimeOf<T>)>,
-        trigger: RegularAdcTrigger<T>,
+        trigger: (T::RegularTrigger, Exten),
         dst: *mut W,
     ) -> ConfiguredTransfer<'adc, T::Regs>
     where
@@ -1025,7 +990,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
             false,
         );
         r.enable();
-        r.configure_dma(ConversionMode::Repeated(Some((trigger.trigger, trigger.edge))));
+        r.configure_dma(ConversionMode::Repeated(Some((trigger.0.into(), trigger.1))));
 
         let mut dma_channel = new_dma_nonopt!(rx_dma, irq);
 
@@ -1112,7 +1077,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         slot: &'a mut RingBufferTableSlot,
         irq: impl interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'a,
         sequence: impl ExactSizeIterator<Item = (BorrowedAdcChannel<'ch, T>, SampleTimeOf<T>)>,
-        trigger: Option<RegularAdcTrigger<T>>,
+        trigger: Option<(T::RegularTrigger, Exten)>,
     ) -> RingBufferedAdc<'a, T::Regs> {
         let sequence_len = sequence.len();
 
@@ -1125,7 +1090,9 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
             false,
         );
         r.enable();
-        r.configure_dma(ConversionMode::Repeated(trigger.map(|t| (t.trigger, t.edge))));
+        r.configure_dma(ConversionMode::Repeated(
+            trigger.map(|(source, edge)| (source.into(), edge)),
+        ));
 
         core::mem::forget(self);
 
@@ -1211,6 +1178,9 @@ macro_rules! impl_adc_instance {
 
         impl crate::adc::Instance for peripherals::$inst {
             type Interrupt = crate::_generated::peripheral_interrupts::$inst::GLOBAL;
+            type RegularTrigger = crate::_generated::peripheral_triggers::$inst::EXT_TRG;
+            #[cfg(any(adc_v1, adc_v3))]
+            type InjectedTrigger = crate::_generated::peripheral_triggers::$inst::JEXT_TRG;
         }
     };
 }

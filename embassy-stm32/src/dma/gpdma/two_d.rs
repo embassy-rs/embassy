@@ -8,7 +8,7 @@ use core::mem::size_of;
 use stm32_metapac::gpdma::regs;
 use stm32_metapac::gpdma::vals::Dec;
 
-use super::linked_list::{Item, ItemConfig, LinkedListItem};
+use super::linked_list::{Item, ItemConfig, LinkedListItem, SealedLinkedListItem};
 use crate::dma::word::{Word, WordSize};
 use crate::dma::{Dir, Request};
 
@@ -56,6 +56,12 @@ pub struct TwoDItem {
 }
 
 const _: () = core::assert!(size_of::<TwoDItem>() == 32);
+
+impl SealedLinkedListItem for TwoDItem {
+    fn item_mut(&mut self) -> &mut Item {
+        &mut self.item
+    }
+}
 
 impl LinkedListItem for TwoDItem {
     type Config = TwoDConfig;

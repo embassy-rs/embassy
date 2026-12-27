@@ -5,10 +5,8 @@
 //! the device firmware to retain ownership of its filesystem while the host
 //! browses and transfers objects concurrently.
 
-#[cfg(feature = "device")]
 pub mod device;
 pub mod types;
 
-#[cfg(feature = "device")]
 pub use device::*;
 pub use types::*;

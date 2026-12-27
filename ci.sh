@@ -31,19 +31,6 @@ fi
 
 cargo embassy-devtool build
 
-# The pinned devtool's build metadata cannot disable default features. Check
-# MCXN without its default time driver across the distinct N23/N24/N5/N9 paths.
-for chip in mcxn235 mcxn247 mcxn556 mcxn947; do
-    cargo check --release --manifest-path embassy-mcxa/Cargo.toml \
-        --target thumbv8m.main-none-eabihf --no-default-features --features "$chip"
-done
-
-# embassy-usb without its default `device` and `host` roles.
-for features in "" device host; do
-    cargo check --release --manifest-path embassy-usb/Cargo.toml \
-        --target thumbv6m-none-eabi --no-default-features --features "$features"
-done
-
 if [[ -z "${TELEPROBE_TOKEN-}" ]]; then
     echo No teleprobe token found, skipping running HIL tests
     exit

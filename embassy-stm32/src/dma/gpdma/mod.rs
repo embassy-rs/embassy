@@ -232,35 +232,18 @@ impl From<TriggerMode> for pac::lpdma::vals::Trigm {
     }
 }
 
-// `T` is the DMA controller whose trigger table the signal indexes.
-trigger_trait!(Trigger, crate::PeripheralType);
+#[cfg(dma_triggers)]
+trigger_mod!(dma);
 
-/// Optional hardware trigger input for a GPDMA channel.
+/// How a transfer uses the trigger source of its channel, which is given to
+/// [`Channel::new_triggered`]. Transfers on channels without one panic.
 #[derive(Debug, Copy, Clone, PartialEq, Eq)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub struct TriggerConfig {
-    /// Trigger input selector (`TRIGSEL` raw value from the device RM).
-    pub signal: u8,
     /// Trigger edge polarity.
     pub polarity: TriggerPolarity,
     /// Trigger gating mode.
     pub mode: TriggerMode,
-}
-
-impl TriggerConfig {
-    /// A trigger from a typed source in controller `T`'s table, e.g.
-    /// `TriggerConfig::new::<peripherals::GPDMA1>(triggers::EXTI6_TRG, polarity, mode)`.
-    pub fn new<T: crate::PeripheralType>(
-        source: impl Trigger<T>,
-        polarity: TriggerPolarity,
-        mode: TriggerMode,
-    ) -> Self {
-        Self {
-            signal: source.signal(),
-            polarity,
-            mode,
-        }
-    }
 }
 
 /// GPDMA burst length (beats per burst on a port).
@@ -442,7 +425,7 @@ pub struct TransferOptions {
     /// config (e.g. [`LinearItemConfig`](linked_list::LinearItemConfig)) since
     /// the channel TR2 register is overwritten by each LLI when `UT2` is set.
     pub transfer_complete_mode: TransferCompleteMode,
-    /// Optional trigger-gated transfer configuration.
+    /// Wait for the channel's trigger source ([`Channel::new_triggered`]). Default `None`.
     pub trigger: Option<TriggerConfig>,
 }
 
@@ -794,7 +777,7 @@ impl<'d> Channel<'d> {
             w.set_reqsel(request);
             w.set_tcem(options.transfer_complete_mode.into());
             if let Some(trigger) = options.trigger {
-                w.set_trigsel(trigger.signal);
+                w.set_trigsel(self.trigger_source());
                 w.set_trigpol(trigger.polarity.into());
                 w.set_trigm(trigger.mode.into());
             }
@@ -820,6 +803,23 @@ impl<'d> Channel<'d> {
         state.lli_state.count.store(0, Ordering::Relaxed);
         state.lli_state.index.store(0, Ordering::Relaxed);
         state.lli_state.transfer_count.store(0, Ordering::Relaxed)
+    }
+
+    fn trigger_source(&self) -> u8 {
+        match self.trigger {
+            Some(source) => source,
+            None => panic!("triggered transfer on a DMA channel without a trigger source"),
+        }
+    }
+
+    /// Fill in the trigger source of the triggered items.
+    fn set_trigger_sources<T: LinkedListItem, const N: usize>(&self, table: &mut Table<T, N>) {
+        for item in &mut table.items {
+            let tr2 = &mut item.item_mut().tr2;
+            if let vals::Trigpol::RisingEdge | vals::Trigpol::FallingEdge = tr2.trigpol() {
+                tr2.set_trigsel(self.trigger_source());
+            }
+        }
     }
 
     /// Internal helper: configure the channel for a linked-list transfer.
@@ -1156,7 +1156,7 @@ impl<'d> Channel<'d> {
     /// must support 2D addressing or this will panic.
     pub unsafe fn linked_list<'a, T: LinkedListItem, const N: usize>(
         &'a mut self,
-        table: &'a Table<T, N>,
+        table: &'a mut Table<T, N>,
         options: TransferOptions,
     ) -> LinkedListTransfer<'a> {
         #[cfg(gpdma2d)]
@@ -1167,6 +1167,7 @@ impl<'d> Channel<'d> {
             );
         }
 
+        self.set_trigger_sources(table);
         self.configure_linked_list_raw(
             table.base_address(),
             table.offset_address(0),
@@ -1200,7 +1201,7 @@ impl<'d> Channel<'d> {
     /// duration of the transfer.
     pub unsafe fn restart_linked_list<T: LinkedListItem, const N: usize>(
         &self,
-        table: &Table<T, N>,
+        table: &mut Table<T, N>,
         options: TransferOptions,
     ) {
         #[cfg(gpdma2d)]
@@ -1211,6 +1212,7 @@ impl<'d> Channel<'d> {
             );
         }
 
+        self.set_trigger_sources(table);
         self.configure_linked_list_raw(
             table.base_address(),
             table.offset_address(0),

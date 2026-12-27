@@ -8,16 +8,14 @@
 
 use defmt::info;
 use defmt_rtt as _;
-use embassy_stm32::adc::{
-    Adc, AdcChannel as _, Exten, InjectedAdc, InjectedAdcTrigger, RegularAdcTrigger, SampleTime, VrefInt,
-};
+use embassy_stm32::adc::triggers::{Adc1ExtTrg, Adc1JextTrg};
+use embassy_stm32::adc::{Adc, AdcChannel as _, Exten, InjectedAdc, SampleTime, VrefInt};
 use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::mode::Blocking;
 use embassy_stm32::pac::adc::Adc as AdcRegs;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::complementary_pwm::{ComplementaryPwm, Mms2};
 use embassy_stm32::timer::low_level::CountingMode;
-use embassy_stm32::triggers::TIM1_TRGO2;
 use embassy_stm32::{Config, Peri, bind_interrupts, dma, interrupt, peripherals};
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use panic_probe as _;
@@ -115,9 +113,9 @@ async fn main(_spawner: embassy_executor::Spawner) {
         &mut slot,
         Irqs,
         regular_sequence,
-        Some(RegularAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge)),
+        Some((Adc1ExtTrg::TIM1_TRGO2, Exten::RisingEdge)),
         injected_sequence,
-        InjectedAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge),
+        (Adc1JextTrg::TIM1_TRGO2, Exten::RisingEdge),
         Blocking,
     );
 
