@@ -4,6 +4,8 @@ Here are known examples of real-world projects which make use of Embassy. Feel f
 
 _newer entries at the top_
 
+* link:https://github.com/1-rafael-1/explorer-robot[Explorer Robot: Tracked robot with LiDAR room scanning and Wifi bridge]
+** A 3D-printed tracked robot built around an RP2350B on a custom PCB, running an Embassy firmware for drive, IMU, rangefinders and a 360° LiDAR. An ESP32-C3 Wi-Fi bridge and browser app show the live LiDAR room scan; firmware, hardware sources (KiCad, CAD) and docs are included.
 * link:https://github.com/tendan/remote_rc_bt_esp32[ESPress WheeLE: Remote-Controlled Rover via Bluetooth LE]
 ** Robust, energy-efficient, and safety-focused remote control solution for small-scale robotic platforms using instructions received via Bluetooth LE.
 * link:https://github.com/thataquarel/protovolt[ProtoV MINI: A USB-C mini lab power supply]
