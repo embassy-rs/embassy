@@ -331,6 +331,9 @@ impl<'d> SpiSlave<'d> {
                 return Err(Error::NotReady);
             }
 
+            // Enable IRQs to stop SPI peripheral ASAP.
+            self.cs.configure_edge_irqs();
+
             // Start the SPI peripheral.
             self.info.regs.cr1().modify(|w| w.set_sse(true));
 
@@ -560,7 +563,7 @@ impl<'d> SpiSlaveCs<'d> {
         res.clear_latch(CsLatch::Falling);
         res.clear_latch(CsLatch::Rising);
 
-        // Do not configure IRQ until we are awaiting.
+        // Do not configure IRQ until we are preparing a transfer.
 
         // But enable IRQ globally.
         unsafe { P::Interrupt::enable() };
