@@ -78,6 +78,9 @@ impl Default for Config {
 }
 
 /// Serial Peripheral Interface in slave mode.
+///
+/// **Warning**: only a single SPI slave can be on the bus when using the RP2040 as SPI Slave:
+/// the MISO TX driver is always-on and not toggled by nCS. (does not apply to RP2350)
 pub struct SpiSlave<'d> {
     info: &'static Info,
     waker: &'static AtomicWaker,
