@@ -13,7 +13,7 @@ use crate::gpio::{Flex, Pin as GpioPin};
 use crate::interrupt::typelevel::{Handler, Interrupt};
 use crate::peripherals::{SPI0, SPI1};
 use crate::spi::{Info, RxPin, TxPin, configure_pin_opt};
-use crate::{RegExt, dma, interrupt, mode, pac};
+use crate::{RegExt, dma, interrupt, mode};
 
 // RP2040 exposes the entire transfer-count register as a u32 (we use a conservative limit).
 #[cfg(feature = "rp2040")]
@@ -21,7 +21,7 @@ const DMA_MAX_COUNT: usize = 0x0fff_ffff;
 // Derive the count field's maximum from the PAC without including the mode bits.
 #[cfg(feature = "_rp235x")]
 const DMA_MAX_COUNT: usize = {
-    let mut r = pac::dma::regs::ChTransCount(0);
+    let mut r = crate::pac::dma::regs::ChTransCount(0);
     r.set_count(u32::MAX);
     r.count() as usize
 };
@@ -397,23 +397,26 @@ impl<'d> SpiSlave<'d> {
             // SPI and DMA transfers are dropped here.
         }
 
+        let mut count = self
+            .rx_dma
+            .as_ref()
+            .map(|rx_dma| rx_dma.write_addr().wrapping_sub(rx.as_ptr() as u32) as usize)
+            .unwrap_or(0);
+
+        // Disabling the SPI also deasserts its DMA requests.
+        // If anything is left in the RX fifo, try to move it out.
+        while count < rx.len() && self.info.regs.sr().read().rne() {
+            rx[count] = self.info.regs.dr().read().data() as u8;
+            count += 1;
+        }
+
         // Check for overruns, but only if we have a receive buffer.
-        // Bytes are left in the RX fifo (and the DMA did not get them out), or an actual FIFO overrun.
+        // Bytes are left in the RX fifo, or an actual FIFO overrun.
         if !rx.is_empty() && (self.info.regs.ris().read().rorris() || self.info.regs.sr().read().rne()) {
             return Err(Error::ReceiveOverrun);
         }
 
-        Ok(self
-            .rx_dma
-            .as_ref()
-            .map(|rx_dma| {
-                pac::DMA
-                    .ch(rx_dma.number() as _)
-                    .write_addr()
-                    .read()
-                    .wrapping_sub(rx.as_ptr() as u32) as usize
-            })
-            .unwrap_or(0))
+        Ok(count)
     }
 }
 
