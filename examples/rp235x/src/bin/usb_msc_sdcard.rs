@@ -1,10 +1,10 @@
-//! USB MSC device backed by the microSD socket on the Waveshare RP2350-PiZero.
+//! USB MSC device backed by an SD card connected over SPI.
 //!
 //! Insert a card before starting the example. The host sees the entire card,
 //! including its partition table, and may read and write it. Do not access the
 //! card from the firmware at the same time as the USB host.
 //!
-//! Build with `cargo build --release --bin usb_msc_sdcard --no-default-features --features rp235xb`.
+//! Wiring: SCK=GPIO10, MOSI=GPIO11, MISO=GPIO12, CS=GPIO16. Change the pins to match your board.
 
 #![no_std]
 #![no_main]
@@ -75,11 +75,11 @@ impl<C: SdBlockDevice> MscBlockDevice for SdDisk<C> {
 async fn main(_spawner: Spawner) {
     let p = embassy_rp::init(Default::default());
 
-    // Waveshare RP2350-PiZero: SCK=GPIO30, MOSI=GPIO31, MISO=GPIO40, CS=GPIO43.
+    // SPI clock needs to be running at <= 400kHz during initialization
     let mut spi_config = spi::Config::default();
     spi_config.frequency = Hertz(400_000);
-    let mut spi = Spi::new_blocking(p.SPI1, p.PIN_30, p.PIN_31, p.PIN_40, spi_config).unwrap();
-    let cs = Output::new(p.PIN_43, Level::High);
+    let mut spi = Spi::new_blocking(p.SPI1, p.PIN_10, p.PIN_11, p.PIN_12, spi_config).unwrap();
+    let cs = Output::new(p.PIN_16, Level::High);
 
     // The card needs at least 74 clock cycles with CS high before it accepts commands.
     spi.blocking_write(&[0xFF; 10]).unwrap();
@@ -99,11 +99,10 @@ async fn main(_spawner: Spawner) {
         block_count,
     };
 
-    // Use the RP2350's native USB connector, not the PIO-USB connector.
     let driver = Driver::new(p.USB, Irqs);
     let mut config = embassy_usb::Config::new(0xc0de, 0xcafe);
     config.manufacturer = Some("Embassy");
-    config.product = Some("RP2350-PiZero SD card");
+    config.product = Some("RP2350 SD card");
     config.serial_number = Some("12345678");
     config.max_power = 100;
     config.max_packet_size_0 = 64;

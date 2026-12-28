@@ -17,11 +17,11 @@ cortex-m = { version = "0.7.7", features = ["critical-section-single-core"] }
 cortex-m-rt = { version = "0.7.5", features = ["set-sp", "set-vtor"] }
 
 [features]
-default = ["dk"]
+# Select the board. Enable exactly one.
 dk = []
 nucleo = []
 
 [package.metadata.embassy]
 build = [
-  { target = "thumbv8m.main-none-eabihf", artifact-dir = "out/examples/stm32n6-flashboot/app" }
+  { target = "thumbv8m.main-none-eabihf", features = ["dk"], artifact-dir = "out/examples/stm32n6-flashboot/app" }
 ]

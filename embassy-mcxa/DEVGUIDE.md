@@ -78,9 +78,8 @@ dedicated feature mode at boot. When an `...-as-gpio` feature is active, the
 relevant pins will be moved back to the "disabled" state at boot, rather than
 remaining in their default dedicated feature state.
 
-For example, the `swd-swo-as-gpio` feature is on by default. When this feature
-is NOT enabled, the pin is used as SWO by default. On the FRDM development
-board, this causes issues, as this pin is NOT wired up to SWO, and is instead
+For example, when the `swd-swo-as-gpio` feature is NOT enabled, the pin is used
+as SWO by default. On the FRDM development board, this causes issues, as this pin is NOT wired up to SWO, and is instead
 wired up to the I2C/I3C circuit, preventing normal operation.
 
 ## The top level of the crate - `lib.rs`

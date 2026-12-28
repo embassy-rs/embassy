@@ -186,6 +186,9 @@ fn enable_icache(scb: &mut SCB) {
 
 #[embassy_executor::main]
 async fn main(spawner: Spawner) -> ! {
+    // the N6 bootloader boots the app with interrupts disabled
+    unsafe { cortex_m::interrupt::enable() }
+
     let mut core_peri = unsafe { cortex_m::Peripherals::steal() };
     core_peri.SCB.invalidate_icache();
     enable_icache(&mut core_peri.SCB);

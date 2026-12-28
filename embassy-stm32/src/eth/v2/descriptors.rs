@@ -30,6 +30,16 @@ mod emac_consts {
     pub const EMAC_RDES3_PKTLEN: u32 = 0x0000_7FFF;
     pub const EMAC_RDES3_RS1V: u32 = 0x0400_0000;
 
+    // Error bits. ES is the OR of all of them.
+    pub const EMAC_RDES3_DE: u32 = 0x0008_0000;
+    pub const EMAC_RDES3_RE: u32 = 0x0010_0000;
+    pub const EMAC_RDES3_OE: u32 = 0x0020_0000;
+    pub const EMAC_RDES3_RWT: u32 = 0x0040_0000;
+    pub const EMAC_RDES3_GP: u32 = 0x0080_0000;
+    pub const EMAC_RDES3_CE: u32 = 0x0100_0000;
+    // The errors that drop a frame: all that ES sums up, but for the dribble bit error.
+    pub const EMAC_RDES3_ERRORS: u32 = EMAC_RDES3_RE | EMAC_RDES3_OE | EMAC_RDES3_RWT | EMAC_RDES3_GP | EMAC_RDES3_CE;
+
     // RX checksum status (RDES1, write-back format). These are NOT folded into
     // the RDES3 error summary, so they must be inspected separately.
     pub const EMAC_RDES1_IPHE: u32 = 0x0000_0008; // IP header checksum error
@@ -135,8 +145,11 @@ impl RDesInfo {
     /// Return true if this RDes is acceptable to us
     pub(crate) const fn valid(&self) -> bool {
         // Write-back descriptor is valid if it contains the first AND last
-        // buffer of the packet AND has no errors AND is not a context descriptor.
-        if self.rdes3 & (EMAC_DES3_FD | EMAC_DES3_LD | EMAC_DES3_ES | EMAC_DES3_CTXT) != (EMAC_DES3_FD | EMAC_DES3_LD) {
+        // buffer of the packet AND has none of the errors that drop a frame (a
+        // dribble bit alone is fine) AND is not a context descriptor.
+        if self.rdes3 & (EMAC_DES3_FD | EMAC_DES3_LD | EMAC_RDES3_ERRORS | EMAC_DES3_CTXT)
+            != (EMAC_DES3_FD | EMAC_DES3_LD)
+        {
             return false;
         }
 
@@ -227,5 +240,54 @@ impl RDes {
         } else {
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn info(rdes3: u32) -> RDesInfo {
+        RDesInfo {
+            rdes0: 0,
+            rdes1: 0,
+            rdes3,
+        }
+    }
+
+    #[test]
+    fn accepts_a_whole_frame_without_errors() {
+        assert!(info(EMAC_DES3_FD | EMAC_DES3_LD).valid());
+    }
+
+    #[test]
+    fn accepts_a_frame_with_only_a_dribble_bit_error() {
+        assert!(info(EMAC_DES3_FD | EMAC_DES3_LD | EMAC_DES3_ES | EMAC_RDES3_DE).valid());
+    }
+
+    #[test]
+    fn rejects_a_frame_with_an_error() {
+        for e in [
+            EMAC_RDES3_RE,
+            EMAC_RDES3_OE,
+            EMAC_RDES3_RWT,
+            EMAC_RDES3_GP,
+            EMAC_RDES3_CE,
+        ] {
+            assert!(!info(EMAC_DES3_FD | EMAC_DES3_LD | EMAC_DES3_ES | e).valid());
+            assert!(!info(EMAC_DES3_FD | EMAC_DES3_LD | EMAC_DES3_ES | EMAC_RDES3_DE | e).valid());
+        }
+    }
+
+    #[test]
+    fn rejects_the_segments_of_a_frame_split_across_descriptors() {
+        assert!(!info(EMAC_DES3_FD).valid());
+        assert!(!info(0).valid());
+        assert!(!info(EMAC_DES3_LD).valid());
+    }
+
+    #[test]
+    fn rejects_a_context_descriptor() {
+        assert!(!info(EMAC_DES3_FD | EMAC_DES3_LD | EMAC_DES3_CTXT).valid());
     }
 }

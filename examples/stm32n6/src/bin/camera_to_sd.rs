@@ -113,6 +113,9 @@ struct Exposure {
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    // the N6 bootloader boots the app with interrupts disabled
+    unsafe { cortex_m::interrupt::enable() }
+
     let p = embassy_stm32::init(rcc_config());
     info!("stm32n6 camera_to_sd starting");
 

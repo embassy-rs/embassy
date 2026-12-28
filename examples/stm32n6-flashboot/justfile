@@ -79,11 +79,11 @@ powercycle:
 
 # Build FSBL bootloader (board-aware: dk or nucleo)
 build-fsbl:
-    cargo build --release -p stm32n6-fsbl --no-default-features --features {{board}}
+    cargo build --release -p stm32n6-fsbl --features {{board}}
 
 # Build application
 build-app:
-    cargo build --release -p stm32n6-app --no-default-features --features {{board}}
+    cargo build --release -p stm32n6-app --features {{board}}
 
 # Build both
 build: build-fsbl build-app

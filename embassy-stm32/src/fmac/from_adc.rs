@@ -1,6 +1,6 @@
 use dsp_fixedpoint::Q16;
 
-use crate::adc::{self, Adc, BorrowedAdcChannel, ConfiguredTransfer, RegularAdcTrigger, RxDma, SampleTimeOf};
+use crate::adc::{self, Adc, BorrowedAdcChannel, ConfiguredTransfer, Exten, RxDma, SampleTimeOf};
 use crate::fmac::{self, Fmac};
 use crate::mode::Mode;
 
@@ -19,7 +19,7 @@ impl<'d, 'f, ADC: adc::Instance, FMAC: fmac::Instance> FromAdc<'d, 'f, FMAC, ADC
         fmac: &'d mut Fmac<'f, FMAC>,
         adc: &'d mut Adc<'a, ADC, M>,
         sequence: impl ExactSizeIterator<Item = (BorrowedAdcChannel<'ch, ADC>, SampleTimeOf<ADC>)>,
-        trigger: RegularAdcTrigger<ADC>,
+        trigger: (ADC::RegularTrigger, Exten),
         dma_ch: embassy_hal_internal::Peri<'d, D>,
         irq: impl crate::interrupt::typelevel::Binding<D::Interrupt, crate::dma::InterruptHandler<D>> + 'a,
     ) -> Self

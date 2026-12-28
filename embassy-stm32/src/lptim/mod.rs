@@ -17,6 +17,8 @@ use crate::interrupt;
 pin_trait!(OutputPin, BasicInstance);
 pin_trait!(Channel1Pin, BasicInstance);
 pin_trait!(Channel2Pin, BasicInstance);
+#[cfg(lptim_triggers)]
+trigger_mod!(lptim);
 
 pub(crate) trait SealedInstance: RccPeripheral {
     fn regs() -> crate::pac::lptim::Lptim;
@@ -32,7 +34,10 @@ pub trait BasicInstance: PeripheralType + SealedBasicInstance + 'static {}
 
 /// LPTIM instance trait.
 #[allow(private_bounds)]
-pub trait Instance: BasicInstance + SealedInstance + 'static {}
+pub trait Instance: BasicInstance + SealedInstance + 'static {
+    /// Sources that can start the timer.
+    type ExternalTrigger: Into<u8>;
+}
 
 foreach_interrupt! {
     ($inst:ident, lptim, LPTIM, GLOBAL, $irq:ident) => {
@@ -45,7 +50,9 @@ foreach_interrupt! {
             type GlobalInterrupt = crate::interrupt::typelevel::$irq;
         }
         impl BasicInstance for crate::peripherals::$inst {}
-        impl Instance for crate::peripherals::$inst {}
+        impl Instance for crate::peripherals::$inst {
+            type ExternalTrigger = crate::_generated::peripheral_triggers::$inst::EXT_TRG;
+        }
     };
     ($inst:ident, lptim, LPTIM_BASIC, GLOBAL, $irq:ident) => {
         impl SealedBasicInstance for crate::peripherals::$inst {

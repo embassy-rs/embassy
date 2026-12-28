@@ -38,6 +38,9 @@ const CHUNK_BYTES: usize = 32 * 1024;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    // the N6 bootloader boots the app with interrupts disabled
+    unsafe { cortex_m::interrupt::enable() }
+
     let p = embassy_stm32::init(rcc_config());
 
     // The DK gates the microSD power rail (VDD_SD) via PWR_SD_EN (PQ7), active-high — UM3300 §8.9.

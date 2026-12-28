@@ -13,70 +13,75 @@ publish = false
 
 [package.metadata.embassy]
 build = [
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa175"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa176"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa185"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa186"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa255"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa256"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa265"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa266"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa276"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa286"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa287"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa456"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa457"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa536"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa537"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa556"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa557"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa566"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa567"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa577"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa175"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa176"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa185"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa186"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa255"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa256"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa265"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa266"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa276"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa286"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa287"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa456"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa457"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa536"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa537"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa556"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa557"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa566"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa567"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa577"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa175", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa176", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa185", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa186", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa255", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa256", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa265", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa266", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa276", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa286", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa287", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa456", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa457", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa536", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa537", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa556", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa557", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa566", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa567", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa577", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa175", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa176", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa185", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa186", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa255", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa256", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa265", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa266", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa276", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa286", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa287", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa456", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa457", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa536", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa537", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa556", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa557", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa566", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa567", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa577", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mcxa266", "time-driver-lptmr"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mcxa287", "time-driver-lptmr"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mcxa577", "time-driver-lptmr"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn235"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn236"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn246"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn247"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn526"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn527"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn536"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn537"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn546"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn547"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn556"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn557"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn946"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn947"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn235", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn236", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn246", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn247", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn526", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn527", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn536", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn537", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn546", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn547", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn556", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn557", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn946", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn947", "time-driver-any"]},
+    # Without a time driver.
+    {target = "thumbv8m.main-none-eabihf", features = ["mcxn235"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["mcxn247"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["mcxn556"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["mcxn947"]},
 ]
 
 [package.metadata.embassy_docs]
 src_base = "https://github.com/embassy-rs/embassy/blob/embassy-mcxa-v$VERSION/embassy-mcxa/src/"
 src_base_git = "https://github.com/embassy-rs/embassy/blob/$COMMIT/embassy-mcxa/src/"
 
-features = ["defmt", "unstable-pac"]
+features = ["defmt", "unstable-pac", "time-driver-any", "swd-swo-as-gpio"]
 flavors = [
     { name = "mcx-a175", target = "thumbv8m.main-none-eabihf", features = ["mcxa175"] },
     { name = "mcx-a176", target = "thumbv8m.main-none-eabihf", features = ["mcxa176"] },
@@ -159,9 +164,9 @@ convert_case = "0.12"
 indexmap = "2.14.0"
 
 [features]
-default = ["rt", "swd-swo-as-gpio", "dma-ipd-req", "time-driver-any"]
+default = ["rt"]
 
-## Default to OSTIMER0 unless an explicit time driver is selected.
+## Use OSTIMER0 as the Embassy time driver, unless an explicit one is selected.
 time-driver-any = ["rt"]
 ## Explicitly use OSTIMER0 as the Embassy time driver, at 1 MHz.
 time-driver-ostimer = ["rt"]
@@ -218,7 +223,7 @@ swd-as-gpio = []
 #
 # If this feature is enabled, the relevant pin(s) will be set to floating inputs
 # in the HAL init function.
-# MCXA only: on MCXN this default feature does not reclaim the SWO pin.
+# MCXA only: on MCXN this feature does not reclaim the SWO pin.
 swd-swo-as-gpio = []
 
 # Allows for using the extra JTAG pins (TDI, ISPMODE_N) as normal GPIOs. You
@@ -239,7 +244,8 @@ dangerous-reset-as-gpio = []
 # Unmasks DMA IPD_REQ hardware lines in AHBSC during init. (only on MCXA5xx)
 #
 # If this feature is not set, something else is responsible for unmasking them
-# when driving DMA transfers from hardware peripheral requests.
+# when driving DMA transfers from hardware peripheral requests. If nothing does,
+# those DMA transfers never start.
 # This can either be another (trustzone secure) binary or from IFR0 CFPA Trustzone presets.
 dma-ipd-req = []
 

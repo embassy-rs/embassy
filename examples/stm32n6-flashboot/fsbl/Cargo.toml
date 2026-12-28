@@ -18,11 +18,11 @@ defmt = "1.0.1"
 defmt-rtt = "1.1.0"
 
 [features]
-default = ["dk"]
+# Select the board. Enable exactly one.
 dk = []       # STM32N6570-DK: MX66UW1G45G 128MB
 nucleo = []   # NUCLEO-N657X0-Q: MX25UM51245G 64MB
 
 [package.metadata.embassy]
 build = [
-  { target = "thumbv8m.main-none-eabihf", artifact-dir = "out/examples/stm32n6-flashboot/fsbl" }
+  { target = "thumbv8m.main-none-eabihf", features = ["dk"], artifact-dir = "out/examples/stm32n6-flashboot/fsbl" }
 ]

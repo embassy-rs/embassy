@@ -24,7 +24,7 @@ cargo build --release --bins
 cargo run --release --bin blinky
 ```
 
-Running requires `flip-link` and probe-rs with MCXA287 support.
+Running requires probe-rs with MCXA287 support.
 The linker uses 2 MiB flash and 512 KiB SRAM. SRAMX is unused.
 
 ## FlexSPI
@@ -48,11 +48,8 @@ The two soak examples are compile-tested only.
 
 ## Power
 
-`power-wfe-gated` uses the default executor.
-The four `power-deepsleep*` examples require the HAL executor:
-
 ```sh
-cargo run --release --no-default-features --features executor-platform --bin power-deepsleep
+cargo run --release --bin power-deepsleep
 ```
 
 All five configurations passed functional timer-wake checks on hardware.

@@ -8,41 +8,29 @@ publish = false
 [dependencies]
 # Change stm32wl55jc-cm0 to your chip name, if necessary.
 embassy-stm32 = { version = "0.6.0", path = "../../embassy-stm32", features = [
+  "defmt",
   "stm32wl55jc-cm0p",
   "time-driver-lptim1",
   "unstable-pac",
   "low-power",
   "executor-thread"
 ] }
-embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = [] }
+embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["defmt"] }
 embassy-time = { version = "0.5.2", path = "../../embassy-time", features = [
+  "defmt",
+  "defmt-timestamp-uptime",
   "tick-hz-1_000",
 ] }
 
-defmt = {version = "1.0.1", optional = true }
-defmt-rtt = { version = "1.0.0", optional = true }
-defmt-serial = { git = "https://github.com/gauteh/defmt-serial", rev = "411ae7fa909b4fd2667885aff687e009b9108190", optional = true }
+defmt = "1.0.1"
+defmt-rtt = "1.0.0"
 
 cortex-m = { version = "0.7.6", features = [
   "critical-section-single-core",
 ] }
 cortex-m-rt = "0.7.0"
-panic-probe = { version = "1.0.0", features = [] }
+panic-probe = { version = "1.0.0", features = ["print-defmt"] }
 portable-atomic = { version = "1.13", features = ["unsafe-assume-single-core"] }
-static_cell = "2"
-
-[features]
-default = ["defmt-serial"]
-defmt = [
-  "dep:defmt",
-  "embassy-stm32/defmt",
-  "embassy-executor/defmt",
-  "embassy-time/defmt",
-  "embassy-time/defmt-timestamp-uptime",
-  "panic-probe/print-defmt",
-]
-defmt-serial = ["dep:defmt-serial", "defmt"]
-defmt-rtt = ["dep:defmt-rtt", "defmt"]
 
 [profile.dev]
 codegen-units = 1

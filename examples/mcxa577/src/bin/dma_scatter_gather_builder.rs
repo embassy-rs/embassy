@@ -38,7 +38,7 @@ static DST1: ConstStaticCell<[u32; 4]> = ConstStaticCell::new([0; 4]);
 static DST2: ConstStaticCell<[u32; 4]> = ConstStaticCell::new([0; 4]);
 static DST3: ConstStaticCell<[u32; 4]> = ConstStaticCell::new([0; 4]);
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     // Small delay to allow probe-rs to attach after reset
     for _ in 0..100_000 {

@@ -51,7 +51,7 @@ fn assert_stable(gdet: &Gdet<'_>, expected: State) {
     // Counter/status preservation across the driver's soft reset is not assumed.
 }
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let config = hal::config::Config::default();
     let p = hal::init(config);

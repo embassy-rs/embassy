@@ -3,7 +3,7 @@
 //! This example needs to be run with:
 //!
 //! ```sh
-//! cargo run --release --no-default-features --features=executor-platform --bin power-deepsleep
+//! cargo run --release --bin power-deepsleep
 //! ```
 //!
 //! As written, this achieves TBD average current when measured with a Nordic PPK2.
@@ -22,11 +22,7 @@ use embassy_time::Timer;
 use hal::gpio::{DriveStrength, Level, Output, SlewRate};
 use panic_probe as _;
 
-#[cfg_attr(
-    feature = "executor-platform",
-    embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "executor-platform"), embassy_executor::main)]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     // Do a short delay in order to allow for us to attach the debugger/start
     // a flash in case some setting below is wrong, and the CPU gets stuck

@@ -562,7 +562,7 @@ foreach_interrupt!(
                     stm32f439,
                 ) => {
                     const ENDPOINT_COUNT: usize = 4;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 8;
                 }
                 any(
@@ -581,17 +581,17 @@ foreach_interrupt!(
                     stm32h5ef,
                 ) => {
                     const ENDPOINT_COUNT: usize = 6;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 12;
                 }
                 stm32g0x1 => {
                     const ENDPOINT_COUNT: usize = 8;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 8;
                 }
                 stm32h7 => {
                     const ENDPOINT_COUNT: usize = 9;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
@@ -678,7 +678,7 @@ foreach_interrupt!(
                     stm32f439,
                 ) => {
                     const ENDPOINT_COUNT: usize = 6;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 12;
                 }
                 any(
@@ -689,18 +689,18 @@ foreach_interrupt!(
                     stm32h7, stm32h7rs,
                 ) => {
                     const ENDPOINT_COUNT: usize = 9;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 any(stm32u5, stm32wba) => {
                     const ENDPOINT_COUNT: usize = 9;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 // RM0517 Rev 1, §67.2.3: EP0 + 8 IN + 8 OUT.
                 stm32h5ef => {
                     const ENDPOINT_COUNT: usize = 9;
-                    #[cfg(feature = "usb-host")]
+                    #[cfg(feature = "time")]
                     const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
@@ -774,6 +774,9 @@ foreach_interrupt!(
                     // RM0486 Rev 4, §73.3 Table 736, p. 3762: 9 bidirectional device
                     // endpoints including EP0, and 4 KB of dedicated SRAM = 1024 words.
                     const ENDPOINT_COUNT: usize = 9;
+                    // RM0486 Rev 4, §73.3 Table 736: 16 host channels.
+                    #[cfg(feature = "time")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
                     compile_error!("USB1_OTG_HS peripheral is not supported by this chip.");
@@ -829,7 +832,16 @@ foreach_interrupt!(
                 rcc.ahb5rstcr().write(|w| w.set_otg1phyctlrstc(true));
                 // The trims (TRIM1CR / TRIM2CR) keep their reset values, which are the
                 // recommended ones (RM0486 Rev 4, §74.5, pp. 3930-3934).
-                crate::pac::OTG1PHYCTL.cr().modify(|w| w.set_fsel(fsel));
+                // Write the whole register rather than only FSEL: the value read back here
+                // can be 0, and RETENABLEN1 (active low) clear keeps the PHY in retention,
+                // so it never clocks the core. These are the values ST's HAL writes
+                // (0x0001_0025 at 24 MHz); OTGDISABLE0 stays at its reset value, 1.
+                crate::pac::OTG1PHYCTL.cr().write(|w| {
+                    w.set_retenablen1(true);
+                    w.set_cmn(true);
+                    w.set_fsel(fsel);
+                    w.set_otgdisable0(true);
+                });
                 rcc.ahb5rstcr().write(|w| w.set_otgphy1rstc(true));
                 // PHY PLL lock time.
                 crate::wait::block_for_us(50);
@@ -849,6 +861,9 @@ foreach_interrupt!(
                     // Second instance, identical to the first — RM0486 Rev 4,
                     // §73.3 Table 736, p. 3762.
                     const ENDPOINT_COUNT: usize = 9;
+                    // RM0486 Rev 4, §73.3 Table 736: 16 host channels.
+                    #[cfg(feature = "time")]
+                    const HOST_CHANNEL_COUNT: usize = 16;
                 }
                 _ => {
                     compile_error!("USB2_OTG_HS peripheral is not supported by this chip.");
@@ -896,7 +911,12 @@ foreach_interrupt!(
                     w.set_otgphy2rsts(true);
                 });
                 rcc.ahb5rstcr().write(|w| w.set_otg2phyctlrstc(true));
-                crate::pac::OTG2PHYCTL.cr().modify(|w| w.set_fsel(fsel));
+                crate::pac::OTG2PHYCTL.cr().write(|w| {
+                    w.set_retenablen1(true);
+                    w.set_cmn(true);
+                    w.set_fsel(fsel);
+                    w.set_otgdisable0(true);
+                });
                 rcc.ahb5rstcr().write(|w| w.set_otgphy2rstc(true));
                 crate::wait::block_for_us(50);
                 rcc.ahb5rstcr().write(|w| w.set_otg2rstc(true));
@@ -911,7 +931,7 @@ foreach_interrupt!(
 
 // ======== USB Host Mode ========
 
-#[cfg(feature = "usb-host")]
+#[cfg(feature = "time")]
 mod host_impl {
     use core::marker::PhantomData;
 
@@ -948,6 +968,30 @@ mod host_impl {
                     use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 
                     const CH_COUNT: usize = crate::peripherals::USB_OTG_HS::HOST_CHANNEL_COUNT;
+                    static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
+                    STATE.as_host_state()
+                }
+            }
+        };
+        (USB1_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
+            impl SealedHostInstance for crate::peripherals::USB1_OTG_HS {
+                fn host_state() -> HostState<'static> {
+                    use embassy_usb_synopsys_otg::host::HostStateStorage;
+                    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+                    const CH_COUNT: usize = crate::peripherals::USB1_OTG_HS::HOST_CHANNEL_COUNT;
+                    static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
+                    STATE.as_host_state()
+                }
+            }
+        };
+        (USB2_OTG_HS, otg, $block:ident, GLOBAL, $irq:ident) => {
+            impl SealedHostInstance for crate::peripherals::USB2_OTG_HS {
+                fn host_state() -> HostState<'static> {
+                    use embassy_usb_synopsys_otg::host::HostStateStorage;
+                    use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+
+                    const CH_COUNT: usize = crate::peripherals::USB2_OTG_HS::HOST_CHANNEL_COUNT;
                     static STATE: HostStateStorage<CH_COUNT> = HostStateStorage::new(CriticalSectionRawMutex::new());
                     STATE.as_host_state()
                 }
@@ -1037,6 +1081,28 @@ mod host_impl {
             }
         }
 
+        /// Initializes USB OTG peripheral in host mode with the integrated High-Speed PHY on
+        /// dedicated package pins (STM32N6).
+        #[cfg(stm32n6)]
+        pub fn new_hs_host_dedicated_pins(
+            _peri: crate::Peri<'d, T>,
+            _irq: impl interrupt::typelevel::Binding<T::Interrupt, HostInterruptHandler<T>> + 'd,
+        ) -> Self {
+            assert!(T::HIGH_SPEED, "Peripheral is not capable of high-speed USB");
+            super::super::common_init::<T>();
+            let instance = OtgHostInstance {
+                regs: T::regs(),
+                state: T::host_state(),
+                fifo_depth_words: T::FIFO_DEPTH_WORDS,
+                phy_type: PhyType::InternalHighSpeed,
+            };
+            Self {
+                inner: OtgHostDriver::new(instance),
+                phantom: PhantomData,
+                _wake_guard: crate::rcc::WakeGuard::new(crate::rcc::PowerMode::Sleep),
+            }
+        }
+
         /// Initializes USB OTG peripheral in host mode with internal High-Speed PHY.
         pub fn new_hs_host(
             _peri: crate::Peri<'d, T>,
@@ -1091,7 +1157,7 @@ mod host_impl {
     }
 }
 
-#[cfg(feature = "usb-host")]
+#[cfg(feature = "time")]
 pub use host_impl::*;
 
 fn calculate_trdt<T: Instance>(speed: Dspd) -> u8 {

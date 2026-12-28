@@ -36,6 +36,9 @@ const MEMORY_PAGE_SIZE: usize = 256;
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    // the N6 bootloader boots the app with interrupts disabled
+    unsafe { cortex_m::interrupt::enable() }
+
     // Configure RCC with IC4 for XSPI2 kernel clock
     let mut config = embassy_stm32::Config::default();
     // DK uses external SMPS (UM3300 Tab.6); embassy default = internal SMPS hangs init() at VOSRDY.

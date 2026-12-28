@@ -21,13 +21,6 @@ Async USB device and host stack for embedded devices in Rust.
 The [`host`](https://docs.embassy.dev/embassy-usb/git/default/host/index.html) module provides USB host enumeration,
 descriptor parsing, and class drivers for devices including HID, CDC ACM, mass storage, MIDI, and USB Audio Class.
 
-The default features are `device` and `host`. For a minimal build, disable default features and select only what you need:
-
-```toml
-[dependencies]
-embassy-usb = { version = "0.6", default-features = false, features = ["device"] }
-```
-
 Device classes that own interfaces can register with `Builder::interface_handler` instead of
 `Builder::handler`. Interface- and endpoint-recipient control requests are then delivered only
 to the owning handler. CDC ACM, HID, and MSC already use this path.

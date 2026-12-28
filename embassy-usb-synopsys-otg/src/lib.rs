@@ -1252,6 +1252,7 @@ fn set_endpoint_stalled<M: SharedRawMutex>(
 
                 regs.diepctl(index).modify(|w| {
                     w.set_stall(stalled);
+                    w.set_epena(false);
                     if reset_toggle {
                         w.set_sd0pid_sevnfrm(true);
                     }
@@ -1961,6 +1962,13 @@ where
                 }
 
                 st.mutex.lock(|| {
+                    // Drop a packet received before the endpoint was disabled.
+                    if !enabled {
+                        st.ep_states[ep_addr.index()]
+                            .out_size
+                            .store(EP_OUT_BUFFER_EMPTY, Ordering::Release);
+                    }
+
                     regs.doepctl(ep_addr.index()).modify(|w| {
                         w.set_usbaep(enabled);
                         // A change of the configuration or of the alternate setting sets the
@@ -1996,7 +2004,7 @@ where
             Direction::In => {
                 st.mutex.lock(|| {
                     // cancel transfer if active
-                    if !enabled && regs.diepctl(ep_addr.index()).read().epena() {
+                    if regs.diepctl(ep_addr.index()).read().epena() {
                         abort_in_endpoint(regs, ep_addr.index());
                     }
 
@@ -2675,7 +2683,13 @@ where
             for packet in transfer.chunks(max_packet_size) {
                 self.wait_fifo_space(packet.len()).await?;
                 // ERRATA: see `write_packet_inner`.
-                self.mutex.lock(|| self.write_fifo(packet));
+                self.mutex.lock(|| {
+                    if !self.regs.diepctl(self.info.addr.index()).read().epena() {
+                        return Err(EndpointDisabledError);
+                    }
+                    self.write_fifo(packet);
+                    Ok(())
+                })?;
             }
             // The core finishes sending what is now in the FIFO and clears EPENA on its own.
             guard.active = false;

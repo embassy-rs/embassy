@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
-use proc_macro2::{Ident, TokenStream};
+use proc_macro2::{Ident, Literal, TokenStream};
 use quote::{format_ident, quote};
 use stm32_metapac::metadata::ir::{BitOffset, BlockItemInner};
 use stm32_metapac::metadata::{
@@ -2524,26 +2524,6 @@ fn main() {
     ]
     .into();
 
-    // ========
-    // Generate trigger_trait_impl!
-
-    let triggers: HashMap<_, _> = [
-        // (kind, signal) => trait
-        (("dac", "DAC_CHX_TRG"), quote!(crate::dac::ChannelTrigger)),
-        (("dac", "DAC_INC_CHX_TRG"), quote!(crate::dac::ChannelIncTrigger)),
-        (("adc", "ADC_EXT_TRG"), quote!(crate::adc::RegularTrigger)),
-        (("adc", "ADC_JEXT_TRG"), quote!(crate::adc::InjectedTrigger)),
-        (("timer", "TIMX_TI1_IN"), quote!(crate::timer::TimerInputTrigger<Ch1>)),
-        (("timer", "TIMX_TI2_IN"), quote!(crate::timer::TimerInputTrigger<Ch2>)),
-        (("timer", "TIMX_TI3_IN"), quote!(crate::timer::TimerInputTrigger<Ch3>)),
-        (("timer", "TIMX_TI4_IN"), quote!(crate::timer::TimerInputTrigger<Ch4>)),
-        (("gpdma", "GPDMA_TRG"), quote!(crate::dma::Trigger)),
-        (("lpdma", "LPDMA_TRG"), quote!(crate::dma::Trigger)),
-    ]
-    .into();
-
-    let mut trigger_list: BTreeSet<&str> = BTreeSet::new();
-
     // JPEG HAL: emit dma_trait impls on chips that use RX/TX DMA signal names.
     // ST naming: jpeg_rx_dma = mem→peri (input), jpeg_tx_dma = peri→mem (output).
     if chip_name.starts_with("stm32h5")
@@ -2563,25 +2543,6 @@ fn main() {
     }
 
     for (p, regs) in &peripheral_list {
-        for trigger in p.triggers {
-            let (signal, idx) = split_trailing_number(trigger.signal)
-                .unwrap_or_else(|| panic!("trigger signal without index: {}", trigger.signal));
-            let idx: u8 = idx.try_into().unwrap();
-
-            trigger_list.insert(trigger.source);
-
-            let source = format_ident!("{}", trigger.source);
-            let idx_q = quote!(#idx);
-
-            if let Some(tr) = triggers.get(&(regs.kind, signal)) {
-                let peri = format_ident!("{}", p.name);
-
-                g.extend(quote! {
-                    trigger_trait_impl!(#tr, #peri, #source, #idx_q);
-                });
-            }
-        }
-
         let mut dupe = HashSet::new();
         let mut dma_channels = vec![p.dma_channels.iter()];
 
@@ -2674,26 +2635,162 @@ fn main() {
     }
 
     // ========
-    // Generate Triggers mod
-    {
-        let triggers_mod: TokenStream = trigger_list
-            .iter()
-            .map(|trigger| {
-                let trigger = format_ident!("{}", trigger);
+    // Generate trigger source enums, in a module per driver. Only for the drivers that can
+    // configure triggers.
 
-                quote! {
-                    #[allow(non_camel_case_types)]
-                    pub struct #trigger;
-                }
-            })
+    // (peripheral, trigger input) => enum
+    let mut trigger_enums: HashMap<(&str, &str), TokenStream> = HashMap::new();
+    let mut trigger_mods = TokenStream::new();
+
+    for (driver, kinds) in [
+        ("adc", &["adc"][..]),
+        ("dac", &["dac"]),
+        ("dma", &["gpdma", "lpdma"]),
+        ("lptim", &["lptim"]),
+        ("timer", &["timer"]),
+    ] {
+        let peripherals: Vec<_> = peripheral_list
+            .iter()
+            .filter(|(_, regs)| kinds.contains(&regs.kind))
             .collect();
 
-        g.extend(quote! {
-            pub mod triggers {
-                #triggers_mod
+        // input => [(peripheral, sources)]
+        let mut inputs: BTreeMap<&str, Vec<_>> = BTreeMap::new();
+        for (p, _) in &peripherals {
+            for t in p.triggers {
+                inputs.entry(t.input).or_default().push((p.name, t.sources));
             }
-        });
+        }
+
+        let mut enums = TokenStream::new();
+        for (input, tables) in &inputs {
+            // If all of the driver's peripherals have the same sources there's a single enum, named
+            // after the input: `ExtTrg`. Otherwise there's one per peripheral: `Adc1ExtTrg`.
+            let shared = tables.len() == peripherals.len() && tables.iter().all(|(_, s)| *s == tables[0].1);
+
+            for (i, (peri, sources)) in tables.iter().enumerate() {
+                let enum_name = |peri: &str| match shared {
+                    true => format_ident!("{}", pascal_case(input)),
+                    false => format_ident!("{}{}", pascal_case(peri), pascal_case(input)),
+                };
+                let name = enum_name(peri);
+                let driver = format_ident!("{}", driver);
+                trigger_enums.insert((peri, input), quote!(crate::_generated::triggers::#driver::#name));
+
+                // Another peripheral already has these sources.
+                if let Some((first, _)) = tables[..i].iter().find(|(_, s)| s == sources) {
+                    if !shared {
+                        let first = enum_name(first);
+                        enums.extend(quote!(pub use #first as #name;));
+                    }
+                    continue;
+                }
+
+                let doc = match shared {
+                    true => format!("Trigger sources of the `{input}` input."),
+                    false => format!("Trigger sources of the `{input}` input of {peri}."),
+                };
+                let variants = sources.iter().map(|s| {
+                    let name = format_ident!("{}", s.source);
+                    let value = Literal::u8_unsuffixed(s.value);
+                    quote!(#name = #value)
+                });
+
+                enums.extend(quote! {
+                    #[doc = #doc]
+                    #[allow(non_camel_case_types)]
+                    #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+                    #[cfg_attr(feature = "defmt", derive(defmt::Format))]
+                    #[repr(u8)]
+                    pub enum #name { #(#variants,)* }
+
+                    impl From<#name> for u8 {
+                        fn from(source: #name) -> u8 {
+                            source as u8
+                        }
+                    }
+                });
+            }
+        }
+
+        let cfg_name = format!("{driver}_triggers");
+        cfgs.declare(&cfg_name);
+        if !enums.is_empty() {
+            cfgs.enable(&cfg_name);
+        }
+
+        let driver = format_ident!("{}", driver);
+        trigger_mods.extend(quote!(pub mod #driver { #enums }));
     }
+    g.extend(quote! {
+        pub mod triggers {
+            /// Trigger source of the peripherals with no known sources. It has no values, so
+            /// triggers can't be used with them.
+            #[derive(Copy, Clone, Debug, PartialEq, Eq)]
+            pub enum NoTriggers {}
+
+            impl From<NoTriggers> for u8 {
+                fn from(source: NoTriggers) -> u8 {
+                    match source {}
+                }
+            }
+
+            #trigger_mods
+        }
+    });
+
+    // ========
+    // Generate the trigger associated types.
+
+    let no_triggers = quote!(crate::_generated::triggers::NoTriggers);
+    let mut peripheral_triggers = TokenStream::new();
+    for (p, regs) in &peripheral_list {
+        let pname = format_ident!("{}", p.name);
+
+        // In the older timers (v1, and WL5x/WLE) the TIx source is selected in an option
+        // register instead of TISEL. The driver doesn't support that.
+        if regs.kind == "timer" && regs.version != "v1" && !chip_name.starts_with("stm32wl") {
+            for (input, channel) in [("TI1", "Ch1"), ("TI2", "Ch2"), ("TI3", "Ch3"), ("TI4", "Ch4")] {
+                if let Some(source) = trigger_enums.get(&(p.name, input)) {
+                    let channel = format_ident!("{}", channel);
+                    g.extend(quote! {
+                        impl crate::timer::TriggerInput<crate::timer::#channel> for crate::peripherals::#pname {
+                            type Source = #source;
+                        }
+                    });
+                }
+            }
+        }
+
+        if regs.kind == "timer"
+            && let Some(source) = trigger_enums.get(&(p.name, "ETR"))
+        {
+            g.extend(quote! {
+                impl crate::timer::EtrInput for crate::peripherals::#pname {
+                    type EtrSource = #source;
+                }
+            });
+        }
+
+        // For the macros that implement the Instance traits, which can't tell which inputs have
+        // a table nor build the names from the peripheral's.
+        let inputs: &[&str] = match regs.kind {
+            "adc" => &["EXT_TRG", "JEXT_TRG"],
+            "dac" => &["CHX_TRG", "INC_CHX_TRG"],
+            "lptim" => &["EXT_TRG"],
+            _ => continue,
+        };
+        let types = inputs.iter().map(|input| {
+            let iname = format_ident!("{}", input);
+            let source = trigger_enums.get(&(p.name, *input)).unwrap_or(&no_triggers);
+            quote!(pub type #iname = #source;)
+        });
+        peripheral_triggers.extend(quote!(pub mod #pname { #(#types)* }));
+    }
+    g.extend(quote! {
+        #[allow(non_camel_case_types)]
+        pub mod peripheral_triggers { #peripheral_triggers }
+    });
 
     // ========
     // Generate Div/Mul impls for RCC and ADC prescalers/dividers/multipliers.
@@ -3218,7 +3315,14 @@ fn main() {
 
         let irq_pac = quote!(crate::pac::Interrupt::#irq_ident);
 
-        g.extend(quote!(dma_channel_impl!(#name, #irq_type);));
+        let trigger_type = match dma_peri.registers.as_ref().unwrap().kind {
+            "gpdma" | "lpdma" => {
+                let source = trigger_enums.get(&(ch.dma, "TRG")).unwrap_or(&no_triggers);
+                quote!(, #source)
+            }
+            _ => quote!(),
+        };
+        g.extend(quote!(dma_channel_impl!(#name, #irq_type #trigger_type);));
 
         if ch.supports_2d.unwrap_or(false) {
             g.extend(quote!(dma_channel_2d_impl!(#name);));
@@ -3786,13 +3890,11 @@ fn parse_adc_pin_signal(signal: &str) -> Option<(u8, bool)> {
     }
 }
 
-/// Split `"FOO12"` into `("FOO", 12)`. Returns `None` if `s` doesn't end with a digit or is all digits.
-fn split_trailing_number(s: &str) -> Option<(&str, u32)> {
-    let prefix = s.trim_end_matches(|c: char| c.is_ascii_digit());
-    if prefix.is_empty() || prefix.len() == s.len() {
-        return None;
-    }
-    Some((prefix, s[prefix.len()..].parse().unwrap()))
+/// `EXT_TRG` -> `ExtTrg`
+fn pascal_case(s: &str) -> String {
+    s.split('_')
+        .map(|word| word[..1].to_string() + &word[1..].to_lowercase())
+        .collect()
 }
 
 #[derive(Copy, Clone, Debug)]

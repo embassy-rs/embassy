@@ -44,7 +44,7 @@ const UART_BYTE_TIME_US: u64 = (UART_BITS_PER_BYTE * 1_000_000 + UART_BAUD_BPS -
 const CANCEL_WINDOW_LOWER_FRACTION: u64 = 10;
 const CANCEL_WINDOW_UPPER_FRACTION: u64 = 90;
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut cfg = hal::config::Config::default();
     cfg.clock_cfg.sirc.fro_12m_enabled = true;

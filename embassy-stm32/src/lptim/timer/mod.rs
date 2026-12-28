@@ -101,11 +101,8 @@ impl<'d, T: Instance> Timer<'d, T> {
     }
 
     /// Select the trigger source used when external trigger start is enabled.
-    ///
-    /// The source index maps to device-specific `lptim_ext_trigX` inputs (0..=7).
-    pub fn set_trigger_source(&self, source: u8) {
-        assert!(source < 8, "LPTIM trigger source must be in range 0..8");
-        T::regs().cfgr().modify(|r| r.set_trigsel(source));
+    pub fn set_trigger_source(&self, source: T::ExternalTrigger) {
+        T::regs().cfgr().modify(|r| r.set_trigsel(source.into()));
     }
 
     /// Configure how trigger edges start the counter.
@@ -126,7 +123,7 @@ impl<'d, T: Instance> Timer<'d, T> {
     }
 
     /// Convenience helper to enable external trigger start with source, edge and filter.
-    pub fn configure_external_trigger(&self, source: u8, edge: Trigen, filter: Filter) {
+    pub fn configure_external_trigger(&self, source: T::ExternalTrigger, edge: Trigen, filter: Filter) {
         self.set_trigger_source(source);
         self.set_trigger_filter(filter);
         self.set_trigger_mode(edge);

@@ -18,7 +18,7 @@ bind_interrupts!(struct Irqs {
     CTIMER2 => InterruptHandler<CTIMER2>;
 });
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(spawner: Spawner) {
     let mut config = Config::default();
     config.clock_cfg.sirc.fro_lf_div = Div8::from_divisor(1);

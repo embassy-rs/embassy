@@ -91,6 +91,9 @@ unsafe fn psram_write_byte(addr: *mut u8, val: u8) {
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    // the N6 bootloader boots the app with interrupts disabled
+    unsafe { cortex_m::interrupt::enable() }
+
     // Configure RCC with full clock tree for 200MHz XSPI operation
     let mut config = embassy_stm32::Config::default();
     // DK uses external SMPS (UM3300 Tab.6); embassy default = internal SMPS hangs init() at VOSRDY.

@@ -21,7 +21,7 @@ unsafe extern "C" {
 #[unsafe(link_section = ".ecc_scratch")]
 static mut ECC_SCRATCH: [u32; 2] = [0; 2];
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p = embassy_mcxa::init(Default::default());
     // Observe the existing policy; never enable ECC over live memory.

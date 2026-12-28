@@ -34,7 +34,7 @@ pub const MAX_FRAMES_PER_BLOCK: usize = 64;
 #[derive(Debug, Clone, Copy)]
 #[non_exhaustive]
 pub struct Config {
-    /// The trigger that starts each frame.
+    /// How the trigger source starts each frame. The source is the re-arm channel's.
     pub trigger: TriggerConfig,
     /// CRC checked on each frame, replacing the [`Spi`]'s while the stream runs. Default: none.
     pub crc: CrcConfig,
@@ -270,10 +270,10 @@ fn install<'a, const M: usize>(
 }
 
 impl<'a, W: Word, const N: usize> TriggeredFrames<'a, W, N> {
-    /// Start streaming: every edge of `config.trigger` runs one frame.
+    /// Start streaming: every edge of the trigger source of `rearm` runs one frame.
     ///
     /// - `spi`: instance `T`, with both DMA channels; its mode and frequency apply to the frames.
-    /// - `rearm`: a third channel of the same DMA controller.
+    /// - `rearm`: a third channel of the same DMA controller, made with [`Channel::new_triggered`].
     /// - `tx_frame`: sent each frame; its length is the frame length, at most 65535 words.
     /// - `ring`: `N` blocks of whole frames, at most [`MAX_FRAMES_PER_BLOCK`] frames and 65535
     ///   bytes per block.

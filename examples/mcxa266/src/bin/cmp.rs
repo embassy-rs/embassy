@@ -26,7 +26,7 @@ hal::bind_interrupts!(struct Irqs {
     CMP0 => InterruptHandler<hal::peripherals::CMP0>;
 });
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut p = hal::init(Default::default());
     // A pending interrupt must not outlive the owner and access its gated clock.

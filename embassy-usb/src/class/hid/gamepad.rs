@@ -198,7 +198,7 @@ impl GamepadReport {
     }
 }
 
-#[cfg(all(test, feature = "host"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::class::hid::host::hid_report::{ReportDescriptor, usage, usage_page};

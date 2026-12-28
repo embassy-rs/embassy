@@ -9,16 +9,15 @@
 
 use defmt::{error, info};
 use defmt_rtt as _;
+use embassy_stm32::adc::triggers::ExtTrg;
 use embassy_stm32::adc::{
-    Adc, AdcChannel as _, Config as AdcConfig, Exten, OversamplingRatio, RegularAdcTrigger, Resolution,
-    RingBufferedAdc, SampleTime,
+    Adc, AdcChannel as _, Config as AdcConfig, Exten, OversamplingRatio, Resolution, RingBufferedAdc, SampleTime,
 };
 use embassy_stm32::dma::RingBufferTableSlot;
 use embassy_stm32::peripherals::GPDMA1_CH1;
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::complementary_pwm::{ComplementaryPwm, Mms2};
 use embassy_stm32::timer::low_level::CountingMode;
-use embassy_stm32::triggers::TIM1_TRGO2;
 use embassy_stm32::{Config, bind_interrupts, dma};
 use panic_probe as _;
 
@@ -75,7 +74,7 @@ async fn main(_spawner: embassy_executor::Spawner) {
         &mut slot,
         Irqs,
         sequence,
-        Some(RegularAdcTrigger::from(TIM1_TRGO2, Exten::RisingEdge)),
+        Some((ExtTrg::TIM1_TRGO2, Exten::RisingEdge)),
     );
 
     let mut out = [0u16; (3 * 32) / 2];

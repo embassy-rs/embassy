@@ -1,5 +1,4 @@
 //! Deep sleep with a retained 12 MHz core clock.
-//! Requires `--no-default-features --features executor-platform`.
 
 #![no_std]
 #![no_main]
@@ -15,11 +14,7 @@ use embassy_time::Timer;
 use hal::gpio::{DriveStrength, Level, Output, SlewRate};
 use panic_probe as _;
 
-#[cfg_attr(
-    feature = "executor-platform",
-    embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")
-)]
-#[cfg_attr(not(feature = "executor-platform"), embassy_executor::main)]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     // Allow debugger recovery before deep sleep.
     defmt::info!("Pre-power delay!");

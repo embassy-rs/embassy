@@ -6,12 +6,12 @@ use defmt::*;
 use defmt_rtt as _;
 use embassy_executor::Spawner;
 use embassy_stm32::dac::DacChannel;
+use embassy_stm32::dac::triggers::ChxTrg;
 use embassy_stm32::peripherals::GPDMA1_CH0;
 use embassy_stm32::rcc::{LsConfig, enable_and_reset, mux};
 use embassy_stm32::time::Hertz;
 use embassy_stm32::timer::low_level::RoundTo::Faster;
 use embassy_stm32::timer::low_level::{MasterMode, Timer};
-use embassy_stm32::triggers::TIM6_TRGO;
 use embassy_stm32::{Config, bind_interrupts, dma};
 use panic_probe as _;
 
@@ -33,7 +33,7 @@ async fn main(_spawner: Spawner) {
     info!("Board connected!");
 
     // Any timer that supports the hardware TRGO can be selected here
-    let mut dac = DacChannel::new_triggered(p.DAC1, p.GPDMA1_CH0, TIM6_TRGO, p.PA4, Irqs);
+    let mut dac = DacChannel::new_triggered(p.DAC1, p.GPDMA1_CH0, ChxTrg::TIM6_TRGO, p.PA4, Irqs);
 
     enable_and_reset::<embassy_stm32::peripherals::TIM6>();
 

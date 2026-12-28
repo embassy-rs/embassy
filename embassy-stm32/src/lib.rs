@@ -420,12 +420,6 @@ pub(crate) mod _generated {
 
 pub use crate::_generated::interrupt;
 
-/// Generated list of triggers to use in the `timer`, `adc`, `dac`, and other modules.
-pub mod triggers {
-    #[allow(unused_imports)]
-    pub use crate::_generated::triggers::*;
-}
-
 /// Macro to bind interrupts to handlers.
 ///
 /// This defines the right interrupt handlers, and creates a unit struct (like `struct Irqs;`)
@@ -810,6 +804,10 @@ mod dual_core {
 
         // Enable hardware semaphore.
         critical_section::with(|cs| crate::hsem::init_hsem(cs, true));
+
+        // Reset the IPCC once for both cores, before CPU2 can use it.
+        #[cfg(ipcc)]
+        critical_section::with(|cs| crate::ipcc::init_primary(cs));
 
         // Discard any notification left over from a previous run of this core (e.g.
         // when restarting only this core under a debugger).

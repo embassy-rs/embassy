@@ -178,6 +178,9 @@ fn dma2d_r2m_fill_rgb565(fb_ptr: *mut u16, stride: u16, x: u16, y: u16, width: u
 
 #[embassy_executor::main]
 async fn main(_spawner: Spawner) {
+    // the N6 bootloader boots the app with interrupts disabled
+    unsafe { cortex_m::interrupt::enable() }
+
     let mut config = Config::default();
     // The STM32N6570-DK supplies VCORE from an external SMPS (board default, UM3300
     // Table 6). The embassy default (SupplyConfig::Smps) enables the *internal* SMPS,

@@ -80,7 +80,7 @@ macro_rules! uprint {
     }};
 }
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut hal_config = hal::config::Config::default();
     // A 66 MHz link requires at least 132 MHz espi_fast_clk (RM 52.5).

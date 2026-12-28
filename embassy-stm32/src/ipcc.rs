@@ -413,6 +413,11 @@ impl Ipcc {
         + 'd,
         _config: Config,
     ) -> Self {
+        // On dual-core chips both cores use the IPCC: it is reset once by `init_primary`,
+        // so this only enables the clock for this core.
+        #[cfg(feature = "_dual-core")]
+        critical_section::with(|cs| rcc::enable_with_cs::<IPCC>(cs));
+        #[cfg(not(feature = "_dual-core"))]
         rcc::enable_and_reset::<IPCC>();
         IPCC::set_cpu2(_config.c2_boot);
 
@@ -435,7 +440,8 @@ impl Ipcc {
         _irq: impl interrupt::typelevel::Binding<interrupt::typelevel::IPCC_C2_RX_C2_TX, InterruptHandler> + 'd,
         _config: Config,
     ) -> Self {
-        rcc::enable_and_reset::<IPCC>();
+        // The IPCC is shared with CPU1 and was reset by `init_primary`, so only enable the clock for this core.
+        critical_section::with(|cs| rcc::enable_with_cs::<IPCC>(cs));
 
         Self::init(_config);
 
@@ -536,6 +542,21 @@ impl State {
     const fn tx_waker_for(&self, index: u8) -> &AtomicWaker {
         &self.tx_wakers[index as usize]
     }
+}
+
+/// Resets the IPCC before either core uses it. Called by `init_primary` on CPU1.
+///
+/// CPU2 only boots after CPU1 sets C2BOOT, and `init_secondary` waits for `init_primary` to
+/// finish, so CPU2 cannot be using the IPCC yet, unless only CPU1 was restarted (for example
+/// under a debugger) while CPU2 kept running. Then CPU2 still has the IPCC enabled and
+/// resetting it would clear its half, so the reset is skipped.
+#[cfg(feature = "_dual-core")]
+pub(crate) fn init_primary(cs: critical_section::CriticalSection) {
+    if !crate::pac::RCC.c2ahb3enr().read().ipccen() {
+        rcc::enable_and_reset_with_cs_no_refcount::<IPCC>(cs);
+    }
+    // Leave the clock off until `Ipcc::new` enables it.
+    IPCC::RCC_INFO.disable_with_cs_no_refcount(cs);
 }
 
 trait SealedInstance: crate::rcc::RccPeripheral {

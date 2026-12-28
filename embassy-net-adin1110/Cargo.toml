@@ -30,9 +30,11 @@ futures-test = "0.3.28"
 xarxa = "0.15.0"
 
 [features]
-default = ["generic-spi"]
 defmt = ["dep:defmt", "embedded-hal-1/defmt-03"]
 log = ["dep:log"]
+
+# Enable at least one of the SPI protocols. The hardware straps of the chip select which one it uses.
+
 ## Enable the generic SPI protocol (SPI_CFG0 strap high or low with CRC)
 generic-spi = []
 ## Enable the OPEN Alliance TC6 (10BASE-T1x MAC-PHY serial interface) SPI protocol
@@ -40,11 +42,17 @@ tc6 = []
 ## Carry the port of each frame in `PacketMeta::id`. See `PACKET_ID_PORT_MASK`.
 packetmeta-id = ["tc6", "dep:xarxa-driver", "xarxa-driver/packetmeta-id"]
 
+[package.metadata.embassy]
+build = [
+    {target = "thumbv7em-none-eabi", features = ["defmt", "generic-spi"]},
+    {target = "thumbv7em-none-eabi", features = ["defmt", "tc6", "packetmeta-id"]},
+]
+
 [package.metadata.embassy_docs]
 src_base = "https://github.com/embassy-rs/embassy/blob/embassy-net-adin1110-v$VERSION/embassy-net-adin1110/src/"
 src_base_git = "https://github.com/embassy-rs/embassy/blob/$COMMIT/embassy-net-adin1110/src/"
 target = "thumbv7em-none-eabi"
-features = ["defmt"]
+features = ["defmt", "generic-spi"]
 
 [package.metadata.docs.rs]
-features = ["defmt"]
+features = ["defmt", "generic-spi"]

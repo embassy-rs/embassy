@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Breaking: the `generic-spi` feature is no longer enabled by default. Enable `generic-spi` or `tc6`, depending on the SPI protocol you use.
 - Added OPEN Alliance TC6 SPI protocol support (ADIN1110 and ADIN2111 in OPEN Alliance SPI mode)
 - Added the `packetmeta-id` feature: `PacketMeta::id` carries the ingress and egress port in OPEN Alliance SPI mode
 - Added `Runner::port_links` for the port count and per-port link state in OPEN Alliance SPI mode

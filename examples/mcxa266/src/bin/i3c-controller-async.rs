@@ -41,7 +41,7 @@ bind_interrupts!(
     }
 );
 
-#[embassy_executor::main]
+#[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let mut config = Config::default();
     if let Some(firc) = config.clock_cfg.firc.as_mut() {
