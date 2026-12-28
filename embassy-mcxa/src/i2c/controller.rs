@@ -791,7 +791,7 @@ impl<'d, M: Mode> I2c<'d, M> {
         // the FIFOs after the STOP attempt to guarantee a clean slate.
         // DMA owners retire their channel before entering remediation. Discard
         // incoming bytes so a pending RECEIVE cannot stall the queued STOP.
-        let _ = self.stop_inner(true);
+        let _ = self.stop_with_rx_discard(true);
         self.reset_fifos();
 
         // Clear any residual MSR flags raised by the recovery STOP
@@ -863,6 +863,9 @@ impl<'d, M: Mode> I2c<'d, M> {
         self.info.regs().mfsr().read().rxcount() == 0
     }
 
+    /// Discards one byte if the RX FIFO is nonempty, freeing space for a
+    /// pending RECEIVE command. Use only during cancellation/error cleanup
+    /// after RX DMA has been safely retired.
     fn discard_rx(&self) {
         if !self.is_rx_fifo_empty() {
             let _ = self.info.regs().mrdr().read();
@@ -983,10 +986,16 @@ impl<'d, M: Mode> I2c<'d, M> {
     /// waiting for the FIFO to become empty ensuring the command was
     /// sent.
     fn stop(&self) -> Result<(), IOError> {
-        self.stop_inner(false)
+        self.stop_with_rx_discard(false)
     }
 
-    fn stop_inner(&self, discard_rx: bool) -> Result<(), IOError> {
+    /// Sends STOP and waits for completion or a terminal error.
+    ///
+    /// With `discard_rx` enabled, drains and discards RX data while waiting
+    /// for TX FIFO space and STOP completion, allowing pending RECEIVE commands
+    /// to progress. Use only for cancellation/error cleanup after RX DMA has
+    /// been safely retired. These waits have no timeout.
+    fn stop_with_rx_discard(&self, discard_rx: bool) -> Result<(), IOError> {
         // Wait until we have space in the TxFIFO
         while self.is_tx_fifo_full() {
             if discard_rx {
