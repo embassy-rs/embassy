@@ -237,6 +237,9 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         assert!(period <= Config::MAX_SAMPLE_PERIOD);
         let r = T::info().regs;
 
+        // SCOMP0 may only be written while ENC=0.
+        while r.ctl0().read().enc() {}
+
         r.scomp0().write(|w| {
             w.set_val(period.get());
         });
@@ -251,6 +254,9 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
         assert!(period <= Config::MAX_SAMPLE_PERIOD);
         let r = T::info().regs;
 
+        // SCOMP1 may only be written while ENC=0.
+        while r.ctl0().read().enc() {}
+
         r.scomp1().write(|w| {
             w.set_val(period.get());
         });
@@ -258,7 +264,7 @@ impl<'d, T: Instance, M: Mode> Adc<'d, T, M> {
 
     pub fn scomp1(&self) -> u16 {
         let r = T::info().regs;
-        r.scomp0().read().val()
+        r.scomp1().read().val()
     }
 }
 
