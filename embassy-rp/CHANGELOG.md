@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 
 ## Unreleased - ReleaseDate
+- Add `std_timer` for RP2040 `TIMER` and RP2350 `TIMER0`/`TIMER1`, with an interface similar to `aon_timer`.
 - Fix `InterruptExecutor::spawner()` returning a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
 - UART: remove `UartTx::into_buffered`, `UartRx::into_buffered` and `Uart::into_buffered`. Use `BufferedUart::new`, `BufferedUartTx::new` or `BufferedUartRx::new` instead.
 - `SpinlockRawMutex` implements `ScopedRawMutex` and `ConstInit` from `mutex-traits`, for the new embassy-sync mutex trait.

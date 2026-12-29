@@ -56,6 +56,7 @@ pub mod rtc;
 pub mod spi;
 mod spinlock;
 pub mod spinlock_mutex;
+pub mod std_timer;
 pub mod time;
 #[cfg(feature = "time-driver")]
 pub mod time_driver;
@@ -315,6 +316,7 @@ embassy_hal_internal::peripherals! {
 
     WATCHDOG,
     BOOTSEL,
+    TIMER,
 }
 
 #[cfg(feature = "_rp235x")]
@@ -453,6 +455,8 @@ embassy_hal_internal::peripherals! {
 
     POWMAN,
     TRNG,
+    TIMER0,
+    TIMER1,
 }
 
 #[cfg(all(not(feature = "boot2-none"), feature = "rp2040"))]

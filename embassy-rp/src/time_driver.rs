@@ -109,6 +109,9 @@ impl TimerDriver {
 
 /// safety: must be called exactly once at bootup
 pub unsafe fn init() {
+    #[cfg(all(feature = "_rp235x", not(any(feature = "time-driver-timer1", feature = "time-driver-mtime", feature = "time-driver-aot"))))]
+    crate::std_timer::init_timer0(1_000_000);
+
     // init alarms
     critical_section::with(|cs| {
         let alarm = DRIVER.alarms.borrow(cs);
