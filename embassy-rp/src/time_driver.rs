@@ -103,7 +103,10 @@ impl TimerDriver {
 
 /// safety: must be called exactly once at bootup
 pub unsafe fn init() {
+    #[cfg(feature = "rp2040")]
     std_timer::init::<TimeDriverTimer>(1_000_000);
+    #[cfg(feature = "_rp235x")]
+    std_timer::init::<TimeDriverTimer>(embassy_time_driver::TICK_HZ);
 
     // init alarms
     critical_section::with(|cs| {
