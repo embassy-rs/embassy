@@ -8,10 +8,7 @@ mod aon_time_driver;
 #[path = "mtime_time_driver.rs"]
 mod mtime_time_driver;
 
-#[cfg(not(any(
-    feature = "time-driver-aon",
-    feature = "time-driver-mtime"
-)))]
+#[cfg(not(any(feature = "time-driver-aon", feature = "time-driver-mtime")))]
 #[path = "std_time_driver.rs"]
 mod std_time_driver;
 
@@ -27,10 +24,7 @@ pub unsafe fn init() {
         mtime_time_driver::init();
     }
 
-    #[cfg(not(any(
-        feature = "time-driver-aon",
-        feature = "time-driver-mtime"
-    )))]
+    #[cfg(not(any(feature = "time-driver-aon", feature = "time-driver-mtime")))]
     unsafe {
         std_time_driver::init();
     }
