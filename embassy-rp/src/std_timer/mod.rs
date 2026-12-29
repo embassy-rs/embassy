@@ -69,32 +69,32 @@ pub fn init_timer(tick_hz: u64) {
 }
 
 /// Initialize a standard TIMER peripheral.
-pub fn init<T: Instance>(tick_hz: u64) {
+pub(crate) fn init<T: SealedInstance>(tick_hz: u64) {
     T::init(tick_hz);
 }
 
 /// Read the current value of a standard TIMER peripheral.
-pub fn now<T: Instance>() -> u64 {
+pub(crate) fn now<T: SealedInstance>() -> u64 {
     T::now()
 }
 
 /// Set alarm 0 on a standard TIMER peripheral.
-pub fn set_alarm<T: Instance>(value: u32) {
+pub(crate) fn set_alarm<T: SealedInstance>(value: u32) {
     T::set_alarm(value);
 }
 
 /// Disable alarm 0 on a standard TIMER peripheral.
-pub fn disable_alarm<T: Instance>() {
+pub(crate) fn disable_alarm<T: SealedInstance>() {
     T::disable_alarm();
 }
 
 /// Enable the alarm interrupt on a standard TIMER peripheral.
-pub fn enable_interrupt<T: Instance>() {
+pub(crate) fn enable_interrupt<T: SealedInstance>() {
     T::enable_interrupt();
 }
 
 /// Clear alarm 0's interrupt flag on a standard TIMER peripheral.
-pub fn clear_alarm_interrupt<T: Instance>() {
+pub(crate) fn clear_alarm_interrupt<T: SealedInstance>() {
     T::clear_alarm_interrupt();
 }
 
@@ -401,7 +401,7 @@ pub struct Info {
     pub(crate) interrupt: crate::interrupt::Interrupt,
 }
 
-trait SealedInstance {
+pub(crate) trait SealedInstance {
     fn info() -> &'static Info;
     fn init(tick_hz: u64);
     fn now() -> u64;
@@ -475,7 +475,12 @@ macro_rules! impl_instance {
                 $timer.intr().read().alarm(0)
             }
         }
+    };
+}
 
+#[allow(unused_macros)]
+macro_rules! impl_public_instance {
+    ($inst:ident, $irq:ident) => {
         impl Instance for crate::peripherals::$inst {
             type Interrupt = crate::interrupt::typelevel::$irq;
         }
@@ -490,3 +495,26 @@ impl_instance!(TIMER0, TIMER0_IRQ_0, pac::TIMER0, init_timer0);
 
 #[cfg(feature = "_rp235x")]
 impl_instance!(TIMER1, TIMER1_IRQ_0, pac::TIMER1, init_timer1);
+
+#[cfg(all(feature = "rp2040", not(feature = "time-driver")))]
+impl_public_instance!(TIMER, TIMER_IRQ_0);
+
+#[cfg(all(
+    feature = "_rp235x",
+    not(all(
+        feature = "time-driver",
+        any(feature = "time-driver-aon", feature = "time-driver-mtime")
+    )),
+    not(all(feature = "time-driver", not(feature = "time-driver-timer1")))
+))]
+impl_public_instance!(TIMER0, TIMER0_IRQ_0);
+
+#[cfg(all(
+    feature = "_rp235x",
+    not(all(
+        feature = "time-driver",
+        any(feature = "time-driver-aon", feature = "time-driver-mtime")
+    )),
+    not(all(feature = "time-driver", feature = "time-driver-timer1"))
+))]
+impl_public_instance!(TIMER1, TIMER1_IRQ_0);
