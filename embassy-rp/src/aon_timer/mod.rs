@@ -312,10 +312,10 @@ impl<'d> AonTimer<'d> {
         powman.timer().read().run()
     }
 
-    /// Read the current counter value in milliseconds
+    /// Read the current counter value in ticks
     ///
     /// This reads the 64-bit counter value with rollover protection.
-    /// The value represents milliseconds since the counter was last set.
+    /// The value represents ticks since the counter was last set.
     pub fn now(&self) -> u64 {
         let powman = pac::POWMAN;
         // Read with rollover protection: read upper, lower, upper again
@@ -332,32 +332,32 @@ impl<'d> AonTimer<'d> {
         }
     }
 
-    /// Set the counter value in milliseconds
+    /// Set the counter value in ticks
     ///
-    /// This allows you to initialize the counter to any value (e.g., milliseconds since epoch,
+    /// This allows you to initialize the counter to any value (e.g., ticks since epoch,
     /// or 0 to start counting from boot).
     ///
     /// Note: Timer must be stopped before calling this function.
-    pub fn set_counter(&mut self, value_ms: u64) {
+    pub fn set_counter(&mut self, value_ticks: u64) {
         if self.is_running() {
             panic!("timer must be stopped before setting counter");
         }
         let powman = pac::POWMAN;
         powman.set_time_15to0().write(|w| {
-            w.0 = ((value_ms & 0xFFFF) as u32) | POWMAN_PASSWORD;
+            w.0 = ((value_ticks & 0xFFFF) as u32) | POWMAN_PASSWORD;
         });
         powman.set_time_31to16().write(|w| {
-            w.0 = (((value_ms >> 16) & 0xFFFF) as u32) | POWMAN_PASSWORD;
+            w.0 = (((value_ticks >> 16) & 0xFFFF) as u32) | POWMAN_PASSWORD;
         });
         powman.set_time_47to32().write(|w| {
-            w.0 = (((value_ms >> 32) & 0xFFFF) as u32) | POWMAN_PASSWORD;
+            w.0 = (((value_ticks >> 32) & 0xFFFF) as u32) | POWMAN_PASSWORD;
         });
         powman.set_time_63to48().write(|w| {
-            w.0 = (((value_ms >> 48) & 0xFFFF) as u32) | POWMAN_PASSWORD;
+            w.0 = (((value_ticks >> 48) & 0xFFFF) as u32) | POWMAN_PASSWORD;
         });
     }
 
-    /// Set an alarm for a specific counter value (in milliseconds)
+    /// Set an alarm for a specific counter value (in ticks)
     ///
     /// The alarm will fire when the counter reaches this value.
     /// Returns an error if the alarm time is in the past.
@@ -367,14 +367,14 @@ impl<'d> AonTimer<'d> {
     /// - `DormantOnly`: Alarm triggers power-up from DORMANT mode
     /// - `Both`: Alarm triggers both interrupt and power-up wake
     /// - `Disabled`: Alarm flag is set but no wake occurs
-    pub fn set_alarm(&mut self, alarm_ms: u64) -> Result<(), Error> {
-        let current_ms = self.now();
-        if alarm_ms <= current_ms {
+    pub fn set_alarm(&mut self, alarm_ticks: u64) -> Result<(), Error> {
+        let current_ticks = self.now();
+        if alarm_ticks <= current_ticks {
             return Err(Error::AlarmInPast);
         }
 
         self.disable_alarm();
-        self.set_alarm_value(alarm_ms);
+        self.set_alarm_value(alarm_ticks);
         self.clear_alarm();
 
         match self.config.alarm_wake_mode {
@@ -415,7 +415,7 @@ impl<'d> AonTimer<'d> {
         powman.inte().modify(|w| w.set_timer(false));
     }
 
-    /// Set the internal alarm value in milliseconds
+    /// Set the internal alarm value in ticks
     #[inline(always)]
     fn set_alarm_value(&mut self, value: u64) {
         let powman = pac::POWMAN;
