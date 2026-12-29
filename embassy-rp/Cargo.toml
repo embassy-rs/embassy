@@ -71,6 +71,9 @@ unstable-pac = []
 ## Enable the timer for use with `embassy-time` with a 1MHz tick rate.
 time-driver = ["dep:embassy-time-driver", "embassy-time-driver?/tick-hz-1_000_000", "dep:embassy-time-queue-utils"]
 
+## Use TIMER1 for the embassy-time driver on RP235x. The default is TIMER0.
+time-driver-timer1 = []
+
 ## Enable the thread-mode executor.
 executor-thread = ["dep:embassy-executor"]
 

@@ -68,6 +68,36 @@ pub fn init_timer(tick_hz: u64) {
     }
 }
 
+/// Initialize a standard TIMER peripheral.
+pub fn init<T: Instance>(tick_hz: u64) {
+    T::init(tick_hz);
+}
+
+/// Read the current value of a standard TIMER peripheral.
+pub fn now<T: Instance>() -> u64 {
+    T::now()
+}
+
+/// Set alarm 0 on a standard TIMER peripheral.
+pub fn set_alarm<T: Instance>(value: u32) {
+    T::set_alarm(value);
+}
+
+/// Disable alarm 0 on a standard TIMER peripheral.
+pub fn disable_alarm<T: Instance>() {
+    T::disable_alarm();
+}
+
+/// Enable the alarm interrupt on a standard TIMER peripheral.
+pub fn enable_interrupt<T: Instance>() {
+    T::enable_interrupt();
+}
+
+/// Clear alarm 0's interrupt flag on a standard TIMER peripheral.
+pub fn clear_alarm_interrupt<T: Instance>() {
+    T::clear_alarm_interrupt();
+}
+
 /// Alarm wake mode configuration.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
