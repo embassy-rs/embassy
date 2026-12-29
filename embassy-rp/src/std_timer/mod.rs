@@ -69,31 +69,61 @@ pub fn init_timer(tick_hz: u64) {
 }
 
 /// Initialize a standard TIMER peripheral.
+#[cfg(all(
+    feature = "time-driver",
+    not(feature = "time-driver-aon"),
+    not(feature = "time-driver-mtime")
+))]
 pub(crate) fn init<T: SealedInstance>(tick_hz: u64) {
     T::init(tick_hz);
 }
 
 /// Read the current value of a standard TIMER peripheral.
+#[cfg(all(
+    feature = "time-driver",
+    not(feature = "time-driver-aon"),
+    not(feature = "time-driver-mtime")
+))]
 pub(crate) fn now<T: SealedInstance>() -> u64 {
     T::now()
 }
 
 /// Set alarm 0 on a standard TIMER peripheral.
+#[cfg(all(
+    feature = "time-driver",
+    not(feature = "time-driver-aon"),
+    not(feature = "time-driver-mtime")
+))]
 pub(crate) fn set_alarm<T: SealedInstance>(value: u32) {
     T::set_alarm(value);
 }
 
 /// Disable alarm 0 on a standard TIMER peripheral.
+#[cfg(all(
+    feature = "time-driver",
+    not(feature = "time-driver-aon"),
+    not(feature = "time-driver-mtime")
+))]
 pub(crate) fn disable_alarm<T: SealedInstance>() {
     T::disable_alarm();
 }
 
 /// Enable the alarm interrupt on a standard TIMER peripheral.
+#[cfg(all(
+    feature = "time-driver",
+    not(feature = "time-driver-aon"),
+    not(feature = "time-driver-mtime")
+))]
 pub(crate) fn enable_interrupt<T: SealedInstance>() {
     T::enable_interrupt();
 }
 
 /// Clear alarm 0's interrupt flag on a standard TIMER peripheral.
+#[cfg(all(
+    feature = "time-driver",
+    not(feature = "time-driver-aon"),
+    not(feature = "time-driver-mtime")
+))]
 pub(crate) fn clear_alarm_interrupt<T: SealedInstance>() {
     T::clear_alarm_interrupt();
 }
