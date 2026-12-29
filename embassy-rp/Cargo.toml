@@ -175,7 +175,7 @@ rp235xa = ["_rp235x"]
 rp235xb = ["_rp235x"]
 
 # hack around cortex-m peripherals being wrong when running tests.
-_test = []
+_test = ["critical-section-impl", "embassy-time-queue-utils/_generic-queue"]
 
 ## Add a binary-info header block containing picotool-compatible metadata.
 ##
