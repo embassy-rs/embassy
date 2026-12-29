@@ -15,14 +15,23 @@ mod mtime_time_driver;
 #[path = "std_time_driver.rs"]
 mod std_time_driver;
 
-#[cfg(feature = "time-driver-aon")]
-pub use aon_time_driver::init;
+/// Initialize the configured embassy-time driver.
+pub unsafe fn init() {
+    #[cfg(feature = "time-driver-aon")]
+    unsafe {
+        aon_time_driver::init();
+    }
 
-#[cfg(feature = "time-driver-mtime")]
-pub use mtime_time_driver::init;
+    #[cfg(feature = "time-driver-mtime")]
+    unsafe {
+        mtime_time_driver::init();
+    }
 
-#[cfg(not(any(
-    feature = "time-driver-aon",
-    feature = "time-driver-mtime"
-)))]
-pub use std_time_driver::init;
+    #[cfg(not(any(
+        feature = "time-driver-aon",
+        feature = "time-driver-mtime"
+    )))]
+    unsafe {
+        std_time_driver::init();
+    }
+}
