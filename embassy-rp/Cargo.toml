@@ -74,6 +74,12 @@ time-driver = ["dep:embassy-time-driver", "embassy-time-driver?/tick-hz-1_000_00
 ## Use TIMER1 for the embassy-time driver on RP235x. The default is TIMER0.
 time-driver-timer1 = []
 
+## Use the RP235x AON timer for the embassy-time driver.
+time-driver-aon = []
+
+## Use the RP235x RISC-V machine timer for the embassy-time driver.
+time-driver-mtime = []
+
 ## Enable the thread-mode executor.
 executor-thread = ["dep:embassy-executor"]
 
