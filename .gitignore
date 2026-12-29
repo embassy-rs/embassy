@@ -16,4 +16,3 @@ out/
 **/.cargo
 !**/tests/**/.cargo
 !**/examples/**/.cargo
-embassy-rp/tests/ui/timer0_owned_by_embassy.stderr
