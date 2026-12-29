@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Improved speed for uncached RAM.
+
 ## 0.5.0 - 2026-12-07
 
 `embassy-usb-driver` 0.3 support, and many device and host fixes.
