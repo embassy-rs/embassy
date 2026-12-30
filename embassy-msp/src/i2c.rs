@@ -1,3 +1,5 @@
+//! Inter-Integrated-Circuit (I2C) Controller driver.
+
 #![macro_use]
 
 use core::future;

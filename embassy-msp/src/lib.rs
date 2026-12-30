@@ -99,12 +99,25 @@ pub use crate::_generated::interrupt;
 /// Example of how to bind one interrupt:
 ///
 /// ```rust,ignore
-/// use embassy_nrf::{bind_interrupts, spim, peripherals};
+/// use embassy_msp::{bind_interrupts, gpio, peripherals};
 ///
 /// bind_interrupts!(
-///     /// Binds the SPIM3 interrupt.
+///     /// Binds the GROUP1 interrupt.
 ///     struct Irqs {
-///         SPIM3 => spim::InterruptHandler<peripherals::SPI3>;
+///         GROUP1 => gpio::InterruptHandler<peripherals::PA0>;
+///     }
+/// );
+/// ```
+///
+/// Example of how to bind multiple handlers to one interrupt:
+/// ```rust,ignore
+/// use embassy_msp::{bind_interrupts, gpio, peripherals};
+///
+/// bind_interrupts!(
+///     /// Binds the GROUP1 interrupt with multiple handlers. Interrupt handlers are run in order
+///     /// of declaration.
+///     struct Irqs {
+///         GROUP1 => gpio::InterruptHandler<peripherals::PA0>, gpio::InterruptHandler<peripherals::PB7>;
 ///     }
 /// );
 /// ```
@@ -112,11 +125,11 @@ pub use crate::_generated::interrupt;
 /// Example of how to bind multiple interrupts in a single macro invocation:
 ///
 /// ```rust,ignore
-/// use embassy_nrf::{bind_interrupts, spim, twim, peripherals};
+/// use embassy_msp::{bind_interrupts, gpio, peripherals, uart};
 ///
 /// bind_interrupts!(struct Irqs {
-///     SPIM3 => spim::InterruptHandler<peripherals::SPI3>;
-///     TWISPI0 => twim::InterruptHandler<peripherals::TWISPI0>;
+///     GROUP1 => gpio::InterruptHandler<peripherals::PA0>;
+///     UART0 => uart::BufferedInterruptHandler<peripherals::UART0>;
 /// });
 /// ```
 

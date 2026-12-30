@@ -1,3 +1,5 @@
+//! General Purpose I/O (GPIO) driver.
+
 #![macro_use]
 
 use core::convert::Infallible;
@@ -17,6 +19,20 @@ use crate::pac::gpio::vals::*;
 use crate::pac::gpio::{self};
 use crate::pac::{self};
 
+/// GPIO interrupt handler for one pin.
+///
+/// Bind one handler per pin used with an async [`Input`], [`OutputOpenDrain`] or [`Flex`], on that
+/// pin's interrupt ([`Pin::Interrupt`]). All pins of a bank share one interrupt, so list one
+/// handler per pin:
+///
+/// ```rust,ignore
+/// bind_interrupts!(struct Irqs {
+///     GROUP1 => gpio::InterruptHandler<peripherals::PA0>, gpio::InterruptHandler<peripherals::PA1>;
+/// });
+/// ```
+///
+/// The handler only services its own pin, so the same interrupt can also be bound to your own
+/// [`Handler`] for pins used in blocking mode.
 pub struct InterruptHandler<T: Pin> {
     _marker: PhantomData<T>,
 }
@@ -349,6 +365,9 @@ impl<'d> Flex<'d, Blocking> {
         }
     }
 
+    /// Wrap the pin in a `Flex` and apply a configuration.
+    ///
+    /// The pin will be connected depending on the configuration.
     #[inline]
     pub fn with_config(p: Peri<'d, impl Pin>, pf: u8, config: PinConfig) -> Self {
         let this = Self::new(p);
@@ -778,6 +797,7 @@ impl<'d> OutputOpenDrain<'d, Async> {
 /// Interface for a Pin that can be configured by an [Input] or [Output] driver.
 #[allow(private_bounds)]
 pub trait Pin: PeripheralType + SealedPin + Sized + 'static {
+    /// Interrupt associated with this GPIO pin.
     type Interrupt: crate::interrupt::typelevel::Interrupt;
 
     /// The index of this pin in PINCM (pin control management) registers.

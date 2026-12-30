@@ -1,4 +1,5 @@
-//! Inter-Integrated-Circuit (I2C) Target
+//! Inter-Integrated-Circuit (I2C) Target driver.
+
 // The following code is modified from embassy-stm32 and embassy-rp
 // https://github.com/embassy-rs/embassy/tree/main/embassy-stm32
 // https://github.com/embassy-rs/embassy/tree/main/embassy-rp

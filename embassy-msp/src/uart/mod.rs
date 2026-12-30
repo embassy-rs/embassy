@@ -1,3 +1,5 @@
+//! Universal Asynchronous Receiver Transmitter (UART) driver.
+
 #![macro_use]
 
 mod buffered;
