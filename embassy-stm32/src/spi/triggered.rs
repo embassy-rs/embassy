@@ -22,10 +22,10 @@ use crate::dma::{
     Channel, ItemConfig, LinearItem, LinkedListItem, LinkedListTransfer, Priority, RunMode, Table, TransferOptions,
     TriggerConfig,
 };
-use crate::interrupt;
 use crate::interrupt::InterruptExt;
 use crate::interrupt::typelevel::{Binding, Handler, Interrupt};
 use crate::mode::Async;
+use crate::{dcache, interrupt};
 
 /// Maximum frames per block (the bad-frame marks are 64 bits).
 pub const MAX_FRAMES_PER_BLOCK: usize = 64;
@@ -347,6 +347,11 @@ impl<'a, W: Word, const N: usize> TriggeredFrames<'a, W, N> {
         unsafe {
             (rearm_values as *mut [u32; 4]).write_volatile([base.0, all_flags().0, enabled.0, started.0]);
         }
+        // The DMA reads the re-arm values and the frame from memory, and writes the ring: no
+        // dirty line of it may be evicted over what it wrote. The lists are cleaned as they start.
+        dcache::clean(&rearm_values[..]);
+        dcache::clean(tx_frame);
+        dcache::clean_invalidate(&ring[..]);
 
         for word in bad.iter().flatten() {
             word.store(0, Ordering::Relaxed);
@@ -490,6 +495,8 @@ impl<'a, W: Word, const N: usize> TriggeredFrames<'a, W, N> {
         let block_len = self.frames_per_block * self.frame_len;
         // Safe: the DMA is filling a later block, and `&mut self` prevents a second borrow.
         let words = unsafe { core::slice::from_raw_parts(self.ring.add(block * block_len), block_len) };
+        // The CPU never writes the ring: drop the block from the D-cache, to read what the DMA wrote.
+        dcache::written(words);
         Ok(Block {
             words,
             frame_len: self.frame_len,
