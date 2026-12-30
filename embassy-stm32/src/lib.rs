@@ -303,6 +303,7 @@ pub mod cryp;
 pub mod csi;
 #[cfg(dac)]
 pub mod dac;
+mod dcache;
 #[cfg(dcmi)]
 pub mod dcmi;
 #[cfg(dcmipp)]

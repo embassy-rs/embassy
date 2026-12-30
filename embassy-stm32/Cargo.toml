@@ -307,6 +307,13 @@ pac-debug = ["stm32-metapac/debug"]
 
 ## Use log for logging
 log = ["dep:log"]
+## D-cache maintenance in the drivers, for buffers in cacheable memory on chips whose core has
+## a D-cache (STM32F7, H7, H7RS, N6) while it is on: the generic DMA transfers and ring buffers,
+## and SDMMC, DMA2D, DCMIPP, LTDC, CRYP, UCPD, Ethernet, triggered SPI and the NPU.
+## A buffer a DMA writes should start and end at a 32-byte cache line. Without the feature, the
+## buffers DMA reads or writes have to be in memory the D-cache doesn't cache (an MPU region),
+## or the cache has to be off.
+dcache = []
 ## Enable Ethernet PTP hardware timestamping.
 ptp = ["xarxa-driver/packetmeta-timestamp", "dep:embassy-ptp-driver"]
 ## Accept and send 2000-byte Ethernet frames, FCS included (IEEE 802.3as).

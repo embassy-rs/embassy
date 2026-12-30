@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+D-cache:
+- feat: stm32: new `dcache` feature. On chips whose core has a D-cache (F7, H7, H7RS, N6), while it is on, the drivers clean and invalidate the cache lines of the buffers their DMA reads and writes: the generic DMA transfers (also those of JPEG) and ring buffers, SDMMC, DMA2D, DCMIPP, LTDC, CRYP, UCPD, triggered SPI, the NPU and Ethernet (the packet buffers, and the descriptors, padded to 32 bytes; `DMACCR.DSL` skips the padding on ETH v2). A buffer a DMA writes should start and end at a 32-byte cache line. Without the feature, such buffers have to be in memory that isn't cached.
+
 DCMIPP:
 - breaking: stm32/dcmipp: `capture()` takes the frame buffer as `&mut [u8]` instead of a raw pointer.
 - fix: stm32/dcmipp: `capture()` doesn't write past the buffer. Pipe0 sets its dump limit to the buffer's length and gives the new `Error::BufferTooSmall` for a frame that didn't fit; Pipe1 and Pipe2 give it without starting when crop or downsize sets a frame height whose pitch times lines exceeds the buffer. All pipes assert the documented 16-byte alignment.
