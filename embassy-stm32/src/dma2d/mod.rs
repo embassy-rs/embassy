@@ -13,7 +13,7 @@ use stm32_metapac::dma2d::vals;
 use crate::interrupt::typelevel::Interrupt;
 use crate::peripherals::{self};
 use crate::rcc::{self, RccPeripheral};
-use crate::{Peri, interrupt};
+use crate::{Peri, dcache, interrupt};
 
 static DMA2D_WAKER: AtomicWaker = AtomicWaker::new();
 
@@ -102,6 +102,72 @@ impl Buffer2D {
             pixels_per_line: w,
             lines: h,
         }
+    }
+}
+
+/// The memory of a [`Region2D`] or [`Buffer2D`]: `rows` rows of `pixels` pixels, `stride`
+/// pixels apart, from `addr`. For the D-cache maintenance of what the DMA2D reads and writes.
+struct Area {
+    /// The address: an integer, for the futures holding [`Area::written_by_dma`]'s guard to stay
+    /// `Send`.
+    addr: usize,
+    nibbles: usize,
+    pixels: usize,
+    stride: usize,
+    rows: usize,
+}
+
+impl From<&Region2D> for Area {
+    fn from(region: &Region2D) -> Self {
+        Self {
+            addr: region.ptr.as_ptr() as usize,
+            nibbles: region.format.nibbles_per_pixel(),
+            pixels: region.pixels_per_line.into(),
+            stride: usize::from(region.pixels_per_line) + usize::from(region.line_offset),
+            rows: region.lines.into(),
+        }
+    }
+}
+
+impl From<&Buffer2D> for Area {
+    fn from(buffer: &Buffer2D) -> Self {
+        Self {
+            addr: buffer.ptr.as_ptr() as usize,
+            nibbles: buffer.format.nibbles_per_pixel(),
+            pixels: buffer.width.into(),
+            stride: buffer.stride.into(),
+            rows: buffer.height.into(),
+        }
+    }
+}
+
+impl Area {
+    /// The bytes from the start of row `first` to the end of row `last`.
+    fn bytes(&self, first: usize, last: usize) -> *const [u8] {
+        let start = first * self.stride * self.nibbles / 2;
+        let end = ((last * self.stride + self.pixels) * self.nibbles).div_ceil(2);
+        core::ptr::slice_from_raw_parts((self.addr + start) as *const u8, end - start)
+    }
+
+    /// From the start of the first row to the end of the last.
+    fn extent(&self) -> *const [u8] {
+        self.bytes(0, self.rows.saturating_sub(1))
+    }
+
+    /// Before the DMA2D reads it.
+    fn read_by_dma(&self) {
+        dcache::clean(self.extent());
+    }
+
+    /// Before the DMA2D writes it: the guard drops its rows from the D-cache once the
+    /// transfer is done (rows only: the CPU may write the pixels between them meanwhile).
+    fn written_by_dma(self) -> impl Sized {
+        dcache::clean_invalidate(self.extent());
+        DropGuard::new(self, |area| {
+            for row in 0..area.rows {
+                dcache::written(area.bytes(row, row));
+            }
+        })
     }
 }
 
@@ -444,6 +510,7 @@ impl<'d, T: Instance> Dma2d<'d, T> {
         #[cfg(dma2d_v3)]
         T::regs().ocolr().modify(|w| w.0 = dest.format.to_argb8888(color));
         T::regs().cr().modify(|w| w.set_mode(vals::Mode::RegisterToMemory));
+        let _written = Area::from(dest).written_by_dma();
         Self::transfer().await
     }
 
@@ -457,6 +524,8 @@ impl<'d, T: Instance> Dma2d<'d, T> {
         self.set_buffer(BufferKind::Foreground, fg);
         self.set_buffer(BufferKind::Output, output);
         T::regs().cr().modify(|w| w.set_mode(vals::Mode::MemoryToMemory));
+        Area::from(fg).read_by_dma();
+        let _written = Area::from(output).written_by_dma();
         Self::transfer().await
     }
 
@@ -495,6 +564,8 @@ impl<'d, T: Instance> Dma2d<'d, T> {
         T::regs()
             .cr()
             .modify(|w| w.set_mode(vals::Mode::MemoryToMemoryPfcBlendingFixedColorBg));
+        Area::from(fg).read_by_dma();
+        let _written = Area::from(dest).written_by_dma();
         Self::transfer().await
     }
 
@@ -526,6 +597,9 @@ impl<'d, T: Instance> Dma2d<'d, T> {
         T::regs()
             .cr()
             .modify(|w| w.set_mode(vals::Mode::MemoryToMemoryPfcBlending));
+        Area::from(fg).read_by_dma();
+        Area::from(bg).read_by_dma();
+        let _written = Area::from(output).written_by_dma();
         Self::transfer().await
     }
 
