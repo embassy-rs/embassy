@@ -1,12 +1,13 @@
 //! Timer driver.
 use core::cell::{Cell, RefCell};
+use core::marker::PhantomData;
 
 use critical_section::{CriticalSection, Mutex};
 use embassy_time_driver::Driver;
 use embassy_time_queue_utils::Queue;
 
-use crate::interrupt::InterruptExt;
-use crate::{interrupt, std_timer};
+use crate::interrupt::typelevel::Handler;
+use crate::std_timer;
 
 #[cfg(feature = "rp2040")]
 type TimeDriverTimer = crate::peripherals::TIMER;
@@ -101,8 +102,33 @@ impl TimerDriver {
     }
 }
 
+/// Interrupt handler for the standard TIMER time driver.
+pub struct InterruptHandler<T: std_timer::Instance> {
+    _phantom: PhantomData<T>,
+}
+
+impl<T: std_timer::Instance> Handler<T::Interrupt> for InterruptHandler<T> {
+    #[inline(always)]
+    unsafe fn on_interrupt() {
+        DRIVER.check_alarm();
+    }
+}
+
+#[cfg(feature = "rt")]
+crate::bind_interrupts!(struct Irqs {
+    #[cfg(feature = "rp2040")]
+    TIMER_IRQ_0 => InterruptHandler<crate::peripherals::TIMER>;
+    #[cfg(all(feature = "_rp235x", not(feature = "time-driver-timer1")))]
+    TIMER0_IRQ_0 => InterruptHandler<crate::peripherals::TIMER0>;
+    #[cfg(all(feature = "_rp235x", feature = "time-driver-timer1"))]
+    TIMER1_IRQ_0 => InterruptHandler<crate::peripherals::TIMER1>;
+});
+
 /// safety: must be called exactly once at bootup
 pub unsafe fn init() {
+    #[cfg(feature = "rt")]
+    let _irq_binding = Irqs;
+
     #[cfg(feature = "rp2040")]
     std_timer::init::<TimeDriverTimer>(1_000_000);
     #[cfg(feature = "_rp235x")]
@@ -116,34 +142,5 @@ pub unsafe fn init() {
 
     // enable irq
     std_timer::enable_interrupt::<TimeDriverTimer>();
-    #[cfg(feature = "rp2040")]
-    {
-        interrupt::TIMER_IRQ_0.enable();
-    }
-    #[cfg(all(feature = "_rp235x", not(feature = "time-driver-timer1")))]
-    {
-        interrupt::TIMER0_IRQ_0.enable();
-    }
-    #[cfg(all(feature = "_rp235x", feature = "time-driver-timer1"))]
-    {
-        interrupt::TIMER1_IRQ_0.enable();
-    }
-}
-
-#[cfg(all(feature = "rt", feature = "rp2040"))]
-#[interrupt]
-fn TIMER_IRQ_0() {
-    DRIVER.check_alarm()
-}
-
-#[cfg(all(feature = "rt", feature = "_rp235x", not(feature = "time-driver-timer1")))]
-#[interrupt]
-fn TIMER0_IRQ_0() {
-    DRIVER.check_alarm()
-}
-
-#[cfg(all(feature = "rt", feature = "_rp235x", feature = "time-driver-timer1"))]
-#[interrupt]
-fn TIMER1_IRQ_0() {
-    DRIVER.check_alarm()
+    std_timer::enable_irq::<TimeDriverTimer>();
 }

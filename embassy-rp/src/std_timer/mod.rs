@@ -118,6 +118,13 @@ pub(crate) fn enable_interrupt<T: SealedInstance>() {
     T::enable_interrupt();
 }
 
+/// Unpend and enable the NVIC interrupt for a standard TIMER peripheral.
+pub(crate) fn enable_irq<T: SealedInstance>() {
+    let interrupt = T::info().interrupt;
+    interrupt.unpend();
+    unsafe { interrupt.enable() };
+}
+
 /// Clear alarm 0's interrupt flag on a standard TIMER peripheral.
 #[cfg(all(
     feature = "time-driver",
@@ -196,8 +203,6 @@ pub struct StdTimer<'d, T: Instance> {
     origin_value: u64,
 }
 
-/// Alias using the AON timer's type name.
-pub type AonTimer<'d, T> = StdTimer<'d, T>;
 /// Alias for a shorter standard TIMER name.
 pub type Timer<'d, T> = StdTimer<'d, T>;
 
@@ -526,25 +531,11 @@ impl_instance!(TIMER0, TIMER0_IRQ_0, pac::TIMER0, init_timer0);
 #[cfg(feature = "_rp235x")]
 impl_instance!(TIMER1, TIMER1_IRQ_0, pac::TIMER1, init_timer1);
 
-#[cfg(all(feature = "rp2040", not(feature = "time-driver")))]
+#[cfg(feature = "rp2040")]
 impl_public_instance!(TIMER, TIMER_IRQ_0);
 
-#[cfg(all(
-    feature = "_rp235x",
-    not(all(
-        feature = "time-driver",
-        any(feature = "time-driver-aon", feature = "time-driver-mtime")
-    )),
-    not(all(feature = "time-driver", not(feature = "time-driver-timer1")))
-))]
+#[cfg(feature = "_rp235x")]
 impl_public_instance!(TIMER0, TIMER0_IRQ_0);
 
-#[cfg(all(
-    feature = "_rp235x",
-    not(all(
-        feature = "time-driver",
-        any(feature = "time-driver-aon", feature = "time-driver-mtime")
-    )),
-    not(all(feature = "time-driver", feature = "time-driver-timer1"))
-))]
+#[cfg(feature = "_rp235x")]
 impl_public_instance!(TIMER1, TIMER1_IRQ_0);
