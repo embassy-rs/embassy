@@ -8,6 +8,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+DCMIPP:
+- breaking: stm32/dcmipp: `capture()` takes the frame buffer as `&mut [u8]` instead of a raw pointer.
+- fix: stm32/dcmipp: `capture()` doesn't write past the buffer. Pipe0 sets its dump limit to the buffer's length and gives the new `Error::BufferTooSmall` for a frame that didn't fit; Pipe1 and Pipe2 give it without starting when crop or downsize sets a frame height whose pitch times lines exceeds the buffer. All pipes assert the documented 16-byte alignment.
+- fix: stm32/dcmipp: a `capture()` whose future is dropped stops the pipe. Before, it went on writing the buffer after the caller got it back.
+
 Executor:
 - fix: stm32/executor: `InterruptExecutor::spawner()` no longer returns a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
 
