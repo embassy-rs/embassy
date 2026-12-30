@@ -59,17 +59,30 @@ impl<'a> DmaCtrlImpl<'a> {
             let single_transfer_count = state.lli_state.transfer_count.load(Ordering::Relaxed) / lli_count;
             let current_remaining = self.channel.get_remaining_transfers() as usize;
 
-            // During LLI reload, BNDT can momentarily read as 0. In a critical section
-            // the ISR can't run, so lli_index is consistent with BNDT. If BNDT is 0,
-            // the LLI just completed. Treat it as 1 to avoid pos = cap which would
-            // double-count with the pending complete_count increment.
-            let current_remaining = current_remaining.max(1);
+            // Read after BNDT, see `remaining_in_lap`.
+            let info = self.channel.info();
+            let tcf = info.dma.ch(info.num).sr().read().tcf();
 
-            (lli_count - lli_index - 1) * single_transfer_count + current_remaining
+            remaining_in_lap(lli_count, lli_index, single_transfer_count, current_remaining, tcf)
         } else {
             self.channel.get_remaining_transfers() as usize
         }
     }
+}
+
+/// Transfers left until the DMA wraps, with `lli_count` LLIs of `lli_len` transfers each, of which
+/// the ISR has counted `lli_index`, and `bndt` transfers left in the current one.
+///
+/// During LLI reload, BNDT can momentarily read as 0: the LLI just completed. In a critical
+/// section the ISR can't run, so whether it counted that is known from TCF, which it clears. If it
+/// did, `lli_index` is the next LLI's already, which has all its transfers to go. If not, treat it
+/// as 1 to avoid pos = cap which would double-count with the pending complete_count increment.
+fn remaining_in_lap(lli_count: usize, lli_index: usize, lli_len: usize, bndt: usize, tcf: bool) -> usize {
+    let current = match bndt {
+        0 if !tcf => lli_len,
+        n => n.max(1),
+    };
+    (lli_count - lli_index - 1) * lli_len + current
 }
 
 impl<'a> DmaCtrl for DmaCtrlImpl<'a> {
@@ -430,5 +443,72 @@ impl<'a, W: Word> Drop for WritableRingBuffer<'a, W> {
 
         // "Subsequent reads and writes cannot be moved ahead of preceding reads."
         fence(Ordering::SeqCst);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::vec;
+
+    use super::*;
+
+    const CAP: usize = 8;
+
+    /// A DMA that `laps` laps were counted for since the last sync.
+    struct Dma {
+        laps: usize,
+        remaining: usize,
+    }
+
+    impl DmaCtrl for Dma {
+        fn get_remaining_transfers(&self) -> usize {
+            self.remaining
+        }
+        fn reset_complete_count(&mut self) -> usize {
+            core::mem::take(&mut self.laps)
+        }
+        fn set_waker(&mut self, _waker: &Waker) {}
+    }
+
+    #[test]
+    fn remaining_within_an_lli() {
+        for tcf in [false, true] {
+            assert_eq!(remaining_in_lap(1, 0, CAP, CAP, tcf), CAP);
+            assert_eq!(remaining_in_lap(1, 0, CAP, 3, tcf), 3);
+            assert_eq!(remaining_in_lap(2, 0, CAP, 3, tcf), CAP + 3);
+            assert_eq!(remaining_in_lap(2, 1, CAP, 3, tcf), 3);
+        }
+    }
+
+    #[test]
+    fn remaining_during_lli_reload() {
+        // The ISR hasn't counted the LLI: just before its end.
+        assert_eq!(remaining_in_lap(1, 0, CAP, 0, true), 1);
+        assert_eq!(remaining_in_lap(2, 0, CAP, 0, true), CAP + 1);
+        // It has: at the start of the next one.
+        assert_eq!(remaining_in_lap(1, 0, CAP, 0, false), CAP);
+        assert_eq!(remaining_in_lap(2, 1, CAP, 0, false), CAP);
+    }
+
+    /// Reads at the end of a lap, while BNDT is 0, are neither an overrun nor ahead of the DMA.
+    #[test]
+    fn read_during_lli_reload() {
+        for counted in [false, true] {
+            let mut rb = ReadableDmaRingBuffer::<u8>::new(vec![0; CAP].leak());
+            let mut dma = Dma { laps: 0, remaining: 2 };
+            let mut buf = [0; CAP];
+            assert_eq!(rb.read(&mut dma, &mut buf[..4]), Ok((4, 2)));
+
+            dma.laps = counted as usize;
+            dma.remaining = remaining_in_lap(1, 0, CAP, 0, !counted);
+            // The last transfer only shows once the lap is counted.
+            let available = if counted { 4 } else { 3 };
+            assert_eq!(rb.read(&mut dma, &mut buf), Ok((available, 0)));
+
+            // Two transfers into the next lap, counted by now.
+            dma.laps = !counted as usize;
+            dma.remaining = CAP - 2;
+            assert_eq!(rb.read(&mut dma, &mut buf), Ok((6 - available, 0)));
+        }
     }
 }

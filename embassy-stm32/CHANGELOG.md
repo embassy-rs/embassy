@@ -344,6 +344,7 @@ DMA:
 - feat: stm32/dma: GPDMA: `LinkedListTransfer::completed_items` and `wait_completed_items`
 - fix: stm32/dma: `ReadableRingBuffer::read` and `read_exact` as well as `WritableRingBuffer::write` and `write_exact` detect data the DMA overwrote/overread while it was copied. They check the DMA position again after the copy and return an overrun error; the returned remaining length is taken from that check
 - perf: stm32/dma: ring buffers copy in at most two contiguous runs instead of computing a modulo for every word
+- fix: stm32/gpdma: ring buffers no longer report a false overrun, losing data, when read just as the DMA wraps: with the wrap counted and the byte count not reloaded yet, the lap was counted twice.
 
 I2S:
 - feat: stm32/i2s: add `I2S::rx_len()` returning the number of samples buffered in the RX DMA ring buffer
