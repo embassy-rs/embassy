@@ -119,6 +119,11 @@ pub(crate) fn enable_interrupt<T: SealedInstance>() {
 }
 
 /// Unpend and enable the NVIC interrupt for a standard TIMER peripheral.
+#[cfg(all(
+    feature = "time-driver",
+    not(feature = "time-driver-aon"),
+    not(feature = "time-driver-mtime")
+))]
 pub(crate) fn enable_irq<T: SealedInstance>() {
     let interrupt = T::info().interrupt;
     interrupt.unpend();
