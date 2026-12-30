@@ -89,7 +89,7 @@ struct Aligned<T>(T);
 /// Mark `[base, base + len)` as Normal **non-cacheable** via MPU region 0 and
 /// enable the MPU with the default background map (PRIVDEFENA), so all other RAM
 /// keeps its default write-back cacheable attribute. This keeps the ethernet DMA
-/// buffers coherent while the D-cache stays enabled for everything else.
+/// descriptors coherent while the D-cache stays enabled for everything else.
 ///
 /// `base` must be 32-byte aligned.
 fn configure_dma_noncacheable(mpu: &mut MPU, base: u32, len: usize) {
@@ -196,8 +196,9 @@ async fn main(spawner: Spawner) -> ! {
     // The ethernet DMA is not cache-coherent. Rather than disable the whole
     // D-cache (which makes xarxa's software checksums and socket-buffer copies
     // crawl, capping throughput well below line rate), place ONLY the PacketQueue
-    // in a non-cacheable MPU region and keep the D-cache enabled for everything
-    // else (stack, xarxa state, TCP buffers).
+    // (the DMA descriptors) in a non-cacheable MPU region and keep the D-cache
+    // enabled for everything else. The driver does the cache maintenance for the
+    // packet buffers, which come from the pool (ALIGN = 32, a cache line).
     // TX is already at line rate with a small ring; give RX a deeper ring so it
     // can absorb bursts while net_task is busy (fewer drops -> fewer retransmits).
     static PACKETS: StaticCell<Aligned<PacketQueue<8, 8>>> = StaticCell::new();
@@ -240,8 +241,8 @@ async fn main(spawner: Spawner) -> ! {
     static STACK: StaticCell<StackStorage> = StaticCell::new();
     // Fixed seed: this is a local test, no need for entropy.
     let seed = 0x0123_4567_89ab_cdef;
-    // The ethernet DMA needs 8-byte aligned buffers, sized in multiples of 8.
-    static POOL: ConstStaticCell<StaticPool<1520, 16, 8>> = ConstStaticCell::new(StaticPool::new());
+    // The ethernet DMA needs 32-byte aligned buffers, sized in multiples of 32.
+    static POOL: ConstStaticCell<StaticPool<1536, 16, 32>> = ConstStaticCell::new(StaticPool::new());
     let (stack, runner) = embassy_net::Stack::new(STACK.init(StackStorage::new()), POOL.take(), seed);
 
     // Add the network interface to the stack.
