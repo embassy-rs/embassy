@@ -441,7 +441,9 @@ pub struct Info {
     pub(crate) interrupt: crate::interrupt::Interrupt,
 }
 
-pub(crate) trait SealedInstance {
+#[doc(hidden)]
+pub trait SealedInstance {
+    type Interrupt: Interrupt;
     fn info() -> &'static Info;
     fn init(tick_hz: u64);
     fn now() -> u64;
@@ -456,14 +458,13 @@ pub(crate) trait SealedInstance {
 
 /// Standard TIMER peripheral instance.
 #[allow(private_bounds)]
-pub trait Instance: SealedInstance + PeripheralType {
-    /// Interrupt for this TIMER instance.
-    type Interrupt: Interrupt;
-}
+pub trait Instance: SealedInstance + PeripheralType {}
 
 macro_rules! impl_instance {
     ($inst:ident, $irq:ident, $timer:path, $init:ident) => {
         impl SealedInstance for crate::peripherals::$inst {
+            type Interrupt = crate::interrupt::typelevel::$irq;
+
             fn info() -> &'static Info {
                 static INFO: Info = Info {
                     interrupt: crate::interrupt::typelevel::$irq::IRQ,
@@ -521,9 +522,7 @@ macro_rules! impl_instance {
 #[allow(unused_macros)]
 macro_rules! impl_public_instance {
     ($inst:ident, $irq:ident) => {
-        impl Instance for crate::peripherals::$inst {
-            type Interrupt = crate::interrupt::typelevel::$irq;
-        }
+        impl Instance for crate::peripherals::$inst {}
     };
 }
 

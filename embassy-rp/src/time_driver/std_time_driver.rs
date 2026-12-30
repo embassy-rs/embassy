@@ -103,11 +103,11 @@ impl TimerDriver {
 }
 
 /// Interrupt handler for the standard TIMER time driver.
-pub struct InterruptHandler<T: std_timer::Instance> {
+pub struct InterruptHandler<T: std_timer::SealedInstance> {
     _phantom: PhantomData<T>,
 }
 
-impl<T: std_timer::Instance> Handler<T::Interrupt> for InterruptHandler<T> {
+impl<T: std_timer::SealedInstance> Handler<T::Interrupt> for InterruptHandler<T> {
     #[inline(always)]
     unsafe fn on_interrupt() {
         DRIVER.check_alarm();
