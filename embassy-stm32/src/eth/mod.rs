@@ -21,6 +21,7 @@ use heapless::Deque;
 use xarxa_driver::TxTimestamp;
 use xarxa_driver::{Capabilities, Driver, DriverBuf, HardwareAddress, LinkState, Medium, NotSupported, RxWanted};
 
+use crate::dcache::CacheAligned;
 pub use crate::eth::_version::{InterruptHandler, *};
 pub use crate::eth::generic_phy::*;
 pub use crate::eth::sma::{Instance as SmaInstance, Sma, StationManagement};
@@ -142,12 +143,18 @@ compile_error!("`eth-2k-frames` and `eth-jumbo-frames` need the v2 Ethernet MAC 
 /// rounded down to a multiple of 8. To receive full 1514-byte frames, use
 /// `StaticPool<1520, N, 8>`. With `eth-2k-frames` (1996-byte frames) use
 /// `StaticPool<2000, N, 8>`, and with `eth-jumbo-frames` (9014-byte frames)
-/// `StaticPool<9016, N, 8>`.
+/// `StaticPool<9016, N, 8>`. With the `dcache` feature, they must be
+/// 32-byte aligned instead, and the DMA uses their size rounded down to a
+/// multiple of 32: use `StaticPool<1536, N, 32>` for 1514-byte frames,
+/// `StaticPool<2016, N, 32>` with `eth-2k-frames` and `StaticPool<9024, N, 32>`
+/// with `eth-jumbo-frames`. The driver maintains the D-cache of the buffers and
+/// the descriptors here only with the `dcache` feature; without it, both have to
+/// be in memory the D-cache doesn't cache.
 /// The v2 driver reserves one descriptor in each ring as a DMA tail guard.
 /// It requires at least two TX/RX descriptors, or three RX descriptors with PTP.
 pub struct PacketQueue<const TX: usize, const RX: usize> {
-    tx_desc: [TDes; TX],
-    rx_desc: [RDes; RX],
+    tx_desc: [CacheAligned<TDes>; TX],
+    rx_desc: [CacheAligned<RDes>; RX],
     #[cfg(feature = "ptp")]
     tx_timestamps: Deque<TxTimestamp, TX>,
     tx_buf: [Option<DriverBuf>; TX],
@@ -162,8 +169,8 @@ impl<const TX: usize, const RX: usize> PacketQueue<TX, RX> {
 
     const fn new_inner() -> Self {
         Self {
-            tx_desc: [const { TDes::new() }; TX],
-            rx_desc: [const { RDes::new() }; RX],
+            tx_desc: [const { CacheAligned(TDes::new()) }; TX],
+            rx_desc: [const { CacheAligned(RDes::new()) }; RX],
             #[cfg(feature = "ptp")]
             tx_timestamps: Deque::new(),
             tx_buf: [const { None }; TX],

@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 D-cache:
 - feat: stm32: new `dcache` feature. On chips whose core has a D-cache (F7, H7, H7RS, N6), while it is on, the drivers clean and invalidate the cache lines of the buffers their DMA reads and writes: the generic DMA transfers (also those of JPEG) and ring buffers, SDMMC, DMA2D, DCMIPP, LTDC, CRYP, UCPD, triggered SPI, the NPU and Ethernet (the packet buffers, and the descriptors, padded to 32 bytes; `DMACCR.DSL` skips the padding on ETH v2). A buffer a DMA writes should start and end at a 32-byte cache line. Without the feature, such buffers have to be in memory that isn't cached.
+- breaking: stm32/eth: with the `dcache` feature, RX buffers must be 32-byte aligned (a pool with `ALIGN = 32`): the driver panics otherwise.
 
 DCMIPP:
 - breaking: stm32/dcmipp: `capture()` takes the frame buffer as `&mut [u8]` instead of a raw pointer.
