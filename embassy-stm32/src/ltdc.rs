@@ -16,7 +16,7 @@ use crate::gpio::{AfType, Flex, OutputType, Speed};
 use crate::interrupt::typelevel::Interrupt;
 use crate::interrupt::{self};
 use crate::rcc::{MaybeWakeGuard, PowerMode};
-use crate::{Peri, peripherals, rcc};
+use crate::{Peri, dcache, peripherals, rcc};
 
 static LTDC_WAKER: AtomicWaker = AtomicWaker::new();
 
@@ -145,6 +145,9 @@ pub struct Ltdc<'d, T: Instance, I: Interface = Rgb888> {
     _interface: PhantomData<I>,
     // The display refresh needs the pixel clock, which stops in Stop modes.
     wake_guard: MaybeWakeGuard,
+    /// Bytes of each layer's framebuffer. Not read from the layer's registers: these are shadowed,
+    /// and read the old values until the next reload.
+    framebuffer_len: [usize; 2],
 }
 
 /// LTDC interrupt handler.
@@ -325,6 +328,7 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb565> {
             _pins: Some(pins),
             _interface: PhantomData,
             wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
+            framebuffer_len: [0; 2],
         }
     }
 }
@@ -388,6 +392,7 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb666> {
             _pins: Some(pins),
             _interface: PhantomData,
             wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
+            framebuffer_len: [0; 2],
         }
     }
 }
@@ -464,6 +469,7 @@ impl<'d, T: Instance> Ltdc<'d, T, Rgb888> {
             _pins: Some(pins),
             _interface: PhantomData,
             wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
+            framebuffer_len: [0; 2],
         }
     }
 }
@@ -477,6 +483,7 @@ impl<'d, T: Instance> Ltdc<'d, T, DSI> {
             _pins: None,
             _interface: PhantomData,
             wake_guard: MaybeWakeGuard::new(PowerMode::Sleep),
+            framebuffer_len: [0; 2],
         }
     }
 }
@@ -637,6 +644,7 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
 
         // framebuffer line number
         layer.cfblnr().modify(|w| w.set_cfblnbr(height));
+        self.framebuffer_len[layer_config.layer as usize] = usize::from(width * bytes_per_pixel) * usize::from(height);
 
         // enable LTDC_Layer by setting LEN bit
         layer.cr().modify(|w| {
@@ -648,9 +656,20 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
     }
 
     /// Set the framebuffer address for a layer, but do not update the shadow registers
+    ///
+    /// With the `dcache` feature, the framebuffer (of the size given to
+    /// [`init_layer`](Self::init_layer)) is cleaned from the D-cache first. What the CPU draws
+    /// into it after it was handed over has to be cleaned again before the LTDC shows it.
     pub fn init_buffer(&mut self, layer: LtdcLayer, frame_buffer_addr: *const ()) {
+        self.clean_buffer(layer, frame_buffer_addr);
         let layer = T::regs().layer(layer as usize);
         layer.cfbar().modify(|w| w.set_cfbadd(frame_buffer_addr as u32));
+    }
+
+    /// With the `dcache` feature: cleans the framebuffer at `addr` from the D-cache, for the LTDC
+    /// to read what the CPU drew.
+    fn clean_buffer(&self, layer: LtdcLayer, addr: *const ()) {
+        dcache::clean_raw_parts(addr as *const u8, self.framebuffer_len[layer as usize]);
     }
 
     /// Check Isr for error interrupts, and return an error if either FIFO underrun or AXI bus error has occurred.
@@ -698,7 +717,11 @@ impl<'d, T: Instance, I: Interface> Ltdc<'d, T, I> {
 
     /// Set the current buffer. The async function will return when buffer has been completely copied to the LCD screen
     /// frame_buffer_addr is a pointer to memory that should not move (best to make it static)
+    ///
+    /// With the `dcache` feature, the framebuffer is cleaned from the D-cache first, see
+    /// [`init_buffer`](Self::init_buffer).
     pub async fn set_buffer(&mut self, layer: LtdcLayer, frame_buffer_addr: *const ()) -> Result<(), Error> {
+        self.clean_buffer(layer, frame_buffer_addr);
         let mut bits = T::regs().isr().read();
 
         // if all clear
