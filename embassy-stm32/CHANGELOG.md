@@ -28,6 +28,7 @@ H5:
 LTDC / DMA2D:
 - fix: stm32/ltdc: `set_buffer` no longer panics (`unreachable!`) after `wait_line`. The line interrupt is now one-shot and `set_buffer` ignores the line flag.
 - fix: stm32/dma2d: `PixelFormat::Rgb888` is 3 bytes (6 nibbles) per pixel, so `Buffer2D::region` points at the right pixel.
+- fix: stm32/dma2d: a transfer whose future is dropped before it is done is aborted. Before, the DMA2D went on reading and writing the buffers after the caller got them back.
 
 NPU:
 - feat: stm32/npu: run a network compiled to streaming-engine epochs (without `--enable-epoch-controller`). `EpochBlock::streaming` carries the generated pre-op, post-op, and the output-engine wait mask. `Npu::run_streaming_epoch` arms that mask, runs the pre-op, and sleeps until those engines complete. `Npu::run_network` dispatches streaming-engine blocks the same way. The driver still does not program the NPU units; that sequence stays in the generated pre-op.

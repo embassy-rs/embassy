@@ -2,6 +2,7 @@
 
 use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::ptr::NonNull;
 use core::task::Poll;
 
@@ -532,6 +533,20 @@ impl<'d, T: Instance> Dma2d<'d, T> {
     async fn transfer() -> Result<(), Error> {
         // The DMA2D is not clocked in Stop mode.
         let _wake_guard = rcc::WakeGuard::new(rcc::PowerMode::Sleep);
+        // A transfer dropped before it's done is aborted, so the DMA2D no longer accesses the
+        // memory once the caller has it back.
+        let _abort = DropGuard::new((), |()| {
+            let cr = T::regs().cr();
+            if cr.read().start() {
+                cr.modify(|w| {
+                    w.set_start(false);
+                    w.set_abort(true);
+                });
+                // START reads 0 once the DMA2D has stopped.
+                while cr.read().start() {}
+                Self::set_transfer_interrupts(false);
+            }
+        });
         poll_fn(|cx| {
             let isr = T::regs().isr().read();
 
