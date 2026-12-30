@@ -9,7 +9,9 @@ use core::task::Poll;
 #[cfg(feature = "time")]
 use embassy_time::{Duration, Timer};
 
-use crate::eth::{Error, PHY_RESET_TIMEOUT_US, Phy, StationManagement, wait_for};
+use crate::eth::{
+    Error, LinkDuplex, LinkMode, LinkSpeed, LinkStatus, PHY_RESET_TIMEOUT_US, Phy, StationManagement, wait_for,
+};
 
 #[allow(dead_code)]
 mod phy_consts {
@@ -136,7 +138,7 @@ impl<SM: StationManagement> Phy for GenericPhy<SM> {
             .smi_write(self.phy_addr, PHY_REG_BCR, PHY_REG_BCR_AN | PHY_REG_BCR_ANRST)
     }
 
-    fn poll_link(&mut self, cx: &mut Context) -> Option<bool> {
+    fn poll_link(&mut self, cx: &mut Context) -> Option<LinkStatus> {
         #[cfg(not(feature = "time"))]
         cx.waker().wake_by_ref();
 
@@ -149,9 +151,18 @@ impl<SM: StationManagement> Phy for GenericPhy<SM> {
             return None;
         }
 
-        match self.sm.smi_read(self.phy_addr, PHY_REG_BSR) {
-            Ok(bsr) => Some(bsr & PHY_REG_BSR_UP != 0),
-            Err(_) => Some(false),
+        let Ok(bsr) = self.sm.smi_read(self.phy_addr, PHY_REG_BSR) else {
+            return Some(LinkStatus::Down);
+        };
+
+        if bsr & PHY_REG_BSR_UP != 0 {
+            // TODO: implement automatic link speed and duplex check
+            Some(LinkStatus::Up(LinkMode {
+                speed: LinkSpeed::Mbps100,
+                duplex: LinkDuplex::Full,
+            }))
+        } else {
+            Some(LinkStatus::Down)
         }
     }
 }
