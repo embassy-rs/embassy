@@ -7,6 +7,7 @@ use core::sync::atomic::{Ordering, fence};
 use core::task::Waker;
 
 use super::{Channel, STATE, TransferOptions};
+use crate::dcache;
 use crate::dma::gpdma::linked_list::{LinearItem, RunMode, Table};
 use crate::dma::ringbuffer::{DmaCtrl, ReadableDmaRingBuffer, WritableDmaRingBuffer};
 use crate::dma::word::Word;
@@ -141,6 +142,8 @@ impl<'a, W: Word> ReadableRingBuffer<'a, W> {
         }
 
         table.link(RunMode::Circular);
+        // The DMA reads the item from memory.
+        dcache::clean_value(&raw const *table);
 
         DmaCtrlImpl::new(channel.reborrow()).reset_complete_count();
 
@@ -317,6 +320,8 @@ impl<'a, W: Word> WritableRingBuffer<'a, W> {
         }
 
         table.link(RunMode::Circular);
+        // The DMA reads the item from memory.
+        dcache::clean_value(&raw const *table);
 
         DmaCtrlImpl::new(channel.reborrow()).reset_complete_count();
 
