@@ -106,6 +106,7 @@ USB:
 - change: stm32/usb otg: a `Driver` with a high-speed PHY (`new_hs`, `new_hs_dedicated_pins`, `new_hs_ulpi`) makes a high-speed device. It needs the `high-speed` feature of embassy-usb; without it `embassy_usb::Builder::new` panics.
 - fix: stm32/usb-host: all host channels of the OTG peripheral can be used: 8, 12 or 16 depending on the chip. Before, at most as many pipes as device endpoints could be open at once.
 - fix: stm32/usb g0b0: enable the USB supply (`PWR_CR2.USV`); USB did not work without it.
+- fix: stm32/usb: dropping the `UsbDevice` disables its endpoints before the clock of the OTG core goes off. A task that used an endpoint afterwards read a core without a clock.
 - fix: stm32/usb wba2: use the USB register and packet memory layout of this chip (32-bit buffer descriptors).
 - fix: stm32/usb-host: pipes now return `Disconnected` when their device is removed from a hub, including pending transfers.
 - change: stm32/usb: on isochronous endpoints, `read_transfer` receives one packet and `write_transfer` sends one packet per call, instead of packets of several service intervals. `write_transfer` returns `EndpointError::BufferOverflow` when `buf` is longer than `max_packet_size`, and ignores `needs_zlp`. Applies to the USB and OTG peripherals.

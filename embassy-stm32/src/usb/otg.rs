@@ -330,6 +330,8 @@ impl<'d, T: Instance> Bus<'d, T> {
             return;
         }
 
+        // Stops the endpoints' tasks: they must not touch the core once its clock is off.
+        self.inner.deinit_device();
         T::Interrupt::disable();
 
         #[cfg(all(any(stm32wba, stm32h5ef), peri_usb_otg_hs))]
