@@ -229,9 +229,16 @@ impl<'d, T: Instance, M: Mode> Jpeg<'d, T, M> {
         // Per ST HAL: turn on JCEN, stop any in-flight conversion, mask all
         // IRQs/DMA, flush both FIFOs, and clear all flags before touching the
         // table memory. The HUFFENC/QMEM RAMs are only writable while JCEN=1.
+        // Right after the reset the codec may drop the write (seen on the N6,
+        // depending on the code before it): write until it takes.
         debug!("jpeg init: register setup");
         let regs = T::regs();
-        regs.jpeg_cr().write(|w| w.set_jcen(true));
+        for _ in 0..100 {
+            regs.jpeg_cr().write(|w| w.set_jcen(true));
+            if regs.jpeg_cr().read().jcen() {
+                break;
+            }
+        }
         regs.jpeg_confr0().write(|w| w.set_start(false));
         regs.jpeg_cr().modify(|w| {
             w.set_iftie(false);
