@@ -10,7 +10,7 @@ use super::{Channel, Dir, Increment, Request, STATE, info};
 use crate::_generated::DmaChannel;
 use crate::interrupt::typelevel::Interrupt;
 use crate::rcc::{PowerMode, WakeGuard};
-use crate::{interrupt, pac};
+use crate::{dcache, interrupt, pac};
 
 mod ringbuffered;
 pub use ringbuffered::*;
@@ -1063,6 +1063,15 @@ impl<'d> Channel<'d> {
         dest_addr: *mut PW,
         options: TransferOptions,
     ) -> Transfer<'a> {
+        // The DMA and the MDMA read and write `src_size` items of `MW`'s size. The BDMA writes these
+        // too, but reads as many of `PW`'s size.
+        let (mem_size, peri_size) = (MW::size().bytes(), PW::size().bytes());
+        dcache::clean_raw_parts(src_addr as *const u8, src_size * mem_size.max(peri_size));
+        let dma_write = dcache::DmaWrite::new(core::ptr::slice_from_raw_parts_mut(
+            dest_addr as *mut u8,
+            src_size * mem_size,
+        ));
+
         self.configure(
             request,
             Dir::MemoryToMemory,
@@ -1078,6 +1087,7 @@ impl<'d> Channel<'d> {
         Transfer {
             _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
+            dma_write,
         }
     }
 
@@ -1102,6 +1112,8 @@ impl<'d> Channel<'d> {
     ) -> Transfer<'a> {
         let mem_len = buf.len();
 
+        let dma_write = dcache::DmaWrite::new(buf);
+
         self.configure(
             request,
             Dir::PeripheralToMemory,
@@ -1117,6 +1129,7 @@ impl<'d> Channel<'d> {
         Transfer {
             _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
+            dma_write,
         }
     }
 
@@ -1130,6 +1143,8 @@ impl<'d> Channel<'d> {
         options: TransferOptions,
     ) -> Transfer<'a> {
         assert!(count > 0 && count <= 0xFFFF);
+
+        // `repeated` is a sink nobody reads: no cache maintenance.
 
         self.configure(
             request,
@@ -1146,6 +1161,7 @@ impl<'d> Channel<'d> {
         Transfer {
             _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
+            dma_write: dcache::DmaWrite::none(),
         }
     }
 
@@ -1170,6 +1186,8 @@ impl<'d> Channel<'d> {
     ) -> Transfer<'a> {
         let mem_len = buf.len();
 
+        dcache::clean(buf);
+
         self.configure(
             request,
             Dir::MemoryToPeripheral,
@@ -1185,6 +1203,7 @@ impl<'d> Channel<'d> {
         Transfer {
             _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
+            dma_write: dcache::DmaWrite::none(),
         }
     }
 
@@ -1198,6 +1217,8 @@ impl<'d> Channel<'d> {
         options: TransferOptions,
     ) -> Transfer<'a> {
         assert!(count > 0 && count <= 0xFFFF);
+
+        dcache::clean_value(repeated);
 
         self.configure(
             request,
@@ -1214,6 +1235,7 @@ impl<'d> Channel<'d> {
         Transfer {
             _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
+            dma_write: dcache::DmaWrite::none(),
         }
     }
 
@@ -1264,6 +1286,9 @@ impl<'d> Channel<'d> {
     ) -> Transfer<'a> {
         let mem_len = buf.len();
 
+        // The destination is a peripheral register: only the source needs cleaning.
+        dcache::clean(buf);
+
         self.configure(
             request,
             Dir::MemoryToMemory,
@@ -1279,6 +1304,7 @@ impl<'d> Channel<'d> {
         Transfer {
             _wake_guard: WakeGuard::new(PowerMode::Sleep),
             channel: self.reborrow(),
+            dma_write: dcache::DmaWrite::none(),
         }
     }
 }
@@ -1288,6 +1314,9 @@ impl<'d> Channel<'d> {
 pub struct Transfer<'a> {
     channel: Channel<'a>,
     _wake_guard: WakeGuard,
+    /// The memory the DMA writes: dropped from the D-cache once it's done. Dropped after
+    /// [`Drop::drop`] stopped the channel.
+    dma_write: dcache::DmaWrite,
 }
 
 impl<'a> Transfer<'a> {
@@ -1332,6 +1361,7 @@ impl<'a> Transfer<'a> {
 
         // "Subsequent reads and writes cannot be moved ahead of preceding reads."
         fence(Ordering::SeqCst);
+        self.dma_write.finish();
 
         core::mem::forget(self);
     }
@@ -1365,6 +1395,7 @@ impl<'a> Future for Transfer<'a> {
             Poll::Pending
         } else {
             fence(Ordering::Acquire);
+            self.dma_write.finish();
 
             Poll::Ready(())
         }
