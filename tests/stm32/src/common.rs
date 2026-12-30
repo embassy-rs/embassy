@@ -478,6 +478,7 @@ define_peris!(
     ADC = ADC3, ADC_PIN = PE12, ADC_DMA = GPDMA1_CH0,
     DAC = DAC1, DAC_PIN = PA4, DAC_ADC = ADC1,
     USB = USB_OTG_HS,
+    JPEG_IN_DMA = GPDMA1_CH0, JPEG_OUT_DMA = GPDMA1_CH1,
     @irq UART = {
         RNG => embassy_stm32::rng::InterruptHandler<embassy_stm32::peripherals::RNG>;
         UART7 => embassy_stm32::usart::InterruptHandler<embassy_stm32::peripherals::UART7>,
@@ -495,6 +496,11 @@ define_peris!(
     },
     @irq USB = {
         OTG_HS => embassy_stm32::usb::InterruptHandler<embassy_stm32::peripherals::USB_OTG_HS>;
+    },
+    @irq JPEG = {
+        JPEG => embassy_stm32::jpeg::InterruptHandler<embassy_stm32::peripherals::JPEG>;
+        GPDMA1_CHANNEL0 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::GPDMA1_CH0>;
+        GPDMA1_CHANNEL1 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::GPDMA1_CH1>;
     },
 );
 #[cfg(feature = "stm32c031c6")]
