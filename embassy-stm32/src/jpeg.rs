@@ -36,21 +36,18 @@ use embassy_sync::waitqueue::AtomicWaker;
 use crate::dma::{ChannelAndRequest, TransferOptions};
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
+use crate::pac::jpeg::vals::Colorspace;
 use crate::{interrupt, pac, peripherals, rcc};
 
 const DC_HUFF_TABLE_SIZE: usize = 12;
 const AC_HUFF_TABLE_SIZE: usize = 162;
 
-// Register offsets within the JPEG peripheral block. We access the HUFFENC and
-// QMEM banks via raw pointer arithmetic because the metapac exposes one method
-// per register and the indexing pattern (4 banks × N registers each) is much
-// cleaner with offsets.
-const QMEM0_OFFSET: usize = 0x50;
-const QMEM_BANK_STRIDE: usize = 0x40;
-const HUFFENC_AC0_OFFSET: usize = 0x500;
-const HUFFENC_AC_BANK_STRIDE: usize = 0x160;
-const HUFFENC_DC0_OFFSET: usize = 0x7C0;
-const HUFFENC_DC_BANK_STRIDE: usize = 0x20;
+/// Registers per quantization table in `QMEM`: 64 coefficients, 4 per register.
+const QMEM_TABLE_REGS: usize = 16;
+/// Registers per AC table in `HUFFENC_AC`: 162 codes and 14 internal entries, 2 per register.
+const HUFFENC_AC_TABLE_REGS: usize = 88;
+/// Registers per DC table in `HUFFENC_DC`: 12 codes and 4 fill entries, 2 per register.
+const HUFFENC_DC_TABLE_REGS: usize = 8;
 
 static JPEG_WAKER: AtomicWaker = AtomicWaker::new();
 
@@ -959,9 +956,9 @@ fn configure_encode<T: Instance>(cfg: &EncodeConfig) {
     let regs = T::regs();
     let nmcu = mcu_count(cfg).saturating_sub(1);
 
-    let (nf, ns, colspace) = match cfg.color_space {
-        ColorSpace::Grayscale => (0u8, 0u8, 0u8),
-        ColorSpace::YCbCr => (2u8, 2u8, 1u8),
+    let (nf, ns, colorspace) = match cfg.color_space {
+        ColorSpace::Grayscale => (0u8, 0u8, Colorspace::Grayscale),
+        ColorSpace::YCbCr => (2u8, 2u8, Colorspace::Yuv),
     };
 
     regs.jpeg_confr1().write(|w| {
@@ -969,7 +966,7 @@ fn configure_encode<T: Instance>(cfg: &EncodeConfig) {
         w.set_hdr(false);
         w.set_nf(nf);
         w.set_ns(ns);
-        w.set_colorspace(pac::jpeg::vals::Colorspace::from_bits(colspace));
+        w.set_colorspace(colorspace);
         w.set_ysize(cfg.height);
     });
     regs.jpeg_confr2().write(|w| w.set_nmcu(nmcu));
@@ -1095,16 +1092,14 @@ fn quant_scaled(table: &[u8; 64], quality: u8) -> [u8; 64] {
 }
 
 fn load_qmem<T: Instance>(bank: usize, table: &[u8; 64]) {
-    // The peripheral expects coefficients in zig-zag order, packed 4 bytes per
-    // 32-bit register (low byte = first coefficient).
-    let base = (T::regs().as_ptr() as usize + QMEM0_OFFSET + bank * QMEM_BANK_STRIDE) as *mut u32;
-    for i in 0..16 {
-        let mut word: u32 = 0;
-        for j in 0..4 {
-            let idx = ZIGZAG[i * 4 + j] as usize;
-            word |= (table[idx] as u32) << (8 * j);
-        }
-        unsafe { base.add(i).write_volatile(word) };
+    // The peripheral expects coefficients in zig-zag order, 4 per register, the first in the
+    // low byte.
+    for i in 0..QMEM_TABLE_REGS {
+        T::regs().qmem(bank * QMEM_TABLE_REGS + i).write(|w| {
+            for j in 0..4 {
+                w.set_qcoef(j, table[ZIGZAG[i * 4 + j] as usize]);
+            }
+        });
     }
 }
 
@@ -1217,66 +1212,54 @@ fn ac_huffenc_table(bits: &[u8; 16], huffval: &[u8; 162]) -> ([u8; AC_HUFF_TABLE
 }
 
 fn load_huffenc<T: Instance>() {
-    // AC tables: 88 32-bit registers each, holding 162 symbol entries (with 14
-    // trailing magic words used internally by the codec).
-    let base = T::regs().as_ptr() as usize;
-    let ac0 = (base + HUFFENC_AC0_OFFSET) as *mut u32;
-    let ac1 = (base + HUFFENC_AC0_OFFSET + HUFFENC_AC_BANK_STRIDE) as *mut u32;
-    let dc0 = (base + HUFFENC_DC0_OFFSET) as *mut u32;
-    let dc1 = (base + HUFFENC_DC0_OFFSET + HUFFENC_DC_BANK_STRIDE) as *mut u32;
-
     let (acl_len, acl_code) = ac_huffenc_table(&AC_LUM_BITS, &AC_LUM_HUFFVAL);
     let (acc_len, acc_code) = ac_huffenc_table(&AC_CHROM_BITS, &AC_CHROM_HUFFVAL);
     let (dcl_len, dcl_code) = dc_huffenc_table(&DC_LUM_BITS, &DC_LUM_HUFFVAL);
     let (dcc_len, dcc_code) = dc_huffenc_table(&DC_CHROM_BITS, &DC_CHROM_HUFFVAL);
 
-    write_ac_huffenc(ac0, &acl_len, &acl_code);
-    write_ac_huffenc(ac1, &acc_len, &acc_code);
-    write_dc_huffenc(dc0, &dcl_len, &dcl_code);
-    write_dc_huffenc(dc1, &dcc_len, &dcc_code);
+    write_ac_huffenc::<T>(0, &acl_len, &acl_code);
+    write_ac_huffenc::<T>(1, &acc_len, &acc_code);
+    write_dc_huffenc::<T>(0, &dcl_len, &dcl_code);
+    write_dc_huffenc::<T>(1, &dcc_len, &dcc_code);
 }
 
-fn write_ac_huffenc(base: *mut u32, code_len: &[u8; AC_HUFF_TABLE_SIZE], code: &[u32; AC_HUFF_TABLE_SIZE]) {
-    // First write magic-fill values for entries 162..175 (registers 81..87).
-    // Per the reference manual these locations contain values used internally
-    // by the codec — must match the C HAL.
-    unsafe {
-        base.add(81).write_volatile(0x0FFF_0FFF);
-        base.add(82).write_volatile(0x0FFF_0FFF);
-        base.add(83).write_volatile(0x0FFF_0FFF);
-        base.add(84).write_volatile(0x0FD1_0FD0);
-        base.add(85).write_volatile(0x0FD3_0FD2);
-        base.add(86).write_volatile(0x0FD5_0FD4);
-        base.add(87).write_volatile(0x0FD7_0FD6);
+/// A `HUFFENC` register with entries `2 * y` and `2 * y + 1`: (length - 1, code) each.
+fn huffenc_pair(lo: (u8, u32), hi: (u8, u32)) -> pac::jpeg::regs::Huffenc {
+    let mut w = pac::jpeg::regs::Huffenc::default();
+    for (n, (len, code)) in [lo, hi].into_iter().enumerate() {
+        w.set_hlen(n, len);
+        w.set_hcode(n, code as u8);
     }
-    // Symbol entries 0..161: pack 2 entries per register, low half = even index.
-    let mut i = AC_HUFF_TABLE_SIZE;
-    while i > 1 {
-        i -= 1;
-        let msb = (((code_len[i] as u32) & 0xF) << 8) | (code[i] & 0xFF);
-        i -= 1;
-        let lsb = (((code_len[i] as u32) & 0xF) << 8) | (code[i] & 0xFF);
-        let word = lsb | (msb << 16);
-        let reg = i / 2;
-        unsafe { base.add(reg).write_volatile(word) };
+    w
+}
+
+fn write_ac_huffenc<T: Instance>(table: usize, code_len: &[u8; AC_HUFF_TABLE_SIZE], code: &[u32; AC_HUFF_TABLE_SIZE]) {
+    let reg = |i: usize| T::regs().huffenc_ac(table * HUFFENC_AC_TABLE_REGS + i);
+    // Entries 162..175 (registers 81..87) hold values the codec uses internally, as in the C
+    // HAL: length 0xF with codes 0xFF, then 0xD0..0xD7.
+    for i in 81..84 {
+        reg(i).write_value(huffenc_pair((0xF, 0xFF), (0xF, 0xFF)));
+    }
+    for (k, i) in (84..88).enumerate() {
+        let c = 0xD0 + 2 * k as u32;
+        reg(i).write_value(huffenc_pair((0xF, c), (0xF, c + 1)));
+    }
+    // Symbol entries 0..161, 2 per register.
+    for i in 0..AC_HUFF_TABLE_SIZE / 2 {
+        let (lo, hi) = (2 * i, 2 * i + 1);
+        reg(i).write_value(huffenc_pair((code_len[lo], code[lo]), (code_len[hi], code[hi])));
     }
 }
 
-fn write_dc_huffenc(base: *mut u32, code_len: &[u8; DC_HUFF_TABLE_SIZE], code: &[u32; DC_HUFF_TABLE_SIZE]) {
+fn write_dc_huffenc<T: Instance>(table: usize, code_len: &[u8; DC_HUFF_TABLE_SIZE], code: &[u32; DC_HUFF_TABLE_SIZE]) {
+    let reg = |i: usize| T::regs().huffenc_dc(table * HUFFENC_DC_TABLE_REGS + i);
     // Entries 12..15 are placeholder fill (length 0xF, code 0xFF).
-    unsafe {
-        base.add(6).write_volatile(0x0FFF_0FFF);
-        base.add(7).write_volatile(0x0FFF_0FFF);
+    for i in 6..8 {
+        reg(i).write_value(huffenc_pair((0xF, 0xFF), (0xF, 0xFF)));
     }
-    let mut i = DC_HUFF_TABLE_SIZE;
-    while i > 1 {
-        i -= 1;
-        let msb = (((code_len[i] as u32) & 0xF) << 8) | (code[i] & 0xFF);
-        i -= 1;
-        let lsb = (((code_len[i] as u32) & 0xF) << 8) | (code[i] & 0xFF);
-        let word = lsb | (msb << 16);
-        let reg = i / 2;
-        unsafe { base.add(reg).write_volatile(word) };
+    for i in 0..DC_HUFF_TABLE_SIZE / 2 {
+        let (lo, hi) = (2 * i, 2 * i + 1);
+        reg(i).write_value(huffenc_pair((code_len[lo], code[lo]), (code_len[hi], code[hi])));
     }
 }
 
