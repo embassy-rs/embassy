@@ -815,6 +815,20 @@ async fn run_codec<'d, T: Instance>(
             return Err(Error::OutputTooSmall);
         }
         Either::Second(()) => {
+            // The DMA may still be moving words. It does so in bursts of 8: let it finish the one it
+            // is at, as stopping it earlier loses what it has read and not written yet.
+            regs.jpeg_cr().modify(|w| w.set_odmaen(false));
+            loop {
+                let remaining = out_xfer.get_remaining_transfers() as usize;
+                if remaining == 0 || (dst_word_len - remaining) % 8 == 0 {
+                    break;
+                }
+            }
+            #[cfg(gpdma)]
+            while !out_xfer.fifo_empty() {}
+            out_xfer.request_pause();
+            while out_xfer.is_running() {}
+
             // The DMA may have stopped a few words short of fully draining
             // the output FIFO after EOC. We have access to the channel's
             // remaining count from the unfinished transfer, but the codec

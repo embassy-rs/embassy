@@ -1353,6 +1353,14 @@ pub struct Transfer<'a> {
 }
 
 impl<'a> Transfer<'a> {
+    /// Whether the channel has written all it has read. Pausing it earlier leaves the rest in its
+    /// FIFO, though [`get_remaining_transfers`](Self::get_remaining_transfers) has it as transferred.
+    #[allow(dead_code)]
+    pub(crate) fn fifo_empty(&self) -> bool {
+        let info = self.channel.info();
+        info.dma.ch(info.num).sr().read().fifol() == 0
+    }
+
     /// Request the transfer to pause, keeping the existing configuration for this channel.
     /// To restart the transfer, call [`start`](Self::start) again.
     ///
