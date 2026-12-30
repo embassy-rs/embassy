@@ -3758,20 +3758,22 @@ fn rustfmt(path: impl AsRef<Path>) {
 fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path) {
     let mut memory_x = String::new();
 
+    // The STM32N6 has no flash.
     let flash = get_memory_range(memory, MemoryRegionKind::Flash);
-    let ram = get_memory_range(memory, MemoryRegionKind::Ram);
-    let flash_end = flash.0 + flash.1;
+    let ram = get_memory_range(memory, MemoryRegionKind::Ram).unwrap();
     let ram_end = ram.0 + ram.1;
 
     write!(memory_x, "MEMORY\n{{\n").unwrap();
-    writeln!(
-        memory_x,
-        "    FLASH : ORIGIN = 0x{:08x}, LENGTH = {:>4}K /* {} */",
-        flash.0,
-        flash.1 / 1024,
-        flash.2
-    )
-    .unwrap();
+    if let Some(flash) = &flash {
+        writeln!(
+            memory_x,
+            "    FLASH : ORIGIN = 0x{:08x}, LENGTH = {:>4}K /* {} */",
+            flash.0,
+            flash.1 / 1024,
+            flash.2
+        )
+        .unwrap();
+    }
     writeln!(
         memory_x,
         "    RAM   : ORIGIN = 0x{:08x}, LENGTH = {:>4}K /* {} */",
@@ -3791,7 +3793,8 @@ fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path) {
         .filter(|m| mem_filter(METADATA.name, m.name))
         .filter(|m| {
             let end = m.address + m.size;
-            !(m.address >= flash.0 && end <= flash_end) && !(m.address >= ram.0 && end <= ram_end)
+            let in_flash = flash.as_ref().is_some_and(|f| m.address >= f.0 && end <= f.0 + f.1);
+            !in_flash && !(m.address >= ram.0 && end <= ram_end)
         })
         .collect();
     for m in &other {
@@ -3827,7 +3830,7 @@ fn gen_memory_x(memory: &[MemoryRegion], out_dir: &Path) {
     std::fs::write(out_dir.join("memory.x"), memory_x.as_bytes()).unwrap();
 }
 
-fn get_memory_range(memory: &[MemoryRegion], kind: MemoryRegionKind) -> (u32, u32, String) {
+fn get_memory_range(memory: &[MemoryRegion], kind: MemoryRegionKind) -> Option<(u32, u32, String)> {
     let mut mems: Vec<_> = memory.iter().filter(|m| m.kind == kind && m.size != 0).collect();
     mems.sort_by_key(|m| m.address);
 
@@ -3854,7 +3857,7 @@ fn get_memory_range(memory: &[MemoryRegion], kind: MemoryRegionKind) -> (u32, u3
         }
     }
 
-    best.unwrap()
+    best
 }
 
 fn mem_filter(chip: &str, region: &str) -> bool {

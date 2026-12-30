@@ -69,6 +69,7 @@ PAC:
 - change: stm32: the `defmt` feature no longer enables `defmt` in `stm32-metapac`. PAC types, including the ones re-exported by the HAL (e.g. `rcc::AHBPrescaler`), no longer implement `defmt::Format` by default.
 - change: stm32: PAC types no longer implement `Debug` by default.
 - feat: stm32: add the `pac-defmt` and `pac-debug` features, which implement `defmt::Format` and `Debug` for PAC types.
+- fix: stm32: the `memory-x` feature builds for the STM32N6, which has no flash.
 
 Atomic:
 - fix: stm32/atomic: make `AtomicClear::clear` atomic on targets without 8-bit atomic RMW (thumbv6m)

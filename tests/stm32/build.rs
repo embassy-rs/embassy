@@ -4,7 +4,16 @@ use std::{env, fs};
 
 fn main() -> Result<(), Box<dyn Error>> {
     let out = PathBuf::from(env::var("OUT_DIR").unwrap());
-    fs::write(out.join("link_ram.x"), include_bytes!("../link_ram_cortex_m.x")).unwrap();
+    let mut link_ram = include_str!("../link_ram_cortex_m.x").to_string();
+    if cfg!(feature = "stm32n657x0") {
+        // No flash, and the RAM that the boot ROM leaves on, by its secure address: the upper
+        // half of AXISRAM2.
+        link_ram = link_ram.replace(
+            "INCLUDE memory.x",
+            "MEMORY { RAM : ORIGIN = 0x34180000, LENGTH = 512K }",
+        );
+    }
+    fs::write(out.join("link_ram.x"), link_ram).unwrap();
     fs::write(out.join("link_cm4_image.x"), include_bytes!("../link_cm4_image.x")).unwrap();
     println!("cargo:rustc-link-search={}", out.display());
     println!("cargo:rustc-link-arg-bins=--nmagic");

@@ -75,6 +75,8 @@ teleprobe_meta::target!(b"nucleo-stm32f091rc");
 teleprobe_meta::target!(b"nucleo-stm32h503rb");
 #[cfg(feature = "stm32h5f5j-dk")]
 teleprobe_meta::target!(b"stm32h5f5j-dk");
+#[cfg(feature = "stm32n657x0")]
+teleprobe_meta::target!(b"nucleo-stm32n657x0");
 #[cfg(feature = "stm32h7s3l8")]
 teleprobe_meta::target!(b"nucleo-stm32h7s3l8");
 #[cfg(feature = "stm32u083rc")]
@@ -467,6 +469,19 @@ define_peris!(
     },
     @irq ADC_IRQ = {
         ADC1 => embassy_stm32::adc::InterruptHandler<embassy_stm32::peripherals::ADC1>;
+    },
+);
+#[cfg(feature = "stm32n657x0")]
+define_peris!(
+    // The channels with 64-byte FIFOs and 2D addressing.
+    JPEG_IN_DMA = HPDMA1_CH12, JPEG_OUT_DMA = HPDMA1_CH13, JPEG_LUMA_DMA = HPDMA1_CH14,
+    @irq JPEG = {
+        JPEG => embassy_stm32::jpeg::InterruptHandler<embassy_stm32::peripherals::JPEG>;
+        HPDMA1_CHANNEL12 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::HPDMA1_CH12>;
+        HPDMA1_CHANNEL13 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::HPDMA1_CH13>;
+    },
+    @irq JPEG_LUMA = {
+        HPDMA1_CHANNEL14 => embassy_stm32::dma::InterruptHandler<embassy_stm32::peripherals::HPDMA1_CH14>;
     },
 );
 // The ARDUINO connector: UART on D0/D1, SPI on D11/D12/D13, ADC on A0.
@@ -1058,6 +1073,32 @@ pub fn config() -> Config {
         config.rcc.voltage_scale = VoltageScale::Scale0;
     }
 
+    #[cfg(feature = "stm32n657x0")]
+    {
+        // The Nucleo has an external SMPS. 800 MHz for the CPU, 400 MHz for the buses.
+        config.rcc.supply_config = SupplyConfig::External;
+        config.rcc.pll1 = Some(Pll::Oscillator {
+            source: Pllsel::Hsi,
+            divm: Plldivm::Div4,
+            fractional: 0,
+            divn: 50,
+            divp1: Pllpdiv::Div1,
+            divp2: Pllpdiv::Div1,
+        });
+        let ic = |divider| {
+            Some(IcConfig {
+                source: Icsel::Pll1,
+                divider,
+            })
+        };
+        config.rcc.ic1 = ic(Icint::Div1);
+        config.rcc.ic2 = ic(Icint::Div2);
+        config.rcc.ic6 = ic(Icint::Div2);
+        config.rcc.ic11 = ic(Icint::Div2);
+        config.rcc.cpu = CpuClk::Ic1;
+        config.rcc.sys = SysClk::Ic2;
+    }
+
     #[cfg(feature = "stm32h5f5j-dk")]
     {
         config.rcc.hsi = None;
@@ -1362,6 +1403,16 @@ pub fn init() -> embassy_stm32::Peripherals {
 
 #[allow(unused)]
 pub fn init_with_config(config: Config) -> embassy_stm32::Peripherals {
+    #[cfg(feature = "stm32n657x0")]
+    {
+        // The boot ROM leaves the interrupts disabled. With the caches on, the tests also cover
+        // the drivers' D-cache maintenance.
+        let mut cp = defmt::unwrap!(cortex_m::Peripherals::take());
+        cp.SCB.enable_icache();
+        cp.SCB.enable_dcache(&mut cp.CPUID);
+        unsafe { cortex_m::interrupt::enable() };
+    }
+
     #[cfg(any(feature = "stm32wl55jc", feature = "stm32h755zi"))]
     {
         // Not in shared memory, but we're not running the second core, so it's fine
