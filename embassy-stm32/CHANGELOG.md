@@ -150,6 +150,9 @@ LPTIM:
 HRTIM:
 - remove the `stm32-hrtim` crate integration
 
+PLAY:
+- feat: stm32/play: add driver for the programmable logic array (G5, H5)
+
 Time driver:
 - fix: stm32/time-driver-lptim: arm alarms that fall in the current counter cycle; they fired at the overflow, up to a quarter cycle late
 - fix: stm32/time-driver-lptim: on U5, U3 and WBA, clear the previous `CMPOK` before a compare write, as on WL, so the wait is for this write
