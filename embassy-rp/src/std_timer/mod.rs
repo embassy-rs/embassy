@@ -535,7 +535,19 @@ impl_instance!(TIMER1, TIMER1_IRQ_0, pac::TIMER1, init_timer1);
 impl_public_instance!(TIMER, TIMER_IRQ_0);
 
 #[cfg(feature = "_rp235x")]
+#[cfg(not(all(
+    feature = "time-driver",
+    not(feature = "time-driver-timer1"),
+    not(feature = "time-driver-aon"),
+    not(feature = "time-driver-mtime")
+)))]
 impl_public_instance!(TIMER0, TIMER0_IRQ_0);
 
 #[cfg(feature = "_rp235x")]
+#[cfg(not(all(
+    feature = "time-driver",
+    feature = "time-driver-timer1",
+    not(feature = "time-driver-aon"),
+    not(feature = "time-driver-mtime")
+)))]
 impl_public_instance!(TIMER1, TIMER1_IRQ_0);
