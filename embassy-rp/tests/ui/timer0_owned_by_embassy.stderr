@@ -7,7 +7,7 @@ error[E0277]: the trait bound `TIMER0: embassy_rp::std_timer::Instance` is not s
 help: the trait `embassy_rp::std_timer::Instance` is implemented for `TIMER1`
  --> src/std_timer/mod.rs
   |
-  |         impl Instance for crate::peripherals::$inst {
+  |         impl Instance for crate::peripherals::$inst {}
   |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 ...
   | impl_public_instance!(TIMER1, TIMER1_IRQ_0);
