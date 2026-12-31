@@ -111,7 +111,11 @@ struct LutCfg {
 
 struct OutCfg<'d> {
     sel: OutSel,
-    pin: Option<Flex<'d>>,
+    pin: Option<OutPinCfg<'d>>,
+}
+
+struct OutPinCfg<'d> {
+    pin: Flex<'d>,
     af_num: u8,
     output_type: gpio::OutputType,
     speed: gpio::Speed,
@@ -155,6 +159,8 @@ impl<'d, T: Instance> Builder<'d, T> {
 
     /// Set up output pin connected to lookup table's registered output
     ///
+    /// Can also be used for internal connections
+    ///
     /// Panics if the lookup table has unsynchronized inputs, see [InputConfig]
     pub fn output_pin_registered<CH: PlayChannel>(
         &mut self,
@@ -172,6 +178,8 @@ impl<'d, T: Instance> Builder<'d, T> {
     }
 
     /// Set up output pin connected to lookup table's direct output
+    ///
+    /// Can also be used for internal connections
     pub fn output_pin_direct<CH: PlayChannel>(
         &mut self,
         lut: Lut,
@@ -196,14 +204,45 @@ impl<'d, T: Instance> Builder<'d, T> {
         let sel = lut.lut_num.out_sel_lut(is_registered);
 
         let af_num = pin.af_num();
-        let pin = Some(Flex::new(pin));
+        let pin = Flex::new(pin);
         self.output_cfgs[n] = Some(OutCfg {
             sel,
-            pin,
-            af_num,
-            output_type,
-            speed,
+            pin: Some(OutPinCfg {
+                pin,
+                af_num,
+                output_type,
+                speed,
+            }),
         });
+    }
+
+    /// Set up an output without a pin, connected to lookup table's registered output
+    ///
+    /// Other peripherals can select it as a trigger or an input
+    ///
+    /// Panics if the lookup table has unsynchronized inputs, see [InputConfig]
+    pub fn output_internal_registered(&mut self, lut: Lut, output_ch: Channel) {
+        assert!(
+            lut.is_synced,
+            "A LUT with one or more unsynced inputs can only be used in direct mode"
+        );
+        self.needs_clock = true;
+        self.output_internal(lut, output_ch, true);
+    }
+
+    /// Set up an output without a pin, connected to lookup table's direct output
+    ///
+    /// Other peripherals can select it as a trigger or an input
+    pub fn output_internal_direct(&mut self, lut: Lut, output_ch: Channel) {
+        self.output_internal(lut, output_ch, false);
+    }
+
+    fn output_internal(&mut self, lut: Lut, output_ch: Channel, is_registered: bool) {
+        let n = output_ch as usize;
+        assert!(self.output_cfgs[n].is_none(), "PLAY output {} is already in use", n);
+
+        let sel = lut.lut_num.out_sel_lut(is_registered);
+        self.output_cfgs[n] = Some(OutCfg { sel, pin: None });
     }
 
     /// Set up lookup table `lut_num`
@@ -348,14 +387,13 @@ impl<'d, T: Instance> Builder<'d, T> {
         T::regs().cfgcr().write(|w| w.set_unlock(false));
 
         // Connect outputs by setting AF mode only once everything else is set up to avoid glitches
-        for cfg in self.output_cfgs.iter_mut().flatten() {
-            if let Some(pin) = &mut cfg.pin {
-                pin.set_as_af_unchecked(cfg.af_num, AfType::output(cfg.output_type, cfg.speed));
-            }
+        for cfg in self.output_cfgs.iter_mut().flatten().filter_map(|cfg| cfg.pin.as_mut()) {
+            cfg.pin
+                .set_as_af_unchecked(cfg.af_num, AfType::output(cfg.output_type, cfg.speed));
         }
 
         let _inputs = self.input_cfgs.map(|c| c.and_then(|c| c.pin));
-        let _outputs = self.output_cfgs.map(|c| c.and_then(|c| c.pin));
+        let _outputs = self.output_cfgs.map(|c| c.and_then(|c| c.pin.map(|p| p.pin)));
         Play {
             _play: self.play,
             _inputs,
