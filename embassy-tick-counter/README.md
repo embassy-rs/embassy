@@ -24,6 +24,7 @@ The HAL provides the counter, with its `tick-counter` feature:
 | `embassy-stm32` | DWT cycle counter, at the CPU clock. Not on Cortex-M0/M0+, which have none. |
 | `embassy-rp`, RP235x | DWT cycle counter, at the CPU clock |
 | `embassy-rp`, RP2040 | the 1 MHz timer, as the Cortex-M0+ has no cycle counter. It can't be stopped. |
+| `embassy-nrf` | DWT cycle counter, at the CPU clock. Not on the nRF51, which has none. |
 | none, on a PC | nanoseconds, with the `std` feature of this crate |
 
 `embassy-msp` has none: the Cortex-M0+ of the MSPM0 has no cycle counter.

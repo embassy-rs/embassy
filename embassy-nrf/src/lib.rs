@@ -101,6 +101,8 @@ compile_error!("feature `cross-domain-pins` is only valid for nRF54L15, nRF54L10
 pub(crate) mod fmt;
 pub(crate) mod util;
 
+#[cfg(feature = "tick-counter")]
+mod tick_counter;
 #[cfg(feature = "_time-driver")]
 mod time_driver;
 
