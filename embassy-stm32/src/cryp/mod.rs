@@ -868,9 +868,9 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
                 T::regs().cr().modify(|w| w.set_crypen(false));
                 T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::PayloadPhase));
                 T::regs().cr().modify(|w| w.set_fflush(true));
-                T::regs().cr().modify(|w| w.set_crypen(true));
             }
         }
+        T::regs().cr().modify(|w| w.set_crypen(true));
         if ctx.last_block_processed {
             panic!("The last block has already been processed!");
         }
@@ -1078,9 +1078,6 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
         // Prepare key if applicable.
         ctx.cipher.prepare_key(T::regs(), ctx.dir);
         T::regs().cr().write(|w| w.0 = ctx.cr);
-
-        // Enable crypto processor.
-        T::regs().cr().modify(|w| w.set_crypen(true));
     }
 
     fn write_bytes_blocking(&self, block_size: usize, blocks: &[u8]) {
@@ -1434,9 +1431,9 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
                 T::regs().cr().modify(|w| w.set_crypen(false));
                 T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::PayloadPhase));
                 T::regs().cr().modify(|w| w.set_fflush(true));
-                T::regs().cr().modify(|w| w.set_crypen(true));
             }
         }
+        T::regs().cr().modify(|w| w.set_crypen(true));
         if ctx.last_block_processed {
             panic!("The last block has already been processed!");
         }

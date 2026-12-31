@@ -406,6 +406,7 @@ CRYP:
 - fix: stm32/cryp: clear NPBLB when an operation starts; a partial last block gave the next operation a wrong tag.
 - feat: stm32/cryp: batch full-block DMA in payload and use 4-beat bursts on GPDMA
 - perf: stm32/cryp: aad/payload async API takes a faster path when user buffers are 4-byte aligned
+- fix: stm32/cryp: GCM and CCM no longer hang in the header phase with a fast CPU: a context just started ran its init phase twice, and the core ignored the switch to the header phase meanwhile.
 
 SAES:
 - feat: stm32/saes: add async `aad`, `payload` and `finish` methods
