@@ -11,11 +11,11 @@ documentation = "https://docs.embassy.dev/embassy-rp"
 
 [package.metadata.embassy]
 build = [
-    {target = "thumbv6m-none-eabi", features = ["defmt", "rp2040", "time-driver"]},
+    {target = "thumbv6m-none-eabi", features = ["defmt", "rp2040", "tick-counter", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["log", "rp2040", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["intrinsics", "rp2040", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["qspi-as-gpio", "rp2040", "time-driver"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "time-driver"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "tick-counter", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["log", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["binary-info", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["dcp-intrinsics", "rp235xa", "time-driver"]},
@@ -70,6 +70,9 @@ unstable-pac = []
 
 ## Enable the timer for use with `embassy-time` with a 1MHz tick rate.
 time-driver = ["dep:embassy-time-driver", "embassy-time-driver?/tick-hz-1_000_000", "dep:embassy-time-queue-utils"]
+
+## Provide the counter of `embassy-tick-counter`: the cycle counter of the CPU, or the 1 MHz timer on the RP2040.
+tick-counter = []
 
 ## Enable the thread-mode executor.
 executor-thread = ["dep:embassy-executor"]
