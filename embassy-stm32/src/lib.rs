@@ -363,6 +363,8 @@ pub mod opamp;
 pub mod ospi;
 #[cfg(pka)]
 pub mod pka;
+#[cfg(play)]
+pub mod play;
 #[cfg(quadspi)]
 pub mod qspi;
 #[cfg(rifsc)]
