@@ -653,9 +653,21 @@ impl<'d, H: Instance, K: CounterKind> TimingUnit<'d, H, K> {
         self.tim.counter().regs::<H>().per().read().per()
     }
 
+    /// Force transfer from preload registers to active registers *now* on this timer
+    ///
+    /// Use [Common::force_update_event] to update multiple timers
+    pub fn force_update_event(&mut self, common: &mut Common<'d, H>) {
+        common.force_update_event(self.tim.into());
+    }
+
     /// Start timer
     ///
     /// NOTE: prescaler can not be changes once the timer has been started.
+    ///
+    ///
+    /// NOTE: preloaded registers are only transferred on an update event, call
+    /// [Self::force_update_event] before the first start to avoid the first period
+    /// using old settings
     ///
     /// Use [Common::start_timers] to start multiple timers
     pub fn start(&mut self, common: &mut Common<'d, H>) {

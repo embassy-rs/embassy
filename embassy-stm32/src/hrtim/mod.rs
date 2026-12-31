@@ -131,9 +131,6 @@ pub enum CounterTriggerSource {
     // TODO: Add all the outer trigger sources
 }
 
-/// Burst Controller marker type.
-pub enum BurstController {}
-
 /// Master marker type.
 #[derive(Copy, Clone)]
 pub struct Master;
