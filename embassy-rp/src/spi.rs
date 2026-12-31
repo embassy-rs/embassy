@@ -10,7 +10,7 @@ use crate::dma::{Channel, ChannelInstance};
 use crate::gpio::{Flex, Pin as GpioPin};
 use crate::mode::{Async, Blocking, Mode};
 use crate::time::Hertz;
-use crate::{dma, interrupt, mode, pac, peripherals};
+use crate::{RegExt, dma, interrupt, mode, pac, peripherals};
 
 /// SPI errors.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -130,21 +130,43 @@ fn calc_prescs(freq: Hertz) -> Result<(u8, u8), ConfigError> {
     Ok(((presc * 2) as u8, (postdiv - 1) as u8))
 }
 
+pub(crate) fn configure_pin_opt<M: Mode>(pin: Option<&mut Flex<'_, M>>, output: bool) {
+    if let Some(pin) = pin {
+        pin.write_pad(|w| {
+            #[cfg(feature = "_rp235x")]
+            w.set_iso(false);
+            w.set_schmitt(true);
+            w.set_slewfast(false);
+            w.set_ie(true);
+            w.set_od(!output);
+            w.set_pue(false);
+            w.set_pde(false);
+        });
+        pin.set_function(1);
+    }
+}
+
 impl<'d, M: Mode> Spi<'d, M> {
     #[allow(clippy::too_many_arguments)]
     fn new_inner<T: Instance>(
         _spi: Peri<'d, T>,
-        clk: Option<Flex<'d>>,
-        mosi: Option<Flex<'d>>,
-        miso: Option<Flex<'d>>,
-        cs: Option<Flex<'d>>,
+        mut clk: Option<Flex<'d>>,
+        mut mosi: Option<Flex<'d>>,
+        mut miso: Option<Flex<'d>>,
+        mut cs: Option<Flex<'d>>,
         tx_dma: M::IfAsync<Channel<'d, mode::Async>>,
         rx_dma: M::IfAsync<Option<Channel<'d, mode::Async>>>,
         config: Config,
     ) -> Result<Self, ConfigError> {
-        Self::apply_config(T::info(), &config)?;
-
         let p = T::info().regs;
+
+        // Disable (to ensure setting of spi master)
+        p.cr1().modify(|w| w.set_sse(false));
+
+        // Clear the FIFO's.
+        (T::info().reset_fn)();
+
+        Self::apply_config(T::info(), &config)?;
 
         // Always enable DREQ signals -- harmless if DMA is not listening
         p.dmacr().write(|reg| {
@@ -152,26 +174,19 @@ impl<'d, M: Mode> Spi<'d, M> {
             reg.set_txdmae(true);
         });
 
+        configure_pin_opt(clk.as_mut(), true);
+        configure_pin_opt(mosi.as_mut(), true);
+        configure_pin_opt(miso.as_mut(), false);
+        configure_pin_opt(cs.as_mut(), true);
+
         // finally, enable.
         p.cr1().write(|w| w.set_sse(true));
 
-        let mut pins = [clk, mosi, miso, cs];
-        for pin in pins.iter_mut().flatten() {
-            pin.write_pad(|w| {
-                w.set_schmitt(true);
-                w.set_slewfast(false);
-                w.set_ie(true);
-                w.set_od(false);
-                w.set_pue(false);
-                w.set_pde(false);
-            });
-            pin.set_function(1);
-        }
         Ok(Self {
             info: T::info(),
             tx_dma,
             rx_dma,
-            _pins: pins,
+            _pins: [clk, mosi, miso, cs],
             phantom: PhantomData,
         })
     }
@@ -191,6 +206,7 @@ impl<'d, M: Mode> Spi<'d, M> {
             w.set_sph(config.phase == Phase::CaptureOnSecondTransition);
             w.set_scr(postdiv);
         });
+        p.cr1().modify(|w| w.set_ms(false));
         Ok(())
     }
 
@@ -578,13 +594,24 @@ impl<'d> Spi<'d, Async> {
     }
 }
 
-struct Info {
-    regs: pac::spi::Spi,
-    tx_dreq: pac::dma::vals::TreqSel,
-    rx_dreq: pac::dma::vals::TreqSel,
+impl<M: Mode> Drop for Spi<'_, M> {
+    fn drop(&mut self) {
+        self.info.regs.dmacr().write(|w| {
+            w.set_rxdmae(false);
+            w.set_txdmae(false);
+        });
+        self.info.regs.cr1().modify(|w| w.set_sse(false));
+    }
 }
 
-trait SealedInstance {
+pub(crate) struct Info {
+    pub(crate) regs: pac::spi::Spi,
+    pub(crate) reset_fn: fn(),
+    pub(crate) tx_dreq: pac::dma::vals::TreqSel,
+    pub(crate) rx_dreq: pac::dma::vals::TreqSel,
+}
+
+pub(crate) trait SealedInstance {
     fn info() -> &'static Info;
 }
 
@@ -593,11 +620,16 @@ trait SealedInstance {
 pub trait Instance: SealedInstance + PeripheralType {}
 
 macro_rules! impl_instance {
-    ($inst:ident, $tx_dreq:expr, $rx_dreq:expr) => {
+    ($inst:ident, $name:ident, $reset:ident, $tx_dreq:expr, $rx_dreq:expr) => {
         impl SealedInstance for peripherals::$inst {
             fn info() -> &'static Info {
                 static INFO: Info = Info {
                     regs: pac::$inst,
+                    reset_fn: || {
+                        pac::RESETS.reset().write_set(|w| w.$reset(true));
+                        pac::RESETS.reset().write_clear(|w| w.$reset(true));
+                        while !pac::RESETS.reset_done().read().$name() {}
+                    },
                     tx_dreq: $tx_dreq,
                     rx_dreq: $rx_dreq,
                 };
@@ -608,17 +640,37 @@ macro_rules! impl_instance {
     };
 }
 
-impl_instance!(SPI0, pac::dma::vals::TreqSel::Spi0Tx, pac::dma::vals::TreqSel::Spi0Rx);
-impl_instance!(SPI1, pac::dma::vals::TreqSel::Spi1Tx, pac::dma::vals::TreqSel::Spi1Rx);
+impl_instance!(
+    SPI0,
+    spi0,
+    set_spi0,
+    pac::dma::vals::TreqSel::Spi0Tx,
+    pac::dma::vals::TreqSel::Spi0Rx
+);
+impl_instance!(
+    SPI1,
+    spi1,
+    set_spi1,
+    pac::dma::vals::TreqSel::Spi1Tx,
+    pac::dma::vals::TreqSel::Spi1Rx
+);
 
 /// CLK pin.
 pub trait ClkPin<T: Instance>: GpioPin {}
 /// CS pin.
 pub trait CsPin<T: Instance>: GpioPin {}
+/// TX pin.
+pub trait TxPin<T: Instance>: GpioPin {}
+/// RX pin.
+pub trait RxPin<T: Instance>: GpioPin {}
+
 /// MOSI pin.
 pub trait MosiPin<T: Instance>: GpioPin {}
 /// MISO pin.
 pub trait MisoPin<T: Instance>: GpioPin {}
+
+impl<T, I: Instance> MosiPin<I> for T where T: TxPin<I> {}
+impl<T, I: Instance> MisoPin<I> for T where T: RxPin<I> {}
 
 macro_rules! impl_pin {
     ($pin:ident, $instance:ident, $function:ident) => {
@@ -626,72 +678,72 @@ macro_rules! impl_pin {
     };
 }
 
-impl_pin!(PIN_0, SPI0, MisoPin);
+impl_pin!(PIN_0, SPI0, RxPin);
 impl_pin!(PIN_1, SPI0, CsPin);
 impl_pin!(PIN_2, SPI0, ClkPin);
-impl_pin!(PIN_3, SPI0, MosiPin);
-impl_pin!(PIN_4, SPI0, MisoPin);
+impl_pin!(PIN_3, SPI0, TxPin);
+impl_pin!(PIN_4, SPI0, RxPin);
 impl_pin!(PIN_5, SPI0, CsPin);
 impl_pin!(PIN_6, SPI0, ClkPin);
-impl_pin!(PIN_7, SPI0, MosiPin);
-impl_pin!(PIN_8, SPI1, MisoPin);
+impl_pin!(PIN_7, SPI0, TxPin);
+impl_pin!(PIN_8, SPI1, RxPin);
 impl_pin!(PIN_9, SPI1, CsPin);
 impl_pin!(PIN_10, SPI1, ClkPin);
-impl_pin!(PIN_11, SPI1, MosiPin);
-impl_pin!(PIN_12, SPI1, MisoPin);
+impl_pin!(PIN_11, SPI1, TxPin);
+impl_pin!(PIN_12, SPI1, RxPin);
 impl_pin!(PIN_13, SPI1, CsPin);
 impl_pin!(PIN_14, SPI1, ClkPin);
-impl_pin!(PIN_15, SPI1, MosiPin);
-impl_pin!(PIN_16, SPI0, MisoPin);
+impl_pin!(PIN_15, SPI1, TxPin);
+impl_pin!(PIN_16, SPI0, RxPin);
 impl_pin!(PIN_17, SPI0, CsPin);
 impl_pin!(PIN_18, SPI0, ClkPin);
-impl_pin!(PIN_19, SPI0, MosiPin);
-impl_pin!(PIN_20, SPI0, MisoPin);
+impl_pin!(PIN_19, SPI0, TxPin);
+impl_pin!(PIN_20, SPI0, RxPin);
 impl_pin!(PIN_21, SPI0, CsPin);
 impl_pin!(PIN_22, SPI0, ClkPin);
-impl_pin!(PIN_23, SPI0, MosiPin);
-impl_pin!(PIN_24, SPI1, MisoPin);
+impl_pin!(PIN_23, SPI0, TxPin);
+impl_pin!(PIN_24, SPI1, RxPin);
 impl_pin!(PIN_25, SPI1, CsPin);
 impl_pin!(PIN_26, SPI1, ClkPin);
-impl_pin!(PIN_27, SPI1, MosiPin);
-impl_pin!(PIN_28, SPI1, MisoPin);
+impl_pin!(PIN_27, SPI1, TxPin);
+impl_pin!(PIN_28, SPI1, RxPin);
 impl_pin!(PIN_29, SPI1, CsPin);
 #[cfg(feature = "rp235xb")]
 impl_pin!(PIN_30, SPI1, ClkPin);
 #[cfg(feature = "rp235xb")]
-impl_pin!(PIN_31, SPI1, MosiPin);
+impl_pin!(PIN_31, SPI1, TxPin);
 #[cfg(feature = "rp235xb")]
-impl_pin!(PIN_32, SPI0, MisoPin);
+impl_pin!(PIN_32, SPI0, RxPin);
 #[cfg(feature = "rp235xb")]
 impl_pin!(PIN_33, SPI0, CsPin);
 #[cfg(feature = "rp235xb")]
 impl_pin!(PIN_34, SPI0, ClkPin);
 #[cfg(feature = "rp235xb")]
-impl_pin!(PIN_35, SPI0, MosiPin);
+impl_pin!(PIN_35, SPI0, TxPin);
 #[cfg(feature = "rp235xb")]
-impl_pin!(PIN_36, SPI0, MisoPin);
+impl_pin!(PIN_36, SPI0, RxPin);
 #[cfg(feature = "rp235xb")]
 impl_pin!(PIN_37, SPI0, CsPin);
 #[cfg(feature = "rp235xb")]
 impl_pin!(PIN_38, SPI0, ClkPin);
 #[cfg(feature = "rp235xb")]
-impl_pin!(PIN_39, SPI0, MosiPin);
+impl_pin!(PIN_39, SPI0, TxPin);
 #[cfg(feature = "rp235xb")]
-impl_pin!(PIN_40, SPI1, MisoPin);
+impl_pin!(PIN_40, SPI1, RxPin);
 #[cfg(feature = "rp235xb")]
 impl_pin!(PIN_41, SPI1, CsPin);
 #[cfg(feature = "rp235xb")]
 impl_pin!(PIN_42, SPI1, ClkPin);
 #[cfg(feature = "rp235xb")]
-impl_pin!(PIN_43, SPI1, MosiPin);
+impl_pin!(PIN_43, SPI1, TxPin);
 #[cfg(feature = "rp235xb")]
-impl_pin!(PIN_44, SPI1, MisoPin);
+impl_pin!(PIN_44, SPI1, RxPin);
 #[cfg(feature = "rp235xb")]
 impl_pin!(PIN_45, SPI1, CsPin);
 #[cfg(feature = "rp235xb")]
 impl_pin!(PIN_46, SPI1, ClkPin);
 #[cfg(feature = "rp235xb")]
-impl_pin!(PIN_47, SPI1, MosiPin);
+impl_pin!(PIN_47, SPI1, TxPin);
 
 // ====================
 
