@@ -38,6 +38,8 @@ pub mod clocks;
 #[cfg(mcxa_cmp)]
 pub mod cmp;
 pub mod config;
+#[cfg(any(feature = "_mcxn5xx", feature = "_mcxn9xx"))]
+mod cores;
 #[cfg(mcxa_crc)]
 pub mod crc;
 #[cfg(mcxa_ctimer)]
