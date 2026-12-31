@@ -1,3 +1,4 @@
+// required-features: rtc-v1
 #![no_std]
 #![no_main]
 #[path = "../common.rs"]
