@@ -1263,6 +1263,12 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         let iv = ctx.cipher.iv();
         let mut full_iv: [u8; 16] = [0; 16];
         full_iv[0..iv.len()].copy_from_slice(iv);
+        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
+        if ctx.cipher.ccm_ctr0().is_some() {
+            // For CCM, `iv()` is the B0 block; the payload phase starts from
+            // counter block CTR1.
+            full_iv = ccm_b0_to_ctr(&full_iv, false);
+        }
         let mut iv_idx = 0;
         let mut iv_word: [u8; 4] = [0; 4];
         iv_word.copy_from_slice(&full_iv[iv_idx..iv_idx + 4]);
