@@ -29,6 +29,7 @@ flavors = [
 cortex-m = "0.7.7"
 cortex-m-rt = "0.7.0"
 critical-section = "1.1.2"
+embassy-cores = { version = "0.1.0", path = "../embassy-cores" }
 embassy-hal-internal = { version = "0.5.0", path = "../embassy-hal-internal", features = ["cortex-m", "prio-bits-2"] }
 embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
 embassy-futures = { version = "0.1.2", path = "../embassy-futures"}
@@ -90,7 +91,7 @@ _lpc55 = []
 _time_driver = ["dep:embassy-time-driver", "dep:embassy-time-queue-utils"]
 
 #! ### Chip selection features
-lpc55-core0 = ["nxp-pac/lpc55s69_cm33_core0", "_lpc55"]
+lpc55-core0 = ["nxp-pac/lpc55s69_cm33_core0", "_lpc55", "embassy-cores/chip-cores-2"]
 lpc55s16 = ["nxp-pac/lpc55s16", "_lpc55"]
 mimxrt1011 = ["nxp-pac/mimxrt1011", "_rt1xxx", "dep:imxrt-rt"]
 mimxrt1062 = ["nxp-pac/mimxrt1062", "_rt1xxx", "dep:imxrt-rt"]

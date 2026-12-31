@@ -27,6 +27,7 @@ with one core.
 | RP2040, RP235x | 2 | 2 |
 | STM32H745/747/755/757, STM32WL5x, STM32WB | 1 | 2 |
 | nRF5340, nRF54L (with the FLPR) | 1 | 2 |
+| LPC55S69 | 1 | 2 |
 
 Things to know:
 

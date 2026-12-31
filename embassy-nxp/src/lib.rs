@@ -8,6 +8,8 @@ pub(crate) mod fmt;
 pub mod adc;
 #[cfg(lpc55)]
 pub mod casper;
+#[cfg(feature = "lpc55-core0")]
+mod cores;
 #[cfg(lpc55)]
 pub mod dma;
 pub mod gpio;
