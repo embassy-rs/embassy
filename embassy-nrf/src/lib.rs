@@ -922,6 +922,21 @@ pub fn init(config: config::Config) -> Peripherals {
         }
     }
 
+    // Workaround for anomaly 246 "System: Intermittent extra current consumption when going to
+    // sleep" (around 350 uA in System ON Idle). Applies to all revisions of every nRF52 except
+    // the nRF52832 (nrfx mdk nrf52_erratas.h). Costs up to 40 uA while the 16 MHz clock is in use.
+    #[cfg(any(
+        feature = "nrf52805",
+        feature = "nrf52810",
+        feature = "nrf52811",
+        feature = "nrf52820",
+        feature = "nrf52833",
+        feature = "nrf52840"
+    ))]
+    unsafe {
+        (0x4007_AC84 as *mut u32).write_volatile(0x0000_0002);
+    }
+
     // Workaround for anomaly 66
     #[cfg(feature = "_nrf52")]
     {
