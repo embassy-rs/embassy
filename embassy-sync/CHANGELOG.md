@@ -18,6 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `OnceLock::get_or_init()` panics if the initialization function initializes the same `OnceLock`, instead of overwriting the value it set.
 - Fix `LazyLock` running its initialization function again when that function accesses the same `LazyLock`, and dropping it twice when it panics. Accessing the `LazyLock` from its initialization function, or after it panicked, now panics.
 - Breaking: implement `Clone` for `RwLockReadGuard`. (`guard.clone()` no longer clones the value, but the guard itself)
+- Fix `zerocopy_channel::Channel`: `Sender::send()` and `Receiver::receive()` now panic when polled after completion, instead of handing out a second mutable reference to the same slot value.
 
 ## 0.9.0 - 2026-12-07
 
