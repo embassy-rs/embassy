@@ -93,6 +93,8 @@ pub mod rtc;
 pub mod sgi;
 #[cfg(mcxa_lpspi)]
 pub mod spi;
+#[cfg(feature = "tick-counter")]
+mod tick_counter;
 #[cfg(mcxa_trng)]
 pub mod trng;
 #[cfg(mcxa_wwdt)]

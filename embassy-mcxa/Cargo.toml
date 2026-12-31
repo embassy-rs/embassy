@@ -20,7 +20,7 @@ build = [
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa255", "time-driver-any", "swd-swo-as-gpio"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa256", "time-driver-any", "swd-swo-as-gpio"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa265", "time-driver-any", "swd-swo-as-gpio"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa266", "time-driver-any", "swd-swo-as-gpio"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa266", "tick-counter", "time-driver-any", "swd-swo-as-gpio"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa276", "time-driver-any", "swd-swo-as-gpio"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa286", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa287", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
@@ -32,7 +32,7 @@ build = [
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa557", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa566", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa567", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa577", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxa577", "tick-counter", "time-driver-any", "swd-swo-as-gpio", "dma-ipd-req"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa175", "time-driver-any", "swd-swo-as-gpio"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa176", "time-driver-any", "swd-swo-as-gpio"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "perf", "mcxa185", "time-driver-any", "swd-swo-as-gpio"]},
@@ -57,7 +57,7 @@ build = [
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mcxa287", "time-driver-lptmr"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mcxa577", "time-driver-lptmr"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn235", "time-driver-any"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn236", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn236", "tick-counter", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn246", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn247", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "unstable-pac", "mcxn526", "time-driver-any"]},
@@ -129,6 +129,7 @@ defmt = { version = "1.0", optional = true }
 embassy-embedded-hal = { version = "0.6.0", path = "../embassy-embedded-hal" }
 embassy-futures = { version = "0.1.2", path = "../embassy-futures" }
 embassy-hal-internal = { version = "0.5.0", path = "../embassy-hal-internal", features = ["cortex-m", "prio-bits-3"] }
+embassy-tick-counter = { version = "0.1.0", path = "../embassy-tick-counter", optional = true }
 embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
 embedded-hal-02 = { package = "embedded-hal", version = "0.2.6", features = ["unproven"] }
 embedded-hal-1 = { package = "embedded-hal", version = "1.0" }
@@ -165,6 +166,9 @@ indexmap = "2.14.0"
 
 [features]
 default = ["rt"]
+
+## Provide the counter of `embassy-tick-counter`: the cycle counter of the CPU.
+tick-counter = ["dep:embassy-tick-counter"]
 
 ## Use OSTIMER0 as the Embassy time driver, unless an explicit one is selected.
 time-driver-any = ["rt"]
