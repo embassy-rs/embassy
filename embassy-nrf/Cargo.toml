@@ -287,7 +287,7 @@ nrf9161-ns = ["nrf9120-ns"]
 
 _nrf5340-app = ["_nrf5340", "_multi_wdt", "nrf-pac/nrf5340-app"]
 _nrf5340-net = ["_nrf5340", "nrf-pac/nrf5340-net"]
-_nrf5340 = ["_gpio-p1", "_dppi"]
+_nrf5340 = ["_gpio-p1", "_dppi", "embassy-cores/chip-cores-2"]
 _nrf54l15-app = ["_nrf54l15", "nrf-pac/nrf54l15-app"]
 _nrf54l15 = ["_nrf54l", "_gpio-p1", "_gpio-p2"]
 _nrf54l10-app = ["_nrf54l10", "nrf-pac/nrf54l10-app"]
@@ -296,7 +296,7 @@ _nrf54l05-app = ["_nrf54l05", "nrf-pac/nrf54l05-app"]
 _nrf54l05 = ["_nrf54l", "_gpio-p1", "_gpio-p2"]
 _nrf54lm20-app = ["_nrf54lm20"]
 _nrf54lm20 = ["_nrf54l", "_gpio-p1", "_gpio-p2", "_gpio-p3", "dep:embassy-usb-synopsys-otg"]
-_nrf54l = ["_dppi", "_grtc"]
+_nrf54l = ["_dppi", "_grtc", "embassy-cores/chip-cores-2"]
 
 _nrf9160 = ["nrf-pac/nrf9160", "_dppi", "_spi-v1"]
 _nrf9120 = ["nrf-pac/nrf9120", "_dppi", "_spi-v1"]
@@ -334,6 +334,7 @@ _nrf52832_anomaly_109 = []
 _multi_wdt = []
 
 [dependencies]
+embassy-cores = { version = "0.1.0", path = "../embassy-cores" }
 embassy-time-driver = { version = "0.2.3", path = "../embassy-time-driver", optional = true }
 embassy-time-queue-utils = { version = "0.3.2", path = "../embassy-time-queue-utils", optional = true }
 embassy-time = { version = "0.5.2", path = "../embassy-time", optional = true }

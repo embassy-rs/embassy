@@ -106,6 +106,8 @@ mod time_driver;
 
 #[cfg(not(feature = "_nrf51"))]
 pub mod buffered_uarte;
+#[cfg(any(feature = "_nrf5340", feature = "_nrf54l"))]
+mod cores;
 #[cfg(feature = "_nrf54l")]
 pub mod domain;
 #[cfg(not(feature = "_nrf51"))]
