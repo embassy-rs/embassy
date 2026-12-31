@@ -664,6 +664,7 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
             T::regs().cr().modify(|w| w.set_keysize(Keysize::Bits256));
         }
 
+        ctx.cipher.set_algomode(T::regs());
         self.load_key(key);
 
         // Set data type to 8-bit. This will match software implementations.
@@ -1030,6 +1031,9 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
         keyword = [0; 4];
         keyword[0..key.len() - keyidx].copy_from_slice(&key[keyidx..key.len()]);
         T::regs().key(3).krr().write_value(u32::from_be_bytes(keyword));
+
+        #[cfg(cryp_v4)]
+        while !T::regs().sr().read().keyvalid() {}
     }
 
     fn store_context<'c, C: Cipher<'c> + CipherSized>(&self, ctx: &mut Context<'c, C>) {
@@ -1238,6 +1242,7 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
             T::regs().cr().modify(|w| w.set_keysize(Keysize::Bits256));
         }
 
+        ctx.cipher.set_algomode(T::regs());
         self.load_key(key);
 
         // Set data type to 8-bit. This will match software implementations.
