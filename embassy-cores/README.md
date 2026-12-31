@@ -25,6 +25,7 @@ with one core.
 | Chip | `PROGRAM_CORES` | `CHIP_CORES` |
 |---|---|---|
 | RP2040, RP235x | 2 | 2 |
+| STM32H745/747/755/757, STM32WL5x, STM32WB | 1 | 2 |
 
 Things to know:
 
