@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- changed: `time` and its `Hertz` come from `embassy-tick-counter`, shared with embassy-rp.
 - fixed: `nfct`: `NfcT::receive` returns `Error::RxOverrun` instead of panicking when a frame is longer than the buffer.
 - changed: `nfct`: cancelling an `NfcT` future or dropping `NfcT` disables the peripheral.
 - changed: EGU: peripheral singletons replaced by EGUn_CHX allowing to pass individual EGU channels, and replace the `Trigger` type with `Egu` that operates on a single channel.
