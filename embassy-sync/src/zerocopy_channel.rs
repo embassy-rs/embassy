@@ -147,12 +147,17 @@ impl<'a, M: RawMutex, T> Sender<'a, M, T> {
 
     /// Asynchronously send a value over the channel.
     pub fn send(&mut self) -> impl Future<Output = SendSlot<'_, M, T>> {
-        poll_fn(|cx| {
+        let mut done = false;
+        poll_fn(move |cx| {
+            assert!(!done, "`send()` future polled after completion");
             self.channel.state.lock(|s| match s.push_index() {
-                Some(i) => Poll::Ready(SendSlot {
-                    value: unsafe { &mut *self.channel.buf.add(i) },
-                    state: &self.channel.state,
-                }),
+                Some(i) => {
+                    done = true;
+                    Poll::Ready(SendSlot {
+                        value: unsafe { &mut *self.channel.buf.add(i) },
+                        state: &self.channel.state,
+                    })
+                }
                 None => {
                     s.receive_waker.register(cx.waker());
                     Poll::Pending
@@ -247,12 +252,17 @@ impl<'a, M: RawMutex, T> Receiver<'a, M, T> {
 
     /// Asynchronously receive a value over the channel.
     pub fn receive(&mut self) -> impl Future<Output = ReceiveSlot<'_, M, T>> {
-        poll_fn(|cx| {
+        let mut done = false;
+        poll_fn(move |cx| {
+            assert!(!done, "`receive()` future polled after completion");
             self.channel.state.lock(|s| match s.pop_index() {
-                Some(i) => Poll::Ready(ReceiveSlot {
-                    value: unsafe { &mut *self.channel.buf.add(i) },
-                    state: &self.channel.state,
-                }),
+                Some(i) => {
+                    done = true;
+                    Poll::Ready(ReceiveSlot {
+                        value: unsafe { &mut *self.channel.buf.add(i) },
+                        state: &self.channel.state,
+                    })
+                }
                 None => {
                     s.send_waker.register(cx.waker());
                     Poll::Pending
@@ -393,5 +403,44 @@ impl State {
         self.front = self.increment(self.front);
         self.full = false;
         self.receive_waker.wake();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use core::future::Future;
+    use core::pin::pin;
+    use core::task::{Context, Poll, Waker};
+
+    use super::*;
+    use crate::blocking_mutex::raw::NoopRawMutex;
+
+    #[test]
+    #[should_panic(expected = "polled after completion")]
+    fn send_poll_after_ready() {
+        let mut buf = [0u32; 1];
+        let mut channel = Channel::<NoopRawMutex, u32>::new(&mut buf);
+        let (mut tx, _rx) = channel.split();
+        let mut fut = pin!(tx.send());
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(_a) = fut.as_mut().poll(&mut cx) else {
+            panic!("send() should be ready");
+        };
+        let _ = fut.as_mut().poll(&mut cx);
+    }
+
+    #[test]
+    #[should_panic(expected = "polled after completion")]
+    fn receive_poll_after_ready() {
+        let mut buf = [0u32; 1];
+        let mut channel = Channel::<NoopRawMutex, u32>::new(&mut buf);
+        let (mut tx, mut rx) = channel.split();
+        tx.try_send().unwrap().send_done();
+        let mut fut = pin!(rx.receive());
+        let mut cx = Context::from_waker(Waker::noop());
+        let Poll::Ready(_a) = fut.as_mut().poll(&mut cx) else {
+            panic!("receive() should be ready");
+        };
+        let _ = fut.as_mut().poll(&mut cx);
     }
 }
