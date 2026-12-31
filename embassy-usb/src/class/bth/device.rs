@@ -14,9 +14,10 @@ use core::mem::MaybeUninit;
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::waitqueue::WakerRegistration;
 
+use crate::class::read_packet;
 use crate::control::{OutResponse, Recipient, Request, RequestType};
 use crate::descriptor::{SynchronizationType, UsageType};
-use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointInterval, EndpointOut, EndpointType};
+use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointInterval, EndpointType};
 use crate::types::{InterfaceNumber, StringIndex};
 use crate::{Builder, EndpointOptions, Handler};
 
@@ -334,8 +335,29 @@ impl<'d, D: Driver<'d>> AclReader<'d, D> {
     }
 
     /// Read an ACL data packet from the host.
+    ///
+    /// Returns [`EndpointError::BufferOverflow`] if the packet doesn't fit in `buf`.
     pub async fn read_acl(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        self.acl_out_ep.read_transfer(buf).await
+        let mut len = 0;
+        while len < buf.len() {
+            let received = read_packet(&mut self.acl_out_ep, &mut buf[len..]).await?;
+            len += received;
+            if len == 0 {
+                // The end of the previous packet, from a host that sends a zero-length packet.
+                continue;
+            }
+
+            // Not all hosts send a zero-length packet after an ACL packet that ends with a full USB
+            // packet, so the length in the header has to end it.
+            let is_complete = match buf[..len] {
+                [_, _, low, high, ..] => len >= 4 + usize::from(u16::from_le_bytes([low, high])),
+                _ => false,
+            };
+            if is_complete || received < usize::from(self.acl_out_ep.info().max_packet_size) {
+                return Ok(len);
+            }
+        }
+        Err(EndpointError::BufferOverflow)
     }
 }
 
@@ -358,8 +380,60 @@ impl<'d, D: Driver<'d>> AclWriter<'d, D> {
 
 #[cfg(test)]
 mod tests {
+    use embassy_futures::block_on;
+
     use super::*;
+    use crate::device::test_utils::{TestDriver, TestEndpoint, TestIo};
     use crate::driver::Direction;
+
+    /// Reads ACL packets of `lens` bytes, header included, from a host that sends a zero-length
+    /// packet after a full USB packet if `zlp` is set.
+    fn check_acl_packets(lens: &[usize], zlp: bool) {
+        let io = TestIo::default();
+        let mut reader = AclReader::<TestDriver> {
+            acl_out_ep: TestEndpoint::new(&io, 0x02, EndpointType::Bulk, 64),
+        };
+        let mut packet = [0xaa; 256];
+        for &len in lens {
+            packet[2..4].copy_from_slice(&(len as u16 - 4).to_le_bytes());
+            for chunk in packet[..len].chunks(64) {
+                io.push_read(0x02, chunk);
+            }
+            if zlp && len % 64 == 0 {
+                io.push_read(0x02, &[]);
+            }
+        }
+        for &len in lens {
+            let mut buf = [0; 256];
+            assert_eq!(block_on(reader.read_acl(&mut buf)), Ok(len));
+            assert_eq!(usize::from(u16::from_le_bytes([buf[2], buf[3]])), len - 4);
+        }
+    }
+
+    #[test]
+    fn acl_packets_end_without_a_zero_length_packet() {
+        check_acl_packets(&[4, 63, 64, 65, 128, 256, 10], false);
+    }
+
+    #[test]
+    fn acl_packets_end_with_a_zero_length_packet() {
+        check_acl_packets(&[4, 63, 64, 65, 128, 256, 10], true);
+    }
+
+    #[test]
+    fn acl_packet_larger_than_the_buffer_is_an_error() {
+        let io = TestIo::default();
+        let mut reader = AclReader::<TestDriver> {
+            acl_out_ep: TestEndpoint::new(&io, 0x02, EndpointType::Bulk, 64),
+        };
+        let mut packet = [0; 64];
+        packet[2] = 100;
+        io.push_read(0x02, &packet);
+        assert_eq!(
+            block_on(reader.read_acl(&mut [0; 64])),
+            Err(EndpointError::BufferOverflow)
+        );
+    }
 
     #[test]
     fn test_constants() {
