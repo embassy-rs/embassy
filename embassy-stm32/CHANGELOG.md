@@ -142,6 +142,7 @@ RCC:
 - change: stm32/rcc c0: `LseDrive::Low` and `LseDrive::MediumLow` are removed; C0 only has medium-high and high drive (breaking change).
 - change: stm32/rcc wb: `HseMode::Bypass` is removed; WB has no HSE bypass (breaking change).
 - change: stm32/rcc n6: `HsiCalibration` is removed, `Hsi::trim` is a `u8` (breaking change).
+- feat: stm32/rcc n6: `Clocks` has the clock of the CPU, `cpu`.
 - change: stm32/rcc f334: `mux::Timsw::Pll1P` is now `Pll1PMul2` (breaking change).
 
 LPTIM:

@@ -1418,6 +1418,11 @@ fn main() {
         clock_gen.clock_names.insert("plli2s1_r".to_string());
     }
 
+    // The CPU of the STM32N6 has a clock of its own, which no peripheral uses.
+    if chip_name.starts_with("stm32n6") {
+        clock_gen.clock_names.insert("cpu".to_string());
+    }
+
     let clock_idents: Vec<_> = clock_gen.clock_names.iter().map(|n| format_ident!("{}", n)).collect();
     g.extend(quote! {
         #[derive(Clone, Copy, Debug)]
