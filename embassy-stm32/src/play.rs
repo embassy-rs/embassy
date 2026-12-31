@@ -355,6 +355,12 @@ impl<'d, T: Instance> Builder<'d, T> {
         }
 
         T::regs().cfgcr().write(|w| w.set_unlock(true));
+        for (out_idx, cfg) in self.output_cfgs.iter().enumerate() {
+            if let Some(cfg) = cfg {
+                T::regs().outcfg(out_idx).write(|w| w.set_sel(cfg.sel));
+            }
+        }
+
         for (input_idx, cfg) in self.input_cfgs.iter().enumerate() {
             let Some(input) = cfg else {
                 continue;
@@ -366,8 +372,15 @@ impl<'d, T: Instance> Builder<'d, T> {
             });
         }
 
-        for (lut_idx, cfg) in self.lut_cfgs.into_iter().enumerate() {
-            if let Some(cfg) = cfg {
+        // Iterate columns left to right
+        // to ensure chained LUTs (direct mode) are configured with the sources
+        // before their destination LUTs to prevent glitches
+        for col in 0..4 {
+            for row in 0..4 {
+                let lut_idx = row * 4 + col;
+                let Some(cfg) = &self.lut_cfgs[lut_idx] else {
+                    continue;
+                };
                 T::regs().lecfg2(lut_idx).write(|w| {
                     w.set_ck_sel(CkSel::Always);
 
@@ -379,11 +392,6 @@ impl<'d, T: Instance> Builder<'d, T> {
             }
         }
 
-        for (out_idx, cfg) in self.output_cfgs.iter().enumerate() {
-            if let Some(cfg) = cfg {
-                T::regs().outcfg(out_idx).write(|w| w.set_sel(cfg.sel));
-            }
-        }
         T::regs().cfgcr().write(|w| w.set_unlock(false));
 
         // Connect outputs by setting AF mode only once everything else is set up to avoid glitches
@@ -404,7 +412,7 @@ impl<'d, T: Instance> Builder<'d, T> {
 
 /// Driver for PLAY peripheral
 ///
-/// Created by [Builder::build]. Dropping it disconnects its pins and disables the peripheral.
+/// Created by [Builder::build].
 pub struct Play<'d, T: Instance> {
     _play: Peri<'d, T>,
     _inputs: [Option<Flex<'d>>; 16],
