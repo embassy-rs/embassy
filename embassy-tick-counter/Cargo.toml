@@ -1,0 +1,40 @@
+[package]
+name = "embassy-tick-counter"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Platform-independent access to a free-running tick counter, such as the CPU's cycle counter"
+repository = "https://github.com/embassy-rs/embassy"
+documentation = "https://docs.embassy.dev/embassy-tick-counter"
+readme = "README.md"
+categories = [
+    "embedded",
+    "no-std",
+    "hardware-support",
+]
+
+[package.metadata.embassy]
+build = [
+    {target = "thumbv7em-none-eabi", features = []},
+    {target = "thumbv7em-none-eabi", features = ["defmt"]},
+    {target = "thumbv6m-none-eabi", features = []},
+]
+
+[package.metadata.embassy_docs]
+src_base = "https://github.com/embassy-rs/embassy/blob/embassy-tick-counter-v$VERSION/embassy-tick-counter/src/"
+src_base_git = "https://github.com/embassy-rs/embassy/blob/$COMMIT/embassy-tick-counter/src/"
+target = "thumbv7em-none-eabi"
+
+[dependencies]
+defmt = { version = "1.0.1", optional = true }
+unitrait = { git = "https://github.com/embassy-rs/unitrait", rev = "bb96601b3d293fa27d1ca2891f6ea148e534e433" }
+
+# Not on ARMv6-M, which has no compare-and-swap, and no cycle counter.
+[target.'cfg(all(target_arch = "arm", target_has_atomic = "ptr"))'.dependencies]
+cortex-m = "0.7.7"
+
+[features]
+## Implement `defmt::Format` for the types of this crate.
+defmt = ["dep:defmt"]
+## A driver for the PC, which counts nanoseconds.
+std = []
