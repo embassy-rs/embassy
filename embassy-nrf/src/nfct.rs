@@ -92,6 +92,8 @@ pub enum Error {
     Collision,
     /// The buffer is not in data RAM. It's most likely in flash, and nRF's DMA cannot access flash.
     BufferNotInRAM,
+    /// Invalid length
+    InvalidLength,
 }
 
 impl core::fmt::Display for Error {
@@ -104,6 +106,7 @@ impl core::fmt::Display for Error {
             Self::BufferNotInRAM => {
                 f.write_str("buffer not in RAM: buffer is likely in flash which nRF DMA cannot access")
             }
+            Self::InvalidLength => f.write_str("invalid length"),
         }
     }
 }
@@ -252,6 +255,19 @@ impl<'d> NfcT<'d> {
         r.framedelaymode().write(|w| {
             w.set_framedelaymode(vals::Framedelaymode::WindowGrid);
         });
+
+        // reset values
+        r.txd().frameconfig().write(|w| {
+            w.set_crcmodetx(true);
+            w.set_discardmode(DiscardMode::DiscardStart);
+            w.set_parity(true);
+            w.set_sof(true);
+        });
+        r.rxd().frameconfig().write(|w| {
+            w.set_crcmoderx(true);
+            w.set_parity(true);
+            w.set_sof(true);
+        });
     }
 
     /// Wait for a reader to select us.
@@ -382,27 +398,44 @@ impl<'d> NfcT<'d> {
     /// you must stop calling [`receive`](Self::receive) and [`transmit`](Self::transmit), reset
     /// all protocol state, and go back to calling [`activate`](Self::activate).
     pub async fn transmit(&mut self, buf: &[u8]) -> Result<(), Error> {
+        self.transmit_inner(buf, buf.len() * 8, true).await
+    }
+
+    /// Transmit an ISO14443-3 frame as raw bits to the reader.
+    ///
+    /// This is like [`transmit`](Self::transmit), but allows sending a specific number of
+    /// raw bits. The parity bits and CRC has to be included in `buf` if they are needed.
+    pub async fn transmit_raw_bits(&mut self, buf: &[u8], bits: usize) -> Result<(), Error> {
+        self.transmit_inner(buf, bits, false).await
+    }
+
+    async fn transmit_inner(&mut self, buf: &[u8], bits: usize, parity_and_crc: bool) -> Result<(), Error> {
         let r = pac::NFCT;
 
         if !matches!(self.state, State::Selected { .. }) {
             return Err(Error::Deactivated);
         }
 
-        //Setup DMA
-        self.tx_buf[..buf.len()].copy_from_slice(buf);
+        let len = bits.div_ceil(8);
+        if len == 0 || len > buf.len() || len > self.tx_buf.len() {
+            return Err(Error::InvalidLength);
+        }
+
+        // Setup DMA
+        self.tx_buf[..len].copy_from_slice(&buf[..len]);
         r.packetptr().write_value(self.tx_buf.as_ptr() as u32);
-        r.maxlen().write(|w| w.0 = buf.len() as _);
+        r.maxlen().write(|w| w.0 = len as _);
 
         // Set packet length
         r.txd().amount().write(|w| {
-            w.set_txdatabits(0);
-            w.set_txdatabytes(buf.len() as _);
+            w.set_txdatabits((bits % 8) as _);
+            w.set_txdatabytes((bits / 8) as _);
         });
 
         r.txd().frameconfig().write(|w| {
-            w.set_crcmodetx(true);
+            w.set_crcmodetx(parity_and_crc);
             w.set_discardmode(DiscardMode::DiscardEnd);
-            w.set_parity(true);
+            w.set_parity(parity_and_crc);
             w.set_sof(true);
         });
 
@@ -458,6 +491,18 @@ impl<'d> NfcT<'d> {
     /// and only once. Higher-layer protocols usually define timeouts, so calling this
     /// too late can cause things to fail.
     pub async fn receive(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        let bits = self.receive_inner(buf, true).await?;
+        Ok(bits / 8)
+    }
+
+    /// Receive an ISO14443-3 frame from the reader as raw bits.
+    ///
+    /// This is like [`receive`](Self::receive), but returns the raw bits including parity and CRC.
+    pub async fn receive_raw_bits(&mut self, buf: &mut [u8]) -> Result<usize, Error> {
+        self.receive_inner(buf, false).await
+    }
+
+    async fn receive_inner(&mut self, buf: &mut [u8], parity_and_crc: bool) -> Result<usize, Error> {
         let r = pac::NFCT;
 
         if !matches!(self.state, State::Selected { .. }) {
@@ -465,12 +510,12 @@ impl<'d> NfcT<'d> {
         }
 
         r.rxd().frameconfig().write(|w| {
-            w.set_crcmoderx(true);
-            w.set_parity(true);
+            w.set_crcmoderx(parity_and_crc);
+            w.set_parity(parity_and_crc);
             w.set_sof(true);
         });
 
-        //Setup DMA
+        // Setup DMA
         r.packetptr().write_value(self.rx_buf.as_mut_ptr() as u32);
         r.maxlen().write(|w| w.0 = self.rx_buf.len() as _);
 
@@ -520,12 +565,25 @@ impl<'d> NfcT<'d> {
         let this = DropGuard::dismiss(guard);
         res?;
 
-        let n = r.rxd().amount().read().rxdatabytes() as usize - 2;
-        if n > this.rx_buf.len() || n > buf.len() {
+        let amount = r.rxd().amount().read();
+        let mut bits = amount.rxdatabytes() as usize * 8 + amount.rxdatabits() as usize;
+
+        if parity_and_crc {
+            // whole bytes only, and the last two are the CRC
+            if bits < 16 || bits % 8 != 0 {
+                return Err(Error::RxError);
+            }
+            bits -= 16;
+        } else if bits == 0 {
+            return Err(Error::RxError);
+        }
+
+        let len = bits.div_ceil(8);
+        if len > this.rx_buf.len() || len > buf.len() {
             return Err(Error::RxOverrun);
         }
-        buf[..n].copy_from_slice(&this.rx_buf[..n]);
-        Ok(n)
+        buf[..len].copy_from_slice(&this.rx_buf[..len]);
+        Ok(bits)
     }
 }
 
