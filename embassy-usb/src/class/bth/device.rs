@@ -15,9 +15,10 @@ use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::waitqueue::WakerRegistration;
 
 use crate::control::{OutResponse, Recipient, Request, RequestType};
-use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointOut};
+use crate::descriptor::{SynchronizationType, UsageType};
+use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointInterval, EndpointOut, EndpointType};
 use crate::types::{InterfaceNumber, StringIndex};
-use crate::{Builder, EndpointOptions, Handler, InterfaceHandler};
+use crate::{Builder, EndpointOptions, Handler};
 
 /// USB Class code for Wireless Controller.
 pub const USB_CLASS_WIRELESS_CONTROLLER: u8 = 0xE0;
@@ -48,6 +49,12 @@ pub struct Config<'d> {
     pub acl_out_endpoint_options: EndpointOptions,
     /// Options for the ACL data bulk IN endpoint, which sends data to the host.
     pub acl_in_endpoint_options: EndpointOptions,
+    /// Whether to add the interface for synchronous (SCO) voice data.
+    ///
+    /// Windows does not start an adapter without it. It takes an isochronous IN and an isochronous
+    /// OUT endpoint. The class does not transfer voice data, so the controller must not report
+    /// support for SCO links.
+    pub sco_interface: bool,
 }
 
 impl<'d> Default for Config<'d> {
@@ -58,6 +65,7 @@ impl<'d> Default for Config<'d> {
             interface_name: Some("Bluetooth HCI"),
             acl_out_endpoint_options: EndpointOptions::new(),
             acl_in_endpoint_options: EndpointOptions::new(),
+            sco_interface: true,
         }
     }
 }
@@ -118,11 +126,13 @@ impl<'d> Handler for Control<'d> {
     }
 
     fn control_out(&mut self, req: Request, buf: &[u8]) -> Option<OutResponse> {
-        if req.request_type == RequestType::Class
-            && req.recipient == Recipient::Interface
-            && req.index == self.iface_number.0 as u16
-            && req.request == HCI_REQ_SEND_COMMAND
-        {
+        // Hosts address the commands to the device, or to the interface in a composite device.
+        let is_recipient = match req.recipient {
+            Recipient::Device => true,
+            Recipient::Interface => req.index == self.iface_number.0 as u16,
+            _ => false,
+        };
+        if req.request_type == RequestType::Class && is_recipient && req.request == HCI_REQ_SEND_COMMAND {
             self.shared.lock(|s| {
                 let mut s = s.borrow_mut();
                 let copy_len = core::cmp::min(buf.len(), s.buf.len());
@@ -138,12 +148,6 @@ impl<'d> Handler for Control<'d> {
     }
 }
 
-impl<'d> InterfaceHandler for Control<'d> {
-    fn owns(&self, iface: InterfaceNumber) -> bool {
-        iface == self.iface_number
-    }
-}
-
 /// USB Bluetooth HCI class device.
 pub struct BluetoothHci<'d, D: Driver<'d>> {
     cmd_reader: HciCommandReader<'d>,
@@ -154,7 +158,11 @@ pub struct BluetoothHci<'d, D: Driver<'d>> {
 
 impl<'d, D: Driver<'d>> BluetoothHci<'d, D> {
     /// Create a new Bluetooth HCI device class instance on the USB builder.
+    ///
+    /// The control buffer of the builder must hold [`MAX_HCI_COMMAND_LEN`] bytes.
     pub fn new(builder: &mut Builder<'d, D>, state: &'d mut State<'d>, config: Config<'d>) -> Self {
+        assert!(builder.control_buf_len() >= MAX_HCI_COMMAND_LEN);
+
         let iface_string = if config.interface_name.is_some() {
             Some(builder.string())
         } else {
@@ -183,6 +191,37 @@ impl<'d, D: Driver<'d>> BluetoothHci<'d, D> {
         // Endpoint 3: Bulk IN for Controller-to-Host ACL Data
         let acl_in_ep = alt.endpoint_bulk_in(None, config.acl_in_endpoint_options);
 
+        if config.sco_interface {
+            // `wMaxPacketSize` of the first two alternate settings in Vol 4, Part B. Windows needs both.
+            const PACKET_SIZES: [u16; 2] = [0, 9];
+
+            let mut iface = func.interface();
+            let mut endpoints = None;
+            for packet_size in PACKET_SIZES {
+                let mut alt = iface.alt_setting(
+                    USB_CLASS_WIRELESS_CONTROLLER,
+                    USB_SUBCLASS_RF_CONTROLLER,
+                    USB_PROTOCOL_BLUETOOTH_PRIMARY,
+                    None,
+                );
+                let infos = *endpoints.get_or_insert_with(|| {
+                    let ep_type = EndpointType::Isochronous;
+                    let max_packet_size = PACKET_SIZES[PACKET_SIZES.len() - 1];
+                    let interval = EndpointInterval::from_ms(1);
+                    let options = EndpointOptions::new();
+                    let ep_out = alt.alloc_endpoint_out(ep_type, None, max_packet_size, interval, options);
+                    let ep_in = alt.alloc_endpoint_in(ep_type, None, max_packet_size, interval, options);
+                    [ep_out.info(), ep_in.info()]
+                });
+                for mut info in infos {
+                    info.max_packet_size = packet_size;
+                    info.full_speed_max_packet_size = packet_size;
+                    let sync = SynchronizationType::NoSynchronization;
+                    alt.endpoint_descriptor(&info, sync, UsageType::DataEndpoint, &[]);
+                }
+            }
+        }
+
         drop(func);
 
         let control = state.control.write(Control {
@@ -190,7 +229,7 @@ impl<'d, D: Driver<'d>> BluetoothHci<'d, D> {
             iface_string,
             shared: &state.shared,
         });
-        builder.interface_handler(control);
+        builder.handler(control);
 
         Self {
             cmd_reader: HciCommandReader { shared: &state.shared },
