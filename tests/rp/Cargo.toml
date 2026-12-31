@@ -18,6 +18,7 @@ usb = ["dep:usb-client"]
 [dependencies]
 teleprobe-meta = "1.1"
 
+embassy-cores = { version = "0.1.0", path = "../../embassy-cores" }
 embassy-sync = { version = "0.9.0", path = "../../embassy-sync", features = ["defmt"] }
 embassy-executor = { version = "0.10.0", path = "../../embassy-executor", features = ["platform-cortex-m", "executor-thread", "defmt"] }
 embassy-time = { version = "0.5.2", path = "../../embassy-time", features = ["defmt", ] }

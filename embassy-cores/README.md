@@ -24,6 +24,7 @@ with one core.
 
 | Chip | `PROGRAM_CORES` | `CHIP_CORES` |
 |---|---|---|
+| RP2040, RP235x | 2 | 2 |
 
 Things to know:
 
