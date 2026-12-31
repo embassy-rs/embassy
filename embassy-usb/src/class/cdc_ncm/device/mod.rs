@@ -60,7 +60,10 @@ const REQ_SET_NTB_INPUT_SIZE: u8 = 0x86;
 //const REQ_GET_CRC_MODE: u8 = 0x89;
 //const REQ_SET_CRC_MODE: u8 = 0x8A;
 
-//const NOTIF_MAX_PACKET_SIZE: u16 = 8;
+const NOTIF_NETWORK_CONNECTION: u8 = 0x00;
+const NOTIF_CONNECTION_SPEED_CHANGE: u8 = 0x2A;
+
+const NOTIF_MAX_PACKET_SIZE: u16 = 16;
 //const NOTIF_POLL_INTERVAL: u8 = 20;
 
 /// bmNetworkCapabilities D0. Claiming it also works around a macOS bug (Apple's r.170072016) that
@@ -401,7 +404,7 @@ impl<'d, D: Driver<'d>> CdcNcmClass<'d, D> {
             ],
         );
 
-        let comm_ep = alt.endpoint_interrupt_in(None, 8, 255);
+        let comm_ep = alt.endpoint_interrupt_in(None, NOTIF_MAX_PACKET_SIZE, 255);
 
         // Data interface
         let mut iface = func.interface();
@@ -439,15 +442,28 @@ impl<'d, D: Driver<'d>> CdcNcmClass<'d, D> {
     ///
     /// This allows concurrently sending and receiving packets from separate tasks.
     pub fn split(self) -> (Sender<'d, D>, Receiver<'d, D>) {
+        let (sender, mut receiver, notifier) = self.split_with_notifier();
+        receiver.notifier = Some(notifier);
+        (sender, receiver)
+    }
+
+    /// Split the class into a sender, a receiver and a notifier.
+    ///
+    /// Unlike with [`split`](Self::split), [`Receiver::wait_connection`] doesn't tell the host that
+    /// the link is up. Use [`Notifier::set_connected`] for that.
+    pub fn split_with_notifier(self) -> (Sender<'d, D>, Receiver<'d, D>, Notifier<'d, D>) {
         (
             Sender {
                 write_ep: self.write_ep,
                 seq: 0,
             },
             Receiver {
+                notifier: None,
+                read_ep: self.read_ep,
+            },
+            Notifier {
                 comm_if: self.comm_if,
                 comm_ep: self.comm_ep,
-                read_ep: self.read_ep,
             },
         )
     }
@@ -518,8 +534,7 @@ impl<'d, D: Driver<'d>> Sender<'d, D> {
 ///
 /// You can obtain a `Receiver` with [`CdcNcmClass::split`]
 pub struct Receiver<'d, D: Driver<'d>> {
-    comm_if: InterfaceNumber,
-    comm_ep: D::EndpointIn,
+    notifier: Option<Notifier<'d, D>>,
     read_ep: D::EndpointOut,
 }
 
@@ -582,28 +597,72 @@ impl<'d, D: Driver<'d>> Receiver<'d, D> {
     }
 
     /// Waits for the USB host to enable this interface
+    ///
+    /// Then tells the host that the link is up, unless the receiver comes from
+    /// [`CdcNcmClass::split_with_notifier`].
     pub async fn wait_connection(&mut self) -> Result<(), EndpointError> {
         loop {
             self.read_ep.wait_enabled().await;
-            self.comm_ep.wait_enabled().await;
-
-            let buf = [
-                0xA1, //bmRequestType
-                0x00, //bNotificationType = NETWORK_CONNECTION
-                0x01, // wValue = connected
-                0x00,
-                self.comm_if.into(), // wIndex = communication interface
-                0x00,
-                0x00, // wLength
-                0x00,
-            ];
-            match self.comm_ep.write_transfer(&buf, false).await {
+            let Some(notifier) = &mut self.notifier else { break };
+            notifier.wait_enabled().await;
+            match notifier.set_connected(true).await {
                 Ok(()) => break, // Done!
                 Err(_) => {}     // Got disabled again, wait again.
             }
         }
 
         Ok(())
+    }
+}
+
+/// Tells the host about the state of the link.
+///
+/// You can obtain a `Notifier` with [`CdcNcmClass::split_with_notifier`]
+pub struct Notifier<'d, D: Driver<'d>> {
+    comm_if: InterfaceNumber,
+    comm_ep: D::EndpointIn,
+}
+
+impl<'d, D: Driver<'d>> Notifier<'d, D> {
+    /// Waits for the USB host to enable the communication interface.
+    pub async fn wait_enabled(&mut self) {
+        self.comm_ep.wait_enabled().await
+    }
+
+    /// Tells the host whether the link is up.
+    pub async fn set_connected(&mut self, connected: bool) -> Result<(), EndpointError> {
+        let buf = [
+            0xA1, //bmRequestType
+            NOTIF_NETWORK_CONNECTION,
+            connected.into(), // wValue
+            0x00,
+            self.comm_if.into(), // wIndex = communication interface
+            0x00,
+            0x00, // wLength
+            0x00,
+        ];
+        self.comm_ep.write_transfer(&buf, false).await
+    }
+
+    /// Tells the host the speed of the link, in bits per second. Downlink is towards the host.
+    ///
+    /// Call this before [`set_connected`](Self::set_connected): Windows only applies the speed when the
+    /// link comes up.
+    pub async fn set_speed(&mut self, downlink_bps: u32, uplink_bps: u32) -> Result<(), EndpointError> {
+        let mut buf = [0; 16];
+        buf[..8].copy_from_slice(&[
+            0xA1, //bmRequestType
+            NOTIF_CONNECTION_SPEED_CHANGE,
+            0x00, // wValue
+            0x00,
+            self.comm_if.into(), // wIndex = communication interface
+            0x00,
+            0x08, // wLength
+            0x00,
+        ]);
+        buf[8..12].copy_from_slice(&downlink_bps.to_le_bytes());
+        buf[12..].copy_from_slice(&uplink_bps.to_le_bytes());
+        self.comm_ep.write_transfer(&buf, false).await
     }
 }
 
@@ -633,21 +692,44 @@ mod tests {
         (ntb, block)
     }
 
+    /// Communication interface 2 (its data interface would be 3), as in a composite device.
+    fn class<'a>(state: &TestIo, shared: &'a ControlShared) -> CdcNcmClass<'a, TestDriver> {
+        CdcNcmClass {
+            comm_if: InterfaceNumber(2),
+            comm_ep: TestEndpoint::new(state, 0x81, EndpointType::Interrupt, 16),
+            read_ep: TestEndpoint::new(state, 0x02, EndpointType::Bulk, 64),
+            write_ep: TestEndpoint::new(state, 0x82, EndpointType::Bulk, 64),
+            _control: shared,
+        }
+    }
+
     #[test]
     fn network_connection_names_the_communication_interface() {
-        // Communication interface 2 (its data interface would be 3), as in a composite device.
         let state = TestIo::default();
-        let (_, mut receiver) = CdcNcmClass::<TestDriver> {
-            comm_if: InterfaceNumber(2),
-            comm_ep: TestEndpoint::new(&state, 0x81, EndpointType::Interrupt, 16),
-            read_ep: TestEndpoint::new(&state, 0x02, EndpointType::Bulk, 64),
-            write_ep: TestEndpoint::new(&state, 0x82, EndpointType::Bulk, 64),
-            _control: &ControlShared { mac_addr: [0; 6] },
-        }
-        .split();
+        let shared = ControlShared::default();
+        let (_, mut receiver) = class(&state, &shared).split();
         block_on(receiver.wait_connection()).unwrap();
         // NetworkConnection, connected: wIndex is the communication interface (CDC 1.2 §6.3.1).
         assert_eq!(state.writes(0x81)[0].0, [0xa1, 0x00, 0x01, 0x00, 2, 0x00, 0x00, 0x00]);
+    }
+
+    #[test]
+    fn only_the_notifier_notifies_after_split_with_notifier() {
+        let state = TestIo::default();
+        let shared = ControlShared::default();
+        let (_, mut receiver, mut notifier) = class(&state, &shared).split_with_notifier();
+        block_on(receiver.wait_connection()).unwrap();
+        assert!(state.writes(0x81).is_empty());
+
+        block_on(notifier.set_speed(0x0102_0304, 0x0506_0708)).unwrap();
+        block_on(notifier.set_connected(true)).unwrap();
+        block_on(notifier.set_connected(false)).unwrap();
+        let writes = state.writes(0x81);
+        // ConnectionSpeedChange: the downlink rate comes first.
+        #[rustfmt::skip]
+        assert_eq!(writes[0].0, [0xa1, 0x2a, 0, 0, 2, 0, 8, 0, 4, 3, 2, 1, 8, 7, 6, 5]);
+        assert_eq!(writes[1].0, [0xa1, 0x00, 1, 0, 2, 0, 0, 0]);
+        assert_eq!(writes[2].0, [0xa1, 0x00, 0, 0, 2, 0, 0, 0]);
     }
 
     fn control<'a>(shared: &'a ControlShared) -> Control<'a> {
@@ -722,8 +804,7 @@ mod tests {
             state.push_read(0x02, &ntb[..len]);
         }
         let mut receiver = Receiver::<TestDriver> {
-            comm_if: InterfaceNumber(0),
-            comm_ep: TestEndpoint::new(&state, 0x81, EndpointType::Interrupt, 16),
+            notifier: None,
             read_ep: TestEndpoint::new(&state, 0x02, EndpointType::Bulk, 64),
         };
         block_on(receiver.read_packet(buf))
