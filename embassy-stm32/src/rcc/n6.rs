@@ -1417,6 +1417,7 @@ pub(crate) unsafe fn init(config: Config) {
     config.mux.init();
 
     set_clocks!(
+        cpu: Some(clocks.cpuclk),
         sys: Some(clocks.sysclk),
         hsi: clock_inputs.hsi,
         hsi_div: clock_inputs.hsi_div,
