@@ -20,6 +20,11 @@ cargo test --manifest-path ./embassy-hal-internal/Cargo.toml
 cargo test --manifest-path ./embassy-time/Cargo.toml --features mock-driver,embassy-time-queue-utils/generic-queue-8
 cargo test --manifest-path ./embassy-time-driver/Cargo.toml
 cargo test --manifest-path ./embassy-ptp-driver/Cargo.toml --all-features
+cargo test --manifest-path ./embassy-cores/Cargo.toml
+cargo test --manifest-path ./embassy-cores/Cargo.toml --features chip-cores-2 --tests
+cargo test --manifest-path ./embassy-cores/Cargo.toml --features program-cores-2 --tests
+cargo test --manifest-path ./embassy-cores/Cargo.toml --features chip-cores-5,program-cores-4 --tests
+cargo test --manifest-path ./embassy-cores/Cargo.toml --features program-cores-8 --tests
 
 cargo test --manifest-path ./embassy-boot/Cargo.toml
 
