@@ -51,6 +51,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - removed: the `gpiote` Cargo feature. The `gpiote` module is always available.
 - removed: `config::Config::gpiote_interrupt_priority`. Set the priority on the GPIOTE interrupt instead.
 - bugfix: apply the nRF52832 anomaly 108 and nRF52805/nRF52810/nRF52811 anomaly 217 RAM workarounds in `init()`, as Nordic's `SystemInit` does.
+- bugfix: apply the anomaly 246 workaround in `init()` on all nRF52 chips except nRF52832, fixing intermittent extra current consumption (around 350 µA) in System ON Idle.
 - added: `nfct` on the nRF54L family (nRF54L05, nRF54L10, nRF54L15, nRF54LM20).
 - added: `i2s` on the nRF91 family (nRF9120, nRF9151, nRF9160, nRF9161).
 - added: `gpio::Flex::is_input`, `Flex::is_output` and `Flex::is_disconnected`.
