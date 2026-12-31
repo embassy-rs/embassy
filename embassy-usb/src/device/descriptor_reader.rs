@@ -80,6 +80,7 @@ pub struct EndpointInfo {
     pub interface_alt: u8,
     pub ep_address: EndpointAddress,
     pub ep_type: EndpointType,
+    pub max_packet_size: u16,
 }
 
 pub fn foreach_endpoint(data: &[u8], mut f: impl FnMut(EndpointInfo)) -> Result<(), ReadError> {
@@ -89,6 +90,7 @@ pub fn foreach_endpoint(data: &[u8], mut f: impl FnMut(EndpointInfo)) -> Result<
         interface_alt: 0,
         ep_address: EndpointAddress::from(0),
         ep_type: EndpointType::Control,
+        max_packet_size: 0,
     };
     for res in Reader::new(data).read_descriptors() {
         let (kind, mut r) = res?;
@@ -110,6 +112,7 @@ pub fn foreach_endpoint(data: &[u8], mut f: impl FnMut(EndpointInfo)) -> Result<
                     2 => EndpointType::Bulk,
                     _ => EndpointType::Interrupt,
                 };
+                ep.max_packet_size = r.read_u16()?;
                 f(ep);
             }
             _ => {}

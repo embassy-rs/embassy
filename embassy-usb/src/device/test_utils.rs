@@ -92,7 +92,17 @@ impl EndpointIn for TestEndpoint {
 
 impl EndpointOut for TestEndpoint {
     async fn read_transfer(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        self.io.read(self.info.addr, buf)
+        let max_packet_size = usize::from(self.info.max_packet_size);
+        let mut len = self.io.read(self.info.addr, buf)?;
+        // Only a short packet or a full buffer ends a bulk transfer.
+        while self.info.ep_type == EndpointType::Bulk && len > 0 && len % max_packet_size == 0 && len < buf.len() {
+            let received = self.io.read(self.info.addr, &mut buf[len..])?;
+            len += received;
+            if received == 0 {
+                break;
+            }
+        }
+        Ok(len)
     }
 }
 

@@ -750,12 +750,33 @@ fn test_endpoint_stall_from_class() {
     assert_eq!(endpoint_request(&mut usb, Request::GET_STATUS, 1), Response::Status(0));
 }
 
+fn with_bluetooth_hci(
+    f: impl FnOnce(&mut UsbDevice<'_, TestDriver>, &mut crate::class::bth::BluetoothHci<'_, TestDriver>),
+) {
+    let mut state = crate::class::bth::State::new();
+    let mut config_descriptor = [0; 256];
+    let mut bos_descriptor = [0; 64];
+    let mut control_buf = [0; 258];
+    let mut builder = Builder::new(
+        TestDriver::default(),
+        Config::new(0x1234, 0x5678),
+        &mut config_descriptor,
+        &mut bos_descriptor,
+        &mut [],
+        &mut control_buf,
+    );
+    let mut hci = crate::class::bth::BluetoothHci::new(&mut builder, &mut state, crate::class::bth::Config::default());
+    let mut usb = builder.build();
+    configure(&mut usb);
+    f(&mut usb, &mut hci);
+}
+
 #[test]
 fn test_bluetooth_hci_device_descriptors() {
     let mut state = crate::class::bth::State::new();
     let mut config_descriptor = [0; 256];
     let mut bos_descriptor = [0; 64];
-    let mut control_buf = [0; 64];
+    let mut control_buf = [0; 258];
     let mut builder = Builder::new(
         TestDriver::default(),
         Config::new(0x1234, 0x5678),
@@ -777,6 +798,44 @@ fn test_bluetooth_hci_device_descriptors() {
         .find(|w| w[0] == 9 && w[1] == 4 && w[5] == 0xE0 && w[6] == 0x01 && w[7] == 0x01)
         .expect("Bluetooth HCI interface descriptor not found");
     assert_eq!(iface[4], 3); // 3 endpoints (Event IN, ACL OUT, ACL IN)
+
+    // One function holds both interfaces.
+    let iads: std::vec::Vec<_> = desc.windows(8).filter(|w| w[0] == 8 && w[1] == 11).collect();
+    assert_eq!(iads.len(), 1);
+    assert_eq!(iads[0][2..4], [0, 2]);
+}
+
+#[test]
+fn bluetooth_hci_takes_commands_for_the_device_and_the_interface() {
+    with_bluetooth_hci(|usb, hci| {
+        for request_type in [0x20, 0x21] {
+            usb.bus.out_data[..3].copy_from_slice(&[0x03, 0x0c, 0x00]);
+            assert_eq!(request(usb, request_type, 0, 0, 0, 3), Response::Accepted);
+            let mut command = [0; 16];
+            assert_eq!(block_on(hci.read_command(&mut command)), Ok(3));
+            assert_eq!(command[..3], [0x03, 0x0c, 0x00]);
+        }
+    });
+}
+
+#[test]
+fn bluetooth_hci_voice_endpoints_are_enabled_only_with_bandwidth() {
+    fn enabled_voice_endpoints(usb: &mut UsbDevice<'_, TestDriver>) -> usize {
+        let endpoints = usb.bus.endpoints;
+        let voice = endpoints
+            .iter()
+            .flatten()
+            .filter(|info| info.ep_type == EndpointType::Isochronous);
+        voice.filter(|info| usb.bus.endpoint_is_enabled(info.addr)).count()
+    }
+
+    with_bluetooth_hci(|usb, _| {
+        assert_eq!(enabled_voice_endpoints(usb), 0);
+        assert_eq!(request(usb, 0x01, Request::SET_INTERFACE, 1, 1, 0), Response::Accepted);
+        assert_eq!(enabled_voice_endpoints(usb), 2);
+        assert_eq!(request(usb, 0x01, Request::SET_INTERFACE, 0, 1, 0), Response::Accepted);
+        assert_eq!(enabled_voice_endpoints(usb), 0);
+    });
 }
 
 #[test]

@@ -14,8 +14,8 @@ use embassy_stm32::usb::Driver;
 use embassy_stm32::{Config, bind_interrupts, peripherals, usb};
 use embassy_usb::Builder;
 use embassy_usb::class::bth::device::{
-    BluetoothHci, Config as BthConfig, State, USB_CLASS_WIRELESS_CONTROLLER, USB_PROTOCOL_BLUETOOTH_PRIMARY,
-    USB_SUBCLASS_RF_CONTROLLER,
+    BluetoothHci, Config as BthConfig, MAX_HCI_COMMAND_LEN, State, USB_CLASS_WIRELESS_CONTROLLER,
+    USB_PROTOCOL_BLUETOOTH_PRIMARY, USB_SUBCLASS_RF_CONTROLLER,
 };
 use embassy_usb::driver::EndpointError;
 use panic_probe as _;
@@ -48,7 +48,7 @@ async fn main(_spawner: Spawner) {
     let p = embassy_stm32::init(config);
 
     // Create the driver from the HAL.
-    static EP_OUT_BUFFER: StaticCell<[u8; 256]> = StaticCell::new();
+    static EP_OUT_BUFFER: StaticCell<[u8; 1024]> = StaticCell::new();
     let mut usb_config = embassy_stm32::usb::Config::default();
     usb_config.vbus_detection = false;
     let driver = Driver::new_hs(
@@ -56,7 +56,7 @@ async fn main(_spawner: Spawner) {
         p.PD6,
         p.PD7,
         Irqs,
-        EP_OUT_BUFFER.init([0u8; 256]),
+        EP_OUT_BUFFER.init([0u8; 1024]),
         usb_config,
     );
 
@@ -75,7 +75,7 @@ async fn main(_spawner: Spawner) {
     let mut builder = {
         static CONFIG_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
         static BOS_DESCRIPTOR: StaticCell<[u8; 256]> = StaticCell::new();
-        static CONTROL_BUF: StaticCell<[u8; 128]> = StaticCell::new();
+        static CONTROL_BUF: StaticCell<[u8; MAX_HCI_COMMAND_LEN]> = StaticCell::new();
 
         Builder::new(
             driver,
@@ -83,7 +83,7 @@ async fn main(_spawner: Spawner) {
             CONFIG_DESCRIPTOR.init([0; 256]),
             BOS_DESCRIPTOR.init([0; 256]),
             &mut [],
-            CONTROL_BUF.init([0; 128]),
+            CONTROL_BUF.init([0; MAX_HCI_COMMAND_LEN]),
         )
     };
 

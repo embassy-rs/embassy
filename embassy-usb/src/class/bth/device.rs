@@ -14,10 +14,12 @@ use core::mem::MaybeUninit;
 use embassy_sync::blocking_mutex::CriticalSectionMutex;
 use embassy_sync::waitqueue::WakerRegistration;
 
+use crate::class::read_packet;
 use crate::control::{OutResponse, Recipient, Request, RequestType};
-use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointOut};
+use crate::descriptor::{SynchronizationType, UsageType};
+use crate::driver::{Driver, Endpoint, EndpointError, EndpointIn, EndpointInterval, EndpointType};
 use crate::types::{InterfaceNumber, StringIndex};
-use crate::{Builder, EndpointOptions, Handler, InterfaceHandler};
+use crate::{Builder, EndpointOptions, Handler};
 
 /// USB Class code for Wireless Controller.
 pub const USB_CLASS_WIRELESS_CONTROLLER: u8 = 0xE0;
@@ -48,6 +50,12 @@ pub struct Config<'d> {
     pub acl_out_endpoint_options: EndpointOptions,
     /// Options for the ACL data bulk IN endpoint, which sends data to the host.
     pub acl_in_endpoint_options: EndpointOptions,
+    /// Whether to add the interface for synchronous (SCO) voice data.
+    ///
+    /// Windows does not start an adapter without it. It takes an isochronous IN and an isochronous
+    /// OUT endpoint. The class does not transfer voice data, so the controller must not report
+    /// support for SCO links.
+    pub sco_interface: bool,
 }
 
 impl<'d> Default for Config<'d> {
@@ -58,6 +66,7 @@ impl<'d> Default for Config<'d> {
             interface_name: Some("Bluetooth HCI"),
             acl_out_endpoint_options: EndpointOptions::new(),
             acl_in_endpoint_options: EndpointOptions::new(),
+            sco_interface: true,
         }
     }
 }
@@ -118,11 +127,13 @@ impl<'d> Handler for Control<'d> {
     }
 
     fn control_out(&mut self, req: Request, buf: &[u8]) -> Option<OutResponse> {
-        if req.request_type == RequestType::Class
-            && req.recipient == Recipient::Interface
-            && req.index == self.iface_number.0 as u16
-            && req.request == HCI_REQ_SEND_COMMAND
-        {
+        // Hosts address the commands to the device, or to the interface in a composite device.
+        let is_recipient = match req.recipient {
+            Recipient::Device => true,
+            Recipient::Interface => req.index == self.iface_number.0 as u16,
+            _ => false,
+        };
+        if req.request_type == RequestType::Class && is_recipient && req.request == HCI_REQ_SEND_COMMAND {
             self.shared.lock(|s| {
                 let mut s = s.borrow_mut();
                 let copy_len = core::cmp::min(buf.len(), s.buf.len());
@@ -138,12 +149,6 @@ impl<'d> Handler for Control<'d> {
     }
 }
 
-impl<'d> InterfaceHandler for Control<'d> {
-    fn owns(&self, iface: InterfaceNumber) -> bool {
-        iface == self.iface_number
-    }
-}
-
 /// USB Bluetooth HCI class device.
 pub struct BluetoothHci<'d, D: Driver<'d>> {
     cmd_reader: HciCommandReader<'d>,
@@ -154,7 +159,11 @@ pub struct BluetoothHci<'d, D: Driver<'d>> {
 
 impl<'d, D: Driver<'d>> BluetoothHci<'d, D> {
     /// Create a new Bluetooth HCI device class instance on the USB builder.
+    ///
+    /// The control buffer of the builder must hold [`MAX_HCI_COMMAND_LEN`] bytes.
     pub fn new(builder: &mut Builder<'d, D>, state: &'d mut State<'d>, config: Config<'d>) -> Self {
+        assert!(builder.control_buf_len() >= MAX_HCI_COMMAND_LEN);
+
         let iface_string = if config.interface_name.is_some() {
             Some(builder.string())
         } else {
@@ -183,6 +192,37 @@ impl<'d, D: Driver<'d>> BluetoothHci<'d, D> {
         // Endpoint 3: Bulk IN for Controller-to-Host ACL Data
         let acl_in_ep = alt.endpoint_bulk_in(None, config.acl_in_endpoint_options);
 
+        if config.sco_interface {
+            // `wMaxPacketSize` of the first two alternate settings in Vol 4, Part B. Windows needs both.
+            const PACKET_SIZES: [u16; 2] = [0, 9];
+
+            let mut iface = func.interface();
+            let mut endpoints = None;
+            for packet_size in PACKET_SIZES {
+                let mut alt = iface.alt_setting(
+                    USB_CLASS_WIRELESS_CONTROLLER,
+                    USB_SUBCLASS_RF_CONTROLLER,
+                    USB_PROTOCOL_BLUETOOTH_PRIMARY,
+                    None,
+                );
+                let infos = *endpoints.get_or_insert_with(|| {
+                    let ep_type = EndpointType::Isochronous;
+                    let max_packet_size = PACKET_SIZES[PACKET_SIZES.len() - 1];
+                    let interval = EndpointInterval::from_ms(1);
+                    let options = EndpointOptions::new();
+                    let ep_out = alt.alloc_endpoint_out(ep_type, None, max_packet_size, interval, options);
+                    let ep_in = alt.alloc_endpoint_in(ep_type, None, max_packet_size, interval, options);
+                    [ep_out.info(), ep_in.info()]
+                });
+                for mut info in infos {
+                    info.max_packet_size = packet_size;
+                    info.full_speed_max_packet_size = packet_size;
+                    let sync = SynchronizationType::NoSynchronization;
+                    alt.endpoint_descriptor(&info, sync, UsageType::DataEndpoint, &[]);
+                }
+            }
+        }
+
         drop(func);
 
         let control = state.control.write(Control {
@@ -190,7 +230,7 @@ impl<'d, D: Driver<'d>> BluetoothHci<'d, D> {
             iface_string,
             shared: &state.shared,
         });
-        builder.interface_handler(control);
+        builder.handler(control);
 
         Self {
             cmd_reader: HciCommandReader { shared: &state.shared },
@@ -295,8 +335,29 @@ impl<'d, D: Driver<'d>> AclReader<'d, D> {
     }
 
     /// Read an ACL data packet from the host.
+    ///
+    /// Returns [`EndpointError::BufferOverflow`] if the packet doesn't fit in `buf`.
     pub async fn read_acl(&mut self, buf: &mut [u8]) -> Result<usize, EndpointError> {
-        self.acl_out_ep.read_transfer(buf).await
+        let mut len = 0;
+        while len < buf.len() {
+            let received = read_packet(&mut self.acl_out_ep, &mut buf[len..]).await?;
+            len += received;
+            if len == 0 {
+                // The end of the previous packet, from a host that sends a zero-length packet.
+                continue;
+            }
+
+            // Not all hosts send a zero-length packet after an ACL packet that ends with a full USB
+            // packet, so the length in the header has to end it.
+            let is_complete = match buf[..len] {
+                [_, _, low, high, ..] => len >= 4 + usize::from(u16::from_le_bytes([low, high])),
+                _ => false,
+            };
+            if is_complete || received < usize::from(self.acl_out_ep.info().max_packet_size) {
+                return Ok(len);
+            }
+        }
+        Err(EndpointError::BufferOverflow)
     }
 }
 
@@ -319,8 +380,60 @@ impl<'d, D: Driver<'d>> AclWriter<'d, D> {
 
 #[cfg(test)]
 mod tests {
+    use embassy_futures::block_on;
+
     use super::*;
+    use crate::device::test_utils::{TestDriver, TestEndpoint, TestIo};
     use crate::driver::Direction;
+
+    /// Reads ACL packets of `lens` bytes, header included, from a host that sends a zero-length
+    /// packet after a full USB packet if `zlp` is set.
+    fn check_acl_packets(lens: &[usize], zlp: bool) {
+        let io = TestIo::default();
+        let mut reader = AclReader::<TestDriver> {
+            acl_out_ep: TestEndpoint::new(&io, 0x02, EndpointType::Bulk, 64),
+        };
+        let mut packet = [0xaa; 256];
+        for &len in lens {
+            packet[2..4].copy_from_slice(&(len as u16 - 4).to_le_bytes());
+            for chunk in packet[..len].chunks(64) {
+                io.push_read(0x02, chunk);
+            }
+            if zlp && len % 64 == 0 {
+                io.push_read(0x02, &[]);
+            }
+        }
+        for &len in lens {
+            let mut buf = [0; 256];
+            assert_eq!(block_on(reader.read_acl(&mut buf)), Ok(len));
+            assert_eq!(usize::from(u16::from_le_bytes([buf[2], buf[3]])), len - 4);
+        }
+    }
+
+    #[test]
+    fn acl_packets_end_without_a_zero_length_packet() {
+        check_acl_packets(&[4, 63, 64, 65, 128, 256, 10], false);
+    }
+
+    #[test]
+    fn acl_packets_end_with_a_zero_length_packet() {
+        check_acl_packets(&[4, 63, 64, 65, 128, 256, 10], true);
+    }
+
+    #[test]
+    fn acl_packet_larger_than_the_buffer_is_an_error() {
+        let io = TestIo::default();
+        let mut reader = AclReader::<TestDriver> {
+            acl_out_ep: TestEndpoint::new(&io, 0x02, EndpointType::Bulk, 64),
+        };
+        let mut packet = [0; 64];
+        packet[2] = 100;
+        io.push_read(0x02, &packet);
+        assert_eq!(
+            block_on(reader.read_acl(&mut [0; 64])),
+            Err(EndpointError::BufferOverflow)
+        );
+    }
 
     #[test]
     fn test_constants() {
