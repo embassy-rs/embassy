@@ -26,6 +26,8 @@ pub mod gpio;
 pub mod iopctl;
 pub mod rng;
 
+#[cfg(feature = "tick-counter")]
+mod tick_counter;
 #[cfg(feature = "_time-driver")]
 pub mod time_driver;
 

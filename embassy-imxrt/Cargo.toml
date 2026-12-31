@@ -12,8 +12,8 @@ documentation = "https://docs.embassy.dev/embassy-imxrt"
 publish = false
 [package.metadata.embassy]
 build = [
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mimxrt633s", "time", "time-driver-rtc", "unstable-pac"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mimxrt685s", "time", "time-driver-rtc", "unstable-pac"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mimxrt633s", "tick-counter", "time", "time-driver-rtc", "unstable-pac"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "mimxrt685s", "tick-counter", "time", "time-driver-rtc", "unstable-pac"]},
 ]
 
 [package.metadata.embassy_docs]
@@ -47,6 +47,9 @@ pac-debug = ["mimxrt685s-pac?/debug", "mimxrt633s-pac?/debug"]
 ## Enable features requiring `embassy-time`
 time = ["dep:embassy-time", "embassy-embedded-hal/time"]
 
+## Provide the counter of `embassy-tick-counter`: the cycle counter of the CPU.
+tick-counter = ["dep:embassy-tick-counter"]
+
 ## Enable custom embassy time-driver implementation, using 32KHz RTC
 time-driver-rtc = ["_time-driver", "embassy-time-driver?/tick-hz-1_000"]
 
@@ -79,6 +82,7 @@ embassy-time-driver = { version = "0.2.3", path = "../embassy-time-driver", opti
 embassy-time-queue-utils = { version = "0.3.2", path = "../embassy-time-queue-utils", optional = true }
 embassy-time = { version = "0.5.2", path = "../embassy-time", optional = true }
 embassy-hal-internal = { version = "0.5.0", path = "../embassy-hal-internal", features = ["cortex-m", "prio-bits-3"] }
+embassy-tick-counter = { version = "0.1.0", path = "../embassy-tick-counter", optional = true }
 embassy-embedded-hal = { version = "0.6.0", path = "../embassy-embedded-hal", default-features = false }
 embassy-futures = { version = "0.1.2", path = "../embassy-futures" }
 
