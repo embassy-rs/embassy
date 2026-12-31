@@ -9,7 +9,7 @@ documentation = "https://docs.embassy.dev/embassy-ambiq"
 
 [package.metadata.embassy]
 build = [
-    { target = "thumbv7em-none-eabihf", features = ["apollo3", "time-driver-stimer-xtal-32768"] }
+    { target = "thumbv7em-none-eabihf", features = ["apollo3", "tick-counter", "time-driver-stimer-xtal-32768"] }
 ]
 
 [package.metadata.docs.rs]
@@ -18,6 +18,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 [dependencies]
 # Embassy Core
 embassy-hal-internal = { version = "0.5.0", path = "../embassy-hal-internal", features = ["cortex-m", "prio-bits-3"] }
+embassy-tick-counter = { version = "0.1.0", path = "../embassy-tick-counter", optional = true }
 embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
 embassy-time-driver = { version = "0.2.3", path = "../embassy-time-driver", optional = true }
 embassy-time-queue-utils = { version = "0.3.2", path = "../embassy-time-queue-utils", optional = true }
@@ -41,6 +42,9 @@ optional = true
 features = ["rt"]
 
 [features]
+## Provide the counter of `embassy-tick-counter`: the cycle counter of the CPU.
+tick-counter = ["dep:embassy-tick-counter"]
+
 # --- Time driver ---
 # Enable AT MOST ONE `time-driver-*` backend. Each one bundles the hardware timer, its
 # clock source, AND the matching embassy-time tick rate, so there is no separate knob to

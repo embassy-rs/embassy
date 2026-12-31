@@ -6,6 +6,8 @@ pub use apollo3_pac as pac;
 pub mod gpio;
 pub mod i2c;
 pub mod iom;
+#[cfg(feature = "tick-counter")]
+mod tick_counter;
 #[cfg(any(feature = "_stimer", feature = "time-driver-ctimer0"))]
 pub mod time_driver;
 
