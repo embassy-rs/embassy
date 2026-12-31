@@ -427,14 +427,15 @@ fn endpoint_bit(addr: EndpointAddress) -> u32 {
 
 /// Set of endpoint addresses referenced by `interface` in `alt_setting`.
 ///
-/// An address is included if any descriptor in that alternate setting references it.
+/// An address is included if any descriptor in that alternate setting references it with
+/// a nonzero max packet size: an endpoint without bandwidth transfers nothing.
 /// Endpoints can be shared by several alternate settings (for example the MIDI 1.0
 /// and MIDI 2.0 bulk endpoints), and must stay enabled whenever one of those settings
 /// is selected.
 fn active_endpoints(config_descriptor: &[u8], interface: InterfaceNumber, alt_setting: u8) -> u32 {
     let mut active = 0;
     foreach_endpoint(config_descriptor, |ep| {
-        if ep.interface == interface && ep.interface_alt == alt_setting {
+        if ep.interface == interface && ep.interface_alt == alt_setting && ep.max_packet_size != 0 {
             active |= endpoint_bit(ep.ep_address);
         }
     })
@@ -976,7 +977,7 @@ impl<'d> Inner<'d> {
                     let mut active = [0u32; MAX_INTERFACE_COUNT];
                     foreach_endpoint(self.config_descriptor, |ep| {
                         let iface = &self.interfaces[ep.interface.0 as usize];
-                        if ep.interface_alt == iface.current_alt_setting {
+                        if ep.interface_alt == iface.current_alt_setting && ep.max_packet_size != 0 {
                             active[ep.interface.0 as usize] |= endpoint_bit(ep.ep_address);
                         }
                     })
