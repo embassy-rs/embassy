@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+HSEM:
+- fix: stm32/hsem (single-core H7, WBA): use the bus master ID of the chip. Before, locking a semaphore and listening to it panicked with "Unknown Cortex-M core".
+- fix: stm32/hsem (single-core H7, WBA, WLE5): `clear_notification` no longer panics. It accessed the registers of a second core.
+
 Executor:
 - fix: stm32/executor: `InterruptExecutor::spawner()` no longer returns a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
 

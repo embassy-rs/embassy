@@ -283,7 +283,13 @@ impl<'a, T: Instance> HardwareSemaphoreChannel<'a, T> {
     pub fn clear_notification(&mut self) {
         T::state().flag_for(self.index).store(false, Ordering::Relaxed);
 
-        for bank in [0, 1] {
+        // Chips with one core only have the registers of that core.
+        let banks = if cfg!(any(feature = "_dual-core", stm32wb)) {
+            2
+        } else {
+            1
+        };
+        for bank in 0..banks {
             T::regs().icr(bank).write(|w| w.set_isc(self.index.into(), true));
         }
     }
