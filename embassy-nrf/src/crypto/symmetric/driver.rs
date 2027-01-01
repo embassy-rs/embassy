@@ -372,6 +372,10 @@ macro_rules! impl_cmac {
                     with_engine(|e| *out = e.aes_blocking_finish(ctx).unwrap().unwrap());
                 }
 
+                fn finalize_reset(ctx: &mut Self::Context, out: &mut [u8; 16]) {
+                    with_engine(|e| *out = e.aes_blocking_cmac_finish_reset(ctx));
+                }
+
                 fn reset(ctx: &mut Self::Context) {
                     let cipher = *ctx.cipher();
                     *ctx = with_engine(|e| e.aes_start(cipher, Direction::Encrypt));
