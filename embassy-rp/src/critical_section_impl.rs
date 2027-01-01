@@ -40,8 +40,8 @@ impl RpSpinlockCs {
         let interrupts_active = cortex_m::register::primask::read().is_active();
         // We reserved 0 as our `LOCK_UNOWNED` value, so add 1 to core_id so we get 1 for core0, 2 for core1.
         let core = pac::SIO.cpuid().read() as u8 + 1;
-        // Do we already own the spinlock?
-        if LOCK_OWNER.load(Ordering::Acquire) == core {
+        // Do we already own the spinlock? (If yes, current core stored ID, thus Relaxed is sufficient)
+        if LOCK_OWNER.load(Ordering::Relaxed) == core {
             // We already own the lock, so we must have called acquire within a critical_section.
             // Return the magic inner-loop value so that we know not to re-enable interrupts in release()
             LOCK_ALREADY_OWNED
@@ -51,8 +51,6 @@ impl RpSpinlockCs {
                 // Need to disable interrupts to ensure that we will not deadlock
                 // if an interrupt enters critical_section::Impl after we acquire the lock
                 cortex_m::interrupt::disable();
-                // Ensure the compiler doesn't re-order accesses and violate safety here
-                core::sync::atomic::compiler_fence(Ordering::SeqCst);
                 // Read the spinlock reserved for `critical_section`
                 if let Some(lock) = Spinlock31::try_claim() {
                     // We just acquired the lock.
@@ -79,8 +77,6 @@ impl RpSpinlockCs {
             // No, it wasn't owned at the start of this `critical_section`, so this core no longer owns it.
             // Set `LOCK_OWNER` back to `LOCK_UNOWNED` to ensure the next critical section tries to obtain the spinlock instead
             LOCK_OWNER.store(LOCK_UNOWNED, Ordering::Relaxed);
-            // Ensure the compiler doesn't re-order accesses and violate safety here
-            core::sync::atomic::compiler_fence(Ordering::SeqCst);
             // Release the spinlock to allow others to enter critical_section again
             Spinlock31::release();
             // Re-enable interrupts if they were enabled when we first called acquire()

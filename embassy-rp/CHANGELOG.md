@@ -109,6 +109,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Remove the `chrono` feature.
 - USB host: implement `UsbHostAllocator::device_removed` to fail pending transfers of removed devices.
 - RP235x: add `dcp-intrinsics` feature, which implements the `f64` compiler intrinsics with the double-precision coprocessor (DCP). The DCP is now enabled on both cores at startup.
+- breaking: RP235x: spinlocks 0-4, 8-9 and 12-17 are no longer usable by default because of erratum RP2350-E2. Enable `ignore-rp235x-e2-erratum` to use them anyway.
+- Spinlock: use correct fence ordering.
 
 ## 0.10.0 - 2026-03-10
 - Add AON Timer driver for RP2350 with configurable clock sources and alarm wake modes
