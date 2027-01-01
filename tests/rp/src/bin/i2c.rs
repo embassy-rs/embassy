@@ -11,11 +11,14 @@ use defmt::{assert_eq, error, info, panic};
 use defmt_rtt as _;
 use embassy_embedded_hal::SetConfig;
 use embassy_executor::Spawner;
+use embassy_futures::select::select;
 use embassy_rp::clocks::{PllConfig, XoscConfig};
 use embassy_rp::config::Config as rpConfig;
 use embassy_rp::peripherals::{I2C0, I2C1};
 use embassy_rp::time::Hertz;
 use embassy_rp::{bind_interrupts, i2c, i2c_slave, mode};
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
 use embedded_hal::blocking::i2c::{Operation as Op02, Transactional};
 use embedded_hal_1::i2c::Operation;
 use panic_probe as _;
@@ -28,6 +31,7 @@ bind_interrupts!(struct Irqs {
 });
 
 const DEV_ADDR: u8 = 0x42;
+static STRETCHING: Signal<CriticalSectionRawMutex, ()> = Signal::new();
 
 #[embassy_executor::task]
 async fn device_task(mut dev: i2c_slave::I2cSlave<'static, mode::Async>) -> ! {
@@ -83,6 +87,11 @@ async fn device_task(mut dev: i2c_slave::I2cSlave<'static, mode::Async>) -> ! {
             Ok(i2c_slave::Command::WriteRead(len)) => {
                 info!("device received write read: {:x}", buf[..len]);
                 match buf[0] {
+                    0xC1 => {
+                        STRETCHING.signal(());
+                        embassy_time::Timer::after_millis(1).await;
+                        dev.respond_to_read(&[0xD0]).await.unwrap();
+                    }
                     0xC2 => {
                         let resp_buff = [0xD1, 0xD2, 0xD3, 0xD4];
                         dev.respond_to_read(&resp_buff).await.unwrap();
@@ -170,6 +179,16 @@ async fn error_checks(con: &mut i2c::I2c<'static, mode::Async>) {
     let _ = bounded(con.write(ABSENT, &[1])).await;
     let r = bounded(con.write(ABSENT, &[1])).await;
     t.check("1 kHz write straight after a NACK is NACKed", r, nack());
+
+    set_freq(con, 400_000).await;
+    let mut buf = [0; 4];
+    let read = con.write_read(DEV_ADDR, &[0xC1], &mut buf[..1]);
+    defmt::assert!(select(read, STRETCHING.wait()).await.is_second());
+    let r = bounded(con.write_read(DEV_ADDR, &[0xC2], &mut buf)).await;
+    t.check("read straight after a cancelled read succeeds", r, Ok(false));
+    if r == Ok(false) {
+        assert_eq!(buf, [0xD1, 0xD2, 0xD3, 0xD4]);
+    }
 
     // Absent address - device task would panic during cancel.
     set_freq(con, 10_000).await;

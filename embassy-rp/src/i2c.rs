@@ -750,6 +750,18 @@ impl<'d, M: Mode> I2c<'d, M> {
     /// Disable the controller and wait until it releases the bus
     async fn wait_disabled(&self) -> Result<(), Error> {
         let p = self.info.regs;
+
+        // A cancelled transfer can outlast the disable timeout.
+        if p.ic_enable().read().abort() {
+            let timeout = Timeout::new(self.timeout);
+            while p.ic_enable().read().abort() {
+                if timeout.expired() {
+                    return Err(Error::Timeout);
+                }
+                Timer::after_micros(10).await;
+            }
+        }
+
         p.ic_enable().write(|w| w.set_enable(false));
 
         // One byte (9 SCL periods) may still be in flight, plus a stretched clock.
