@@ -267,6 +267,10 @@ macro_rules! aes_drivers {
                     out.copy_from_slice(&ctx.finalize().into_bytes());
                 }
 
+                fn finalize_reset(ctx: &mut Self::Context, out: &mut [u8; 16]) {
+                    out.copy_from_slice(&ctx.finalize_reset().into_bytes());
+                }
+
                 fn reset(ctx: &mut Self::Context) {
                     ctx.reset();
                 }

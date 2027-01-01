@@ -813,4 +813,14 @@ impl<'d, M: Mode> Symmetric<'d, M> {
             }
         }
     }
+
+    /// Finishes a CMAC operation, returning the tag and resetting the context for another
+    /// message with the same key.
+    pub fn aes_blocking_cmac_finish_reset(&mut self, ctx: &mut AesContext<AesCmac>) -> [u8; BLOCK_LEN] {
+        let key = *ctx.cipher.key();
+        let tail = &ctx.mac.buf[..ctx.mac.buf_len as usize];
+        let tag = hw::cmac_final(&key, &ctx.mac.state, ctx.mac.started, tail);
+        ctx.mac = MacAcc::new();
+        tag
+    }
 }

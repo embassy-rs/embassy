@@ -437,6 +437,15 @@ macro_rules! impl_cmac {
                 out
             }
 
+            /// Finish the computation, return the tag, and reset to the
+            /// post-init, pre-message state.
+            #[inline]
+            pub fn finalize_reset(&mut self) -> [u8; 16] {
+                let mut out = [0u8; 16];
+                driver::$drv::finalize_reset(&mut self.ctx, &mut out);
+                out
+            }
+
             /// Finish the computation and compare the tag with `tag` in constant time.
             ///
             /// A truncated `tag` (shorter than 16 bytes) is compared against the

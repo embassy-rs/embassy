@@ -829,7 +829,11 @@ macro_rules! define_cmac_impl {
                 ctx.buf_len = data.len();
             }
 
-            fn finalize(ctx: Self::Context, out: &mut [u8; 16]) {
+            fn finalize(mut ctx: Self::Context, out: &mut [u8; 16]) {
+                Self::finalize_reset(&mut ctx, out);
+            }
+
+            fn finalize_reset(ctx: &mut Self::Context, out: &mut [u8; 16]) {
                 let mut driver = lock();
                 let hw = &mut *driver;
                 let mut last = [0u8; 16];
@@ -852,6 +856,7 @@ macro_rules! define_cmac_impl {
                 }
                 run_blocks(hw, &AesEcb::new(&ctx.key), Direction::Encrypt, &mut block);
                 *out = block;
+                Self::reset(ctx);
             }
 
             fn reset(ctx: &mut Self::Context) {
