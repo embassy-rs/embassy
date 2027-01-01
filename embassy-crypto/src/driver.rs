@@ -892,7 +892,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_aes128ecb"]
     pub trait Aes128Ecb {
         /// Opaque storage for the implementation's key schedule.
-        #[cfg_attr(target_pointer_width = "32", opaque(size = 384, align = 16))]
+        #[cfg_attr(target_pointer_width = "32", opaque(size = 48, align = 16))]
         #[opaque(size = 1024, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -1079,8 +1079,9 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_aes128cmac"]
     pub trait Aes128Cmac {
         /// Opaque storage for the implementation's CMAC state.
-        #[cfg_attr(target_pointer_width = "32", opaque(size = 432, align = 16))]
-        #[opaque(size = 1280, align = 16)]
+        #[cfg_attr(target_pointer_width = "64", opaque(size = 1280, align = 16))]
+        #[cfg_attr(feature = "large-aes128-cmac", opaque(size = 432, align = 16))]
+        #[opaque(size = 96, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
         /// Initialize with a 128-bit key.
@@ -1108,7 +1109,7 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_aes256ecb"]
     pub trait Aes256Ecb {
         /// Opaque storage for the implementation's key schedule.
-        #[cfg_attr(target_pointer_width = "32", opaque(size = 512, align = 16))]
+        #[cfg_attr(target_pointer_width = "32", opaque(size = 48, align = 16))]
         #[opaque(size = 1024, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
@@ -1295,8 +1296,9 @@ unitrait::unitrait! {
     #[symbol_prefix = "_embassy_crypto_aes256cmac"]
     pub trait Aes256Cmac {
         /// Opaque storage for the implementation's CMAC state.
-        #[cfg_attr(target_pointer_width = "32", opaque(size = 560, align = 16))]
-        #[opaque(size = 1280, align = 16)]
+        #[cfg_attr(target_pointer_width = "64", opaque(size = 1280, align = 16))]
+        #[cfg_attr(feature = "large-aes256-cmac", opaque(size = 560, align = 16))]
+        #[opaque(size = 112, align = 16)]
         pub type Context: Send + Sync + Clone + Drop;
 
         /// Initialize with a 256-bit key.
