@@ -90,6 +90,56 @@ async fn main(_spawner: Spawner) {
     defmt::assert!(PAYLOAD1 == &sw_buf[..PAYLOAD1.len()]);
     defmt::assert!(PAYLOAD2 == &sw_buf[PAYLOAD1.len()..]);
 
+    // AES-CCM against the result of another implementation, encrypting and decrypting with the CPU
+    // and with DMA. AAD and payload are 0, 1, 2, ..., with an incomplete last block. Several
+    // messages in a row, with AES-GCM ones in between, as each has to leave the peripheral fit for
+    // the next.
+    const CCM_CIPHERTEXT: [u8; 40] = [
+        0x12, 0x75, 0x75, 0x88, 0x11, 0x27, 0xb5, 0xa9, 0xa9, 0xd8, 0x1e, 0xc9, 0xb3, 0xce, 0xf7, 0x4c, 0x9d, 0x8a,
+        0xfd, 0xd9, 0x9a, 0x05, 0x40, 0xe2, 0x95, 0x0e, 0xb5, 0x84, 0x38, 0x75, 0x80, 0x68, 0xdd, 0xa9, 0xe6, 0x40,
+        0x5b, 0xe4, 0x79, 0x9f,
+    ];
+    const CCM_TAG: [u8; 16] = [
+        0x73, 0xff, 0x11, 0x73, 0xf1, 0xd4, 0x7e, 0x9d, 0xc6, 0x70, 0xd8, 0x4c, 0xb8, 0x63, 0x8c, 0x52,
+    ];
+    let data: [u8; 40] = core::array::from_fn(|i| i as u8);
+    let ccm_aad = &data[..20];
+    let aes_ccm = AesCcm::<16, 12, 16>::new(&key, &iv, ccm_aad.len(), data.len());
+
+    for _ in 0..3 {
+        for _ in 0..4 {
+            let mut output = [0; PAYLOAD1.len() + PAYLOAD2.len()];
+            let mut ctx = hw_cryp.start_blocking(&aes_gcm, Direction::Decrypt);
+            hw_cryp.aad_blocking(&mut ctx, AAD1, false);
+            hw_cryp.aad_blocking(&mut ctx, AAD2, true);
+            hw_cryp.payload_blocking(&mut ctx, &ciphertext, &mut output, true);
+            let tag = hw_cryp.finish_blocking(ctx);
+            defmt::assert!(output == plaintext);
+            defmt::assert!(tag == encrypt_tag);
+        }
+
+        for (dir, input, expected) in [
+            (Direction::Encrypt, &data, &CCM_CIPHERTEXT),
+            (Direction::Decrypt, &CCM_CIPHERTEXT, &data),
+        ] {
+            let mut output = [0; 40];
+            let mut ctx = hw_cryp.start_blocking(&aes_ccm, dir);
+            hw_cryp.aad_blocking(&mut ctx, ccm_aad, true);
+            hw_cryp.payload_blocking(&mut ctx, input, &mut output, true);
+            let tag = hw_cryp.finish_blocking(ctx);
+            defmt::assert!(output == *expected);
+            defmt::assert!(tag == CCM_TAG);
+
+            let mut output = [0; 40];
+            let mut ctx = hw_cryp.start(&aes_ccm, dir).await;
+            hw_cryp.aad(&mut ctx, ccm_aad, true).await;
+            hw_cryp.payload(&mut ctx, input, &mut output, true).await;
+            let tag = hw_cryp.finish(ctx).await;
+            defmt::assert!(output == *expected);
+            defmt::assert!(tag == CCM_TAG);
+        }
+    }
+
     info!("Test OK");
     cortex_m::asm::bkpt();
 }

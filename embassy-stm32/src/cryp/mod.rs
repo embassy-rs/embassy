@@ -664,6 +664,7 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
             T::regs().cr().modify(|w| w.set_keysize(Keysize::Bits256));
         }
 
+        ctx.cipher.set_algomode(T::regs());
         self.load_key(key);
 
         // Set data type to 8-bit. This will match software implementations.
@@ -868,9 +869,9 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
                 T::regs().cr().modify(|w| w.set_crypen(false));
                 T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::PayloadPhase));
                 T::regs().cr().modify(|w| w.set_fflush(true));
-                T::regs().cr().modify(|w| w.set_crypen(true));
             }
         }
+        T::regs().cr().modify(|w| w.set_crypen(true));
         if ctx.last_block_processed {
             panic!("The last block has already been processed!");
         }
@@ -1030,6 +1031,9 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
         keyword = [0; 4];
         keyword[0..key.len() - keyidx].copy_from_slice(&key[keyidx..key.len()]);
         T::regs().key(3).krr().write_value(u32::from_be_bytes(keyword));
+
+        #[cfg(cryp_v4)]
+        while !T::regs().sr().read().keyvalid() {}
     }
 
     fn store_context<'c, C: Cipher<'c> + CipherSized>(&self, ctx: &mut Context<'c, C>) {
@@ -1078,9 +1082,6 @@ impl<'d, T: Instance, M: Mode> Cryp<'d, T, M> {
         // Prepare key if applicable.
         ctx.cipher.prepare_key(T::regs(), ctx.dir);
         T::regs().cr().write(|w| w.0 = ctx.cr);
-
-        // Enable crypto processor.
-        T::regs().cr().modify(|w| w.set_crypen(true));
     }
 
     fn write_bytes_blocking(&self, block_size: usize, blocks: &[u8]) {
@@ -1241,6 +1242,7 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
             T::regs().cr().modify(|w| w.set_keysize(Keysize::Bits256));
         }
 
+        ctx.cipher.set_algomode(T::regs());
         self.load_key(key);
 
         // Set data type to 8-bit. This will match software implementations.
@@ -1261,6 +1263,12 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         let iv = ctx.cipher.iv();
         let mut full_iv: [u8; 16] = [0; 16];
         full_iv[0..iv.len()].copy_from_slice(iv);
+        #[cfg(any(cryp_v2, cryp_v3, cryp_v4))]
+        if ctx.cipher.ccm_ctr0().is_some() {
+            // For CCM, `iv()` is the B0 block; the payload phase starts from
+            // counter block CTR1.
+            full_iv = ccm_b0_to_ctr(&full_iv, false);
+        }
         let mut iv_idx = 0;
         let mut iv_word: [u8; 4] = [0; 4];
         iv_word.copy_from_slice(&full_iv[iv_idx..iv_idx + 4]);
@@ -1434,9 +1442,9 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
                 T::regs().cr().modify(|w| w.set_crypen(false));
                 T::regs().cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::PayloadPhase));
                 T::regs().cr().modify(|w| w.set_fflush(true));
-                T::regs().cr().modify(|w| w.set_crypen(true));
             }
         }
+        T::regs().cr().modify(|w| w.set_crypen(true));
         if ctx.last_block_processed {
             panic!("The last block has already been processed!");
         }
