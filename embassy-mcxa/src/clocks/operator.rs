@@ -384,6 +384,15 @@ impl ClockOperator<'_> {
         let enable = self.config.fro16k.is_some();
         self.vbat0.froctla().modify(|w| w.set_fro_en(enable));
 
+        // The lock set below survives everything but a VBAT POR, and makes the write above a no-op.
+        // Don't report the clock as running if a previous boot locked it disabled.
+        if enable && !self.vbat0.froctla().read().fro_en() {
+            return Err(ClockError::BadConfig {
+                clock: "fro16k",
+                reason: "FRO16K locked disabled; VBAT POR required",
+            });
+        }
+
         // Lock the control register
         self.vbat0.frolcka().modify(|w| w.set_lock(true));
 
@@ -1478,6 +1487,8 @@ impl ClockOperator<'_> {
             self.spc0.lp_cfg().modify(|w| w.set_coreldo_vdd_lvl(lvl));
         } else {
             self.spc0.lp_cfg().modify(|w| w.set_coreldo_vdd_lvl(lvl));
+            // Changing the level sets SC[BUSY]: let it finish before touching the bandgap.
+            while self.spc0.sc().read().busy() {}
             self.spc0.lp_cfg().modify(|w| w.set_bgmode(LpCfgBgmode::Bgmode0));
         }
         self.clocks.bandgap_lowpower = bgap;

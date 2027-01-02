@@ -1123,11 +1123,8 @@ impl<'d> AsyncEngine for Spi<'d, Dma<'d>> {
             w.set_rxmsk(false);
         });
 
-        self.info.regs().cfgr1().modify(|w| w.set_outcfg(true));
-
         let _on_drop = DropGuard::new((), |()| {
             self.info.regs().der().modify(|w| w.set_rdde(false));
-            self.info.regs().cfgr1().modify(|w| w.set_outcfg(true));
         });
 
         for chunk in data.chunks_mut(DMA_MAX_TRANSFER_SIZE) {
