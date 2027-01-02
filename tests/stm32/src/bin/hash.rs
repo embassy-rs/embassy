@@ -109,18 +109,20 @@ fn test_interrupt(hw_hasher: &mut Hash<'_, peripherals::HASH, Blocking>) {
     info!("Software HMAC: {:?}", sw_hmac[..]);
     defmt::assert!(hw_hmac == sw_hmac[..]);
 
-    let long_hmac_key = [0x37; 100];
-    let mut sha256hmac_context = hw_hasher.start::<Sha256, Hmac>(DataType::Width8, Some(&long_hmac_key));
-    hw_hasher.update_blocking(&mut sha256hmac_context, test_1);
-    hw_hasher.update_blocking(&mut sha256hmac_context, test_2);
-    let mut hw_hmac: [u8; 32] = [0; 32];
-    hw_hasher.finish_blocking(sha256hmac_context, &mut hw_hmac);
+    // With a 175-byte key, normalization has to poll DINIS a third time.
+    // Feeding 17 words twice used to leave two staged words and stall here.
+    let long_key = [0x37; 175];
+    for key in [&long_key[..100], &long_key[..]] {
+        let mut ctx = hw_hasher.start::<Sha256, Hmac>(DataType::Width8, Some(key));
+        hw_hasher.update_blocking(&mut ctx, test_1);
+        hw_hasher.update_blocking(&mut ctx, test_2);
+        hw_hasher.finish_blocking(ctx, &mut hw_hmac);
 
-    let mut sw_mac = HmacSha256::new_from_slice(&long_hmac_key).unwrap();
-    sw_mac.update(test_1);
-    sw_mac.update(test_2);
-    let sw_hmac = sw_mac.finalize().into_bytes();
-    defmt::assert!(hw_hmac == sw_hmac[..]);
+        let mut sw_mac = HmacSha256::new_from_slice(key).unwrap();
+        sw_mac.update(test_1);
+        sw_mac.update(test_2);
+        defmt::assert!(hw_hmac == sw_mac.finalize().into_bytes()[..]);
+    }
 }
 
 /// Regression test for the DINIS stall seen in the embedded-tls handshake on
@@ -298,6 +300,41 @@ async fn test_pauses(hw_hasher: &mut Hash<'_, peripherals::HASH, Blocking>) {
     defmt::assert!(mac_digest == sw_mac.finalize().into_bytes()[..]);
 }
 
+/// Read into the third output block so two successive permutations must complete.
+#[cfg(feature = "hash-shake")]
+fn test_shake<A: AlgorithmSpec>(
+    hw: &mut Hash<'_, peripherals::HASH, Blocking>,
+    sw: impl sha3::digest::ExtendableOutput,
+) {
+    const LEN: usize = 2 * Shake128::BLOCK_SIZE + 1;
+    let mut expected = [0; LEN];
+    sw.finalize_xof_into(&mut expected);
+
+    let ctx = hw.start::<A, NonHmac>(DataType::Width8, None);
+    let mut reader = hw.finalize_xof_blocking(ctx);
+    let mut output = [0; LEN];
+    hw.squeeze_blocking(&mut reader, &mut output);
+    defmt::assert!(output == expected);
+
+    // Switch algorithms just before crossing a block boundary, then resume
+    // once more with the reader exactly at the end of the second block.
+    let ctx = hw.start::<A, NonHmac>(DataType::Width8, None);
+    let mut reader = hw.finalize_xof_blocking(ctx);
+    let rate = A::BLOCK_SIZE;
+    output.fill(0);
+    hw.squeeze_blocking(&mut reader, &mut output[..rate - 1]);
+
+    let ctx = hw.start::<Sha256, NonHmac>(DataType::Width8, None);
+    let mut digest = [0; 32];
+    hw.finish_blocking(ctx, &mut digest);
+    defmt::assert!(digest == SoftwareSha256::digest([])[..]);
+
+    hw.squeeze_blocking(&mut reader, &mut output[rate - 1..rate + 1]);
+    hw.squeeze_blocking(&mut reader, &mut output[rate + 1..2 * rate]);
+    hw.squeeze_blocking(&mut reader, &mut output[2 * rate..]);
+    defmt::assert!(output == expected);
+}
+
 #[embassy_executor::main(executor = "common::Executor", entry = "cortex_m_rt::entry")]
 async fn main(_spawner: Spawner) {
     let p: embassy_stm32::Peripherals = init();
@@ -314,6 +351,12 @@ async fn main(_spawner: Spawner) {
     // The HASH of the STM32H503 has no SHA-384/512.
     #[cfg(all(feature = "hash-v34", not(feature = "stm32h503rb")))]
     test_sizes(&mut hw_hasher);
+
+    #[cfg(feature = "hash-shake")]
+    {
+        test_shake::<Shake128>(&mut hw_hasher, sha3::Shake128::default());
+        test_shake::<Shake256>(&mut hw_hasher, sha3::Shake256::default());
+    }
 
     info!("Test OK");
     cortex_m::asm::bkpt();

@@ -834,6 +834,9 @@ unitrait::unitrait! {
         /// Finish absorbing, applying the padding, and return the reader.
         fn finalize(ctx: Self::Context) -> Self::Reader;
 
+        /// Finish absorbing and squeeze exactly `out.len()` bytes into `out`.
+        fn finalize_into(ctx: Self::Context, out: &mut [u8]);
+
         /// Squeeze the next `out.len()` bytes of output.
         fn squeeze(reader: &mut Self::Reader, out: &mut [u8]);
     }
@@ -871,6 +874,9 @@ unitrait::unitrait! {
 
         /// Finish absorbing, applying the padding, and return the reader.
         fn finalize(ctx: Self::Context) -> Self::Reader;
+
+        /// Finish absorbing and squeeze exactly `out.len()` bytes into `out`.
+        fn finalize_into(ctx: Self::Context, out: &mut [u8]);
 
         /// Squeeze the next `out.len()` bytes of output.
         fn squeeze(reader: &mut Self::Reader, out: &mut [u8]);
