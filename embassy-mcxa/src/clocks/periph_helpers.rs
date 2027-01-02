@@ -19,6 +19,8 @@ use crate::pac::mrcc::{
     AdcClkselMux, CtimerClkselMux, FlexcanClkselMux, LpuartClkselMux, OstimerClkselMux, RrClkselMux as DacClkselMux,
     RrClkselMux as FclkClkselMux, RrClkselMux as Lpi2cClkselMux, RrClkselMux as LpspiClkselMux,
 };
+#[cfg(all(mcxa_usbhs, not(feature = "sosc-as-gpio")))]
+use crate::pac::mrcc::{PhyClkselMux, UsbClkselMux};
 
 #[must_use]
 pub struct PreEnableParts {
@@ -282,6 +284,93 @@ impl SPConfHelper for EspiConfig {
             });
         }
         apply_div4!(self, clksel, clkdiv, variant, freq)
+    }
+}
+
+//
+// USBHS
+//
+
+/// Clock configuration for the MCXA5xx USBHS controller and PHY.
+#[cfg(mcxa_usbhs)]
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct UsbhsConfig {
+    /// Power state required for the SOSC reference clock.
+    pub power: PoweredClock,
+    /// USB PHY reference clock divider.
+    pub phy_div: Div4,
+}
+
+#[cfg(mcxa_usbhs)]
+impl Default for UsbhsConfig {
+    fn default() -> Self {
+        Self {
+            power: PoweredClock::NormalEnabledDeepSleepDisabled,
+            phy_div: Div4::no_div(),
+        }
+    }
+}
+
+#[cfg(all(mcxa_usbhs, feature = "defmt"))]
+impl defmt::Format for UsbhsConfig {
+    fn format(&self, f: defmt::Formatter) {
+        defmt::write!(
+            f,
+            "UsbhsConfig {{ power: {:?}, phy_div: {=u32} }}",
+            self.power,
+            self.phy_div.into_divisor()
+        )
+    }
+}
+
+#[cfg(mcxa_usbhs)]
+impl SPConfHelper for UsbhsConfig {
+    fn pre_enable_config(&self, clocks: &Clocks) -> Result<PreEnableParts, ClockError> {
+        #[cfg(feature = "sosc-as-gpio")]
+        {
+            let _ = clocks;
+            Err(ClockError::BadConfig {
+                clock: "usbhs phy",
+                reason: "requires SOSC pins",
+            })
+        }
+
+        #[cfg(not(feature = "sosc-as-gpio"))]
+        {
+            let freq = clocks.ensure_clk_in_active(&self.power)?;
+            if freq != 24_000_000 {
+                return Err(ClockError::BadConfig {
+                    clock: "usbhs phy",
+                    reason: "requires a 24 MHz SOSC reference",
+                });
+            }
+
+            let mrcc0 = crate::pac::MRCC0;
+            mrcc0
+                .mrcc_usb1_clksel()
+                .write(|w| w.set_mux(UsbClkselMux::I2ClkUsbhs0PhyClkXtal));
+            mrcc0
+                .mrcc_usb1_phy_clksel()
+                .write(|w| w.set_mux(PhyClkselMux::I2ClkrootSosc));
+
+            let clkdiv = mrcc0.mrcc_usb1_phy_clkdiv();
+            clkdiv.modify(|w| {
+                w.set_div(self.phy_div.into_bits());
+                w.set_halt(true);
+                w.set_reset(true);
+            });
+            clkdiv.modify(|w| {
+                w.set_halt(false);
+                w.set_reset(false);
+            });
+            while clkdiv.read().unstab() {}
+
+            Ok(PreEnableParts {
+                freq: freq / self.phy_div.into_divisor(),
+                wake_guard: WakeGuard::for_power(&self.power),
+            })
+        }
     }
 }
 

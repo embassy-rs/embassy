@@ -249,6 +249,8 @@ fn generate_cc_gates() -> TokenStream {
                 format_ident!("FreqmeConfig")
             } else if peripheral.name == "ESPI0" {
                 format_ident!("EspiConfig")
+            } else if peripheral.name == "USB1" {
+                format_ident!("UsbhsConfig")
             } else {
                 format_ident!("NoConfig")
             }
