@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Fix `PubSubChannel` leaking message counts when a lagged subscriber is dropped.
 - Breaking: `zerocopy_channel::Channel`, `Sender` and `Receiver` are `Send` and `Sync` only if `T: Send`, instead of `T: Sync`. `Send` but not `Sync` payloads such as `Cell<u32>` now work.
 - Fix `RpcService` handing a call's result slot to the next call when a waker panics while the call completes and the panic is caught.
 - Breaking: `pubsub::SendDynSubscriber`, `SendDynPublisher` and `SendDynImmediatePublisher` deref to a `Sub`, `Pub` or `ImmediatePub` over `dyn PubSubBehavior<T> + Send + Sync`, so they can no longer be swapped with the non-`Send` `Dyn*` handles, and creating them requires `T: Send`.

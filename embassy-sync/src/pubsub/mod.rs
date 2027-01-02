@@ -376,26 +376,24 @@ impl<T: Clone, const CAP: usize, const SUBS: usize, const PUBS: usize> PubSubSta
 
         // All messages that haven't been read yet by this subscriber must have their counter decremented
         let start_id = self.next_message_id - self.queue.len() as u64;
-        if subscriber_next_message_id >= start_id {
-            let current_message_index = (subscriber_next_message_id - start_id) as usize;
-            self.queue
-                .iter_mut()
-                .skip(current_message_index)
-                .for_each(|(_, counter)| *counter -= 1);
+        let current_message_index = subscriber_next_message_id.saturating_sub(start_id) as usize;
+        self.queue
+            .iter_mut()
+            .skip(current_message_index)
+            .for_each(|(_, counter)| *counter -= 1);
 
-            let mut wake_publishers = false;
-            while let Some((_, count)) = self.queue.front() {
-                if *count == 0 {
-                    self.queue.pop_front().unwrap();
-                    wake_publishers = true;
-                } else {
-                    break;
-                }
+        let mut wake_publishers = false;
+        while let Some((_, count)) = self.queue.front() {
+            if *count == 0 {
+                self.queue.pop_front().unwrap();
+                wake_publishers = true;
+            } else {
+                break;
             }
+        }
 
-            if wake_publishers {
-                self.publisher_wakers.wake();
-            }
+        if wake_publishers {
+            self.publisher_wakers.wake();
         }
     }
 
@@ -737,6 +735,28 @@ mod tests {
         drop(sub1);
 
         assert_eq!(4, channel.free_capacity());
+    }
+
+    #[futures_test::test]
+    async fn empty_channel_when_lagged_subscriber_is_dropped() {
+        let channel = PubSubChannel::<NoopRawMutex, u32, 2, 2, 1>::new();
+
+        let pub0 = channel.publisher().unwrap();
+        let sub0 = channel.subscriber().unwrap();
+        let mut sub1 = channel.subscriber().unwrap();
+
+        for i in 1..=3 {
+            pub0.publish_immediate(i);
+        }
+
+        drop(sub0);
+
+        assert_eq!(WaitResult::Lagged(1), sub1.try_next_message().unwrap());
+        assert_eq!(2, sub1.try_next_message_pure().unwrap());
+        assert_eq!(3, sub1.try_next_message_pure().unwrap());
+
+        assert_eq!(2, channel.free_capacity());
+        assert!(pub0.try_publish(4).is_ok());
     }
 
     struct CloneCallCounter(usize);
