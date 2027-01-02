@@ -352,8 +352,7 @@ impl State {
         if self.full {
             self.receive_waker.wake();
         }
-        self.front = 0;
-        self.back = 0;
+        self.front = self.back;
         self.full = false;
     }
 
@@ -442,5 +441,29 @@ mod tests {
             panic!("receive() should be ready");
         };
         let _ = fut.as_mut().poll(&mut cx);
+    }
+
+    #[test]
+    fn clear_keeps_value_of_held_send_slot() {
+        let mut buf = [0u32; 3];
+        let mut channel = Channel::<NoopRawMutex, u32>::new(&mut buf);
+        let (mut sender, mut receiver) = channel.split();
+
+        for v in [1, 2] {
+            let mut slot = sender.try_send().unwrap();
+            *slot = v;
+            slot.send_done();
+            let slot = receiver.try_receive().unwrap();
+            assert_eq!(*slot, v);
+            slot.receive_done();
+        }
+
+        let mut slot = sender.try_send().unwrap();
+        *slot = 3;
+        receiver.clear();
+        slot.send_done();
+
+        assert_eq!(receiver.len(), 1);
+        assert_eq!(*receiver.try_receive().unwrap(), 3);
     }
 }
