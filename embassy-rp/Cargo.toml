@@ -71,6 +71,15 @@ unstable-pac = []
 ## Enable the timer for use with `embassy-time` with a 1MHz tick rate.
 time-driver = ["dep:embassy-time-driver", "embassy-time-driver?/tick-hz-1_000_000", "dep:embassy-time-queue-utils"]
 
+## Use TIMER1 for the embassy-time driver on RP235x. The default is TIMER0.
+time-driver-timer1 = []
+
+## Use the RP235x AON timer for the embassy-time driver.
+time-driver-aon = []
+
+## Use the RP235x RISC-V machine timer for the embassy-time driver.
+time-driver-mtime = []
+
 ## Enable the thread-mode executor.
 executor-thread = ["dep:embassy-executor"]
 
@@ -166,7 +175,7 @@ rp235xa = ["_rp235x"]
 rp235xb = ["_rp235x"]
 
 # hack around cortex-m peripherals being wrong when running tests.
-_test = []
+_test = ["critical-section-impl", "embassy-time-queue-utils/_generic-queue"]
 
 ## Add a binary-info header block containing picotool-compatible metadata.
 ##
@@ -213,3 +222,4 @@ smart-leds-trait = "0.3.2"
 [dev-dependencies]
 embassy-executor = { version = "0.10.0", path = "../embassy-executor", features = ["platform-std", "executor-thread"] }
 static_cell = { version = "2" }
+trybuild = "1.0"

@@ -1,0 +1,20 @@
+error[E0277]: the trait bound `TIMER1: embassy_rp::std_timer::Instance` is not satisfied
+ --> tests/ui/timer1_owned_by_embassy.rs:5:12
+  |
+5 |     let _: fn(StdTimer<'static, TIMER1>) = |_| {};
+  |            ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^ the trait `embassy_rp::std_timer::Instance` is not implemented for `TIMER1`
+  |
+help: the trait `embassy_rp::std_timer::Instance` is implemented for `TIMER0`
+ --> src/std_timer/mod.rs
+  |
+  |         impl Instance for crate::peripherals::$inst {
+  |         ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+...
+  | impl_public_instance!(TIMER0, TIMER0_IRQ_0);
+  | ------------------------------------------- in this macro invocation
+note: required by a bound in `StdTimer`
+ --> src/std_timer/mod.rs
+  |
+  | pub struct StdTimer<'d, T: Instance> {
+  |                            ^^^^^^^^ required by this bound in `StdTimer`
+  = note: this error originates in the macro `impl_public_instance` (in Nightly builds, run with -Z macro-backtrace for more info)
