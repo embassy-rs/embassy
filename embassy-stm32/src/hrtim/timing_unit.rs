@@ -140,17 +140,21 @@ pub enum CountingMode {
         ///
         /// Register content update trigger (transfer from preload to active)
         roll_over_mode: RollOverMode,
+
+        /// When to fire adc triggers in up-down counting mode
+        adc_trigger_mode: AdcUpDownTriggerMode,
     },
 }
 
 /// Only relevant in UpDown counting mode
 #[cfg(not(hrtim_v1))]
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
 #[cfg_attr(feature = "defmt", derive(defmt::Format))]
 pub enum RollOverMode {
     /// Event generated when the counter is equal to 0 or to the period value
     ZeroOrPeriod,
     /// Event generated when the counter is equal to 0
+    #[default]
     Zero,
     /// Event generated when the counter is equal to the period value
     Period,
@@ -164,6 +168,32 @@ impl From<RollOverMode> for stm32_metapac::hrtim::vals::Rom {
             RollOverMode::Zero => Rom::Zero,
             RollOverMode::Period => Rom::Period,
             RollOverMode::ZeroOrPeriod => Rom::ZeroOrPeriod,
+        }
+    }
+}
+
+/// When to fire adc triggers in up-down counting mode
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "defmt", derive(defmt::Format))]
+#[cfg(not(hrtim_v1))]
+pub enum AdcUpDownTriggerMode {
+    /// During up-counting(towards period)
+    Up,
+    /// During down-counting(towards 0)
+    Down,
+    /// During both up and down-counting
+    #[default]
+    Both,
+}
+
+#[cfg(not(hrtim_v1))]
+impl From<AdcUpDownTriggerMode> for stm32_metapac::hrtim::vals::Rom {
+    fn from(value: AdcUpDownTriggerMode) -> Self {
+        use stm32_metapac::hrtim::vals::Rom;
+        match value {
+            AdcUpDownTriggerMode::Down => Rom::Zero,
+            AdcUpDownTriggerMode::Up => Rom::Period,
+            AdcUpDownTriggerMode::Both => Rom::ZeroOrPeriod,
         }
     }
 }
@@ -387,8 +417,13 @@ impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
         #[cfg(not(hrtim_v1))]
         H::regs().tim(T::INDEX.index()).cr2().modify(|w| {
             w.set_udm(matches!(config.counting_mode, CountingMode::UpDown { .. }));
-            if let CountingMode::UpDown { roll_over_mode } = config.counting_mode {
+            if let CountingMode::UpDown {
+                roll_over_mode,
+                adc_trigger_mode,
+            } = config.counting_mode
+            {
                 w.set_rom(roll_over_mode.into());
+                w.set_adrom(adc_trigger_mode.into());
             }
         });
 
@@ -490,11 +525,31 @@ impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
         });
     }
 
+    /// Force a set event *now*
+    ///
+    /// Ignored for [Output::Two] when deadtime is used
+    pub fn force_set_event(&mut self, output: Output) {
+        H::regs()
+            .tim(self.tim.index())
+            .setr(output as usize)
+            .modify(|w| w.set_st(true));
+    }
+
+    /// Force a rst event *now*
+    ///
+    /// Ignored for [Output::Two] when deadtime is used
+    pub fn force_rst_event(&mut self, output: Output) {
+        H::regs()
+            .tim(self.tim.index())
+            .rstr(output as usize)
+            .modify(|w| w.set_st(true));
+    }
+
     /// Enable output
     ///
     /// Clears any faults status if the underlaying fault is no longer active
     ///
-    /// PANIC: Not available for master timer
+    /// Use [Common::enable_outputs] to enable outputs across multiple timers
     pub fn enable_output(&mut self, output: Output) {
         let timing_id = self.tim;
         // Write only register
@@ -508,7 +563,7 @@ impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
     ///
     /// Clears any faults status if the underlaying fault is no longer active
     ///
-    /// PANIC: Not available for master timer
+    /// Use [Common::enable_outputs] to enable outputs across multiple timers
     pub fn enable_outputs(&mut self) {
         let timing_id = self.tim;
         // Write only register
@@ -522,7 +577,7 @@ impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
     ///
     /// Clears any faults status if the underlaying fault is no longer active
     ///
-    /// PANIC: Not available for master timer
+    /// Use [Common::disable_outputs] to disable outputs across multiple timers
     pub fn disable_output(&mut self, output: Output) {
         let timing_id = self.tim;
         // Write only register
@@ -536,7 +591,7 @@ impl<'d, H: Instance> TimingUnit<'d, H, TimerId> {
     ///
     /// Clears any faults status if the underlaying fault is no longer active
     ///
-    /// PANIC: Not available for master timer
+    /// Use [Common::disable_outputs] to disable outputs across multiple timers
     pub fn disable_outputs(&mut self) {
         let timing_id = self.tim;
         // Write only register
