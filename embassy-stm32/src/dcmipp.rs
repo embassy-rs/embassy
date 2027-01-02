@@ -25,13 +25,14 @@
 
 use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::mem::DropGuard;
 use core::task::Poll;
 
 use embassy_hal_internal::PeripheralType;
 use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::interrupt::typelevel::Interrupt;
-use crate::{Peri, interrupt, rcc};
+use crate::{Peri, dcache, interrupt, rcc};
 
 /// Interrupt handler.
 pub struct InterruptHandler<T: Instance> {
@@ -90,6 +91,9 @@ static PIPE2_STATE: State = State::new();
 pub enum Error {
     /// Output FIFO overrun while streaming to memory.
     Overrun,
+    /// The frame doesn't fit the buffer given to `capture`: Pipe0 wrote as much of it as fits,
+    /// Pipe1 and Pipe2 didn't start.
+    BufferTooSmall,
 }
 
 /// Pixel format on the output side of Pipe1 / Pipe2.
@@ -511,13 +515,24 @@ impl<'d, T: Instance> Pipe0<'d, T> {
         let _ = cfg.pitch_bytes; // reserved for future packer changes
     }
 
-    /// Arm a single-shot capture. `buffer` must be 16-byte aligned and at
-    /// least the configured frame size.
-    pub async fn capture(&mut self, buffer: *mut u8) -> Result<(), Error> {
+    /// Capture one frame into `buffer`, which must be 16-byte aligned. The dump stops at the end
+    /// of `buffer`: a frame that doesn't fit gives [`Error::BufferTooSmall`]. With the `dcache`
+    /// feature, its D-cache lines are maintained: it should start and end at a 32-byte line.
+    pub async fn capture(&mut self, buffer: &mut [u8]) -> Result<(), Error> {
         let r = T::regs();
+        assert!(
+            buffer.as_ptr() as usize % 16 == 0,
+            "DCMIPP buffers must be 16-byte aligned"
+        );
+        // The dump stops after `buffer`'s whole 32-bit words.
+        r.p0dclmtr().write(|w| {
+            w.set_limit((buffer.len() / 4).min(0xFF_FFFF) as u32);
+            w.set_enable(true);
+        });
+        let _dma_write = dcache::DmaWrite::new(&mut *buffer);
 
         r.p0ppcr().modify(|w| w.set_dbm(false));
-        r.p0ppm0ar1().write(|w| w.set_m0a(buffer as u32));
+        r.p0ppm0ar1().write(|w| w.set_m0a(buffer.as_mut_ptr() as u32));
 
         r.p0fctcr().modify(|w| {
             w.set_cptmode(true);
@@ -527,14 +542,21 @@ impl<'d, T: Instance> Pipe0<'d, T> {
         r.p0fcr().write(|w| {
             w.set_cframef(true);
             w.set_covrf(true);
+            w.set_climitf(true);
         });
         r.p0ier().modify(|w| {
             w.set_frameie(true);
             w.set_ovrie(true);
         });
         r.p0fscr().modify(|w| w.set_pipen(true));
+        // Stops the pipe once the capture is done or dropped, before `_dma_write` drops the frame
+        // from the D-cache and `buffer` is released.
+        let _stop = DropGuard::new((), |()| {
+            r.p0fscr().modify(|w| w.set_pipen(false));
+            r.p0fctcr().modify(|w| w.set_cptreq(false));
+        });
 
-        let result = poll_fn(|cx| {
+        poll_fn(|cx| {
             PIPE0_STATE.waker.register(cx.waker());
             let sr = T::regs().p0sr().read();
             if sr.ovrf() {
@@ -543,16 +565,15 @@ impl<'d, T: Instance> Pipe0<'d, T> {
             }
             if sr.framef() {
                 T::regs().p0fcr().write(|w| w.set_cframef(true));
+                if sr.limitf() {
+                    T::regs().p0fcr().write(|w| w.set_climitf(true));
+                    return Poll::Ready(Err(Error::BufferTooSmall));
+                }
                 return Poll::Ready(Ok(()));
             }
             Poll::Pending
         })
-        .await;
-
-        r.p0fscr().modify(|w| w.set_pipen(false));
-        r.p0fctcr().modify(|w| w.set_cptreq(false));
-
-        result
+        .await
     }
 
     /// Start continuous double-buffered capture.
@@ -560,13 +581,16 @@ impl<'d, T: Instance> Pipe0<'d, T> {
     /// # Safety
     ///
     /// Both buffers must remain valid and uniquely-owned until [`stop`] is
-    /// called.
+    /// called. The D-cache maintenance of the buffers is the caller's: none of their lines may
+    /// be dirty when the DCMIPP writes them, and the CPU must invalidate a frame before reading it.
     ///
     /// [`stop`]: Self::stop
     pub unsafe fn start_continuous(&mut self, buf_a: *mut u8, buf_b: *mut u8) {
         let r = T::regs();
         r.p0ppm0ar1().write(|w| w.set_m0a(buf_a as u32));
         r.p0ppm0ar2().write(|w| w.set_m0a(buf_b as u32));
+        // No dump limit, which a `capture` may have left set: the buffers have no length here.
+        r.p0dclmtr().write(|w| w.set_enable(false));
         r.p0ppcr().modify(|w| w.set_dbm(true));
         r.p0fctcr().modify(|w| {
             w.set_cptmode(false);
@@ -723,12 +747,24 @@ impl<'d, T: Instance> Pipe1<'d, T> {
         self.dbm_enabled = false;
     }
 
-    /// Arm a single-shot capture. `buffer` must be 16-byte aligned.
-    pub async fn capture(&mut self, buffer: *mut u8) -> Result<(), Error> {
+    /// Capture one frame into `buffer`, which must be 16-byte aligned and hold the configured
+    /// frame. With crop or downsize, which set the frame's height, a buffer shorter than the
+    /// pitch times the lines gives [`Error::BufferTooSmall`]; without, the pipe writes the
+    /// sensor's lines. With the `dcache` feature, its D-cache lines are maintained: it should start
+    /// and end at a 32-byte line.
+    pub async fn capture(&mut self, buffer: &mut [u8]) -> Result<(), Error> {
         let r = T::regs();
+        assert!(
+            buffer.as_ptr() as usize % 16 == 0,
+            "DCMIPP buffers must be 16-byte aligned"
+        );
+        if Self::frame_len().is_some_and(|len| buffer.len() < len) {
+            return Err(Error::BufferTooSmall);
+        }
+        let _dma_write = dcache::DmaWrite::new(&mut *buffer);
 
         r.p1ppcr().modify(|w| w.set_dbm(false));
-        r.p1ppm0ar1().write(|w| w.set_m0a(buffer as u32));
+        r.p1ppm0ar1().write(|w| w.set_m0a(buffer.as_mut_ptr() as u32));
         r.p1fctcr().modify(|w| {
             w.set_cptmode(true);
             w.set_cptreq(true);
@@ -742,8 +778,14 @@ impl<'d, T: Instance> Pipe1<'d, T> {
             w.set_ovrie(true);
         });
         r.p1fscr().modify(|w| w.set_pipen(true));
+        // Stops the pipe once the capture is done or dropped, before `_dma_write` drops the frame
+        // from the D-cache and `buffer` is released.
+        let _stop = DropGuard::new((), |()| {
+            r.p1fscr().modify(|w| w.set_pipen(false));
+            r.p1fctcr().modify(|w| w.set_cptreq(false));
+        });
 
-        let result = poll_fn(|cx| {
+        poll_fn(|cx| {
             PIPE1_STATE.waker.register(cx.waker());
             let sr = T::regs().p1sr().read();
             if sr.ovrf() {
@@ -756,12 +798,21 @@ impl<'d, T: Instance> Pipe1<'d, T> {
             }
             Poll::Pending
         })
-        .await;
+        .await
+    }
 
-        r.p1fscr().modify(|w| w.set_pipen(false));
-        r.p1fctcr().modify(|w| w.set_cptreq(false));
-
-        result
+    /// The bytes of the frame the pipe writes, the pitch times the lines, if crop or downsize
+    /// sets its height.
+    fn frame_len() -> Option<usize> {
+        let r = T::regs();
+        let lines = if r.p1dscr().read().enable() {
+            r.p1dsszr().read().vsize()
+        } else if r.p1crszr().read().enable() {
+            r.p1crszr().read().vsize()
+        } else {
+            return None;
+        };
+        Some(usize::from(r.p1ppm0pr().read().pitch()) * usize::from(lines))
     }
 
     /// Start continuous double-buffered capture.
@@ -769,7 +820,8 @@ impl<'d, T: Instance> Pipe1<'d, T> {
     /// # Safety
     ///
     /// Both buffers must remain valid and uniquely-owned until [`stop`] is
-    /// called.
+    /// called. The D-cache maintenance of the buffers is the caller's: none of their lines may
+    /// be dirty when the DCMIPP writes them, and the CPU must invalidate a frame before reading it.
     ///
     /// [`stop`]: Self::stop
     pub unsafe fn start_continuous(&mut self, buf_a: *mut u8, buf_b: *mut u8) {
@@ -1058,12 +1110,24 @@ impl<'d, T: Instance> Pipe2<'d, T> {
         self.dbm_enabled = false;
     }
 
-    /// Arm a single-shot capture. `buffer` must be 16-byte aligned.
-    pub async fn capture(&mut self, buffer: *mut u8) -> Result<(), Error> {
+    /// Capture one frame into `buffer`, which must be 16-byte aligned and hold the configured
+    /// frame. With crop or downsize, which set the frame's height, a buffer shorter than the
+    /// pitch times the lines gives [`Error::BufferTooSmall`]; without, the pipe writes the
+    /// sensor's lines. With the `dcache` feature, its D-cache lines are maintained: it should start
+    /// and end at a 32-byte line.
+    pub async fn capture(&mut self, buffer: &mut [u8]) -> Result<(), Error> {
         let r = T::regs();
+        assert!(
+            buffer.as_ptr() as usize % 16 == 0,
+            "DCMIPP buffers must be 16-byte aligned"
+        );
+        if Self::frame_len().is_some_and(|len| buffer.len() < len) {
+            return Err(Error::BufferTooSmall);
+        }
+        let _dma_write = dcache::DmaWrite::new(&mut *buffer);
 
         r.p2ppcr().modify(|w| w.set_dbm(false));
-        r.p2ppm0ar1().write(|w| w.set_m0a(buffer as u32));
+        r.p2ppm0ar1().write(|w| w.set_m0a(buffer.as_mut_ptr() as u32));
         r.p2fctcr().modify(|w| {
             w.set_cptmode(true);
             w.set_cptreq(true);
@@ -1077,8 +1141,14 @@ impl<'d, T: Instance> Pipe2<'d, T> {
             w.set_ovrie(true);
         });
         r.p2fscr().modify(|w| w.set_pipen(true));
+        // Stops the pipe once the capture is done or dropped, before `_dma_write` drops the frame
+        // from the D-cache and `buffer` is released.
+        let _stop = DropGuard::new((), |()| {
+            r.p2fscr().modify(|w| w.set_pipen(false));
+            r.p2fctcr().modify(|w| w.set_cptreq(false));
+        });
 
-        let result = poll_fn(|cx| {
+        poll_fn(|cx| {
             PIPE2_STATE.waker.register(cx.waker());
             let sr = T::regs().p2sr().read();
             if sr.ovrf() {
@@ -1091,12 +1161,21 @@ impl<'d, T: Instance> Pipe2<'d, T> {
             }
             Poll::Pending
         })
-        .await;
+        .await
+    }
 
-        r.p2fscr().modify(|w| w.set_pipen(false));
-        r.p2fctcr().modify(|w| w.set_cptreq(false));
-
-        result
+    /// The bytes of the frame the pipe writes, the pitch times the lines, if crop or downsize
+    /// sets its height.
+    fn frame_len() -> Option<usize> {
+        let r = T::regs();
+        let lines = if r.p2dscr().read().enable() {
+            r.p2dsszr().read().vsize()
+        } else if r.p2crszr().read().enable() {
+            r.p2crszr().read().vsize()
+        } else {
+            return None;
+        };
+        Some(usize::from(r.p2ppm0pr().read().pitch()) * usize::from(lines))
     }
 
     /// Start continuous double-buffered capture.
@@ -1104,7 +1183,8 @@ impl<'d, T: Instance> Pipe2<'d, T> {
     /// # Safety
     ///
     /// Both buffers must remain valid and uniquely-owned until [`stop`] is
-    /// called.
+    /// called. The D-cache maintenance of the buffers is the caller's: none of their lines may
+    /// be dirty when the DCMIPP writes them, and the CPU must invalidate a frame before reading it.
     ///
     /// [`stop`]: Self::stop
     pub unsafe fn start_continuous(&mut self, buf_a: *mut u8, buf_b: *mut u8) {

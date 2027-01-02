@@ -539,6 +539,13 @@ impl<'d, T: Instance, P: Phy> Ethernet<'d, T, P> {
         });
 
         ch0!(dma, dmac_tx_cr).modify(|w| w.set_txpbl(TX_PBL));
+        // The DMA skips DSL bus-width words after a descriptor to reach the next one: the padding of
+        // `CacheAligned`, the same for both rings.
+        const BUS_WIDTH: usize = if cfg!(stm32n6) { 8 } else { 4 };
+        const SKIP: usize = size_of::<CacheAligned<TDes>>() - size_of::<TDes>();
+        const _: () =
+            core::assert!(size_of::<RDes>() == size_of::<TDes>() && SKIP % BUS_WIDTH == 0 && SKIP / BUS_WIDTH <= 7);
+        ch0!(dma, dmaccr).modify(|w| w.set_dsl((SKIP / BUS_WIDTH) as u8));
         ch0!(dma, dmac_rx_cr).modify(|w| {
             #[cfg(any(eth_v2, eth_v2b))]
             w.set_rxpbl(1); // 32 ?

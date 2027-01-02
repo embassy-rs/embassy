@@ -30,7 +30,7 @@ use crate::rcc::{self, RccInfo, RccPeripheral, SealedRccPeripheral};
 use crate::time::Hertz;
 #[cfg(sdmmc_uhs)]
 use crate::wait::{try_until, wait_for_us};
-use crate::{interrupt, peripherals};
+use crate::{dcache, interrupt, peripherals};
 
 #[cfg(sdmmc_dlyb)]
 mod dlyb;
@@ -267,7 +267,14 @@ type Transfer<'a> = crate::dma::Transfer<'a>;
 #[cfg(any(sdmmc_v2, sdmmc_v3))]
 struct Transfer<'a> {
     _dummy: PhantomData<&'a ()>,
+    /// Drops the memory the IDMA writes from the D-cache, after the data path stopped: dropped
+    /// after [`WrappedTransfer`]'s `drop`, which stops it.
+    _dma_write: dcache::DmaWrite,
 }
+
+/// Reads registers like SCR, CMD6's status and EXT_CSD (the longest) that the `sdio` crate reads
+/// into buffers of 4-byte alignment, which may be on the stack, through a buffer at a D-cache line.
+type Bounce = dcache::Bounce<512, A4>;
 
 struct WrappedTransfer<'a> {
     _transfer: Transfer<'a>,
@@ -1124,12 +1131,16 @@ impl<'d> Sdmmc<'d> {
                 )
                 .unchecked_extend_lifetime()
         };
+        // Before the IDMA writes it: no dirty line may be evicted over what it wrote.
+        #[cfg(any(sdmmc_v2, sdmmc_v3))]
+        let dma_write = dcache::DmaWrite::new(&mut **buffer);
         #[cfg(sdmmc_v2)]
         let transfer = {
             regs.idmabase0r().write(|w| w.set_idmabase0(buffer.as_mut_ptr() as u32));
             regs.idmactrlr().modify(|w| w.set_idmaen(true));
             Transfer {
                 _dummy: core::marker::PhantomData,
+                _dma_write: dma_write,
             }
         };
         #[cfg(sdmmc_v3)]
@@ -1140,6 +1151,7 @@ impl<'d> Sdmmc<'d> {
             regs.idmactrlr().modify(|w| w.set_idmaen(true));
             Transfer {
                 _dummy: core::marker::PhantomData,
+                _dma_write: dma_write,
             }
         };
 
@@ -1200,12 +1212,16 @@ impl<'d> Sdmmc<'d> {
                 )
                 .unchecked_extend_lifetime()
         };
+        // The IDMA reads what the CPU wrote.
+        #[cfg(any(sdmmc_v2, sdmmc_v3))]
+        dcache::clean(&**buffer);
         #[cfg(sdmmc_v2)]
         let transfer = {
             regs.idmabase0r().write(|w| w.set_idmabase0(buffer.as_ptr() as u32));
             regs.idmactrlr().modify(|w| w.set_idmaen(true));
             Transfer {
                 _dummy: core::marker::PhantomData,
+                _dma_write: dcache::DmaWrite::none(),
             }
         };
         #[cfg(sdmmc_v3)]
@@ -1215,6 +1231,7 @@ impl<'d> Sdmmc<'d> {
             regs.idmactrlr().modify(|w| w.set_idmaen(true));
             Transfer {
                 _dummy: core::marker::PhantomData,
+                _dma_write: dcache::DmaWrite::none(),
             }
         };
 
@@ -1809,13 +1826,16 @@ impl<'d> MmcBus for Sdmmc<'d> {
         let size = cmd.block_size();
         let index = cmd.index();
         let arg = cmd.arg();
-        let transfer = self.prepare_datapath_read(cmd.buf(), DatapathMode::Block(block_size(size.len())));
+        let mut bounce = Bounce::new();
+        let (buf, bounced) = bounce.target(cmd.buf());
+        let transfer = self.prepare_datapath_read(buf, DatapathMode::Block(block_size(size.len())));
 
         let resp = self.exec_command(index, arg, true).await;
 
         self.complete_datapath_transfer(transfer, false)
             .await
             .map_err(|_| MmcError::Other)?;
+        bounce.copy_out(bounced, cmd.buf());
 
         #[cfg(feature = "defmt")]
         trace!("read_blocks buf: {}", **cmd.buf());
@@ -1868,13 +1888,16 @@ impl<'d> MmcBus for Sdmmc<'d> {
     {
         let index = cmd.index();
         let arg = cmd.arg();
-        let transfer = self.prepare_datapath_read(cmd.buf(), DatapathMode::Byte);
+        let mut bounce = Bounce::new();
+        let (buf, bounced) = bounce.target(cmd.buf());
+        let transfer = self.prepare_datapath_read(buf, DatapathMode::Byte);
 
         let resp = self.exec_command(index, arg, true).await;
 
         self.complete_datapath_transfer(transfer, false)
             .await
             .map_err(|_| MmcError::Other)?;
+        bounce.copy_out(bounced, cmd.buf());
 
         resp
     }

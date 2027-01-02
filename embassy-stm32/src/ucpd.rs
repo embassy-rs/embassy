@@ -29,6 +29,7 @@ use embassy_hal_internal::PeripheralType;
 use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::atomic::{AtomicClear, AtomicModify};
+use crate::dcache::CacheAligned;
 use crate::dma::{ChannelAndRequest, Transfer, TransferOptions};
 use crate::interrupt::typelevel::Interrupt;
 use crate::pac::ucpd::vals::{Anamode, Anasubmode, Ccenable, PscUsbpdclk, Txmode};
@@ -536,14 +537,14 @@ const STALE_TX_REQUEST_POLLS: u32 = 100;
 /// Holds two messages of the largest size: while one waits for [`PdPhy::receive`], the next one
 /// is received into the other.
 pub struct RxBuffers {
-    bufs: [[u8; RX_BUFFER_LEN]; 2],
+    bufs: [CacheAligned<[u8; RX_BUFFER_LEN]>; 2],
 }
 
 impl RxBuffers {
     /// Creates the buffers.
     pub const fn new() -> Self {
         Self {
-            bufs: [[0; RX_BUFFER_LEN]; 2],
+            bufs: [CacheAligned([0; RX_BUFFER_LEN]); 2],
         }
     }
 }
@@ -631,8 +632,8 @@ impl<'d, T: Instance> PdPhy<'d, T> {
         // `stop_reception` drops the reception state, which stops the DMA and gives up both
         // buffers, before `'d` ends and before `rx_buffers` is released.
         let [first, second] = &mut rx_buffers.bufs;
-        let dma = RxDmaState::new(&self.rx_dma, r, RxBuffer(first.into()));
-        let rx = RxState::new(dma, RxBuffer(second.into()));
+        let dma = RxDmaState::new(&self.rx_dma, r, RxBuffer((&mut **first).into()));
+        let rx = RxState::new(dma, RxBuffer((&mut **second).into()));
         critical_section::with(|cs| *T::state().rx.borrow_ref_mut(cs) = Some(rx));
 
         r.icr().write(|w| {

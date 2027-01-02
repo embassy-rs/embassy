@@ -2,6 +2,7 @@ use core::future::poll_fn;
 use core::sync::atomic::{Ordering, fence};
 use core::task::{Poll, Waker};
 
+use crate::dcache;
 use crate::dma::word::Word;
 
 pub trait DmaCtrl {
@@ -132,6 +133,8 @@ pub struct ReadableDmaRingBuffer<'a, W: Word> {
 impl<'a, W: Word> ReadableDmaRingBuffer<'a, W> {
     /// Construct an empty buffer.
     pub fn new(dma_buf: &'a mut [W]) -> Self {
+        // Before the DMA writes it: no dirty line may be evicted over what it wrote.
+        dcache::clean_invalidate(&*dma_buf);
         Self {
             dma_buf,
             write_index: Default::default(),
@@ -369,6 +372,10 @@ impl<'a, W: Word> ReadableDmaRingBuffer<'a, W> {
         assert!(start < cap && buf.len() <= cap);
         let src = self.dma_buf.as_ptr();
         let (head, tail) = buf.split_at_mut(buf.len().min(cap - start));
+        // The CPU never writes the ring, so its lines are clean: drop them, to read what the DMA
+        // wrote.
+        dcache::written_raw_parts(src.wrapping_add(start), head.len());
+        dcache::written_raw_parts(src, tail.len());
         for (i, w) in head.iter_mut().enumerate() {
             // SAFETY: `start + i < cap`. Volatile, because the DMA writes the buffer.
             *w = unsafe { core::ptr::read_volatile(src.add(start + i)) };
@@ -389,6 +396,8 @@ pub struct WritableDmaRingBuffer<'a, W: Word> {
 impl<'a, W: Word> WritableDmaRingBuffer<'a, W> {
     /// Construct an empty ring buffer.
     pub fn new(dma_buf: &'a mut [W]) -> Self {
+        // The DMA reads it from the start, with what it holds.
+        dcache::clean(&*dma_buf);
         Self {
             dma_buf,
             read_index: Default::default(),
@@ -541,6 +550,9 @@ impl<'a, W: Word> WritableDmaRingBuffer<'a, W> {
             // SAFETY: `i < buf.len() - (cap - start) <= start < cap`.
             unsafe { core::ptr::write_volatile(dst.add(i), *w) };
         }
+        // For the DMA to read what the CPU wrote.
+        dcache::clean_raw_parts(dst.wrapping_add(start), head.len());
+        dcache::clean_raw_parts(dst, tail.len());
     }
 }
 

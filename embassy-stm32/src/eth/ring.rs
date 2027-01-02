@@ -19,6 +19,7 @@ use xarxa_driver::Timestamp;
 use xarxa_driver::TxTimestamp;
 use xarxa_driver::{DriverBuf, RxWanted};
 
+use crate::dcache::{self, CacheAligned};
 use crate::eth::{ETH, RDes, RDesInfo, TDes};
 
 /// Access a per-channel DMA register at channel 0.
@@ -59,17 +60,21 @@ type Completion = ();
 /// Alignment of RX buffers, and granularity of their size: the DMA bus width.
 ///
 /// That's 4 bytes on most chips, 8 on N6. Use 8 everywhere, so the same pool
-/// works on all of them.
-const BUF_ALIGN: usize = 8;
+/// works on all of them. With the `dcache` feature, a D-cache line.
+const BUF_ALIGN: usize = if dcache::LINE > 8 { dcache::LINE } else { 8 };
 
-/// Size of an RX buffer the DMA can use, `len` rounded down to the bus width.
+/// Size of an RX buffer the DMA can use, `len` rounded down to its alignment.
 fn rx_buf_size(len: usize) -> usize {
     len / BUF_ALIGN * BUF_ALIGN
 }
 
+// D-cache: each descriptor has a line to itself. The CPU cleans the descriptors it writes, for
+// the DMA to read them, and drops one from the cache before it reads what the DMA wrote. Every
+// descriptor the CPU writes is cleaned before anything reads it, so nothing of the CPU's is lost.
+
 /// Rx ring of descriptors and packets
 pub(crate) struct RDesRing<'a> {
-    descriptors: &'a mut [RDes],
+    descriptors: &'a mut [CacheAligned<RDes>],
     /// One buffer per descriptor, DMA'd into in place. `None` for the slots whose
     /// buffer was handed to the stack and not yet replaced by `rx_give`.
     buffers: &'a mut [Option<DriverBuf>],
@@ -85,7 +90,7 @@ pub(crate) struct RDesRing<'a> {
 }
 
 impl<'a> RDesRing<'a> {
-    pub(crate) fn new(descriptors: &'a mut [RDes], buffers: &'a mut [Option<DriverBuf>]) -> Self {
+    pub(crate) fn new(descriptors: &'a mut [CacheAligned<RDes>], buffers: &'a mut [Option<DriverBuf>]) -> Self {
         assert!(descriptors.len() > 1);
         // A timestamped frame needs a frame descriptor, a context descriptor and a tail guard.
         #[cfg(all(feature = "ptp", any(eth_v2, eth_v2a, eth_v2b)))]
@@ -99,13 +104,15 @@ impl<'a> RDesRing<'a> {
 
             #[cfg(any(eth_v1a, eth_v1b, eth_v1c))]
             // Chained descriptors: link each entry to the next.
-            descriptors[i].setup(descriptors.get(i + 1));
+            descriptors[i].setup(descriptors.get(i + 1).map(|d| &**d));
 
             #[cfg(any(eth_v2, eth_v2a, eth_v2b))]
             {
-                descriptors[i] = RDes::new();
+                *descriptors[i] = RDes::new();
             }
         }
+
+        dcache::clean(descriptors);
 
         // Register rx descriptor start.
         #[cfg(any(eth_v1a, eth_v1b, eth_v1c))]
@@ -118,7 +125,7 @@ impl<'a> RDesRing<'a> {
             let dma = ETH.ethernet_dma();
             dma_ch0!(dma, dmac_rx_dlar).write(|w| w.0 = descriptors.as_mut_ptr() as u32);
             dma_ch0!(dma, dmac_rx_rlr).write(|w| w.set_rdrl((descriptors.len() as u16) - 1));
-            let tail = unwrap!(descriptors.last()) as *const RDes as u32;
+            let tail = unwrap!(descriptors.last()) as *const _ as u32;
             dma_ch0!(dma, dmac_rx_dtpr).write(|w| w.0 = tail);
         }
 
@@ -156,9 +163,11 @@ impl<'a> RDesRing<'a> {
         // in front of it overwritten.
         assert!(
             storage.as_ptr() as usize % BUF_ALIGN == 0,
-            "ethernet RX buffers must be 8-byte aligned. Use a pool with ALIGN = 8."
+            "ethernet RX buffers must be {}-byte aligned. Use a pool with that ALIGN.",
+            BUF_ALIGN
         );
         let size = rx_buf_size(storage.len());
+        dcache::clean_invalidate(&storage[..size]);
 
         #[cfg(any(eth_v2, eth_v2a, eth_v2b))]
         if size != self.buf_size {
@@ -185,6 +194,7 @@ impl<'a> RDesRing<'a> {
     /// Tell the DMA descriptor `i` was handed back to it.
     #[cfg_attr(any(eth_v1a, eth_v1b, eth_v1c), allow(unused_variables))]
     fn rearmed(&self, i: usize) {
+        dcache::clean_value(&self.descriptors[i]);
         // "Preceding reads and writes cannot be moved past subsequent writes."
         fence(Ordering::Release);
 
@@ -251,6 +261,8 @@ impl<'a> RDesRing<'a> {
         }
 
         let mut buf = unwrap!(self.buffers[self.index].take());
+        let storage = buf.storage_mut();
+        dcache::written(&storage[..rx_buf_size(storage.len())]);
         buf.set_len(len);
         #[cfg(feature = "ptp")]
         {
@@ -272,6 +284,7 @@ impl<'a> RDesRing<'a> {
             if self.buffers[self.index].is_none() {
                 return None;
             }
+            dcache::written_value(&self.descriptors[self.index]);
             let info = self.descriptors[self.index].info();
             if !info.available() {
                 return None;
@@ -319,6 +332,7 @@ impl<'a> RDesRing<'a> {
             return None;
         }
         let context = &self.descriptors[next];
+        dcache::written_value(context);
         let info = context.info();
         let timestamp = if info.context_available() {
             context.context_timestamp()
@@ -361,7 +375,7 @@ impl<'a> RDesRing<'a> {
 }
 
 pub(crate) struct TDesRing<'a> {
-    descriptors: &'a mut [TDes],
+    descriptors: &'a mut [CacheAligned<TDes>],
     /// The buffer of each frame in flight, held until the DMA is done with it.
     buffers: &'a mut [Option<DriverBuf>],
     #[cfg(feature = "ptp")]
@@ -376,7 +390,7 @@ pub(crate) struct TDesRing<'a> {
 impl<'a> TDesRing<'a> {
     /// Initialise this TDesRing. Assume TDesRing is corrupt.
     pub(crate) fn new(
-        descriptors: &'a mut [TDes],
+        descriptors: &'a mut [CacheAligned<TDes>],
         buffers: &'a mut [Option<DriverBuf>],
         #[cfg(feature = "ptp")] timestamps: &'a mut DequeView<TxTimestamp>,
     ) -> Self {
@@ -390,16 +404,18 @@ impl<'a> TDesRing<'a> {
         #[cfg(any(eth_v1a, eth_v1b, eth_v1c))]
         // Chained descriptors: link each entry to the next.
         for (i, entry) in descriptors.iter().enumerate() {
-            entry.setup(descriptors.get(i + 1));
+            entry.setup(descriptors.get(i + 1).map(|d| &**d));
         }
 
         #[cfg(any(eth_v2, eth_v2a, eth_v2b))]
         for td in descriptors.iter_mut() {
-            *td = TDes::new();
+            **td = TDes::new();
         }
         for buf in buffers.iter_mut() {
             *buf = None;
         }
+
+        dcache::clean(descriptors);
 
         // Register tx descriptor start.
         #[cfg(any(eth_v1a, eth_v1b, eth_v1c))]
@@ -453,6 +469,7 @@ impl<'a> TDesRing<'a> {
         }
         let completion_index = self.completion_index();
         let descriptor = &self.descriptors[completion_index];
+        dcache::written_value(descriptor);
         if !descriptor.available() {
             return None;
         }
@@ -504,7 +521,11 @@ impl<'a> TDesRing<'a> {
 
     /// Whether the next `transmit` will be accepted.
     pub(crate) fn can_transmit(&mut self) -> bool {
-        self.in_flight < self.capacity() && self.descriptors[self.index].available()
+        if self.in_flight >= self.capacity() {
+            return false;
+        }
+        dcache::written_value(&self.descriptors[self.index]);
+        self.descriptors[self.index].available()
     }
 
     /// Transmit a frame. `can_transmit` must have returned `true`.
@@ -516,6 +537,7 @@ impl<'a> TDesRing<'a> {
         // Read format: buffer address, length, interrupt on completion, and
         // optionally a transmit timestamp request.
         descriptor.set_frame(buf.as_ptr(), buf.len());
+        dcache::clean(&buf[..]);
 
         #[cfg(feature = "ptp")]
         if buf.meta().request_timestamp {
@@ -545,6 +567,7 @@ impl<'a> TDesRing<'a> {
         // Give the DMA engine ownership
         // CIC_FULL: let the MAC compute and insert the IP/TCP/UDP checksums.
         descriptor.set_owned();
+        dcache::clean_value(descriptor);
 
         // Ensure changes to the descriptor are committed before DMA engine sees tail pointer store.
         // This will generate an DMB instruction.
@@ -561,7 +584,7 @@ impl<'a> TDesRing<'a> {
         // See issue #2129
         {
             let next = (self.index + 1) % self.descriptors.len();
-            let tail = &raw const self.descriptors[next] as *const TDes as u32;
+            let tail = &raw const self.descriptors[next] as u32;
             dma_ch0!(ETH.ethernet_dma(), dmac_tx_dtpr).write(|w| w.0 = tail);
         }
 

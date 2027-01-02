@@ -8,6 +8,7 @@ use aligned::{A4, Aligned};
 use embassy_hal_internal::{Peri, PeripheralType};
 use embassy_sync::waitqueue::AtomicWaker;
 
+use crate::dcache::CacheAligned;
 use crate::dma::{ChannelAndRequest, TransferOptions};
 use crate::interrupt::typelevel::Interrupt;
 use crate::mode::{Async, Blocking, Mode};
@@ -525,14 +526,14 @@ impl<'c, C: crate::crypto::Cipher<'c>> Cipher<'c> for C {
                 p.cr().modify(|w| w.set_crypen(true));
                 p.cr().modify(|w| w.set_gcm_ccmph(GcmCcmph::FinalPhase));
 
-                let mut out_data: [u8; AES_BLOCK_SIZE] = [0; AES_BLOCK_SIZE];
+                let mut out_data = CacheAligned([0; AES_BLOCK_SIZE]);
 
-                let read = Cryp::<T, Async>::read_bytes(&mut cryp.outdma, Self::BLOCK_SIZE, &mut out_data);
+                let read = Cryp::<T, Async>::read_bytes(&mut cryp.outdma, Self::BLOCK_SIZE, &mut out_data[..]);
                 let write = Cryp::<T, Async>::write_bytes(&mut cryp.indma, Self::BLOCK_SIZE, int_data);
 
                 embassy_futures::join::join(read, write).await;
 
-                int_data.copy_from_slice(&out_data);
+                int_data.copy_from_slice(&out_data[..]);
             }
         }
         #[cfg(not(cryp_v2))]
@@ -1482,8 +1483,10 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
             let padding_len = C::BLOCK_SIZE - last_block_remainder;
             let temp1 = ctx.cipher.pre_final(T::regs(), ctx.dir, padding_len);
 
-            // Stack locals are 4-byte aligned for the CRYP DMA (word-width).
-            let mut intermediate_data: Aligned<A4, [u8; AES_BLOCK_SIZE]> = Aligned([0; AES_BLOCK_SIZE]);
+            // Stack locals are 4-byte aligned for the CRYP DMA (word-width); the one the DMA
+            // writes has a D-cache line to itself.
+            let mut intermediate = CacheAligned([0; AES_BLOCK_SIZE]);
+            let intermediate_data = &mut *intermediate;
             let mut last_block: Aligned<A4, [u8; AES_BLOCK_SIZE]> = Aligned([0; AES_BLOCK_SIZE]);
             last_block[..last_block_remainder].copy_from_slice(&input[input.len() - last_block_remainder..input.len()]);
             let read = Self::read_bytes(&mut self.outdma, C::BLOCK_SIZE, &mut *intermediate_data);
@@ -1498,7 +1501,7 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
             let mut mask: [u8; 16] = [0; 16];
             mask[..last_block_remainder].fill(0xFF);
             ctx.cipher
-                .post_final(T::regs(), self, ctx.dir, &mut *intermediate_data, temp1, mask)
+                .post_final(T::regs(), self, ctx.dir, intermediate_data, temp1, mask)
                 .await;
         }
 
@@ -1547,8 +1550,8 @@ impl<'d, T: Instance> Cryp<'d, T, Async> {
         let block = ccm_ctr0.as_ref().unwrap_or(&footer);
         let write = Self::write_words(&mut self.indma, C::BLOCK_SIZE, block);
 
-        let mut full_tag: Aligned<A4, [u8; 16]> = Aligned([0; 16]);
-        let read = Self::read_bytes(&mut self.outdma, C::BLOCK_SIZE, &mut *full_tag);
+        let mut full_tag = CacheAligned([0; AES_BLOCK_SIZE]);
+        let read = Self::read_bytes(&mut self.outdma, C::BLOCK_SIZE, &mut full_tag[..]);
 
         embassy_futures::join::join(read, write).await;
 

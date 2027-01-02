@@ -461,8 +461,9 @@ impl<'d, T: Instance> Npu<'d, T> {
     /// blob straight from `<network>_ecblobs.h`). The slice's 8-byte
     /// alignment satisfies the epoch controller's address requirement.
     ///
-    /// If the blob (or any data it reads) was written by the CPU into
-    /// MCU-cacheable memory, clean the MCU cache first (see [`cache`]).
+    /// If the data the blob reads was written by the CPU into MCU-cacheable
+    /// memory, clean the MCU cache first (see [`cache`]). With the `dcache`
+    /// feature, the blob itself is cleaned here; without it, clean it too.
     ///
     /// The future completes when the epoch controller raises its
     /// end-of-epoch interrupt. No hardware timeout is applied; wrap the
@@ -484,6 +485,7 @@ impl<'d, T: Instance> Npu<'d, T> {
             .write_value(pac::npu::regs::Intstatus(!INT_STRENG_EVT_MASK));
 
         // Make sure blob memory writes are visible before the EC fetches it.
+        crate::dcache::clean(blob);
         cortex_m::asm::dsb();
 
         // Configure and start the epoch controller (LL_EpochCtrl_Init).

@@ -8,8 +8,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+D-cache:
+- feat: stm32: new `dcache` feature. On chips whose core has a D-cache (F7, H7, H7RS, N6), while it is on, the drivers clean and invalidate the cache lines of the buffers their DMA reads and writes: the generic DMA transfers (also those of JPEG) and ring buffers, SDMMC, DMA2D, DCMIPP, LTDC, CRYP, UCPD, triggered SPI, the NPU and Ethernet (the packet buffers, and the descriptors, padded to 32 bytes; `DMACCR.DSL` skips the padding on ETH v2). A buffer a DMA writes should start and end at a 32-byte cache line. Without the feature, such buffers have to be in memory that isn't cached.
+- breaking: stm32/eth: with the `dcache` feature, RX buffers must be 32-byte aligned (a pool with `ALIGN = 32`): the driver panics otherwise.
+
+DCMIPP:
+- breaking: stm32/dcmipp: `capture()` takes the frame buffer as `&mut [u8]` instead of a raw pointer.
+- fix: stm32/dcmipp: `capture()` doesn't write past the buffer. Pipe0 sets its dump limit to the buffer's length and gives the new `Error::BufferTooSmall` for a frame that didn't fit; Pipe1 and Pipe2 give it without starting when crop or downsize sets a frame height whose pitch times lines exceeds the buffer. All pipes assert the documented 16-byte alignment.
+- fix: stm32/dcmipp: a `capture()` whose future is dropped stops the pipe. Before, it went on writing the buffer after the caller got it back.
+
 Executor:
 - fix: stm32/executor: `InterruptExecutor::spawner()` no longer returns a spawner for an uninitialized executor when called while `start()` runs, for example from a higher-priority interrupt.
+
+JPEG:
+- fix: stm32/jpeg: `encode()` no longer loses the last words of the picture: it read how much the DMA had transferred while that was still running.
 
 OPAMP:
 - fix: stm32/opamp (L4, L5, U0, U3, U5): `buffer_ext` and `pga_ext` set `OPAMODE` to follower and PGA mode. Before, the opamp stayed in standalone mode with its inverting input unconnected.
@@ -25,6 +37,7 @@ H5:
 LTDC / DMA2D:
 - fix: stm32/ltdc: `set_buffer` no longer panics (`unreachable!`) after `wait_line`. The line interrupt is now one-shot and `set_buffer` ignores the line flag.
 - fix: stm32/dma2d: `PixelFormat::Rgb888` is 3 bytes (6 nibbles) per pixel, so `Buffer2D::region` points at the right pixel.
+- fix: stm32/dma2d: a transfer whose future is dropped before it is done is aborted. Before, the DMA2D went on reading and writing the buffers after the caller got them back.
 
 NPU:
 - feat: stm32/npu: run a network compiled to streaming-engine epochs (without `--enable-epoch-controller`). `EpochBlock::streaming` carries the generated pre-op, post-op, and the output-engine wait mask. `Npu::run_streaming_epoch` arms that mask, runs the pre-op, and sleeps until those engines complete. `Npu::run_network` dispatches streaming-engine blocks the same way. The driver still does not program the NPU units; that sequence stays in the generated pre-op.
@@ -56,6 +69,7 @@ PAC:
 - change: stm32: the `defmt` feature no longer enables `defmt` in `stm32-metapac`. PAC types, including the ones re-exported by the HAL (e.g. `rcc::AHBPrescaler`), no longer implement `defmt::Format` by default.
 - change: stm32: PAC types no longer implement `Debug` by default.
 - feat: stm32: add the `pac-defmt` and `pac-debug` features, which implement `defmt::Format` and `Debug` for PAC types.
+- fix: stm32: the `memory-x` feature builds for the STM32N6, which has no flash.
 
 Atomic:
 - fix: stm32/atomic: make `AtomicClear::clear` atomic on targets without 8-bit atomic RMW (thumbv6m)
