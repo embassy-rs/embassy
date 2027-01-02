@@ -318,7 +318,6 @@ impl<'d> Handler for Control<'d> {
 
             Some(unsafe { core::str::from_utf8_unchecked(s) })
         } else {
-            warn!("unknown string index requested");
             None
         }
     }

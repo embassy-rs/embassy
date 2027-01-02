@@ -1,8 +1,8 @@
 use stm32_metapac::pwr::vals::{Vddiovrsel, Vos};
-use stm32_metapac::rcc::vals::{Cpusw, Hsediv2sel, Hseext, Msifreqsel, Persel, Pllmodssdis, Syssw, Timpre};
+use stm32_metapac::rcc::vals::{Cpusw, Hseext, Msifreqsel, Otgphysel, Persel, Pllmodssdis, Syssw, Timpre};
 pub use stm32_metapac::rcc::vals::{
-    Hpre as AhbPrescaler, Hsidiv as HsiPrescaler, Icint, Icsel, Plldivm, Pllpdiv, Pllsel, Ppre as ApbPrescaler,
-    Xspisel as XspiClkSrc,
+    Hpre as AhbPrescaler, Hsediv2sel, Hsidiv as HsiPrescaler, Icint, Icsel, Plldivm, Pllpdiv, Pllsel,
+    Ppre as ApbPrescaler, Xspisel as XspiClkSrc,
 };
 use stm32_metapac::syscfg::vals::Cs;
 
@@ -174,6 +174,10 @@ pub struct Config {
     /// true = 1.8V, false = 3.3V (default)
     pub vddio3_1v8: bool,
 
+    /// `hse_div2_osc_ck`, the `HseDiv2Osc` source of the OTG PHY muxes: the HSE, or half of it.
+    /// The PHYs need 19.2, 20 or 24 MHz.
+    pub hse_div2_osc: Hsediv2sel,
+
     /// Per-peripheral kernel clock selection muxes
     pub mux: super::mux::ClockMux,
 }
@@ -230,6 +234,8 @@ impl Config {
 
             vddio2_1v8: false, // Default to 3.3V
             vddio3_1v8: false, // Default to 3.3V
+
+            hse_div2_osc: Hsediv2sel::Div1,
 
             mux: super::mux::ClockMux::default(),
         }
@@ -918,6 +924,7 @@ fn init_osc(config: Config) -> OscOutput {
                 });
             }
         }
+        RCC.hsecfgr().modify(|w| w.set_hsediv2sel(config.hse_div2_osc));
         RCC.csr().write(|w| w.set_hseons(true));
 
         // wait until the hse is ready
@@ -1415,6 +1422,13 @@ pub(crate) unsafe fn init(config: Config) {
     // TODO: sysb, sysc, sysd must have the same clock source
 
     config.mux.init();
+
+    // Take `hse_div2_osc_ck` straight from the oscillator, as ST's HAL does. Through the mux, it
+    // passes the RCC clock gate, and the PHY loses packets each time the CPU enters or leaves Sleep.
+    RCC.ccipr6().modify(|w| {
+        w.set_otgphy1ckrefsel(w.otgphy1sel() == Otgphysel::HseDiv2Osc);
+        w.set_otgphy2ckrefsel(w.otgphy2sel() == Otgphysel::HseDiv2Osc);
+    });
 
     set_clocks!(
         sys: Some(clocks.sysclk),
