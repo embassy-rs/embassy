@@ -34,6 +34,8 @@ async fn main(_spawner: Spawner) {
     let _p: embassy_stm32::Peripherals = init();
 
     suites!(sha1, sha256, hmac_sha256);
+    #[cfg(feature = "hash-shake")]
+    suites!(shake128, shake256);
 
     info!("Test OK");
     cortex_m::asm::bkpt();

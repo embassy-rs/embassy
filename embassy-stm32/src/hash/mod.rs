@@ -1375,6 +1375,10 @@ mod driver {
                     lock().finalize_xof_blocking(ctx)
                 }
 
+                fn finalize_into(ctx: Self::Context, out: &mut [u8]) {
+                    lock().finalize_xof_into_blocking(ctx, out)
+                }
+
                 fn squeeze(reader: &mut Self::Reader, out: &mut [u8]) {
                     lock().squeeze_blocking(reader, out)
                 }

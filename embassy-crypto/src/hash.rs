@@ -337,9 +337,9 @@ macro_rules! impl_xof {
     ($(#[$meta:meta])* $name:ident, $reader:ident, $drv:ident, $ctx:ident, $rctx:ident) => {
         $(#[$meta])*
         ///
-        /// Absorb with [`update`](Self::update), finish the absorbing phase
-        /// with [`finalize`](Self::finalize), then squeeze output of any
-        /// length from the returned reader.
+        /// Absorb with [`update`](Self::update), then use [`finalize_into`](Self::finalize_into)
+        /// to fill a single buffer or [`finalize`](Self::finalize) to squeeze
+        /// output incrementally from the returned reader.
         ///
         /// Served by the driver registered for it; see [`driver`].
         ///
@@ -350,7 +350,7 @@ macro_rules! impl_xof {
         /// xof.update(b"hello ");
         /// xof.update(b"world");
         /// let mut out = [0u8; 64];
-        /// xof.finalize().squeeze(&mut out);
+        /// xof.finalize_into(&mut out);
         /// ```
         #[derive(Clone)]
         pub struct $name {
@@ -379,6 +379,15 @@ macro_rules! impl_xof {
                 $reader {
                     reader: driver::$drv::finalize(self.ctx),
                 }
+            }
+
+            /// Finish absorbing and squeeze exactly `out.len()` bytes into `out`.
+            ///
+            /// Equivalent to `self.finalize().squeeze(out)`, but the driver
+            /// can avoid saving the state for further output.
+            #[inline]
+            pub fn finalize_into(self, out: &mut [u8]) {
+                driver::$drv::finalize_into(self.ctx, out);
             }
         }
 

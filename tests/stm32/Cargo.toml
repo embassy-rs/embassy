@@ -76,7 +76,7 @@ saes = []
 saes-full = ["saes"]
 hash = ["embassy-stm32/embassy-crypto-sha1", "embassy-stm32/embassy-crypto-sha256", "embassy-stm32/embassy-crypto-hmac-sha256"]
 hash-v34 = ["hash"]
-hash-shake = ["hash", "dep:sha3"]
+hash-shake = ["hash", "dep:sha3", "embassy-stm32/embassy-crypto-shake128", "embassy-stm32/embassy-crypto-shake256"]
 # The RNG driver comes from the `rng` feature below; `embassy-crypto-test`
 # does not register its TestRng for this package.
 pka = [

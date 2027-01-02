@@ -232,6 +232,8 @@ pub trait Xof: Clone {
     fn update(&mut self, data: &[u8]);
     /// See `embassy_crypto::Shake128::finalize`.
     fn finalize(self) -> Self::Reader;
+    /// See `embassy_crypto::Shake128::finalize_into`.
+    fn finalize_into(self, out: &mut [u8]);
 }
 
 macro_rules! impl_xof {
@@ -246,6 +248,9 @@ macro_rules! impl_xof {
             }
             fn finalize(self) -> Self::Reader {
                 embassy_crypto::$t::finalize(self)
+            }
+            fn finalize_into(self, out: &mut [u8]) {
+                embassy_crypto::$t::finalize_into(self, out)
             }
         }
         impl XofReader for embassy_crypto::$r {
@@ -273,9 +278,22 @@ pub fn xof<X: Xof>(suite: &Suite<vectors::Digest>) -> Outcome {
             let mut buf = [0u8; 256];
             let out = &mut buf[..expected.len()];
 
-            // One-shot absorb and squeeze.
+            // Direct output, including partial words and both SHAKE rate boundaries.
             let mut h = X::new();
             h.update(msg);
+            for len in [0, 1, 2, 3, 4, 32, 135, 136, 137, 167, 168, 169, expected.len()] {
+                if len > expected.len() {
+                    continue;
+                }
+                out.fill(0xa5);
+                h.clone().finalize_into(&mut out[..len]);
+                if out[..len] != expected[..len] || out[len..].iter().any(|&b| b != 0xa5) {
+                    return Err("finalize_into output mismatch");
+                }
+            }
+
+            // One-shot absorb and squeeze through the reader.
+            out.fill(0);
             h.finalize().squeeze(out);
             if out != expected {
                 return Err("one-shot output mismatch");

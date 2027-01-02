@@ -164,6 +164,10 @@ macro_rules! xof_driver {
                     ctx.finalize_xof()
                 }
 
+                fn finalize_into(ctx: Self::Context, out: &mut [u8]) {
+                    ctx.finalize_xof_into(out)
+                }
+
                 fn squeeze(reader: &mut Self::Reader, out: &mut [u8]) {
                     reader.read(out);
                 }
