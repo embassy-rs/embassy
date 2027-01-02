@@ -8,6 +8,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 <!-- next-header -->
 ## Unreleased - ReleaseDate
 
+- Add the `tick-counter` feature, which provides the counter of the new `embassy-tick-counter` crate: the cycle counter of the CPU.
 - Add `pac-defmt` Cargo feature, which implements `defmt::Format` for PAC types.
 - Add UART driver.
 - First commit.

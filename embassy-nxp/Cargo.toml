@@ -8,10 +8,10 @@ publish = false
 
 [package.metadata.embassy]
 build = [
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "lpc55-core0"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "lpc55s16"]},
-    {target = "thumbv7em-none-eabihf", features = ["defmt", "mimxrt1011", "rt", "time-driver-pit"]},
-    {target = "thumbv7em-none-eabihf", features = ["defmt", "mimxrt1062", "rt", "time-driver-pit"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "lpc55-core0", "tick-counter"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "lpc55s16", "tick-counter"]},
+    {target = "thumbv7em-none-eabihf", features = ["defmt", "mimxrt1011", "rt", "tick-counter", "time-driver-pit"]},
+    {target = "thumbv7em-none-eabihf", features = ["defmt", "mimxrt1062", "rt", "tick-counter", "time-driver-pit"]},
 ]
 
 [package.metadata.embassy_docs]
@@ -30,6 +30,7 @@ cortex-m = "0.7.7"
 cortex-m-rt = "0.7.0"
 critical-section = "1.1.2"
 embassy-hal-internal = { version = "0.5.0", path = "../embassy-hal-internal", features = ["cortex-m", "prio-bits-2"] }
+embassy-tick-counter = { version = "0.1.0", path = "../embassy-tick-counter", optional = true }
 embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
 embassy-futures = { version = "0.1.2", path = "../embassy-futures"}
 defmt = { version = "1", optional = true }
@@ -66,6 +67,9 @@ pac-defmt = ["nxp-pac?/defmt"]
 # TODO: add pac-debug once the PAC has it
 
 log = ["dep:log"]
+
+## Provide the counter of `embassy-tick-counter`: the cycle counter of the CPU.
+tick-counter = ["dep:embassy-tick-counter"]
 
 ## Use Periodic Interrupt Timer (PIT) as the time driver for `embassy-time`, with a tick rate of 1 MHz
 time-driver-pit = ["_time_driver", "embassy-time?/tick-hz-1_000_000"]

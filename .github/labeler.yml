@@ -85,6 +85,7 @@ e-time:
           - embassy-time/**
           - embassy-time-driver/**
           - embassy-time-queue-utils/**
+          - embassy-tick-counter/**
 
 e-usb:
   - changed-files:

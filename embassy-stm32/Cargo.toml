@@ -43,7 +43,7 @@ build = [
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32f417zg", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32f423zh", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32f427zi", "time", "time-driver-any"]},
-    {target = "thumbv7em-none-eabi", features = ["log", "stm32f429zi", "time", "time-driver-any"]},
+    {target = "thumbv7em-none-eabi", features = ["log", "stm32f429zi", "tick-counter", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["log", "stm32f437zi", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32f439zi", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32f446ze", "time", "time-driver-any"]},
@@ -54,13 +54,13 @@ build = [
     {target = "thumbv7em-none-eabi", features = ["defmt", "ptp", "stm32h753zi"]},
     {target = "thumbv7em-none-eabi", features = ["log", "ptp", "stm32h753zi"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h735zg", "time", "time-driver-any"]},
-    {target = "thumbv7em-none-eabi", features = ["defmt", "split-pc2", "split-pc3", "stm32h755zi-cm7", "time", "time-driver-any"]},
+    {target = "thumbv7em-none-eabi", features = ["defmt", "split-pc2", "split-pc3", "stm32h755zi-cm7", "tick-counter", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h725re", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h7b3ai", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h7b3ai", "time", "time-driver-tim1"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h7r3z8", "time", "time-driver-tim1"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h7r7a8", "time", "time-driver-tim1"]},
-    {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h7s3a8", "time", "time-driver-tim1"]},
+    {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h7s3a8", "tick-counter", "time", "time-driver-tim1"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h7s7z8", "time", "time-driver-tim1"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32l431cb", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32l476vg", "time", "time-driver-any"]},
@@ -105,7 +105,7 @@ build = [
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32u385rg", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32u5f9zj", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32u5g9nj", "time", "time-driver-any"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32n657x0", "time", "time-driver-any"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "stm32n657x0", "tick-counter", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "stm32wb35ce", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "low-power", "stm32wb55rg", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "low-power", "stm32wb55rg", "time", "time-driver-any", "executor-thread"]},
@@ -132,7 +132,7 @@ build = [
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "single-bank", "stm32c552rc", "time", "time-driver-any"]},
     {target = "thumbv8m.main-none-eabihf", features = ["defmt", "dual-bank", "stm32c552rc", "time", "time-driver-any"]},
     {target = "thumbv6m-none-eabi", features = ["defmt", "stm32g070rb", "time", "time-driver-any"]},
-    {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h755zi-cm4", "time", "time-driver-any"]},
+    {target = "thumbv7em-none-eabi", features = ["defmt", "stm32h755zi-cm4", "tick-counter", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "low-power", "stm32f303ze", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "low-power", "stm32f373cc", "time", "time-driver-any"]},
     {target = "thumbv7em-none-eabi", features = ["defmt", "low-power", "stm32f722ze", "time", "time-driver-any"]},
@@ -217,6 +217,7 @@ rustdoc-args = ["--cfg", "docsrs"]
 embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
 embassy-time = { version = "0.5.2", path = "../embassy-time", optional = true }
 embassy-time-driver = { version = "0.2.3", path = "../embassy-time-driver", optional = true }
+embassy-tick-counter = { version = "0.1.0", path = "../embassy-tick-counter", optional = true }
 embassy-time-queue-utils = { version = "0.3.2", path = "../embassy-time-queue-utils", optional = true }
 embassy-futures = { version = "0.1.2", path = "../embassy-futures" }
 embassy-hal-internal = { version = "0.5.0", path = "../embassy-hal-internal", features = ["cortex-m", "prio-bits-4"] }
@@ -390,6 +391,9 @@ low-power = [ "time" ]
 low-power-defmt-flush = [ "defmt" ]
 
 _executor = [ "dep:embassy-executor", "low-power" ]
+
+## Provide the counter of `embassy-tick-counter`: the cycle counter of the CPU. Not on Cortex-M0/M0+.
+tick-counter = ["dep:embassy-tick-counter"]
 
 ## Enable the thread-mode low-power executor.
 executor-thread = ["_executor"]

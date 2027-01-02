@@ -88,6 +88,8 @@ pub mod mode {
 pub mod dma;
 pub mod gpio;
 pub mod rcc;
+#[cfg(feature = "tick-counter")]
+mod tick_counter;
 #[cfg(feature = "_time-driver")]
 mod time_driver;
 pub mod timer;

@@ -29,6 +29,8 @@ pub mod usart;
 #[cfg(rt1xxx)]
 mod iomuxc;
 
+#[cfg(feature = "tick-counter")]
+mod tick_counter;
 #[cfg(feature = "_time_driver")]
 #[cfg_attr(feature = "time-driver-pit", path = "time_driver/pit.rs")]
 #[cfg_attr(feature = "time-driver-rtc", path = "time_driver/rtc.rs")]

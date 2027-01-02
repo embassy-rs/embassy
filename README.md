@@ -28,6 +28,7 @@ Rust's [async/await](https://rust-lang.github.io/async-book/) allows for unprece
 
 - **Time that Just Works** -
   No more messing with hardware timers. [embassy_time](https://docs.embassy.dev/embassy-time) provides Instant, Duration, and Timer types that are globally available and never overflow.
+  [embassy-tick-counter](https://docs.embassy.dev/embassy-tick-counter) reads the CPU's cycle counter, to measure how long a piece of code takes.
 
 - **Real-time ready** -
   Tasks on the same async executor run cooperatively, but you can create multiple executors with different priorities so that higher priority tasks preempt lower priority ones. See the [example](https://github.com/embassy-rs/embassy/blob/main/examples/nrf52840/src/bin/multiprio.rs).

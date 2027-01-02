@@ -150,6 +150,9 @@ LPTIM:
 HRTIM:
 - remove the `stm32-hrtim` crate integration
 
+Tick counter:
+- feat: stm32: the `tick-counter` feature provides the counter of the new `embassy-tick-counter` crate, the cycle counter of the CPU, with the frequency it runs at. Not on Cortex-M0/M0+.
+
 Time driver:
 - fix: stm32/time-driver-lptim: arm alarms that fall in the current counter cycle; they fired at the overflow, up to a quarter cycle late
 - fix: stm32/time-driver-lptim: on U5, U3 and WBA, clear the previous `CMPOK` before a compare write, as on WL, so the wait is for this write

@@ -56,7 +56,9 @@ pub mod rtc;
 pub mod spi;
 mod spinlock;
 pub mod spinlock_mutex;
-pub mod time;
+#[cfg(feature = "tick-counter")]
+mod tick_counter;
+pub use embassy_tick_counter::time;
 #[cfg(feature = "time-driver")]
 pub mod time_driver;
 #[cfg(feature = "_rp235x")]

@@ -11,11 +11,11 @@ documentation = "https://docs.embassy.dev/embassy-rp"
 
 [package.metadata.embassy]
 build = [
-    {target = "thumbv6m-none-eabi", features = ["defmt", "rp2040", "time-driver"]},
+    {target = "thumbv6m-none-eabi", features = ["defmt", "rp2040", "tick-counter", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["log", "rp2040", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["intrinsics", "rp2040", "time-driver"]},
     {target = "thumbv6m-none-eabi", features = ["qspi-as-gpio", "rp2040", "time-driver"]},
-    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "time-driver"]},
+    {target = "thumbv8m.main-none-eabihf", features = ["defmt", "rp235xa", "tick-counter", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["log", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["binary-info", "rp235xa", "time-driver"]},
     {target = "thumbv8m.main-none-eabihf", features = ["dcp-intrinsics", "rp235xa", "time-driver"]},
@@ -46,7 +46,7 @@ default = [ "rt" ]
 rt = [ "rp-pac/rt" ]
 
 ## Enable [defmt support](https://docs.rs/defmt) and enables `defmt` debug-log messages and formatting in embassy drivers.
-defmt = ["dep:defmt", "embassy-usb-driver/defmt", "embassy-hal-internal/defmt", "embassy-crypto?/defmt", "embassy-time/defmt"]
+defmt = ["dep:defmt", "embassy-usb-driver/defmt", "embassy-hal-internal/defmt", "embassy-tick-counter/defmt", "embassy-crypto?/defmt", "embassy-time/defmt"]
 ## Implement `defmt::Format` for PAC types.
 pac-defmt = ["rp-pac/defmt"]
 ## Implement `core::fmt::Debug` for PAC types.
@@ -70,6 +70,9 @@ unstable-pac = []
 
 ## Enable the timer for use with `embassy-time` with a 1MHz tick rate.
 time-driver = ["dep:embassy-time-driver", "embassy-time-driver?/tick-hz-1_000_000", "dep:embassy-time-queue-utils"]
+
+## Provide the counter of `embassy-tick-counter`: the cycle counter of the CPU, or the 1 MHz timer on the RP2040.
+tick-counter = []
 
 ## Enable the thread-mode executor.
 executor-thread = ["dep:embassy-executor"]
@@ -177,6 +180,7 @@ binary-info = ["rt", "dep:rp-binary-info", "rp-binary-info?/binary-info"]
 [dependencies]
 embassy-sync = { version = "0.9.0", path = "../embassy-sync" }
 embassy-time-driver = { version = "0.2.3", path = "../embassy-time-driver", optional = true }
+embassy-tick-counter = { version = "0.1.0", path = "../embassy-tick-counter" }
 embassy-time-queue-utils = { version = "0.3.2", path = "../embassy-time-queue-utils", optional = true }
 embassy-time = { version = "0.5.2", path = "../embassy-time" }
 embassy-futures = { version = "0.1.2", path = "../embassy-futures" }

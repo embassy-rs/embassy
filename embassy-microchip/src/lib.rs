@@ -39,6 +39,8 @@ pub mod gpio;
 pub mod i2c;
 pub mod pwm;
 pub mod tach;
+#[cfg(feature = "tick-counter")]
+mod tick_counter;
 pub mod time_driver;
 pub mod uart;
 

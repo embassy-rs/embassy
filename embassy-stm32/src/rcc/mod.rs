@@ -76,6 +76,9 @@ pub(crate) static mut BKSRAM_RETAINED: bool = false;
 /// The existence of this value indicates that the clock configuration can no longer be changed
 static mut CLOCK_FREQS: MaybeUninit<Clocks> = MaybeUninit::uninit();
 
+#[cfg(all(feature = "tick-counter", not(feature = "_dual-core")))]
+static CLOCK_FREQS_SET: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+
 #[cfg(feature = "_dual-core")]
 static CLOCK_FREQS_PTR: core::sync::atomic::AtomicPtr<MaybeUninit<Clocks>> =
     core::sync::atomic::AtomicPtr::new(core::ptr::null_mut());
@@ -97,6 +100,8 @@ pub(crate) fn set_stop_restore_ptr(ptr: *mut MaybeUninit<Option<StopRestore>>) {
 pub(crate) unsafe fn set_freqs(freqs: Clocks) {
     debug!("rcc: {:?}", freqs);
     CLOCK_FREQS = MaybeUninit::new(freqs);
+    #[cfg(feature = "tick-counter")]
+    CLOCK_FREQS_SET.store(true, core::sync::atomic::Ordering::Release);
 }
 
 #[cfg(feature = "_dual-core")]
@@ -179,6 +184,25 @@ pub fn clocks<'a>(_rcc: &'a crate::Peri<'a, crate::peripherals::RCC>) -> &'a Clo
     // The clocks could be modified again by `reinit()`, but reinit
     // (for this reason) requires an exclusive reference to `Peri<RCC>`.
     unsafe { get_freqs() }
+}
+
+/// The clock of the CPU core this runs on. Panics before `init()`.
+#[cfg(feature = "tick-counter")]
+pub(crate) fn core_freq() -> Hertz {
+    #[cfg(not(feature = "_dual-core"))]
+    assert!(CLOCK_FREQS_SET.load(core::sync::atomic::Ordering::Acquire));
+    // Safety: they are set, as checked above. On dual-core chips, `get_freqs()` panics before
+    // `init()`, but not in an interrupt between `set_freqs_ptr()` and `set_freqs()`.
+    let freqs = unsafe { get_freqs() };
+
+    cfg_select! {
+        // The Cortex-M7 runs before the AHB prescaler.
+        all(stm32h7, not(feature = "_core-cm4")) => unwrap!(freqs.sys.to_hertz()) / RCC.d1cfgr().read().d1cpre(),
+        stm32h7rs => unwrap!(freqs.sys.to_hertz()) / RCC.cdcfgr().read().cpre(),
+        // The CPU has a clock of its own.
+        stm32n6 => unwrap!(freqs.cpu.to_hertz()),
+        _ => unwrap!(freqs.hclk1.to_hertz()),
+    }
 }
 
 /// The deepest power mode the chip may sleep in right now.
