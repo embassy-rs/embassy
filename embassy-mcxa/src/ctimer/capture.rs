@@ -1,10 +1,12 @@
 //! CTimer-based Capture driver
 
 use core::fmt;
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::mem::DropGuard;
 use core::ops::{Add, Sub};
 use core::sync::atomic::Ordering;
+use core::task::Poll;
 
 use embassy_hal_internal::Peri;
 
@@ -306,16 +308,19 @@ impl<'d> Capture<'d> {
             self.set_interrupt(false);
             self.clear_pending();
         });
-        self.info
-            .wait_cell(self.ch.number())
-            .wait_for(|| {
-                self.set_interrupt(true);
-                let n: usize = self.ch.number().into();
-                let mask = 1 << n;
-                (self.info.irq_flags().fetch_and(!mask, Ordering::AcqRel) & mask) != 0
-            })
-            .await
-            .map_err(|_| CaptureError::Other)?;
+        poll_fn(|cx| {
+            self.info.waker(self.ch.number()).register(cx.waker());
+
+            self.set_interrupt(true);
+            let n: usize = self.ch.number().into();
+            let mask = 1 << n;
+            if (self.info.irq_flags().fetch_and(!mask, Ordering::AcqRel) & mask) != 0 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         let timestamp = self.info.regs().cr(self.ch.number().into()).read().cap();
         Ok(Timestamp(timestamp))
@@ -404,7 +409,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
                 let index: usize = channel.into();
                 if mask & (1 << index) != 0 {
                     T::PERF_INT_WAKE_INCR();
-                    T::info().wait_cell(channel).wake();
+                    T::info().waker(channel).wake();
                 }
             }
         });

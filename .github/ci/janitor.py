@@ -160,9 +160,6 @@ QUARANTINED_DEPS = {
     # Unmaintained, use termios directly.
     "serial": {"tests/utils"},
 
-    # Use embassy-sync.
-    "maitake-sync": {"embassy-mcxa"},
-
     # Use the ring buffers in embassy-hal-internal.
     "bbqueue": {"embassy-mcxa"},
 

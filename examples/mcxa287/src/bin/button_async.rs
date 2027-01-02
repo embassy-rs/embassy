@@ -10,7 +10,7 @@ use hal::gpio::{Input, Pull};
 use panic_probe as _;
 
 bind_interrupts!(struct Irqs {
-    GPIO3 => gpio::InterruptHandler<peripherals::GPIO3>;
+    GPIO3 => gpio::InterruptHandler<peripherals::P3_17>;
 });
 
 #[embassy_executor::main(executor = "embassy_mcxa::executor::Executor", entry = "cortex_m_rt::entry")]

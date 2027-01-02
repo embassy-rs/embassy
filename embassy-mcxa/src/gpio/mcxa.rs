@@ -1,143 +1,100 @@
 //! MCXA pin control and asynchronous GPIO capabilities.
 
-use core::future::Future;
+use core::future::{Future, poll_fn};
 use core::marker::PhantomData;
-use core::pin::pin;
+use core::mem::DropGuard;
+use core::task::Poll;
 
 use embassy_hal_internal::{Peri, PeripheralType};
-use maitake_sync::WaitMap;
+use embassy_sync::waitqueue::AtomicWaker;
 
 use super::{DriveStrength, Flex, Input, Inverter, Mode, NoIrqBound, OpenDrain, Pull, SlewRate, sealed};
-use crate::interrupt::typelevel::{Handler, Interrupt};
+use crate::interrupt::typelevel::{Binding, Handler, Interrupt};
 use crate::pac::common::{RW, Reg};
 use crate::pac::gpio::Irqc;
 use crate::pac::port::{Mux, Pcr};
 
 pub struct Async {}
-impl sealed::Sealed for Async {}
+impl sealed::Sealed for Async {
+    type IfAsync<T> = T;
+}
 impl Mode for Async {}
 
-struct BitIter(u32);
+/// Per-pin items that only exist on concrete pin types.
+pub(crate) trait SealedInterruptPin {
+    /// Number of the pin within its port.
+    const PIN: usize;
+    const PERF_INT_WAKE_INCR: fn();
 
-impl Iterator for BitIter {
-    type Item = usize;
+    /// Registers of this pin's port.
+    fn regs() -> crate::pac::gpio::Gpio;
 
-    fn next(&mut self) -> Option<Self::Item> {
-        match self.0.trailing_zeros() {
-            32 => None,
-            b => {
-                self.0 &= !(1 << b);
-                Some(b as usize)
-            }
-        }
-    }
+    /// Waker of the async driver for this pin.
+    ///
+    /// Each pin has its own `static`, so wakers only take RAM for pins used in async mode.
+    fn waker() -> &'static AtomicWaker;
 }
 
-#[cfg(feature = "_mcxa2xx")]
-const PORT_COUNT: usize = 5;
-#[cfg(feature = "_mcxa5xx")]
-const PORT_COUNT: usize = 6;
-
-static PORT_WAIT_MAPS: [WaitMap<usize, ()>; PORT_COUNT] = [const { WaitMap::new() }; PORT_COUNT];
-
+/// A GPIO pin that can generate interrupts.
+///
+/// Implemented by all concrete pins, but not by [`AnyPin`].
 #[allow(private_bounds)]
-pub trait Instance: SealedInstance + PeripheralType {
+pub trait InterruptPin: GpioPin + SealedInterruptPin {
+    /// Interrupt for this pin's port.
     type Interrupt: Interrupt;
 }
 
-pub(crate) struct Info {
-    pub port_index: usize,
-    pub gpio: crate::pac::gpio::Gpio,
+pub trait PeriGpioExt<'d, T: InterruptPin> {
+    /// Type erase the pin while also binding its interrupt.
+    ///
+    /// This means the [`AnyPin`] can be used to construct an async [`Input`] with [`Input::async_from_anypin`]
+    /// and an async [`Flex`] with [`Flex::async_from_anypin`].
+    fn degrade_async(self, _irq: impl Binding<T::Interrupt, InterruptHandler<T>>) -> Peri<'d, AnyPin>;
 }
 
-pub trait PeriGpioExt<'d, T: HasGpioInstance> {
-    /// Type erase the pin while also binding and Irq.
-    ///
-    /// This means the [`AnyPin`] can be used to construct an async [`Input`] with [`Flex::async_from_anypin`]
-    /// and an async [`Flex`] with [`Flex::async_from_anypin`].
-    fn degrade_async(
-        self,
-        _irq: impl crate::interrupt::typelevel::Binding<<T::Instance as Instance>::Interrupt, InterruptHandler<T::Instance>>,
-    ) -> Peri<'d, AnyPin>;
-}
+impl<'d, T: InterruptPin> PeriGpioExt<'d, T> for Peri<'d, T> {
+    fn degrade_async(self, _irq: impl Binding<T::Interrupt, InterruptHandler<T>>) -> Peri<'d, AnyPin> {
+        unsafe { T::Interrupt::enable() };
 
-impl<'d, T: HasGpioInstance> PeriGpioExt<'d, T> for Peri<'d, T> {
-    /// Type erase the pin while also binding and Irq.
-    ///
-    /// This means the [`AnyPin`] can be used to construct an async [`Input`] with [`Flex::async_from_anypin`]
-    /// and an async [`Flex`] with [`Flex::async_from_anypin`].
-    fn degrade_async(
-        self,
-        _irq: impl crate::interrupt::typelevel::Binding<<T::Instance as Instance>::Interrupt, InterruptHandler<T::Instance>>,
-    ) -> Peri<'d, AnyPin> {
-        HasGpioInstance::degrade_async(self, _irq)
+        let mut pin = GpioPin::degrade(*self);
+        pin.waker = Some(T::waker());
+        // SAFETY: we own the pin for `'d`.
+        unsafe { Peri::new_unchecked(pin) }
     }
 }
 
-pub trait HasGpioInstance: GpioPin {
-    type Instance: Instance;
-
-    /// Type erase the pin while also binding and Irq.
-    ///
-    /// This means the [`AnyPin`] can be used to construct an async [`Input`] with [`Flex::async_from_anypin`]
-    /// and an async [`Flex`] with [`Flex::async_from_anypin`].
-    fn degrade_async<'p>(
-        this: Peri<'p, Self>,
-        _irq: impl crate::interrupt::typelevel::Binding<
-            <Self::Instance as Instance>::Interrupt,
-            InterruptHandler<Self::Instance>,
-        >,
-    ) -> Peri<'p, AnyPin>;
-}
-
-pub(crate) trait SealedInstance {
-    fn info() -> &'static Info;
-    const PERF_INT_INCR: fn();
-}
-
-#[doc(hidden)]
-#[macro_export]
-
-macro_rules! impl_gpio_instance {
-    ($n:expr) => {
-        pastey::paste! {
-            impl $crate::gpio::SealedInstance for $crate::peripherals::[<GPIO $n>] {
-                fn info() -> &'static $crate::gpio::Info {
-                    static INFO: $crate::gpio::Info =  $crate::gpio::Info {
-                        gpio: $crate::pac::[<GPIO $n>],
-                        port_index: $n,
-                    };
-                    &INFO
-                }
-            const PERF_INT_INCR: fn() = $crate::perf_counters::[<incr_interrupt_gpio $n _wake>];
-            }
-
-            impl $crate::gpio::Instance for $crate::peripherals::[<GPIO $n>] {
-                type Interrupt = $crate::interrupt::typelevel::[<GPIO $n>];
-            }
-        }
-    };
-}
-
-pub struct InterruptHandler<T: Instance> {
+/// GPIO interrupt handler for one pin.
+///
+/// Bind one handler per pin used with an async [`Input`] or [`Flex`], on that pin's interrupt
+/// ([`InterruptPin::Interrupt`]). All pins of a port share one interrupt, so list one handler per pin:
+///
+/// ```rust,ignore
+/// bind_interrupts!(struct Irqs {
+///     GPIO1 => gpio::InterruptHandler<peripherals::P1_7>, gpio::InterruptHandler<peripherals::P1_8>;
+/// });
+/// ```
+///
+/// The handler only services its own pin, so the same interrupt can also be bound to your own
+/// [`Handler`] for pins used in blocking mode.
+///
+/// The async constructors enable the interrupt in the NVIC. The HAL doesn't enable it otherwise, so
+/// if you only use your own handler, enable it yourself.
+pub struct InterruptHandler<T: InterruptPin> {
     _phantom: PhantomData<T>,
 }
 
-impl<T: Instance> Handler<T::Interrupt> for InterruptHandler<T> {
+impl<T: InterruptPin> Handler<T::Interrupt> for InterruptHandler<T> {
     unsafe fn on_interrupt() {
-        let info = T::info();
-        let isfr = info.gpio.isfr(0);
-
-        for pin in BitIter(isfr.read().0) {
-            // Clear all pending interrupts
-            isfr.write(|w| w.0 = 1 << pin);
-            info.gpio.icr(pin).modify(|w| w.set_irqc(Irqc::Irqc0)); // Disable interrupt
-
-            // Wake the corresponding port waker
-            if let Some(w) = PORT_WAIT_MAPS.get(info.port_index) {
-                T::PERF_INT_INCR();
-                w.wake(&pin, ());
-            }
+        // ICR is per pin, so this can't affect the others.
+        let icr = T::regs().icr(T::PIN);
+        if icr.read().isf() {
+            // Disable the interrupt and clear the flag. The future sees it disabled and completes.
+            icr.modify(|w| {
+                w.set_irqc(Irqc::Irqc0);
+                w.set_isf(true);
+            });
+            T::PERF_INT_WAKE_INCR();
+            T::waker().wake();
         }
     }
 }
@@ -197,7 +154,8 @@ pub struct AnyPin {
 
     pcr_reg: Reg<Pcr, RW>,
 
-    irq_bound: bool,
+    /// Set if the pin's interrupt is bound.
+    waker: Option<&'static AtomicWaker>,
 }
 
 impl AnyPin {
@@ -208,7 +166,6 @@ impl AnyPin {
         gpio: crate::pac::gpio::Gpio,
         port_reg: crate::pac::port::Port,
         pcr_reg: Reg<Pcr, RW>,
-        irq_bound: bool,
     ) -> Self {
         Self {
             port,
@@ -219,7 +176,7 @@ impl AnyPin {
 
             pcr_reg,
 
-            irq_bound,
+            waker: None,
         }
     }
 
@@ -248,12 +205,6 @@ impl AnyPin {
 
     fn pcr_reg(&self) -> Reg<Pcr, RW> {
         self.pcr_reg
-    }
-
-    #[inline(always)]
-
-    fn irq_bound(&self) -> bool {
-        self.irq_bound
     }
 }
 
@@ -293,14 +244,7 @@ pub trait GpioPin: SealedPin + Sized + PeripheralType + Into<AnyPin> + 'static {
         // SAFETY: This is only called within the GpioPin trait, which is only
         // implemented within this module on valid pin peripherals and thus
         // has been verified to be correct.
-        AnyPin::new(
-            self.port(),
-            self.pin(),
-            self.gpio(),
-            self.port_reg(),
-            self.pcr_reg(),
-            false,
-        )
+        AnyPin::new(self.port(), self.pin(), self.gpio(), self.port_reg(), self.pcr_reg())
     }
 }
 
@@ -492,37 +436,28 @@ macro_rules! impl_gpio_pin {
                         self.port_reg(),
 
                         self.pcr_reg(),
-
-                        false,
                     )
                 }
             }
 
-            impl $crate::gpio::HasGpioInstance for $crate::peripherals::$peri {
-                type Instance = $crate::peripherals::$block;
-                fn degrade_async<'p>(
-                    this: embassy_hal_internal::Peri<'p, Self>,
-                    _irq: impl $crate::interrupt::typelevel::Binding<
-                        <Self::Instance as $crate::gpio::Instance>::Interrupt,
-                        $crate::gpio::InterruptHandler<Self::Instance>,
-                    >,
-                ) -> embassy_hal_internal::Peri<'p, $crate::gpio::AnyPin> {
-                    use $crate::interrupt::typelevel::Interrupt;
-                    use $crate::gpio::SealedPin;
-                    unsafe {
-                        <<Self as $crate::gpio::HasGpioInstance>::Instance as $crate::gpio::Instance>::Interrupt::enable();
-                    }
-                    unsafe {
-                        embassy_hal_internal::Peri::new_unchecked($crate::gpio::AnyPin::new(
-                            this.port(),
-                            this.pin(),
-                            this.gpio(),
-                            this.port_reg(),
-                            this.pcr_reg(),
-                            true,
-                        ))
-                    }
+            impl $crate::gpio::SealedInterruptPin for $crate::peripherals::$peri {
+                const PIN: usize = $pin;
+                const PERF_INT_WAKE_INCR: fn() = $crate::perf_counters::[<incr_interrupt_gpio $port _wake>];
+
+                #[inline(always)]
+                fn regs() -> $crate::pac::gpio::Gpio {
+                    $crate::pac::$block
                 }
+
+                #[inline(always)]
+                fn waker() -> &'static embassy_sync::waitqueue::AtomicWaker {
+                    static WAKER: embassy_sync::waitqueue::AtomicWaker = embassy_sync::waitqueue::AtomicWaker::new();
+                    &WAKER
+                }
+            }
+
+            impl $crate::gpio::InterruptPin for $crate::peripherals::$peri {
+                type Interrupt = $crate::interrupt::typelevel::$block;
             }
         }
     };
@@ -537,6 +472,7 @@ impl<'d> Flex<'d> {
         pin.set_function(Mux::Mux0);
         Self {
             pin: pin.into(),
+            waker: (),
             _phantom: PhantomData,
         }
     }
@@ -598,19 +534,17 @@ impl<'d> Flex<'d, Async> {
     /// Wrap the pin in Flex with Async support.
     ///
     /// This enables the use of async functions like: [`Flex::wait_for_high`] and [`Flex::wait_for_falling_edge`].
-    pub fn new_async<P>(
+    ///
+    /// The pin's interrupt must be bound to [`InterruptHandler`] for this pin.
+    pub fn new_async<P: InterruptPin>(
         pin: Peri<'d, P>,
-        _irq: impl crate::interrupt::typelevel::Binding<<P::Instance as Instance>::Interrupt, InterruptHandler<P::Instance>>,
-    ) -> Self
-    where
-        P: GpioPin + HasGpioInstance,
-    {
+        _irq: impl Binding<P::Interrupt, InterruptHandler<P>> + 'd,
+    ) -> Self {
         pin.set_function(Mux::Mux0);
-        unsafe {
-            <P::Instance as Instance>::Interrupt::enable();
-        }
+        unsafe { P::Interrupt::enable() };
         Self {
             pin: pin.into(),
+            waker: P::waker(),
             _phantom: PhantomData,
         }
     }
@@ -624,46 +558,36 @@ impl<'d> Flex<'d, Async> {
     /// it will return the error: [`NoIrqBound`].
     pub fn async_from_anypin(pin: Peri<'d, AnyPin>) -> Result<Self, NoIrqBound> {
         pin.set_function(Mux::Mux0);
-        if pin.irq_bound() {
-            Ok(Self {
-                pin: pin.into(),
-                _phantom: PhantomData,
-            })
-        } else {
-            Err(NoIrqBound)
-        }
+        let waker = pin.waker.ok_or(NoIrqBound)?;
+        Ok(Self {
+            pin,
+            waker,
+            _phantom: PhantomData,
+        })
     }
 
     /// Helper function that waits for a given interrupt trigger
-    async fn wait_for_inner(&mut self, level: crate::pac::gpio::Irqc) {
-        // First, ensure that we have a waker that is ready for this port+pin
-        let w = PORT_WAIT_MAPS[usize::from(self.pin.port)].wait(self.pin.pin.into());
-        let mut w = pin!(w);
-        // Wait for the subscription to occur, which requires polling at least once
-        //
-        // This function returns a result, but can only be an Err if:
-        //
-        // * We call `.close()` on a WaitMap, which we never do
-        // * We have a duplicate key, which can't happen because `wait_for_*` methods
-        //   take an &mut ref of their unique port+pin combo
-        //
-        // So we wait for it to complete, but ignore the result.
-        _ = w.as_mut().subscribe().await;
+    async fn wait_for_inner(&mut self, level: Irqc) {
+        let icr = self.pin.gpio().icr(self.pin.pin().into());
 
-        // Now that our waker is in the map, we can enable the appropriate interrupt
-        //
-        // Clear any existing pending interrupt on this pin
-        self.pin.gpio().isfr(0).write(|w| w.0 = 1 << self.pin.pin());
-        self.pin.gpio().icr(self.pin.pin().into()).write(|w| w.set_isf(true));
+        // Disarm, in case the future is dropped before the event happened.
+        let _disarm = DropGuard::new((), |()| icr.write(|w| w.set_isf(true)));
 
-        // Pin interrupt configuration
-        self.pin.gpio().icr(self.pin.pin().into()).modify(|w| w.set_irqc(level));
+        // Clear any stale flag, then arm.
+        icr.write(|w| w.set_isf(true));
+        icr.write(|w| w.set_irqc(level));
 
-        // Finally, we can await the matching call to `.wake()` from the interrupt.
-        //
-        // Again, technically, this could return a result, but for the same reasons
-        // as above, this can't be an error in our case, so just wait for it to complete
-        _ = w.await;
+        poll_fn(|cx| {
+            self.waker.register(cx.waker());
+
+            // The interrupt handler disables the interrupt when it fires.
+            if icr.read().irqc() == Irqc::Irqc0 {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
     }
 
     /// Wait until the pin is high. If it is already high, return immediately.
@@ -703,15 +627,13 @@ impl<'d> Input<'d, Async> {
     /// Create a GPIO input driver for a [GpioPin] with async support.
     ///
     /// This enables the use of async functions like: [`Input::wait_for_high`] and [`Input::wait_for_falling_edge`].
-    pub fn new_async<P>(
+    ///
+    /// The pin's interrupt must be bound to [`InterruptHandler`] for this pin.
+    pub fn new_async<P: InterruptPin>(
         pin: Peri<'d, P>,
-        irq: impl crate::interrupt::typelevel::Binding<<P::Instance as Instance>::Interrupt, InterruptHandler<P::Instance>>
-        + 'd,
+        irq: impl Binding<P::Interrupt, InterruptHandler<P>> + 'd,
         pull_select: Pull,
-    ) -> Self
-    where
-        P: GpioPin + HasGpioInstance,
-    {
+    ) -> Self {
         let mut flex = Flex::new_async(pin, irq);
         flex.set_as_input();
         flex.set_pull(pull_select);

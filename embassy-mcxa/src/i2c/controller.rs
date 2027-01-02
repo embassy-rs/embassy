@@ -61,9 +61,10 @@
 //! }
 //! ```
 
-use core::future::Future;
+use core::future::{Future, poll_fn};
 use core::marker::PhantomData;
 use core::mem::DropGuard;
+use core::task::Poll;
 
 use embassy_hal_internal::Peri;
 
@@ -150,7 +151,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
             });
 
             T::PERF_INT_WAKE_INCR();
-            T::info().wait_cell().wake();
+            T::info().waker().wake();
         }
     }
 }
@@ -1183,16 +1184,19 @@ where
         let addr_rw = address << 1 | if read { 1 } else { 0 };
         self.send_cmd(if self.is_hs { Cmd::START_HS } else { Cmd::START }, addr_rw);
 
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                // enable interrupts
-                self.enable_tx_ints();
-                // if the command FIFO is empty, we're done sending start
-                self.is_tx_fifo_empty_or_error()
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            // enable interrupts
+            self.enable_tx_ints();
+            // if the command FIFO is empty, we're done sending start
+            if self.is_tx_fifo_empty_or_error() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         // Note: the START + ACK/NACK have not necessarily been finished here.
         // thus this might return Ok(()), but might at a later state result in NAK or FifoError.
@@ -1203,14 +1207,17 @@ where
         // send the stop command
         self.send_cmd(Cmd::STOP, 0);
 
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                self.enable_stop_ints();
-                self.is_stop_complete_or_error()
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            self.enable_stop_ints();
+            if self.is_stop_complete_or_error() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         self.status_and_act()
     }
@@ -1394,28 +1401,34 @@ impl<'d> AsyncEngine for I2c<'d, Async> {
             // send receive command
             self.send_cmd(Cmd::RECEIVE, (chunk.len() - 1) as u8);
 
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    // enable interrupts
-                    self.enable_tx_ints();
-                    // if the command FIFO is empty, we're done sending start
-                    self.is_tx_fifo_empty_or_error()
-                })
-                .await
-                .map_err(|_| IOError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                // enable interrupts
+                self.enable_tx_ints();
+                // if the command FIFO is empty, we're done sending start
+                if self.is_tx_fifo_empty_or_error() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
 
             for byte in chunk.iter_mut() {
-                self.info
-                    .wait_cell()
-                    .wait_for(|| {
-                        // enable interrupts
-                        self.enable_rx_ints();
-                        // if the rx FIFO is not empty, we need to read a byte
-                        !self.is_rx_fifo_empty()
-                    })
-                    .await
-                    .map_err(|_| IOError::ReadFail)?;
+                poll_fn(|cx| {
+                    self.info.waker().register(cx.waker());
+
+                    // enable interrupts
+                    self.enable_rx_ints();
+                    // if the rx FIFO is not empty, we need to read a byte
+                    if !self.is_rx_fifo_empty() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
 
                 *byte = self.info.regs().mrdr().read().data();
             }
@@ -1460,16 +1473,19 @@ impl<'d> AsyncEngine for I2c<'d, Async> {
             // initiate transmit
             self.send_cmd(Cmd::TRANSMIT, *byte);
 
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    // enable interrupts
-                    self.enable_tx_ints();
-                    // if the tx FIFO is empty, we're done transmitting
-                    self.is_tx_fifo_empty_or_error()
-                })
-                .await
-                .map_err(|_| IOError::WriteFail)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                // enable interrupts
+                self.enable_tx_ints();
+                // if the tx FIFO is empty, we're done transmitting
+                if self.is_tx_fifo_empty_or_error() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
 
             self.status_and_act()?;
         }
@@ -1607,8 +1623,8 @@ impl<'d> AsyncEngine for I2c<'d, Dma<'d>> {
             // Register wakers for both completion sources before touching
             // hardware state: DMA-complete (whole buffer received) and the
             // shared I2C interrupt (TDF command-FIFO space, plus bus errors).
-            let _ = self.mode.rx_dma.wait_cell().poll_wait(cx);
-            let _ = self.info.wait_cell().poll_wait(cx);
+            self.mode.rx_dma.waker().register(cx.waker());
+            self.info.waker().register(cx.waker());
 
             // Surface a bus error (NACK, arbitration loss, FIFO error) rather
             // than waiting forever for data that will never arrive.
@@ -1718,8 +1734,8 @@ impl<'d> AsyncEngine for I2c<'d, Dma<'d>> {
             // stop peripheral DMA requests before the transfer completes, so
             // waiting only for DMA would leave this future pending forever.
             let result = core::future::poll_fn(|cx| {
-                let _ = self.mode.tx_dma.wait_cell().poll_wait(cx);
-                let _ = self.info.wait_cell().poll_wait(cx);
+                self.mode.tx_dma.waker().register(cx.waker());
+                self.info.waker().register(cx.waker());
 
                 if let Err(error) = self.status() {
                     return core::task::Poll::Ready(Err(error));

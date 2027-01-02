@@ -225,10 +225,7 @@ async fn exercise_async(erm: &mut Erm<'_, Async>, eim: &mut Eim<'_>) {
     // An event latched before the first poll is a valid, non-consuming result.
     pulse(eim, 0, Bit::checkbit(6).unwrap());
     let expected = assert_corrected(erm, 0, 1);
-    let report = with_timeout(TIMEOUT, erm.wait_report(Events::ALL))
-        .await
-        .unwrap()
-        .unwrap();
+    let report = with_timeout(TIMEOUT, erm.wait_report(Events::ALL)).await.unwrap();
     assert_eq!(report, expected);
     assert_notifications_masked();
     assert_eq!(erm.snapshot(Events::ALL), Some(expected));
@@ -242,7 +239,7 @@ async fn exercise_async(erm: &mut Erm<'_, Async>, eim: &mut Eim<'_>) {
         let before = SINGLE_IRQS.load(Ordering::Relaxed);
         pulse(eim, 1, Bit::data(31).unwrap());
         irq_after(&SINGLE_IRQS, before).await;
-        let report = with_timeout(TIMEOUT, wait).await.unwrap().unwrap();
+        let report = with_timeout(TIMEOUT, wait).await.unwrap();
         match report {
             Report::Sram { events, address, .. } => {
                 assert_eq!(events, SramEvents::Corrected);
@@ -256,7 +253,7 @@ async fn exercise_async(erm: &mut Erm<'_, Async>, eim: &mut Eim<'_>) {
     erm.acknowledge(Events::ALL);
 
     // Cancellation after IRQ delivery but before polling preserves evidence
-    // and does not permanently close the shared wait cell.
+    // and does not permanently break the shared waker.
     {
         let mut wait = pin!(erm.wait_report(Events::SRAM_CORRECTED));
         poll_pending(wait.as_mut());
@@ -267,10 +264,7 @@ async fn exercise_async(erm: &mut Erm<'_, Async>, eim: &mut Eim<'_>) {
     assert_notifications_masked();
     let expected = assert_corrected(erm, 0, 3);
     assert_eq!(
-        with_timeout(TIMEOUT, erm.wait_report(Events::ALL))
-            .await
-            .unwrap()
-            .unwrap(),
+        with_timeout(TIMEOUT, erm.wait_report(Events::ALL)).await.unwrap(),
         expected
     );
     assert_notifications_masked();
@@ -365,10 +359,7 @@ async fn main(_spawner: Spawner) {
     pulse(&mut eim, 1, Bit::data(0).unwrap());
     let expected = assert_corrected(&erm, 1, 1);
     assert_eq!(
-        with_timeout(TIMEOUT, erm.wait_report(Events::ALL))
-            .await
-            .unwrap()
-            .unwrap(),
+        with_timeout(TIMEOUT, erm.wait_report(Events::ALL)).await.unwrap(),
         expected
     );
     assert_notifications_masked();

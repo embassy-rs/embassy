@@ -43,7 +43,7 @@ use static_cell::ConstStaticCell;
 
 bind_interrupts!(struct Irqs {
     LPUART5 => lpuart::BbqInterruptHandler::<hal::peripherals::LPUART5>;
-    GPIO0 => gpio::InterruptHandler<hal::peripherals::GPIO0>;
+    GPIO0 => gpio::InterruptHandler<hal::peripherals::P0_24>;
 });
 
 const SIZE: usize = 4096;

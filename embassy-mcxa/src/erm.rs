@@ -5,11 +5,13 @@
 //! retains flags and the latest SRAM attributes, not a lossless event queue. A
 //! report samples multiple registers and is not an atomic snapshot.
 
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::mem::DropGuard;
+use core::task::Poll;
 
 use embassy_hal_internal::Peri;
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 
 use crate::clocks::periph_helpers::NoConfig;
 use crate::clocks::{ClockError, Gate, WakeGuard, enable_and_reset, enable_ecc_ram_a_clock};
@@ -168,23 +170,14 @@ pub enum SetupError {
     ClockSetup(ClockError),
 }
 
-/// Errors while waiting for an error report.
-#[derive(Debug, Copy, Clone, PartialEq, Eq)]
-#[cfg_attr(feature = "defmt", derive(defmt::Format))]
-#[non_exhaustive]
-pub enum WaitError {
-    /// The internal waiter was closed.
-    WaitClosed,
-}
-
 struct Info {
     regs: Regs,
-    wait_cell: WaitCell,
+    waker: AtomicWaker,
 }
 
 static INFO: Info = Info {
     regs: pac::ERM0,
-    wait_cell: WaitCell::new(),
+    waker: AtomicWaker::new(),
 };
 
 impl Info {
@@ -205,14 +198,15 @@ impl Info {
     }
 
     fn on_interrupt(&self) {
-        // A higher-priority executor must not preempt wake while WaitCell is WAKING.
+        // Keep the clock check and the masking atomic with respect to a
+        // higher-priority executor.
         critical_section::with(|_| {
             // A stale NVIC request must not access a gated peripheral.
             if !ERM0::is_clock_enabled() {
                 return;
             }
             self.mask_interrupts();
-            self.wait_cell.wake();
+            self.waker.wake();
         });
     }
 }
@@ -276,24 +270,27 @@ impl<'d> Erm<'d, Async> {
     /// Waits for current latched evidence matching `events`, without consuming it.
     ///
     /// An error latched before the first poll is a valid completion. A wake alone
-    /// is not. Completion, cancellation, and errors mask all owned notification
+    /// is not. Completion and cancellation mask all owned notification
     /// sources and preserve flags, SRAM attributes, and the corrected count.
-    pub async fn wait_report(&mut self, events: Events) -> Result<Report, WaitError> {
+    pub async fn wait_report(&mut self, events: Events) -> Report {
         let on_drop = DropGuard::new((), |()| self.info.mask_interrupts());
         let mut report = None;
-        self.info
-            .wait_cell
-            .wait_for(|| {
-                self.info.arm_interrupts(events);
-                report = self.snapshot(events);
-                report.is_some()
-            })
-            .await
-            .map_err(|_| WaitError::WaitClosed)?;
+        poll_fn(|cx| {
+            self.info.waker.register(cx.waker());
+
+            self.info.arm_interrupts(events);
+            report = self.snapshot(events);
+            if report.is_some() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
         self.info.mask_interrupts();
         DropGuard::dismiss(on_drop);
         // The predicate returns true only after storing a matching snapshot.
-        Ok(report.unwrap())
+        report.unwrap()
     }
 }
 

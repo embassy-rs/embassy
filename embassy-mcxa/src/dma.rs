@@ -120,7 +120,7 @@ use core::sync::atomic::{AtomicBool, AtomicPtr, AtomicU32, Ordering, fence};
 use core::task::{Context, Poll};
 
 use embassy_hal_internal::{Peri, PeripheralType};
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 
 pub(crate) use crate::_generated::DmaRequest;
 use crate::clocks::enable_and_reset;
@@ -1854,22 +1854,18 @@ impl DmaChannel<'_> {
         (errors != 0).then_some(TransferErrors(errors as u8))
     }
 
-    /// Register before checking predicates, consuming stored wakes until a
-    /// future interrupt is guaranteed to have a registered waiter.
+    /// Register before checking predicates, so that an interrupt firing after
+    /// the check always has a registered waiter to wake.
     pub(crate) fn poll_complete(&self, cx: &mut Context<'_>) -> Poll<Result<(), TransferErrors>> {
-        loop {
-            let registered = self.wait_cell().poll_wait(cx).is_pending();
-            if let Some(errors) = self.errors() {
-                return Poll::Ready(Err(errors));
-            }
-            if self.is_done() {
-                fence(Ordering::Acquire);
-                return Poll::Ready(self.errors().map_or(Ok(()), Err));
-            }
-            if registered {
-                return Poll::Pending;
-            }
+        self.waker().register(cx.waker());
+        if let Some(errors) = self.errors() {
+            return Poll::Ready(Err(errors));
         }
+        if self.is_done() {
+            fence(Ordering::Acquire);
+            return Poll::Ready(self.errors().map_or(Ok(()), Err));
+        }
+        Poll::Pending
     }
 
     /// Return true if the current transfer has completed.
@@ -1957,8 +1953,8 @@ impl DmaChannel<'_> {
         t.tcd_csr().modify(|w| w.set_start(true));
     }
 
-    /// Get the wait cell for this channel
-    pub(crate) fn wait_cell(&self) -> &'static WaitCell {
+    /// Get the transfer-complete waker for this channel
+    pub(crate) fn waker(&self) -> &'static AtomicWaker {
         &STATES[self.channel.dma()][self.channel.channel()].waker
     }
 
@@ -2121,10 +2117,10 @@ struct Tcd {
 }
 
 struct State {
-    /// WaitCell for transfer complete interrupt
-    waker: WaitCell,
-    /// WaitCell for half-transfer interrupt
-    half_waker: WaitCell,
+    /// Waker for transfer complete interrupt
+    waker: AtomicWaker,
+    /// Waker for half-transfer interrupt
+    half_waker: AtomicWaker,
     /// Raw CH_ES including ERR; kept until the next transfer is configured.
     errors: AtomicU32,
     /// Finite auto-started memory SG must retire the entire chain on Drop.
@@ -2141,8 +2137,8 @@ struct State {
 impl State {
     const fn new() -> Self {
         Self {
-            waker: WaitCell::new(),
-            half_waker: WaitCell::new(),
+            waker: AtomicWaker::new(),
+            half_waker: AtomicWaker::new(),
             errors: AtomicU32::new(0),
             software_scatter_gather: AtomicBool::new(false),
             ping_pong_status: AtomicU32::new(0),
@@ -2155,11 +2151,11 @@ impl State {
 static STATES: [[State; DMA_CHANNEL_COUNT]; DMA_INSTANCE_COUNT] =
     [const { [const { State::new() }; DMA_CHANNEL_COUNT] }; DMA_INSTANCE_COUNT];
 
-pub(crate) fn waker(dma: usize, channel: usize) -> &'static WaitCell {
+pub(crate) fn waker(dma: usize, channel: usize) -> &'static AtomicWaker {
     &STATES[dma][channel].waker
 }
 
-pub(crate) fn half_waker(dma: usize, channel: usize) -> &'static WaitCell {
+pub(crate) fn half_waker(dma: usize, channel: usize) -> &'static AtomicWaker {
     &STATES[dma][channel].half_waker
 }
 
@@ -2229,33 +2225,31 @@ impl<'a> Transfer<'a> {
         use core::future::poll_fn;
 
         poll_fn(|cx| {
-            loop {
-                let state = &STATES[self.channel.dma()][self.channel.channel()];
+            let state = &STATES[self.channel.dma()][self.channel.channel()];
 
-                // Register the half-transfer waker
-                let registered = state.half_waker.poll_wait(cx).is_pending();
+            // Register the half-transfer waker
+            state.half_waker.register(cx.waker());
 
-                // Check if there's an error
-                let t = self.channel.tcd();
-                if let Some(errors) = self.channel.errors() {
-                    return Poll::Ready(Err(errors));
-                }
+            // Check if there's an error
+            let t = self.channel.tcd();
+            if let Some(errors) = self.channel.errors() {
+                return Poll::Ready(Err(errors));
+            }
 
-                // Check if we're past the half-way point
-                let biter = t.tcd_biter_elinkno().read().biter();
-                let citer = t.tcd_citer_elinkno().read().citer();
-                let half_point = biter / 2;
+            // Check if we're past the half-way point
+            let biter = t.tcd_biter_elinkno().read().biter();
+            let citer = t.tcd_citer_elinkno().read().citer();
+            let half_point = biter / 2;
 
-                if self.channel.is_done() {
-                    // Transfer completed before half-transfer
-                    return Poll::Ready(Ok(false));
-                } else if biter > 1 && citer <= half_point {
-                    // We're past the half-way point
-                    fence(Ordering::SeqCst);
-                    return Poll::Ready(Ok(true));
-                } else if registered {
-                    return Poll::Pending;
-                }
+            if self.channel.is_done() {
+                // Transfer completed before half-transfer
+                Poll::Ready(Ok(false))
+            } else if biter > 1 && citer <= half_point {
+                // We're past the half-way point
+                fence(Ordering::SeqCst);
+                Poll::Ready(Ok(true))
+            } else {
+                Poll::Pending
             }
         })
         .await
@@ -2420,8 +2414,7 @@ impl<'a> Future for Transfer<'a> {
 impl<'a> Drop for Transfer<'a> {
     fn drop(&mut self) {
         // `abort` retires accepted work and clears DONE/INT/NVIC bookkeeping.
-        // Stored WaitCell wakes may remain; waiter registration consumes them
-        // before waiting for a future event. Cheap after normal completion.
+        // Cheap after normal completion.
         self.abort();
 
         fence(Ordering::Release);
@@ -2571,11 +2564,10 @@ impl<'channel, 'buf, W: Word> RingBuffer<'channel, 'buf, W> {
         self.write_pos = 0;
     }
 
-    pub(crate) fn poll_wait(&self, cx: &mut Context<'_>) -> bool {
+    pub(crate) fn register_wakers(&self, cx: &mut Context<'_>) {
         let state = &STATES[self.channel.dma()][self.channel.channel()];
-        let complete_registered = state.waker.poll_wait(cx).is_pending();
-        let half_registered = state.half_waker.poll_wait(cx).is_pending();
-        complete_registered && half_registered
+        state.waker.register(cx.waker());
+        state.half_waker.register(cx.waker());
     }
 }
 

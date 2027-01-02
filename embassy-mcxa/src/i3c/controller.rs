@@ -1,7 +1,9 @@
 //! I3C Controller driver.
 
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::mem::DropGuard;
+use core::task::Poll;
 
 use embassy_hal_internal::Peri;
 use nxp_pac::i3c::{MdmactrlDmafb, MdmactrlDmatb};
@@ -1169,8 +1171,8 @@ impl<'d> AsyncEngine for I3c<'d, Dma<'d>> {
             // but DMA stalls. Without this race we'd hang until something
             // else nudges us, then misreport the latched MERRWARN.
             core::future::poll_fn(|cx| {
-                let _ = self.mode.rx_dma.wait_cell().poll_wait(cx);
-                let _ = self.info.wait_cell().poll_wait(cx);
+                self.mode.rx_dma.waker().register(cx.waker());
+                self.info.waker().register(cx.waker());
 
                 // Enable I3C complete + errwarn interrupts so the I3C IRQ
                 // can wake us if DMA never finishes.
@@ -1375,72 +1377,87 @@ where
     Self: AsyncEngine,
 {
     async fn async_wait_for_ctrldone(&self) -> Result<(), IOError> {
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                // enable control done interrupt
-                self.info.regs().mintset().write(|w| {
-                    w.set_mctrldone(true);
-                    w.set_errwarn(true);
-                });
-                // check control done status
-                self.info.regs().mstatus().read().mctrldone() || self.info.regs().mstatus().read().errwarn()
-            })
-            .await
-            .map_err(|_| IOError::Other)
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            // enable control done interrupt
+            self.info.regs().mintset().write(|w| {
+                w.set_mctrldone(true);
+                w.set_errwarn(true);
+            });
+            // check control done status
+            if self.info.regs().mstatus().read().mctrldone() || self.info.regs().mstatus().read().errwarn() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        Ok(())
     }
 
     async fn async_wait_for_complete(&self) -> Result<(), IOError> {
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                // enable control done interrupt
-                self.info.regs().mintset().write(|w| {
-                    w.set_complete(true);
-                    w.set_errwarn(true);
-                });
-                // check control done status
-                self.info.regs().mstatus().read().complete() || self.info.regs().mstatus().read().errwarn()
-            })
-            .await
-            .map_err(|_| IOError::Other)
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            // enable control done interrupt
+            self.info.regs().mintset().write(|w| {
+                w.set_complete(true);
+                w.set_errwarn(true);
+            });
+            // check control done status
+            if self.info.regs().mstatus().read().complete() || self.info.regs().mstatus().read().errwarn() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        Ok(())
     }
 
     async fn async_wait_for_tx_fifo(&self) -> Result<(), IOError> {
         // Wait until we have space in the TX FIFO.
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                // enable TXNOTFULL interrupt
-                self.info.regs().mintset().write(|w| {
-                    w.set_txnotfull(true);
-                    w.set_errwarn(true);
-                });
-                // if the TX FIFO isn't full, we can write bytes
-                self.info.regs().mstatus().read().txnotfull() || self.info.regs().mstatus().read().errwarn()
-            })
-            .await
-            .map_err(|_| IOError::Overwrite)
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            // enable TXNOTFULL interrupt
+            self.info.regs().mintset().write(|w| {
+                w.set_txnotfull(true);
+                w.set_errwarn(true);
+            });
+            // if the TX FIFO isn't full, we can write bytes
+            if self.info.regs().mstatus().read().txnotfull() || self.info.regs().mstatus().read().errwarn() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        Ok(())
     }
 
     async fn async_wait_for_rx_fifo(&self) -> Result<RxFifoStatus, IOError> {
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                // enable RXPEND, COMPLETE, and ERRWARN interrupts so any of
-                // them wakes us. A target-terminated SDR read fires COMPLETE
-                // with no further bytes in the FIFO; we must distinguish
-                // that from "more data is coming".
-                self.info.regs().mintset().write(|w| {
-                    w.set_rxpend(true);
-                    w.set_complete(true);
-                    w.set_errwarn(true);
-                });
-                let status = self.info.regs().mstatus().read();
-                status.rxpend() || status.complete() || status.errwarn()
-            })
-            .await
-            .map_err(|_| IOError::Overread)?;
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            // enable RXPEND, COMPLETE, and ERRWARN interrupts so any of
+            // them wakes us. A target-terminated SDR read fires COMPLETE
+            // with no further bytes in the FIFO; we must distinguish
+            // that from "more data is coming".
+            self.info.regs().mintset().write(|w| {
+                w.set_rxpend(true);
+                w.set_complete(true);
+                w.set_errwarn(true);
+            });
+            let status = self.info.regs().mstatus().read();
+            if status.rxpend() || status.complete() || status.errwarn() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         let status = self.info.regs().mstatus().read();
         // Order matters: drain any pending FIFO byte first; on the next call
@@ -1603,18 +1620,21 @@ where
         // typically already moved on by the time we wake. The latched
         // SLVSTART is sufficient evidence to proceed — if the target
         // subsequently gives up, AUTO_IBI in step 4 will surface errwarn.
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                self.info.regs().mintset().write(|w| {
-                    w.set_slvstart(true);
-                    w.set_errwarn(true);
-                });
-                let status = self.info.regs().mstatus().read();
-                status.slvstart() || status.errwarn()
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            self.info.regs().mintset().write(|w| {
+                w.set_slvstart(true);
+                w.set_errwarn(true);
+            });
+            let status = self.info.regs().mstatus().read();
+            if status.slvstart() || status.errwarn() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         self.status()?;
 
@@ -1628,18 +1648,21 @@ where
         });
 
         // Step 4: Wait for IBIWON — the IBI has been accepted and the address header received.
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                self.info.regs().mintset().write(|w| {
-                    w.set_ibiwon(true);
-                    w.set_errwarn(true);
-                });
-                let status = self.info.regs().mstatus().read();
-                status.ibiwon() || status.errwarn()
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            self.info.regs().mintset().write(|w| {
+                w.set_ibiwon(true);
+                w.set_errwarn(true);
+            });
+            let status = self.info.regs().mstatus().read();
+            if status.ibiwon() || status.errwarn() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         self.status()?;
 
@@ -1671,19 +1694,22 @@ where
                     }
 
                     // Wait for more bytes (rxpend) or end of message (complete).
-                    self.info
-                        .wait_cell()
-                        .wait_for(|| {
-                            self.info.regs().mintset().write(|w| {
-                                w.set_rxpend(true);
-                                w.set_complete(true);
-                                w.set_errwarn(true);
-                            });
-                            let s = self.info.regs().mstatus().read();
-                            s.rxpend() || s.complete() || s.errwarn()
-                        })
-                        .await
-                        .map_err(|_| IOError::Other)?;
+                    poll_fn(|cx| {
+                        self.info.waker().register(cx.waker());
+
+                        self.info.regs().mintset().write(|w| {
+                            w.set_rxpend(true);
+                            w.set_complete(true);
+                            w.set_errwarn(true);
+                        });
+                        let s = self.info.regs().mstatus().read();
+                        if s.rxpend() || s.complete() || s.errwarn() {
+                            Poll::Ready(())
+                        } else {
+                            Poll::Pending
+                        }
+                    })
+                    .await;
 
                     self.status()?;
                 }
@@ -1995,7 +2021,7 @@ impl<T: Instance> typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
             });
 
             T::PERF_INT_WAKE_INCR();
-            T::info().wait_cell().wake();
+            T::info().waker().wake();
         }
     }
 }

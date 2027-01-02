@@ -47,7 +47,7 @@ use embassy_hal_internal::Peri;
 use embassy_sync::blocking_mutex::Mutex;
 use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
 use embassy_sync::channel::{Channel, SendDynamicSender};
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 use nxp_pac::can as pac;
 pub use timing::TimingError;
 
@@ -263,7 +263,7 @@ pub(crate) struct Info {
     pub tx_mailbox_full_count: AtomicU32,
 
     /// Waker used to wake tasks awaiting on a CAN send() call. Only relevant when in `Async` mode.
-    pub tx_waker: WaitCell,
+    pub tx_waker: AtomicWaker,
 
     /// Handle to the RX queue's sender. Only relevant when in `Async` mode.
     pub rx_sender: Mutex<CriticalSectionRawMutex, Cell<Option<SendDynamicSender<'static, Frame>>>>,

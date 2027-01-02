@@ -6,6 +6,7 @@ use core::mem::DropGuard;
 use core::num::NonZeroU32;
 use core::ptr::NonNull;
 use core::sync::atomic::{AtomicBool, AtomicU8, AtomicU32, AtomicUsize, Ordering};
+use core::task::Poll;
 
 use bbqueue::BBQueue;
 use bbqueue::prod_cons::stream::StreamGrantW;
@@ -831,9 +832,15 @@ impl<'d> I3c<'d> {
         let queue = unsafe { &*self.bbq_state.rx_queue.get() };
         let cons = queue.stream_consumer();
         let rgr = match embassy_futures::select::select(
-            self.info
-                .wait_cell()
-                .wait_for(|| self.bbq_state.rx_dma_error.load(Ordering::Acquire)),
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                if self.bbq_state.rx_dma_error.load(Ordering::Acquire) {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            }),
             cons.wait_read(),
         )
         .await
@@ -878,18 +885,21 @@ impl<'d> I3c<'d> {
             return Ok(());
         }
 
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                self.info.regs().sintset().write(|w| {
-                    w.set_errwarn(true);
-                    w.set_stop(true);
-                });
-                let status = self.info.regs().sstatus().read();
-                status.errwarn() || !status.stnotstop()
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            self.info.regs().sintset().write(|w| {
+                w.set_errwarn(true);
+                w.set_stop(true);
+            });
+            let status = self.info.regs().sstatus().read();
+            if status.errwarn() || !status.stnotstop() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
         // Clear the now-consumed Stop flag so the next wait isn't satisfied
         // by a stale latched event.
         self.info.regs().sstatus().write(|w| w.set_stop(true));
@@ -935,20 +945,23 @@ impl<'d> I3c<'d> {
         // Wait for the IBI cycle to complete: either the EVENT pulse fires
         // (HW-acked path) or the controller drives Sr after acking the IBI
         // header. Leave `start` latched so the following `listen()` sees it.
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                self.info.regs().sintset().write(|w| {
-                    w.set_event(true);
-                    w.set_errwarn(true);
-                    w.set_start(true);
-                });
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
 
-                let status = self.info.regs().sstatus().read();
-                status.errwarn() || status.event() || status.start()
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+            self.info.regs().sintset().write(|w| {
+                w.set_event(true);
+                w.set_errwarn(true);
+                w.set_start(true);
+            });
+
+            let status = self.info.regs().sstatus().read();
+            if status.errwarn() || status.event() || status.start() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         let status = self.info.regs().sstatus().read();
         self.info.regs().sstatus().write(|w| {
@@ -1134,16 +1147,20 @@ impl<'d> I3c<'d> {
         // directed read and emit Stop. The BBQ IRQ bumps `stop_seq`
         // after W1C'ing each STOP latch; loop until it advances or an
         // error/warning surfaces.
-        info.wait_cell()
-            .wait_for(|| {
-                info.regs().sintset().write(|w| {
-                    w.set_errwarn(true);
-                    w.set_stop(true);
-                });
-                info.regs().sstatus().read().errwarn() || bbq_state.stop_seq.load(Ordering::Acquire) != stop_seq_pre
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+        poll_fn(|cx| {
+            info.waker().register(cx.waker());
+
+            info.regs().sintset().write(|w| {
+                w.set_errwarn(true);
+                w.set_stop(true);
+            });
+            if info.regs().sstatus().read().errwarn() || bbq_state.stop_seq.load(Ordering::Acquire) != stop_seq_pre {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         drop(guard);
 
@@ -1254,18 +1271,21 @@ impl<'d> I3c<'d> {
         if self.info.regs().sstatus().read().txnotfull() {
             return Ok(());
         }
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                self.info.regs().sintset().write(|w| {
-                    w.set_errwarn(true);
-                    w.set_txsend(true);
-                });
-                let status = self.info.regs().sstatus().read();
-                status.errwarn() || status.txnotfull()
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            self.info.regs().sintset().write(|w| {
+                w.set_errwarn(true);
+                w.set_txsend(true);
+            });
+            let status = self.info.regs().sstatus().read();
+            if status.errwarn() || status.txnotfull() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
         // Disarm the level-triggered TX-ready interrupt; it would IRQ-storm
         // at idle.
         self.info.regs().sintclr().write(|w| w.set_txsend(true));
@@ -1274,22 +1294,25 @@ impl<'d> I3c<'d> {
 
     #[allow(dead_code)]
     async fn wait_for_stop(&self) -> Result<(), IOError> {
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                self.info.regs().sintset().write(|w| {
-                    w.set_errwarn(true);
-                    w.set_stop(true);
-                });
-                let status = self.info.regs().sstatus().read();
-                // Only the latched STOP flag — `stnotstop` is a level signal
-                // and is true the moment the bus is idle, including *before*
-                // an expected transaction has started. Callers that need
-                // edge-triggered behavior must clear STOP themselves first.
-                status.errwarn() || status.stop()
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            self.info.regs().sintset().write(|w| {
+                w.set_errwarn(true);
+                w.set_stop(true);
+            });
+            let status = self.info.regs().sstatus().read();
+            // Only the latched STOP flag — `stnotstop` is a level signal
+            // and is true the moment the bus is idle, including *before*
+            // an expected transaction has started. Callers that need
+            // edge-triggered behavior must clear STOP themselves first.
+            if status.errwarn() || status.stop() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
         self.info.regs().sstatus().write(|w| w.set_stop(true));
         Ok(())
     }
@@ -1313,49 +1336,53 @@ impl<'d> I3c<'d> {
     /// [`I3c::dma_respond_to_read`] re-arms it.
     pub async fn listen(&mut self) -> Result<Event, IOError> {
         loop {
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    // Re-arm every interrupt source except TX-ready. SINTSET is
-                    // W1S — bits not written are unchanged.
-                    self.info.regs().sintset().write(|w| {
-                        w.set_errwarn(true);
-                        w.set_start(true);
-                        w.set_matched(true);
-                        w.set_stop(true);
-                        w.set_rxpend(true);
-                        w.set_dachg(true);
-                        w.set_ccc(true);
-                        w.set_ddrmatched(true);
-                        w.set_chandled(true);
-                        w.set_event(true);
-                    });
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
 
-                    let status = self.info.regs().sstatus().read();
-                    if status.errwarn() {
-                        return true;
-                    }
+                // Re-arm every interrupt source except TX-ready. SINTSET is
+                // W1S — bits not written are unchanged.
+                self.info.regs().sintset().write(|w| {
+                    w.set_errwarn(true);
+                    w.set_start(true);
+                    w.set_matched(true);
+                    w.set_stop(true);
+                    w.set_rxpend(true);
+                    w.set_dachg(true);
+                    w.set_ccc(true);
+                    w.set_ddrmatched(true);
+                    w.set_chandled(true);
+                    w.set_event(true);
+                });
 
-                    // Arm TX-ready only when the controller is actively reading
-                    // us; otherwise it would IRQ-storm during writes / at idle.
-                    if status.streqrd() {
-                        self.info.regs().sintset().write(|w| w.set_txsend(true));
-                    }
+                let status = self.info.regs().sstatus().read();
+                if status.errwarn() {
+                    return Poll::Ready(());
+                }
 
-                    status.stop()
-                        || status.start()
-                        || status.matched()
-                        || status.hdrmatch()
-                        || status.ccc()
-                        || status.chandled()
-                        || status.dachg()
-                        || status.event()
-                        || status.rx_pend()
-                        || self.bbq_state.has_pending()
-                        || (status.txnotfull() && status.streqrd())
-                })
-                .await
-                .map_err(|_| IOError::Other)?;
+                // Arm TX-ready only when the controller is actively reading
+                // us; otherwise it would IRQ-storm during writes / at idle.
+                if status.streqrd() {
+                    self.info.regs().sintset().write(|w| w.set_txsend(true));
+                }
+
+                if status.stop()
+                    || status.start()
+                    || status.matched()
+                    || status.hdrmatch()
+                    || status.ccc()
+                    || status.chandled()
+                    || status.dachg()
+                    || status.event()
+                    || status.rx_pend()
+                    || self.bbq_state.has_pending()
+                    || (status.txnotfull() && status.streqrd())
+                {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
 
             // Errors are surfaced first — they are W1C'd inside check_status().
             self.check_status().inspect_err(|_e| {
@@ -1504,7 +1531,7 @@ impl<T: Instance> typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
                     }
                     bbq.state.fetch_and(!STATE_RXGR_ACTIVE, Ordering::AcqRel);
                     bbq.rx_dma_error.store(true, Ordering::Release);
-                    info.wait_cell().wake();
+                    info.waker().wake();
                 }
 
                 // Only tear down + rebuild the RX DMA grant when there is
@@ -1561,14 +1588,14 @@ impl<T: Instance> typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
                 // so callers observing `SSTATUS.START` (e.g. `dma_send_ibi`)
                 // can act on it; `listen()` W1Cs it explicitly.
                 regs.sintclr().write(|w| w.0 = s_to_clear.0);
-                info.wait_cell().wake();
+                info.waker().wake();
                 return;
             }
 
             if handled_stop {
                 // BBQ handled this IRQ end-to-end. Still wake potential
                 // waiters of `STNOTSTOP=Stopped` (e.g. `wait_for_end_of_chain`).
-                info.wait_cell().wake();
+                info.waker().wake();
                 return;
             }
 
@@ -1596,7 +1623,7 @@ impl<T: Instance> typelevel::Handler<T::Interrupt> for InterruptHandler<T> {
 
             T::Interrupt::unpend();
 
-            info.wait_cell().wake();
+            info.waker().wake();
         });
     }
 }

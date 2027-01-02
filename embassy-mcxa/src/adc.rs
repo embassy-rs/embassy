@@ -1,9 +1,11 @@
 //! ADC driver
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::ops::{Deref, RangeInclusive};
+use core::task::Poll;
 
 use embassy_hal_internal::{Peri, PeripheralType};
-use maitake_sync::WaitCell;
+use embassy_sync::waitqueue::AtomicWaker;
 use nxp_pac::adc::TcompIe;
 
 use crate::clocks::periph_helpers::{AdcClockSel, AdcConfig, Div4, PreEnableParts};
@@ -461,48 +463,46 @@ impl<'a> Adc<'a, Async> {
     ///
     /// If no conversion is pending, None is returned.
     pub async fn wait_get_conversion(&mut self) -> Option<Conversion> {
-        self.info
-            .wait_cell()
-            .wait_for_value(|| {
-                // Enable the interrupts. They get disabled in the interrupt handler
-                self.info.regs().ie().write(|reg| {
-                    reg.set_fwmie0(true);
-                    reg.set_tcomp_ie(TcompIe::AllTriggerCompletesEnabled);
-                });
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
 
-                match self.try_get_conversion() {
-                    Ok(result) => Some(Some(result)),
-                    Err(Error::FifoPending) => None,
-                    Err(Error::FifoEmpty) => Some(None),
-                    _ => unreachable!(),
-                }
-            })
-            .await
-            .unwrap()
+            // Enable the interrupts. They get disabled in the interrupt handler
+            self.info.regs().ie().write(|reg| {
+                reg.set_fwmie0(true);
+                reg.set_tcomp_ie(TcompIe::AllTriggerCompletesEnabled);
+            });
+
+            match self.try_get_conversion() {
+                Ok(result) => Poll::Ready(Some(result)),
+                Err(Error::FifoPending) => Poll::Pending,
+                Err(Error::FifoEmpty) => Poll::Ready(None),
+                _ => unreachable!(),
+            }
+        })
+        .await
     }
 
     /// Reads the current conversion result from the fifo or waits for the next one even if no conversion is currently pending.
     ///
     /// If no conversion is pending, None is returned.
     pub async fn wait_conversion(&mut self) -> Conversion {
-        self.info
-            .wait_cell()
-            .wait_for_value(|| {
-                // Enable the interrupts. They get disabled in the interrupt handler
-                self.info.regs().ie().write(|reg| {
-                    reg.set_fwmie0(true);
-                    reg.set_tcomp_ie(TcompIe::AllTriggerCompletesEnabled);
-                });
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
 
-                match self.try_get_conversion() {
-                    Ok(result) => Some(result),
-                    Err(Error::FifoPending) => None,
-                    Err(Error::FifoEmpty) => None,
-                    _ => unreachable!(),
-                }
-            })
-            .await
-            .unwrap()
+            // Enable the interrupts. They get disabled in the interrupt handler
+            self.info.regs().ie().write(|reg| {
+                reg.set_fwmie0(true);
+                reg.set_tcomp_ie(TcompIe::AllTriggerCompletesEnabled);
+            });
+
+            match self.try_get_conversion() {
+                Ok(result) => Poll::Ready(result),
+                Err(Error::FifoPending) => Poll::Pending,
+                Err(Error::FifoEmpty) => Poll::Pending,
+                _ => unreachable!(),
+            }
+        })
+        .await
     }
 }
 
@@ -812,7 +812,7 @@ impl<T: Instance> Handler<T::Interrupt> for InterruptHandler<T> {
         // Stat tcomp should go to 0 when `ie` is disabled, but it doesn't.
         // So we have to do it manually. Errata?
         T::info().regs().stat().write(|reg| reg.set_tcomp_int(true));
-        T::info().wait_cell().wake();
+        T::info().waker().wake();
     }
 }
 
@@ -826,7 +826,7 @@ pub(crate) mod sealed {
 
 pub(crate) struct Info {
     pub(crate) regs: pac::adc::Adc,
-    pub(crate) wait_cell: WaitCell,
+    pub(crate) waker: AtomicWaker,
 }
 
 unsafe impl Sync for Info {}
@@ -838,8 +838,8 @@ impl Info {
     }
 
     #[inline(always)]
-    fn wait_cell(&self) -> &WaitCell {
-        &self.wait_cell
+    fn waker(&self) -> &AtomicWaker {
+        &self.waker
     }
 }
 
@@ -866,7 +866,7 @@ macro_rules! impl_adc_instance {
                     static INFO: $crate::adc::Info =
                     $crate::adc::Info {
                         regs: $crate::pac::[<ADC $n>],
-                        wait_cell: maitake_sync::WaitCell::new(),
+                        waker: embassy_sync::waitqueue::AtomicWaker::new(),
                     };
                     &INFO
                 }

@@ -2,12 +2,14 @@
 //! Provides hashing, AES encryption/decryption, and HMAC primitives.
 //! Currently focused on hashing (SHA-384 and SHA-512) use cases, with AES and HMAC planned for future additions.
 
+use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::task::Poll;
 
 use embassy_hal_internal::Peri;
+use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::Instant;
 use hash::{ByteOrder, HashInit, HashMode, HashOptions, HashReload, HashSize, MAX_BLOCK_SIZE, SGI_HASH_OUTPUT_SIZE};
-use maitake_sync::WaitCell;
 
 use crate::clocks::periph_helpers::Clk1MConfig;
 use crate::clocks::{ClockError, WakeGuard, enable_and_reset};
@@ -37,7 +39,7 @@ pub trait Instance: SealedInstance + embassy_hal_internal::PeripheralType + 'sta
 
 struct Info {
     regs: nxp_pac::sgi::Sgi,
-    wait_cell: WaitCell,
+    waker: AtomicWaker,
 }
 
 impl Info {
@@ -47,19 +49,19 @@ impl Info {
     }
 
     #[inline(always)]
-    fn wait_cell(&self) -> &WaitCell {
-        &self.wait_cell
+    fn waker(&self) -> &AtomicWaker {
+        &self.waker
     }
 }
 
-// SAFETY: nxp_pac::sgi::Sgi is a zero-sized register block accessor (pointer), and WaitCell is Sync.
+// SAFETY: nxp_pac::sgi::Sgi is a zero-sized register block accessor (pointer), and AtomicWaker is Sync.
 unsafe impl Sync for Info {}
 
 impl SealedInstance for peripherals::SGI0 {
     fn info() -> &'static Info {
         static INFO: Info = Info {
             regs: crate::pac::SGI0,
-            wait_cell: WaitCell::new(),
+            waker: AtomicWaker::new(),
         };
         &INFO
     }
@@ -79,7 +81,7 @@ impl<T: Instance> Handler<T::Interrupt> for InterruptHandler<T> {
     unsafe fn on_interrupt() {
         let regs = T::info().regs();
         regs.sgi_int_status_clr().write(|w| w.set_int_clr(true));
-        T::info().wait_cell().wake();
+        T::info().waker().wake();
     }
 }
 
@@ -211,22 +213,21 @@ impl<'d> Sgi<'d, Async> {
     /// Hardware error paths may deassert busy without generating an interrupt;
     /// this function treats that as completion and returns the decoded error.
     async fn wait_sha2_complete_irq(&mut self) -> Result<(), SgiError> {
-        self.info
-            .wait_cell()
-            .wait_for_value(|| {
-                if self.is_sha2_busy() {
-                    return None;
-                }
-                if let Err(e) = self.sgi_operation_error() {
-                    return Some(Err(e));
-                }
-                if let Err(e) = self.sgi_error() {
-                    return Some(Err(e));
-                }
-                Some(Ok(()))
-            })
-            .await
-            .map_err(|_| SgiError::HardwareError)?
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            if self.is_sha2_busy() {
+                return Poll::Pending;
+            }
+            if let Err(e) = self.sgi_operation_error() {
+                return Poll::Ready(Err(e));
+            }
+            if let Err(e) = self.sgi_error() {
+                return Poll::Ready(Err(e));
+            }
+            Poll::Ready(Ok(()))
+        })
+        .await
     }
 }
 

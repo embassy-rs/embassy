@@ -1,8 +1,10 @@
 //! LPSPI Controller Driver.
 
+use core::future::poll_fn;
 use core::marker::PhantomData;
 use core::mem::DropGuard;
 use core::sync::atomic::{Ordering, fence};
+use core::task::Poll;
 
 use embassy_embedded_hal::SetConfig;
 use embassy_hal_internal::Peri;
@@ -66,7 +68,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
         if r != 0 {
             T::info().regs().ier().write(|w| w.0 = 0);
             T::PERF_INT_WAKE_INCR();
-            T::info().wait_cell().wake();
+            T::info().waker().wake();
         }
     }
 }
@@ -820,7 +822,6 @@ impl<'d> Spi<'d, Dma<'d>> {
     }
 
     async fn wait_dma_pair(&self) -> Result<(), IoError> {
-        use core::task::Poll;
         core::future::poll_fn(|cx| {
             // Either error is terminal even if the companion cannot complete.
             // Poll both channels so an error-only IRQ on the noninterrupting
@@ -871,14 +872,18 @@ where
 
     /// Async flush.
     pub async fn async_flush(&mut self) -> Result<(), IoError> {
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                self.info.regs().ier().write(|w| w.set_tcie(true));
-                self.info.regs().sr().read().tcf()
-            })
-            .await
-            .map_err(|_| IoError::Other)
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            self.info.regs().ier().write(|w| w.set_tcie(true));
+            if self.info.regs().sr().read().tcf() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        Ok(())
     }
 }
 
@@ -895,32 +900,38 @@ impl<'d> AsyncEngine for Spi<'d, Async> {
         });
 
         for word in data {
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.info.regs().ier().modify(|w| {
-                        w.set_tdie(true);
-                        w.set_teie(true);
-                    });
-                    self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef()
-                })
-                .await
-                .map_err(|_| IoError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.info.regs().ier().modify(|w| {
+                    w.set_tdie(true);
+                    w.set_teie(true);
+                });
+                if self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
             self.check_status()?;
             self.info.regs().tdr().write(|w| w.set_data(0));
 
             // Wait until we have data in the RxFIFO.
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.info.regs().ier().modify(|w| {
-                        w.set_rdie(true);
-                        w.set_reie(true);
-                    });
-                    self.info.regs().fsr().read().rxcount() > 0 || self.info.regs().sr().read().ref_()
-                })
-                .await
-                .map_err(|_| IoError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.info.regs().ier().modify(|w| {
+                    w.set_rdie(true);
+                    w.set_reie(true);
+                });
+                if self.info.regs().fsr().read().rxcount() > 0 || self.info.regs().sr().read().ref_() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
 
             self.check_status()?;
             *word = self.info.regs().rdr().read().data() as u8;
@@ -941,17 +952,20 @@ impl<'d> AsyncEngine for Spi<'d, Async> {
 
         for word in data {
             // Wait until we have at least one byte space in the TxFIFO.
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.info.regs().ier().modify(|w| {
-                        w.set_tdie(true);
-                        w.set_teie(true);
-                    });
-                    self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef()
-                })
-                .await
-                .map_err(|_| IoError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.info.regs().ier().modify(|w| {
+                    w.set_tdie(true);
+                    w.set_teie(true);
+                });
+                if self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
 
             self.check_status()?;
 
@@ -977,95 +991,113 @@ impl<'d> AsyncEngine for Spi<'d, Async> {
 
         for (rb, wb) in read_common.iter_mut().zip(write_common.iter()) {
             // Wait until we have at least one byte space in the TxFIFO.
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.info.regs().ier().modify(|w| {
-                        w.set_tdie(true);
-                        w.set_teie(true);
-                    });
-                    self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef()
-                })
-                .await
-                .map_err(|_| IoError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.info.regs().ier().modify(|w| {
+                    w.set_tdie(true);
+                    w.set_teie(true);
+                });
+                if self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
             self.check_status()?;
             self.info.regs().tdr().write(|w| w.set_data(*wb as u32));
 
             // Wait until we have data in the RxFIFO.
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.info.regs().ier().modify(|w| {
-                        w.set_rdie(true);
-                        w.set_reie(true);
-                    });
-                    self.info.regs().fsr().read().rxcount() > 0 || self.info.regs().sr().read().ref_()
-                })
-                .await
-                .map_err(|_| IoError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.info.regs().ier().modify(|w| {
+                    w.set_rdie(true);
+                    w.set_reie(true);
+                });
+                if self.info.regs().fsr().read().rxcount() > 0 || self.info.regs().sr().read().ref_() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
             self.check_status()?;
             *rb = self.info.regs().rdr().read().data() as u8;
         }
 
         if !read_tail.is_empty() {
             for rb in read_tail {
-                self.info
-                    .wait_cell()
-                    .wait_for(|| {
-                        self.info.regs().ier().modify(|w| {
-                            w.set_tdie(true);
-                            w.set_teie(true);
-                        });
-                        self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef()
-                    })
-                    .await
-                    .map_err(|_| IoError::Other)?;
+                poll_fn(|cx| {
+                    self.info.waker().register(cx.waker());
+
+                    self.info.regs().ier().modify(|w| {
+                        w.set_tdie(true);
+                        w.set_teie(true);
+                    });
+                    if self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
                 self.check_status()?;
                 self.info.regs().tdr().write(|w| w.set_data(0));
 
-                self.info
-                    .wait_cell()
-                    .wait_for(|| {
-                        self.info.regs().ier().modify(|w| {
-                            w.set_rdie(true);
-                            w.set_reie(true);
-                        });
-                        self.info.regs().fsr().read().rxcount() > 0 || self.info.regs().sr().read().ref_()
-                    })
-                    .await
-                    .map_err(|_| IoError::Other)?;
+                poll_fn(|cx| {
+                    self.info.waker().register(cx.waker());
+
+                    self.info.regs().ier().modify(|w| {
+                        w.set_rdie(true);
+                        w.set_reie(true);
+                    });
+                    if self.info.regs().fsr().read().rxcount() > 0 || self.info.regs().sr().read().ref_() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
                 self.check_status()?;
                 *rb = self.info.regs().rdr().read().data() as u8;
             }
         }
 
         if !write_tail.is_empty() {
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.info.regs().ier().modify(|w| {
-                        w.set_tdie(true);
-                        w.set_teie(true);
-                    });
-                    self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef()
-                })
-                .await
-                .map_err(|_| IoError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.info.regs().ier().modify(|w| {
+                    w.set_tdie(true);
+                    w.set_teie(true);
+                });
+                if self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
             self.check_status()?;
             self.info.regs().tcr().modify(|w| w.set_rxmsk(true));
 
             for wb in write_tail {
-                self.info
-                    .wait_cell()
-                    .wait_for(|| {
-                        self.info.regs().ier().modify(|w| {
-                            w.set_tdie(true);
-                            w.set_teie(true);
-                        });
-                        self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef()
-                    })
-                    .await
-                    .map_err(|_| IoError::Other)?;
+                poll_fn(|cx| {
+                    self.info.waker().register(cx.waker());
+
+                    self.info.regs().ier().modify(|w| {
+                        w.set_tdie(true);
+                        w.set_teie(true);
+                    });
+                    if self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef() {
+                        Poll::Ready(())
+                    } else {
+                        Poll::Pending
+                    }
+                })
+                .await;
                 self.check_status()?;
                 self.info.regs().tdr().write(|w| w.set_data(*wb as u32));
             }
@@ -1086,25 +1118,31 @@ impl<'d> AsyncEngine for Spi<'d, Async> {
 
         for word in data {
             // Wait until we have at least one byte space in the TxFIFO.
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.info.regs().ier().modify(|w| w.set_tdie(true));
-                    self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE
-                })
-                .await
-                .map_err(|_| IoError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.info.regs().ier().modify(|w| w.set_tdie(true));
+                if self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
             self.info.regs().tdr().write(|w| w.set_data(*word as u32));
 
             // Wait until we have data in the RxFIFO.
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.info.regs().ier().modify(|w| w.set_rdie(true));
-                    self.info.regs().fsr().read().rxcount() > 0
-                })
-                .await
-                .map_err(|_| IoError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.info.regs().ier().modify(|w| w.set_rdie(true));
+                if self.info.regs().fsr().read().rxcount() > 0 {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
             *word = self.info.regs().rdr().read().data() as u8;
         }
 
@@ -1192,17 +1230,20 @@ impl<'d> AsyncEngine for Spi<'d, Dma<'d>> {
         }
 
         if !write_tail.is_empty() {
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.info.regs().ier().modify(|w| {
-                        w.set_tdie(true);
-                        w.set_teie(true);
-                    });
-                    self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef()
-                })
-                .await
-                .map_err(|_| IoError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.info.regs().ier().modify(|w| {
+                    w.set_tdie(true);
+                    w.set_teie(true);
+                });
+                if self.info.regs().fsr().read().txcount() < LPSPI_FIFO_SIZE || self.info.regs().sr().read().tef() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
             self.check_status()?;
             self.info.regs().tcr().modify(|w| w.set_rxmsk(true));
 

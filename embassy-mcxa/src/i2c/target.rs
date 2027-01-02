@@ -187,7 +187,7 @@ impl<T: Instance> interrupt::typelevel::Handler<T::Interrupt> for InterruptHandl
             });
 
             T::PERF_INT_WAKE_INCR();
-            T::info().wait_cell().wake();
+            T::info().waker().wake();
         }
     }
 }
@@ -842,11 +842,11 @@ impl<'d> I2c<'d, Dma<'d>> {
         //  - I2C error flag (fef, bef) -> bus problem
         //  - DMA channel completion -> chunk filled before controller stopped
         //
-        // The DMA done interrupt wakes the DMA's wait_cell; I2C status
-        // changes wake the I2C wait_cell. Register on both.
+        // The DMA done interrupt wakes the DMA's waker; I2C status
+        // changes wake the I2C waker. Register on both.
         poll_fn(|cx| {
-            let _ = self.mode.rx_dma.wait_cell().poll_wait(cx);
-            let _ = self.info.wait_cell().poll_wait(cx);
+            self.mode.rx_dma.waker().register(cx.waker());
+            self.info.waker().register(cx.waker());
 
             self.info.regs().sier().write(|w| {
                 w.set_feie(true);
@@ -945,7 +945,9 @@ impl<'d> I2c<'d, Dma<'d>> {
         }
 
         // Wait for i2c interrupt (error or end-of-transfer).
-        let i2c_interrupt = self.info.wait_cell().wait_for(|| {
+        let i2c_interrupt = poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
             self.info.regs().sier().write(|w| {
                 w.set_feie(true);
                 w.set_beie(true);
@@ -953,7 +955,11 @@ impl<'d> I2c<'d, Dma<'d>> {
                 w.set_rsie(true);
             });
             let ssr = self.info.regs().ssr().read();
-            ssr.fef() || ssr.bef() || ssr.sdf() || ssr.rsf()
+            if ssr.fef() || ssr.bef() || ssr.sdf() || ssr.rsf() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
         });
         // DMA to load the entire chunk into the peripheral.
         let dma_is_done = poll_fn(|cx| self.mode.tx_dma.poll_complete(cx));
@@ -975,15 +981,18 @@ impl<'d> I2c<'d, Dma<'d>> {
         // returns, the continuation call above consumes it before re-arming
         // DMA.
         if !(ssr.fef() || ssr.bef() || ssr.sdf() || ssr.rsf()) {
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.enable_tx_ints();
-                    let ssr = self.info.regs().ssr().read();
-                    ssr.fef() || ssr.bef() || ssr.sdf() || ssr.rsf() || ssr.tdf()
-                })
-                .await
-                .map_err(|_| IOError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.enable_tx_ints();
+                let ssr = self.info.regs().ssr().read();
+                if ssr.fef() || ssr.bef() || ssr.sdf() || ssr.rsf() || ssr.tdf() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
             ssr = self.info.regs().ssr().read();
         }
 
@@ -1067,15 +1076,18 @@ where
     pub async fn async_listen(&mut self) -> Result<Request, IOError> {
         self.clear_status();
 
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                self.enable_listen_ints();
-                let status = self.info.regs().ssr().read();
-                status.avf() || status.sarf() || status.gcf() || status.sdf()
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            self.enable_listen_ints();
+            let status = self.info.regs().ssr().read();
+            if status.avf() || status.sarf() || status.gcf() || status.sdf() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         let event = self.status()?;
 
@@ -1168,15 +1180,18 @@ impl<'d> AsyncEngine for I2c<'d, Async> {
 
         for byte in buf.iter() {
             // Wait until we can send data
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.enable_tx_ints();
-                    let ssr = self.info.regs().ssr().read();
-                    ssr.tdf() || ssr.sdf() || ssr.rsf()
-                })
-                .await
-                .map_err(|_| IOError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.enable_tx_ints();
+                let ssr = self.info.regs().ssr().read();
+                if ssr.tdf() || ssr.sdf() || ssr.rsf() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
 
             let ssr = self.info.regs().ssr().read();
             if ssr.sdf() || ssr.rsf() {
@@ -1196,15 +1211,18 @@ impl<'d> AsyncEngine for I2c<'d, Async> {
         // duration of the controller's extra reads, which causes us to fall
         // behind on subsequent back-to-back transactions. The caller
         // receives ReadStatus::NeedMore and decides how to proceed.
-        self.info
-            .wait_cell()
-            .wait_for(|| {
-                self.enable_tx_ints();
-                let ssr = self.info.regs().ssr().read();
-                ssr.tdf() || ssr.sdf() || ssr.rsf()
-            })
-            .await
-            .map_err(|_| IOError::Other)?;
+        poll_fn(|cx| {
+            self.info.waker().register(cx.waker());
+
+            self.enable_tx_ints();
+            let ssr = self.info.regs().ssr().read();
+            if ssr.tdf() || ssr.sdf() || ssr.rsf() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         let ssr = self.info.regs().ssr().read();
         if ssr.sdf() || ssr.rsf() {
@@ -1223,15 +1241,18 @@ impl<'d> AsyncEngine for I2c<'d, Async> {
         self.clear_status();
 
         for byte in buf.iter_mut() {
-            self.info
-                .wait_cell()
-                .wait_for(|| {
-                    self.enable_rx_ints();
-                    let ssr = self.info.regs().ssr().read();
-                    ssr.rdf() || ssr.sdf() || ssr.rsf()
-                })
-                .await
-                .map_err(|_| IOError::Other)?;
+            poll_fn(|cx| {
+                self.info.waker().register(cx.waker());
+
+                self.enable_rx_ints();
+                let ssr = self.info.regs().ssr().read();
+                if ssr.rdf() || ssr.sdf() || ssr.rsf() {
+                    Poll::Ready(())
+                } else {
+                    Poll::Pending
+                }
+            })
+            .await;
 
             let ssr = self.info.regs().ssr().read();
             if ssr.sdf() {

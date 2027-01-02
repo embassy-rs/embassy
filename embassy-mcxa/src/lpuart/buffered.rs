@@ -1,4 +1,6 @@
+use core::future::poll_fn;
 use core::marker::PhantomData;
+use core::task::Poll;
 
 use embassy_hal_internal::Peri;
 
@@ -329,7 +331,16 @@ impl<'a> LpuartTx<'a, Buffered> {
             return Ok(0);
         }
         // Wait for space in the buffer
-        self.state.tx_waker.wait_for(|| !self.state.tx_buf.is_full()).await?;
+        poll_fn(|cx| {
+            self.state.tx_waker.register(cx.waker());
+
+            if !self.state.tx_buf.is_full() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         // We now know there is space, so do a normal try_write
         Ok(self.try_write(buf))
@@ -338,16 +349,20 @@ impl<'a> LpuartTx<'a, Buffered> {
     /// Flush the TX buffer and wait for transmission to complete
     pub async fn flush(&mut self) -> Result<(), Error> {
         // Wait for TX buffer to empty and transmission to complete
-        Ok(self
-            .state
-            .tx_waker
-            .wait_for(|| {
-                let tx_empty = self.state.tx_buf.is_empty();
-                let fifo_empty = self.info.regs().water().read().txcount() == 0;
-                let tc_complete = self.info.regs().stat().read().tc();
-                tx_empty && fifo_empty && tc_complete
-            })
-            .await?)
+        poll_fn(|cx| {
+            self.state.tx_waker.register(cx.waker());
+
+            let tx_empty = self.state.tx_buf.is_empty();
+            let fifo_empty = self.info.regs().water().read().txcount() == 0;
+            let tc_complete = self.info.regs().stat().read().tc();
+            if tx_empty && fifo_empty && tc_complete {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
+        Ok(())
     }
 
     /// Try to write without blocking
@@ -484,7 +499,16 @@ impl<'a> LpuartRx<'a, Buffered> {
         }
 
         // Wait for some data to be available
-        self.state.rx_waker.wait_for(|| !self.state.rx_buf.is_empty()).await?;
+        poll_fn(|cx| {
+            self.state.rx_waker.register(cx.waker());
+
+            if !self.state.rx_buf.is_empty() {
+                Poll::Ready(())
+            } else {
+                Poll::Pending
+            }
+        })
+        .await;
 
         // Now do a normal try_read, we know it will return a non-zero amount
         Ok(self.try_read(buf))

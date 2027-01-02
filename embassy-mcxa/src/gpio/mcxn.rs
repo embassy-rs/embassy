@@ -210,6 +210,7 @@ impl<'d> Flex<'d> {
     pub fn new(pin: Peri<'d, impl GpioPin>) -> Self {
         Self {
             pin: pin.into(),
+            waker: (),
             _phantom: PhantomData,
         }
     }

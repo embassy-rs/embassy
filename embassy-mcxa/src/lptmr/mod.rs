@@ -5,10 +5,12 @@
 //! counter; async wait cancellation also stops it. Pulse counting and DMA are
 //! not supported. LPTMR stops counting while the core is halted by a debugger.
 
+use core::future::poll_fn;
 use core::mem::DropGuard;
+use core::task::Poll;
 
+use embassy_sync::waitqueue::AtomicWaker;
 use embassy_time::Duration;
-use maitake_sync::WaitCell;
 
 use crate::clocks::periph_helpers::{Div4, LptmrClockSel, LptmrConfig, SPConfHelper};
 use crate::clocks::{ClockError, PoweredClock, WakeGuard, with_clocks};
@@ -86,7 +88,7 @@ pub enum Error {
     NotRunning,
 }
 
-static WAIT_CELL: WaitCell = WaitCell::new();
+static WAKER: AtomicWaker = AtomicWaker::new();
 
 /// LPTMR compare interrupt handler. Bind it to LPTMR0.
 pub struct InterruptHandler;
@@ -100,7 +102,7 @@ impl interrupt::typelevel::Handler<interrupt::typelevel::LPTMR0> for InterruptHa
                 w.set_tcf(false);
                 w.set_tie(false);
             });
-            WAIT_CELL.wake();
+            WAKER.wake();
         }
     }
 }
@@ -219,21 +221,21 @@ impl<'d> Lptmr<'d> {
             return Err(Error::NotRunning);
         }
         let _stop = DropGuard::new((), |()| pac::LPTMR0.csr().write(|_| {}));
-        WAIT_CELL
-            .wait_for(|| {
-                critical_section::with(|_| {
-                    if pac::LPTMR0.csr().read().tcf() {
-                        return true;
-                    }
-                    pac::LPTMR0.csr().modify(|w| {
-                        w.set_tcf(false);
-                        w.set_tie(true);
-                    });
-                    false
-                })
+        poll_fn(|cx| {
+            WAKER.register(cx.waker());
+
+            critical_section::with(|_| {
+                if pac::LPTMR0.csr().read().tcf() {
+                    return Poll::Ready(());
+                }
+                pac::LPTMR0.csr().modify(|w| {
+                    w.set_tcf(false);
+                    w.set_tie(true);
+                });
+                Poll::Pending
             })
-            .await
-            .expect("LPTMR wait cell is never closed");
+        })
+        .await;
         Ok(())
     }
 
