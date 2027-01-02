@@ -4188,13 +4188,13 @@ pub mod regs {
         #[doc = "Frame list length (x+3 pow 2)"]
         #[inline(always)]
         pub fn frlistlen(&self) -> FrameListLen {
-            let val = (self.0 << 24) & 0x2;
+            let val = (self.0 >> 24) & 0x3;
             (val as u8).into()
         }
         #[doc = "Frame list length (x+3 pow 2)"]
         #[inline(always)]
         pub fn set_frlistlen(&mut self, val: FrameListLen) {
-            self.0 = (self.0 & !(0x2 << 24)) | ((val as u32) & 0x2) << 24
+            self.0 = (self.0 & !(0x3 << 24)) | ((val as u32) & 0x3) << 24
         }
     }
     impl Default for Hcfg {
@@ -4470,7 +4470,7 @@ pub mod regs {
         #[doc = "Schedule info for isochronuous & interrupt pipes (xfrsiz[7:0])"]
         #[inline(always)]
         pub fn set_schedinfo(&mut self, val: u8) {
-            self.0 = (self.0 & !(0xFF << 8)) | ((val as u32) << 8)
+            self.0 = (self.0 & !0xFF) | (val as u32)
         }
         #[doc = "Packet count"]
         #[inline(always)]
