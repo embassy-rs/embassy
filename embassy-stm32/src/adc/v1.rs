@@ -688,6 +688,12 @@ impl InjectedRegs for Regs {
             w.set_jstrt(false);
         });
     }
+    fn set_injected_done_interrupt(self, enable: bool) {
+        self.cr1().modify(|w| w.set_jeocie(enable));
+    }
+    fn injected_done(self) -> bool {
+        self.sr().read().jeoc()
+    }
 }
 
 impl SampleTimes for Regs {

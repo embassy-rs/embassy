@@ -484,6 +484,12 @@ impl InjectedRegs for Regs {
         }
         self.isr().write(|w| w.set_jeos(true));
     }
+    fn set_injected_done_interrupt(self, enable: bool) {
+        self.ier().modify(|w| w.set_jeosie(enable));
+    }
+    fn injected_done(self) -> bool {
+        self.isr().read().jeos()
+    }
 }
 
 fn set_oversampling(regs: Regs, oversampling: Option<Oversampling>) {

@@ -22,6 +22,8 @@ pub(crate) trait InjectedRegs: AdcRegs {
     fn start_injected(self);
     fn stop_injected(self);
     fn read_injected(self, data: &mut [u16]);
+    fn set_injected_done_interrupt(self, enable: bool);
+    fn injected_done(self) -> bool;
 }
 
 /// Interrupt mode of an [`InjectedAdc`].
@@ -110,6 +112,26 @@ impl<'d, R: InjectedRegs> InjectedAdc<'d, R, Async> {
         f.await;
 
         self.read_latest(buf);
+    }
+}
+
+#[allow(private_bounds)]
+impl<'d, R: InjectedRegs> InjectedAdc<'d, R, Blocking> {
+    /// Injected conversion finished since last call to [Self::read_latest]
+    pub fn is_done(&self) -> bool {
+        self.regs.injected_done()
+    }
+
+    /// End of injected sequence interrupt enable
+    ///
+    /// The flag is cleared by [Self::read_latest].
+    ///
+    /// NOTE: This method restarts any ongoing conversions
+    pub fn set_interrupt(&mut self, enable: bool) {
+        // JEOSIE is writable only while JADSTART = 0 (RM0514 ADC_IER)
+        self.regs.stop_injected();
+        self.regs.set_injected_done_interrupt(enable);
+        self.regs.start_injected();
     }
 }
 
