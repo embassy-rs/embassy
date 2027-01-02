@@ -104,7 +104,7 @@ impl<'d, P: Instance, const S: usize> PioI2sIn<'d, P, S> {
 
     /// Stop the i2s interface
     pub fn stop(&mut self) {
-        self.sm.set_enable(true);
+        self.sm.set_enable(false);
     }
 
     /// Start at the the same as other drivers
