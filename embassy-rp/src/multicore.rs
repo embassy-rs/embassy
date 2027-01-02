@@ -86,6 +86,22 @@ pub fn current_core() -> CoreId {
     }
 }
 
+struct Cores;
+
+impl embassy_cores::Driver for Cores {
+    #[inline(always)]
+    fn program_core_id() -> usize {
+        current_core() as usize
+    }
+
+    #[inline(always)]
+    fn chip_core_id() -> usize {
+        current_core() as usize
+    }
+}
+
+embassy_cores::cores_impl!(Cores);
+
 #[inline(always)]
 unsafe fn core1_setup(stack_bottom: *mut usize) {
     if install_stack_guard(stack_bottom).is_err() {

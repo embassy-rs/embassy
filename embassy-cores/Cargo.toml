@@ -1,0 +1,58 @@
+[package]
+name = "embassy-cores"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+description = "Number of CPU cores, and which one is running, independent of the platform"
+repository = "https://github.com/embassy-rs/embassy"
+documentation = "https://docs.embassy.dev/embassy-cores"
+readme = "README.md"
+categories = [
+    "embedded",
+    "no-std",
+    "hardware-support",
+]
+
+# Prevent multiple copies of this crate in the same binary.
+# Needed because different copies might get different features, and with them different numbers of cores.
+links = "embassy-cores"
+
+[package.metadata.embassy]
+build = [
+    {target = "thumbv6m-none-eabi", features = []},
+    {target = "thumbv6m-none-eabi", features = ["chip-cores-2"]},
+    {target = "thumbv6m-none-eabi", features = ["program-cores-2"]},
+    {target = "thumbv6m-none-eabi", features = ["program-cores-8"]},
+]
+
+[package.metadata.embassy_docs]
+src_base = "https://github.com/embassy-rs/embassy/blob/embassy-cores-v$VERSION/embassy-cores/src/"
+src_base_git = "https://github.com/embassy-rs/embassy/blob/$COMMIT/embassy-cores/src/"
+target = "thumbv6m-none-eabi"
+
+[dependencies]
+unitrait = { git = "https://github.com/embassy-rs/unitrait", rev = "bb96601b3d293fa27d1ca2891f6ea148e534e433" }
+
+[features]
+# The HAL enables these, for the selected chip. Each enables the smaller ones, so the largest one wins.
+
+# Number of cores that run this program
+# Enables the `chip-cores-*` feature of the same number.
+
+program-cores-2 = ["chip-cores-2"]
+program-cores-3 = ["program-cores-2", "chip-cores-3"]
+program-cores-4 = ["program-cores-3", "chip-cores-4"]
+program-cores-5 = ["program-cores-4", "chip-cores-5"]
+program-cores-6 = ["program-cores-5", "chip-cores-6"]
+program-cores-7 = ["program-cores-6", "chip-cores-7"]
+program-cores-8 = ["program-cores-7", "chip-cores-8"]
+
+# Number of all cores of the chip
+
+chip-cores-2 = []
+chip-cores-3 = ["chip-cores-2"]
+chip-cores-4 = ["chip-cores-3"]
+chip-cores-5 = ["chip-cores-4"]
+chip-cores-6 = ["chip-cores-5"]
+chip-cores-7 = ["chip-cores-6"]
+chip-cores-8 = ["chip-cores-7"]

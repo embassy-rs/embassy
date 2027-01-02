@@ -61,3 +61,22 @@ impl CoreId {
         }
     }
 }
+
+#[cfg(any(feature = "_dual-core", stm32wb))]
+mod driver {
+    struct Cores;
+
+    impl embassy_cores::Driver for Cores {
+        #[inline(always)]
+        fn program_core_id() -> usize {
+            0
+        }
+
+        #[inline(always)]
+        fn chip_core_id() -> usize {
+            super::CoreId::current().to_index().into()
+        }
+    }
+
+    embassy_cores::cores_impl!(Cores);
+}
